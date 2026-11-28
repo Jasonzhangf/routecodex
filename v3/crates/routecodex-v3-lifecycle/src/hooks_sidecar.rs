@@ -1428,41 +1428,72 @@ pub(super) async fn finish_sidecar_start_failure(
             let control_socket_identity = bind_attempt
                 .as_ref()
                 .and_then(HooksSidecarBindAttempt::read_identity);
-            let mut cleanup_failure = None;
-            if let Err(error) = remove_file_if_present(process_record_path) {
-                cleanup_failure = Some(format!(
-                    "hooks sidecar process record cleanup failed: {}; {error}",
-                    process_record_path.display()
-                ));
-            }
+            let mut cleanup_failure: Option<String> = None;
+            let mut record_retained = false;
+            let mut unresolved_socket_only = false;
+            let mut push_failure = |detail: String| {
+                cleanup_failure = Some(match cleanup_failure.take() {
+                    Some(existing) => format!("{existing}; {detail}"),
+                    None => detail,
+                });
+            };
             if let Some(control_socket_path) = control_socket_path {
-                if let Some(identity) = control_socket_identity {
-                    if let Err(error) = remove_file_if_identity_matches(control_socket_path, identity) {
-                        let detail = format!(
-                            "hooks sidecar control socket cleanup failed: {}; {error}",
-                            control_socket_path.display()
-                        );
-                        cleanup_failure = Some(match cleanup_failure {
-                            Some(existing) => format!("{existing}; {detail}"),
-                            None => detail,
-                        });
+                match control_socket_identity {
+                    Some(identity) => {
+                        if let Err(error) =
+                            remove_file_if_identity_matches(control_socket_path, identity)
+                        {
+                            record_retained = true;
+                            push_failure(format!(
+                                "hooks sidecar control socket cleanup failed: {}; {error}",
+                                control_socket_path.display()
+                            ));
+                        }
                     }
+                    None => match control_socket_exists_as_socket(control_socket_path) {
+                        Ok(true) => {
+                            record_retained = true;
+                            unresolved_socket_only = true;
+                            push_failure(
+                                "hooks sidecar control socket identity is unavailable; process record preserved"
+                                    .to_string(),
+                            );
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            record_retained = true;
+                            push_failure(format!(
+                                "hooks sidecar control socket inspection failed: {}; {error}",
+                                control_socket_path.display()
+                            ));
+                        }
+                    },
                 }
             }
             if let Some(attempt) = bind_attempt.as_ref() {
                 if let Err(error) = attempt.remove_receipt() {
-                    let detail = format!(
+                    unresolved_socket_only = false;
+                    push_failure(format!(
                         "hooks sidecar bind receipt cleanup failed: {}; {error}",
                         attempt.receipt_path.display()
-                    );
-                    cleanup_failure = Some(match cleanup_failure {
-                        Some(existing) => format!("{existing}; {detail}"),
-                        None => detail,
-                    });
+                    ));
                 }
             }
             let socket_cleanup = socket_cleanup.as_ref().map(cleanup_codexapp_socket);
-            if cleanup_failure.is_none() && socket_cleanup.as_ref().is_none_or(Result::is_ok) {
+            let socket_cleanup_ok = socket_cleanup.as_ref().is_none_or(Result::is_ok);
+            if !socket_cleanup_ok {
+                unresolved_socket_only = false;
+            }
+            if !record_retained {
+                if let Err(error) = remove_file_if_present(process_record_path) {
+                    unresolved_socket_only = false;
+                    push_failure(format!(
+                        "hooks sidecar process record cleanup failed: {}; {error}",
+                        process_record_path.display()
+                    ));
+                }
+            }
+            if cleanup_failure.is_none() && socket_cleanup_ok {
                 return Err(startup);
             }
             let mut detail = startup.to_string();
@@ -1471,6 +1502,17 @@ pub(super) async fn finish_sidecar_start_failure(
             }
             if let Some(Err(error)) = socket_cleanup {
                 detail.push_str(&format!("; codexapp socket cleanup failed: {error}"));
+            }
+            if unresolved_socket_only
+                && matches!(
+                    startup,
+                    V3LifecycleError::HooksOptionalUnavailable(_)
+                        | V3LifecycleError::HooksControlValidation(_)
+                )
+            {
+                return Err(optional_hooks_error(
+                    V3LifecycleError::HooksControlValidation(detail),
+                ));
             }
             Err(V3LifecycleError::Validation(detail))
         }

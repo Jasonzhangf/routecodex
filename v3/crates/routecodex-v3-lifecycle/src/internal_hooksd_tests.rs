@@ -1183,8 +1183,54 @@ async fn internal_hooksd_failed_bind_preserves_preexisting_live_socket_and_healt
         bind_receipt_files(&instance_dir).is_empty(),
         "a failed bind must leave no receipt claiming the holder socket"
     );
+    assert!(
+        instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE).exists(),
+        "the unresolved process record must be retained while the socket identity is unknown"
+    );
 
     drop(holder);
+    std::env::remove_var(TEST_HOOKS_INSTALL_RECORD_ENV);
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn internal_hooksd_failure_without_bind_receipt_preserves_socket_and_process_record() {
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    let root = TempDir::new().unwrap();
+    let instance_dir = root.path().join("instance");
+    let record_path = root.path().join("install.json");
+    let bin_directory = root.path().join("bin");
+    fs::create_dir(&instance_dir).unwrap();
+    fs::create_dir(&bin_directory).unwrap();
+    write_executable(
+        &bin_directory.join("rccv3-hooksd"),
+        "#!/bin/sh\n/usr/bin/ruby -rsocket -e 'UNIXServer.new(ARGV[0]); exit 17' \"$2\"\n",
+    );
+    write_record(root.path(), &bin_directory, &record_path);
+    std::env::set_var(TEST_HOOKS_INSTALL_RECORD_ENV, &record_path);
+
+    let (first_sidecar, first_detail) = start_managed_hooks_sidecar(&instance_dir).await.unwrap();
+    assert!(first_sidecar.is_none());
+    let first_detail = first_detail.unwrap();
+    assert!(first_detail.contains("hooks_unavailable:crashed"));
+    assert!(first_detail.contains("control socket identity is unavailable"));
+
+    let control_socket = instance_dir.join("hooks-sidecar.sock");
+    let process_record = instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE);
+    assert!(control_socket.exists());
+    assert!(process_record.exists());
+    let first_identity = fs::symlink_metadata(&control_socket).unwrap();
+
+    let (second_sidecar, second_detail) = start_managed_hooks_sidecar(&instance_dir).await.unwrap();
+    assert!(second_sidecar.is_none());
+    let second_detail = second_detail.unwrap();
+    assert!(second_detail.contains("control socket identity is unavailable"));
+    assert!(control_socket.exists());
+    assert!(process_record.exists());
+    let second_identity = fs::symlink_metadata(&control_socket).unwrap();
+    assert_eq!(second_identity.dev(), first_identity.dev());
+    assert_eq!(second_identity.ino(), first_identity.ino());
+
     std::env::remove_var(TEST_HOOKS_INSTALL_RECORD_ENV);
 }
 
