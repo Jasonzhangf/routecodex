@@ -38,7 +38,8 @@ pub(crate) use operators::{
 pub(crate) use precompiled::run_precompiled_error_02_to_05;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
-    precompiled_node_ids, V3OperationGraph,
+    precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
+    V3OperationGraph,
 };
 pub(crate) use resolve_target::{
     run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
