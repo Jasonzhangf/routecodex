@@ -40,6 +40,16 @@ path = [
 ]
 
 [[error.provider_error_action_policy]]
+policy_id = "xingchiapi_transport_connection_closed"
+scope = { provider_id = "xingchiapi" }
+match = { http_status = 502, provider_code = "provider_transport_error", content_contains_any = ["connection closed before message completed"] }
+path = [
+  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
+  { step = "cooldown", scope = "auth_key", duration_ms = 5000, failure_threshold = 3 },
+  { step = "project", reason_code = "xingchiapi_transport_connection_closed" },
+]
+
+[[error.provider_error_action_policy]]
 policy_id = "account_http_401_two_errors"
 match = { http_status = 401 }
 path = [
@@ -244,7 +254,7 @@ port = 8777
   recoverable_probe_interval_ms = 900000
   # 只有 typed irrecoverable 账户/计费类首次即冷却。
   unrecoverable_http_statuses = [401, 402, 403]
-  unrecoverable_failure_threshold = 1
+  unrecoverable_failure_threshold = 5
   unrecoverable_cooldown_ms = 5000
   unrecoverable_probe_interval_ms = 1800000
 

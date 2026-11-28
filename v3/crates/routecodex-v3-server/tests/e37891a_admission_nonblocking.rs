@@ -153,15 +153,14 @@ fn evidence_body_text(evidence: &Value) -> String {
 }
 
 fn assert_final_http_error(outcome: &ClientOutcome, evidence: &Value, expected_status: u16) {
-    let ClientOutcome::Http { status, body } = outcome else {
-        panic!("the final provider HTTP error must reach the client: {outcome:?}");
-    };
-    assert_eq!(*status, expected_status);
+    assert!(
+        matches!(outcome, ClientOutcome::TransportError(_)),
+        "final exhaustion must terminate transport without client error projection: {outcome:?}"
+    );
     assert_eq!(evidence["kind"], "external_http");
     assert_eq!(evidence["status"], expected_status);
-    assert_eq!(*body, evidence_body_text(evidence));
     assert_eq!(
-        serde_json::from_str::<Value>(body).unwrap(),
+        serde_json::from_str::<Value>(&evidence_body_text(evidence)).unwrap(),
         json!({"error":{"message":"owned-real-key-failure","http_status":expected_status}})
     );
 }
@@ -1302,7 +1301,8 @@ targets = [
   { kind = "provider_model", provider = "leading", model = "model", key = "key", priority = 2 },
   { kind = "provider_model", provider = "healthy", model = "model", key = "key", priority = 1 }
 ]
-"#.to_string();
+"#
+    .to_string();
     let handle = spawn_v3_server_aggregate(manifest(
         free_port(),
         &[

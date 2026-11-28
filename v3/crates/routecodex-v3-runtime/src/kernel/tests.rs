@@ -39,9 +39,11 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
     for offset in 0..9 {
         record_v3_direct_provider_failure_record(
             &health,
+            None,
             &scope,
             &selected,
             &source,
+            429,
             now - 125_000 + offset * 1_000,
         )
         .unwrap();
@@ -49,6 +51,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
     let availability = health.session_bound_availability(&scope);
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
+            manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
             recovery_control: None,
@@ -147,6 +150,7 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
     let mut trace = Vec::new();
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
+            manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
             recovery_control: None,
@@ -382,6 +386,7 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     let mut trace = vec![];
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
+            manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
             recovery_control: None,
@@ -721,9 +726,11 @@ async fn direct_provider_failure_counts_until_matching_success_or_cooldown() {
 
     let record = record_v3_direct_provider_failure_record(
         &health,
+        None,
         &session,
         &plan.decision.target,
         &source,
+        502,
         100,
     )
     .expect("direct failure must be observed");
@@ -751,9 +758,11 @@ async fn direct_provider_failure_counts_until_matching_success_or_cooldown() {
         .unwrap();
     let second = record_v3_direct_provider_failure_record(
         &health,
+        None,
         &session,
         &plan.decision.target,
         &source,
+        502,
         102,
     )
     .expect("second direct failure");
@@ -774,9 +783,11 @@ async fn direct_provider_failure_counts_until_matching_success_or_cooldown() {
     for count in 1..=10 {
         let record = record_v3_direct_provider_failure_record(
             &health,
+            None,
             &session,
             &plan.decision.target,
             &source,
+            502,
             104,
         )
         .expect("new streak after matching success");
@@ -814,7 +825,7 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
 
     for (status, code, threshold) in [
         (400u16, "provider_http_400", 10u32),
-        (401, "provider_http_401", 1),
+        (401, "provider_http_401", 5u32),
     ] {
         let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
         let session =
@@ -847,9 +858,11 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
         for offset in 0..threshold {
             let record = record_v3_direct_provider_failure_record(
                 &health,
+                None,
                 &session,
                 &plan.decision.target,
                 &source,
+                status,
                 100 + u64::from(offset),
             )
             .expect("direct failure must be recorded");
@@ -867,17 +880,18 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
                 "wrong cooldown threshold for HTTP {status}"
             );
         }
+        let committed_at = 100 + u64::from(threshold);
         assert!(
             !health
                 .store()
-                .scheduling_projection("openai", "key1", "gpt-test", 100, 100, 102)
+                .scheduling_projection("openai", "key1", "gpt-test", 100, 100, committed_at)
                 .unwrap()
                 .available,
             "HTTP {status} must cool the exact attempted identity"
         );
         assert!(
             health
-                .availability("openai", Some("key1"), Some("other-model"), 102)
+                .availability("openai", Some("key1"), Some("other-model"), committed_at)
                 .available,
             "the observed failure cannot cool a sibling identity"
         );
@@ -888,12 +902,12 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
                 "openai",
                 Some("key1"),
                 Some("gpt-test"),
-                103,
+                committed_at + 1,
             )
             .unwrap();
         assert!(
             !health
-                .availability("openai", Some("key1"), Some("gpt-test"), 103)
+                .availability("openai", Some("key1"), Some("gpt-test"), committed_at + 1)
                 .available,
             "a matching in-flight success cannot shorten committed cooldown"
         );
