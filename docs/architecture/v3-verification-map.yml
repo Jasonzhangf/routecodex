@@ -22,8 +22,10 @@ features:
   - Session status and send operations use only the Codex default TUI/Desktop App Server socket.
   - Queue acceptance remains accepted until native receipt/reply evidence is observed; read evidence requires an actual read observation.
   - Sidecar missing, crash, timeout, or invalid readiness leaves RouteCodex Running with hooks_unavailable:<reason> and preserves lifecycle control resources.
+  - internal_hooksd_failed_bind_preserves_preexisting_live_socket_and_health proves a real hooksd EADDRINUSE attempt preserves the live holder's socket identity, health, runtime state, truthful optional failure detail, and durable OS error; a matching attempt bind receipt permits cleanup only after that attempt's owned process group exits.
   required_negative:
   - A missing rccv3-hooksd with the default internal_hooksd declaration fails with hooks_unavailable:missing and never falls back to legacy_supervisor.
+  - A missing, malformed, foreign, or identity-mismatched per-attempt bind receipt never authorizes removal of a control socket leaf.
   - Unknown hook kinds and unmounted handlers fail closed; handler errors are not swallowed.
   - Same-session forwarding, unknown/disconnected targets, and idle_only while working fail or defer explicitly.
   - No native read/cursor/read_item_id is synthesized from reply evidence.
@@ -31,6 +33,7 @@ features:
   required_gates:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-hooks
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-lifecycle internal_hooksd_tests -- --nocapture
+  - cargo test --locked --manifest-path v3/Cargo.toml -p routecodex-v3-lifecycle hooks_sidecar::tests -- --nocapture --test-threads=1
   - node --test v3/tests/scripts/v3-cli-distribution.spec.mjs
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
@@ -534,6 +537,10 @@ features:
   - npm run verify:v3-architecture-ci
 - feature_id: v3.provider_compat_profile_loading
   change_risk: high
+  agent_message_regression:
+    issue: a8f8b54
+    command: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server a8f8b54_ -- --nocapture --test-threads=1
+    contract: Shape-checking public Responses Direct/Relay JSON/SSE providers require first-attempt native preservation or explicit scoped mixed omission, actual client tool execution and paired follow-up; ciphertext-only scoped attempts never dispatch, successors receive original content and exhaustion breaks transport. Caller extensions cannot authorize native projection. Native namespace/additional_tools identities survive.
   owner_scope: Provider compatibility profiles, fail-fast normal-payload boundary validation, output-cap and reasoning-effort projection, and registered reversible Zen TCM tool/history compatibility between Hub provider semantic/raw and provider wire/client semantic nodes.
   contract:
   - docs/architecture/v3-resource-operation-map.yml
@@ -2301,6 +2308,10 @@ features:
     runtime: Requires exact current-turn live replay and negative historical/text replay after install and aggregate restart.
 - feature_id: v3.protocol_conversion_field_parity
   status: runtime_active_live_verified_5520
+  agent_message_regression:
+    issue: a8f8b54
+    test: a8f8b54_public_agent_message_tool_followup_native_direct_relay_json
+    contract: Complete native agent item and source order survive Relay; caller-authored responses_agent_message in extension positions cannot replace ordinary, reasoning or tool history, including messages-only requests.
   change_risk: high
   orphan_output_regression:
     issue: 4a0b3aa
@@ -2474,7 +2485,7 @@ features:
   - routecodex-v3-provider-responses::wire::tests::wire_wraps_deepseek_v41_malformed_function_arguments_for_openai_chat_profile
   - Structured Anthropic system blocks normalize into request.anthropic_system_blocks; Anthropic outbound alone may reconstruct system, while Responses/OpenAI Chat/Gemini fail explicitly instead of flattening
     block-local cache semantics.
-  - Anthropic provider JSON/SSE thinking response maps to Responses reasoning.summary/encrypted_content before response governance.
+  - Anthropic provider JSON/SSE thinking response maps to Responses reasoning.summary/encrypted_content before response governance. Responses reasoning replay treats null or empty encrypted_content as absent when downgrading redacted_thinking so it never fabricates a data-less redacted_thinking block or empty signature, preserves explicit non-downgraded thinking signatures and plaintext reasoning, carries block-level extensions such as cache_control, and leaves a non-string encrypted_content as an explicit malformed-field error.
   - Responses response ciphertext policy removes encrypted_content from every non-tool business item when the client must not retain provider cipher, while preserving plain reasoning content and the complete function_call_output business subtree.
   - Anthropic signature preservation is driven only by the typed sourceProviderProtocol witness from the actual provider wire; ciphertext text shape never establishes provider provenance.
   - A legal Responses function_call_output output item in provider JSON or SSE remains business data and does not become a malformed provider event or candidate-switch trigger.
@@ -2510,6 +2521,7 @@ features:
   - anthropic_custom_invalid_input_preserves_declared_identity_and_paired_correction
   - anthropic_custom_unrecognized_reason_wrapper_preserves_complete_roundtrip
   - responses_client_reaches_gemini_and_anthropic_namespace_targets
+  - responses_client_anthropic_null_or_empty_encrypted_content_preserves_representable_reasoning_extensions
   - responses_client_anthropic_redacted_reasoning_association_survives_two_turn_tool_roundtrip
   - responses_client_anthropic_mixed_reasoning_blocks_keep_both_orders_and_paired_tool_result
   - gemini_association_empty_text_json_public

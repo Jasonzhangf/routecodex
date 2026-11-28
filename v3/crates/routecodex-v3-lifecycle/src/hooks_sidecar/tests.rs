@@ -6,6 +6,40 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use tempfile::TempDir;
 
+#[test]
+#[cfg(unix)]
+fn malformed_or_wrong_attempt_receipt_never_authorizes_socket_identity() {
+    let root = TempDir::new().unwrap();
+    let instance_dir = root.path().join("instance");
+    fs::create_dir(&instance_dir).unwrap();
+    let socket_path = instance_dir.join("hooks-sidecar.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+    let attempt = HooksSidecarBindAttempt::new(&instance_dir, 4242, "test:start:token");
+    assert!(attempt.read_identity().is_none());
+    assert!(socket_path.exists());
+    fs::write(&attempt.receipt_path, b"{").unwrap();
+    assert!(attempt.read_identity().is_none());
+
+    let metadata = fs::symlink_metadata(&socket_path).unwrap();
+    let identity = codexapp_socket_identity(&metadata);
+    let mut receipt = ControlBindReceipt {
+        protocol: CONTROL_BIND_RECEIPT_PROTOCOL.to_string(),
+        attempt_id: attempt.attempt_id.clone(),
+        process_group_id: attempt.process_group_id + 1,
+        socket_path: socket_path.clone(),
+        device: identity.device,
+        inode: identity.inode,
+        is_socket: identity.is_socket,
+    };
+    fs::write(&attempt.receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert!(attempt.read_identity().is_none());
+
+    receipt.process_group_id = attempt.process_group_id;
+    fs::write(&attempt.receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    assert_eq!(attempt.read_identity(), Some(identity));
+    drop(listener);
+}
+
 #[tokio::test]
 #[cfg(unix)]
 async fn default_install_record_mode_is_internal_hooksd() {
@@ -777,11 +811,40 @@ async fn supervisor_timeout_force_reaps_owned_group_and_record() {
     // The sidecar reports readiness but ignores TERM, so the bounded
     // supervisor stop must fall back to the persisted-record force cleanup.
     let control_socket = instance_dir.join("hooks-sidecar.sock");
+    let hooksd_script = root.path().join("slow-hooksd.rb");
+    fs::write(
+        &hooksd_script,
+        r##"require "socket"
+require "json"
+
+socket = UNIXServer.new(ARGV.fetch(0))
+stat = File.lstat(ARGV.fetch(0))
+receipt_path = ENV.fetch("ROUTECODEX_HOOKSD_BIND_RECEIPT")
+receipt = {
+  protocol: "rcc-hooks-control-bind-receipt/v1",
+  attempt_id: ENV.fetch("ROUTECODEX_HOOKSD_BIND_ATTEMPT"),
+  process_group_id: Process.getpgrp,
+  socket_path: ARGV.fetch(0),
+  device: stat.dev,
+  inode: stat.ino,
+  is_socket: stat.socket?
+}
+temporary_path = "#{receipt_path}.tmp-#{Process.pid}"
+File.write(temporary_path, JSON.generate(receipt))
+File.rename(temporary_path, receipt_path)
+trap("TERM", "IGNORE")
+trap("INT", "IGNORE")
+puts JSON.generate({ protocol: "rcc-hooks-sidecar/v1", ready: true })
+$stdout.flush
+loop { sleep 1 }
+"##,
+    )
+    .unwrap();
     fs::write(
         bin_directory.join("rccv3-hooksd"),
         format!(
-            "#!/bin/sh\nexec node -e 'process.on(\"SIGTERM\", () => {{}}); process.on(\"SIGINT\", () => {{}}); const net=require(\"net\"); const server=net.createServer(); server.listen(process.argv[1], () => {{ process.stdout.write(JSON.stringify({{protocol: \"rcc-hooks-sidecar/v1\", ready: true}})+\"\\n\"); }}); setInterval(() => {{}}, 1000);' '{}'\n",
-            control_socket.display()
+            "#!/bin/sh\nexec /usr/bin/ruby '{}' \"$2\"\n",
+            hooksd_script.display()
         ),
     )
     .unwrap();
@@ -1230,4 +1293,72 @@ async fn forced_cleanup_retains_record_until_control_socket_identity_is_persiste
 
     assert!(!control_socket.exists());
     assert!(!record_path.exists());
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn stop_without_control_socket_identity_preserves_live_replacement() {
+    let root = TempDir::new().unwrap();
+    let instance_dir = root.path().join("instance");
+    fs::create_dir(&instance_dir).unwrap();
+    let control_socket = instance_dir.join("hooks-sidecar.sock");
+    let live_replacement = std::os::unix::net::UnixListener::bind(&control_socket).unwrap();
+    let replacement_identity = fs::symlink_metadata(&control_socket).unwrap();
+    let child = TokioCommand::new("/bin/sh")
+        .arg("-c")
+        .arg("trap 'exit 0' TERM INT; while :; do sleep 1; done")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let process_group_id = child.id().unwrap() as libc::pid_t;
+    let leader_start_token = process_start_token(process_group_id as u32)
+        .unwrap()
+        .unwrap();
+    let process_record_path = instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE);
+    fs::write(
+        &process_record_path,
+        serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "process_group_id": process_group_id,
+            "leader_pid": process_group_id,
+            "leader_start_token": leader_start_token,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let sidecar = V3HooksSidecarProcess {
+        child,
+        group_leader: None,
+        process_group_id,
+        leader_pid: process_group_id as u32,
+        leader_start_token,
+        process_record_path: process_record_path.clone(),
+        control_socket_path: Some(control_socket.clone()),
+        control_socket_identity: None,
+        degraded_detail: None,
+        socket_cleanup: None,
+    };
+
+    let error = match sidecar.stop().await {
+        Ok(()) => panic!("stop without socket identity must report preserved record"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("control socket identity is unavailable"),
+        "unexpected stop error: {error}"
+    );
+
+    assert!(control_socket.exists());
+    assert!(
+        process_record_path.exists(),
+        "unresolved process record must remain while socket identity is unavailable"
+    );
+    let after = fs::symlink_metadata(&control_socket).unwrap();
+    assert_eq!(after.dev(), replacement_identity.dev());
+    assert_eq!(after.ino(), replacement_identity.ino());
+    assert!(after.file_type().is_socket());
+    std::os::unix::net::UnixStream::connect(&control_socket).unwrap();
+    drop(live_replacement);
 }

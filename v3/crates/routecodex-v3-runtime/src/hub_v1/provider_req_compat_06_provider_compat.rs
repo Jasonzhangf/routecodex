@@ -3,16 +3,16 @@ use super::{
     V3HubOpaquePayload, V3HubProviderWireProtocol, V3HubReqOutbound07ProviderSemantic,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+use crate::projection_drop_log::V3ProjectionDropRecord;
 use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use provider_compat_core::opencode_zen_tcm::{
     apply_opencode_zen_tcm_request, compile_opencode_zen_tcm_bridge, OpencodeZenTcmBridgeBinding,
     PROFILE as OPENCODE_ZEN_TCM_PROFILE,
 };
-use provider_compat_core::req_outbound_stage3_compat::{
-    run_req_outbound_stage3_compat, AdapterContext, ReqOutboundCompatInput,
-};
+use provider_compat_core::req_outbound_stage3_compat::{AdapterContext, ReqOutboundCompatInput};
 use provider_compat_core::{
-    compile_custom_tool_function_binding, CustomToolFunctionBinding, CUSTOM_TOOL_FUNCTION_PROFILE,
+    compile_custom_tool_function_binding, run_req_outbound_stage3_compat_with_drops,
+    CustomToolFunctionBinding, CUSTOM_TOOL_FUNCTION_PROFILE,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,7 @@ const ADJUST_PROVIDER_PRIVATE_REQUEST_NODE: &str = "adjust_provider_private_requ
 struct AdjustProviderPrivateRequestOutcome {
     opencode_zen_tcm_bridge: Option<OpencodeZenTcmBridgeBinding>,
     custom_tool_function_binding: Option<CustomToolFunctionBinding>,
-    projection_drops: Vec<crate::projection_drop_log::V3ProjectionDropRecord>,
+    projection_drops: Vec<V3ProjectionDropRecord>,
 }
 
 #[derive(Debug)]
@@ -187,14 +187,19 @@ pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
         .map_err(|error| classify_v3_provider_compat_error("request", &profile, error.message))?;
     let namespace_registry = input.namespace_registry.clone();
     let mut drops = input.drops.clone();
-    drops.extend(outcome.projection_drops);
+    let AdjustProviderPrivateRequestOutcome {
+        opencode_zen_tcm_bridge,
+        custom_tool_function_binding,
+        projection_drops,
+    } = outcome;
+    drops.extend(projection_drops);
     Ok(ProviderReqCompat06Projected {
         node: ProviderReqCompat06ProviderCompat {
             previous: input,
             profile,
             payload: V3HubOpaquePayload(Arc::new(output)),
-            opencode_zen_tcm_bridge: outcome.opencode_zen_tcm_bridge,
-            custom_tool_function_binding: outcome.custom_tool_function_binding,
+            opencode_zen_tcm_bridge,
+            custom_tool_function_binding,
             namespace_registry,
         },
         drops,
@@ -237,7 +242,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
     (
         Value,
         Option<CustomToolFunctionBinding>,
-        Vec<crate::projection_drop_log::V3ProjectionDropRecord>,
+        Vec<V3ProjectionDropRecord>,
     ),
     V3ProviderCompatError,
 > {
@@ -257,27 +262,36 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         "{}:{}:{}:{}",
         selected.provider_id, selected.interface_id, selected.auth_alias, selected.model_id
     );
-    let result = run_req_outbound_stage3_compat(ReqOutboundCompatInput {
-        payload,
-        adapter_context: AdapterContext {
-            compatibility_profile: profile.as_optional_string(),
-            provider_protocol: Some(provider_protocol_compat_id(provider_protocol)),
-            model_id: Some(selected.model_id.clone()),
-            original_model_id: Some(selected.wire_model.clone()),
-            provider_id: Some(selected.provider_id.clone()),
-            provider_key: Some(provider_key.clone()),
-            runtime_key: Some(provider_key),
-            web_search_execution_mode: Some(
-                selected.web_search_execution_mode.as_str().to_string(),
-            ),
-            custom_tool_function_binding: custom_tool_function_binding.clone(),
-            ..Default::default()
-        },
-        explicit_profile: profile.as_optional_string(),
-    })
-    .map(|result| result.payload)
-    .map_err(|reason| classify_v3_provider_compat_error("request", profile, reason))?;
-    let mut result = result;
+    let (result, omission_paths) =
+        run_req_outbound_stage3_compat_with_drops(ReqOutboundCompatInput {
+            payload,
+            adapter_context: AdapterContext {
+                compatibility_profile: profile.as_optional_string(),
+                provider_protocol: Some(provider_protocol_compat_id(provider_protocol)),
+                model_id: Some(selected.model_id.clone()),
+                original_model_id: Some(selected.wire_model.clone()),
+                provider_id: Some(selected.provider_id.clone()),
+                provider_key: Some(provider_key.clone()),
+                runtime_key: Some(provider_key),
+                web_search_execution_mode: Some(
+                    selected.web_search_execution_mode.as_str().to_string(),
+                ),
+                custom_tool_function_binding: custom_tool_function_binding.clone(),
+                ..Default::default()
+            },
+            explicit_profile: profile.as_optional_string(),
+        })
+        .map_err(|reason| classify_v3_provider_compat_error("request", profile, reason))?;
+    drops.extend(omission_paths.into_iter().map(|path| {
+        V3ProjectionDropRecord::new(
+            "openai-responses",
+            path,
+            "provider_profile_omitted_unrepresentable_content_part",
+            serde_json::json!({"type":"encrypted_content","omitted":true}),
+            "run_req_outbound_stage3_compat",
+        )
+    }));
+    let mut result = result.payload;
     if selected
         .pool_ids
         .first()

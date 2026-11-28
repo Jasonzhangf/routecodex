@@ -16,6 +16,7 @@ pub use provider_compat_error::{
     extract_v3_provider_compat_boundary_field, provider_compat_boundary_source,
     V3ProviderCompatError, V3ProviderCompatErrorClassification,
 };
+pub(crate) use provider_req_compat_06_provider_compat::apply_v3_provider_req_compat_to_provider_payload_with_drops;
 
 mod provider_request_dry_run;
 pub(crate) use provider_request_dry_run::{
@@ -70,7 +71,7 @@ pub(crate) use request_outbound_format::{
     build_v3_openai_chat_standard_request_from_chat_canonical_recording,
     build_v3_openai_responses_standard_request_for_selected_target_with_drops,
     build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options,
-    normalize_v3_openai_responses_provider_request_payload,
+    normalize_v3_openai_responses_provider_request_payload, project_gemini_store_to_wire,
 };
 mod anthropic_codec_tool_projection;
 mod anthropic_request_field_projection;
