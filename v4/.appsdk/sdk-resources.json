@@ -1,10 +1,10 @@
 {
-  "bundle_digest": "sha256:62dbfd44f5c8ef38352420da3263ff397f206bf3fad0e5a9769f48a8f8eed09c",
-  "manifest_digest": "sha256:47142ab097093bab968410f4d296009e643fa7fc87acca4c24f8dd2f50a9d40b",
+  "bundle_digest": "sha256:fb0ffa7cdd65029dbfe2fb7838703a91f0a6eaaecd6262687af802348cba2be7",
+  "manifest_digest": "sha256:083f7edcfcb76cbf96b89a3350ff3621821b459ced91535527fb63b9d37e12dc",
   "resources": [
     {
       "class": "contracts",
-      "digest": "sha256:47142ab097093bab968410f4d296009e643fa7fc87acca4c24f8dd2f50a9d40b",
+      "digest": "sha256:083f7edcfcb76cbf96b89a3350ff3621821b459ced91535527fb63b9d37e12dc",
       "path": ".appsdk/contracts/sdk-bundle.manifest.json",
       "source": "contracts/sdk-bundle.manifest.json"
     },
@@ -46,7 +46,7 @@
     },
     {
       "class": "contracts",
-      "digest": "sha256:00044af2c700c128791b7b6a7fe167c70455a534df9311021da28ea00b2359dd",
+      "digest": "sha256:0115b50761ca6f203d42d7daaa1b148c17b16de98868a6b65a7cbd2aebfa3ff3",
       "path": ".appsdk/contracts/dagpipe/notification.graph.json",
       "source": "contracts/dagpipe/notification.graph.json"
     },
@@ -58,7 +58,7 @@
     },
     {
       "class": "contracts",
-      "digest": "sha256:7b332471eec64a3cbb9f33590d2763bceb728e29f928c4edd9b91f54d1c05c23",
+      "digest": "sha256:d87b9e6687e2088686a10e0dfd8da1111034b6de3f54ebd2be454ff6539ac302",
       "path": ".appsdk/contracts/guidance/guidance-manifest.schema.json",
       "source": "contracts/guidance/guidance-manifest.schema.json"
     },
@@ -70,31 +70,31 @@
     },
     {
       "class": "contracts",
-      "digest": "sha256:6e939328d1881d2520279084d89b57b1cd5537c9969835a47cd410a950cce0d8",
+      "digest": "sha256:6a2f9ffdf11739fa6ebdaa75b9d42bc38e5ebe3f8711435f19f7c01e36bbf314",
       "path": ".appsdk/contracts/memory/memory-entry.schema.json",
       "source": "contracts/memory/memory-entry.schema.json"
     },
     {
       "class": "contracts",
-      "digest": "sha256:375643cd6f97530acca25084ae0ef996b006a38db2e38682c9a1550010b65a7a",
+      "digest": "sha256:7bada2e3204956449f605b49ee713a46c65da77618c1c11c88e2c7a880824aae",
       "path": ".appsdk/contracts/maps/resource-map.json",
       "source": "contracts/maps/resource-map.json"
     },
     {
       "class": "contracts",
-      "digest": "sha256:27a744a16b13c5d4a1966d91a43495bdf756830851f81a62b192dd1e4525e6a8",
+      "digest": "sha256:02e78beaa68fa54e951ef74ee8752f9cce422061fcdb52d83aada58cb99026eb",
       "path": ".appsdk/contracts/maps/function-map.json",
       "source": "contracts/maps/function-map.json"
     },
     {
       "class": "contracts",
-      "digest": "sha256:1fa26a50e5966751838c8209bd14a581203c46d74a283e4207520b48b515002f",
+      "digest": "sha256:4d949e7404abc99d79511e9cbebbe3fd14c959ca624135e0c28dad29e34fad22",
       "path": ".appsdk/contracts/maps/mainline-call-map.json",
       "source": "contracts/maps/mainline-call-map.json"
     },
     {
       "class": "contracts",
-      "digest": "sha256:518630726f1140baaa1d4530dfb92ac9b90bd96f79b6a043769d3a19e9196327",
+      "digest": "sha256:a1e47e65d496bc51f46a88ae9820aadfe4d5e051ed29d5cb85bdd103a06a8143",
       "path": ".appsdk/contracts/maps/verification-map.json",
       "source": "contracts/maps/verification-map.json"
     },
@@ -154,7 +154,7 @@
     },
     {
       "class": "contracts",
-      "digest": "sha256:ca1107938c434fac48fe398c2f0e9073c1ca20094b8f8cabb9b656ae06010c92",
+      "digest": "sha256:e61260b7bb3bfe22bb00e69a7dfd0a8f51dc4a11b20a1c8e5609d5f8f3097963",
       "path": ".appsdk/contracts/migrations/sdk-0.1.0014-to-0.1.0015.json",
       "source": "contracts/migrations/sdk-0.1.0014-to-0.1.0015.json"
     },
@@ -544,7 +544,7 @@
     },
     {
       "class": "contracts",
-      "digest": "sha256:eb801cb9117725083dae93249ba7ee0fc354bd5165a39c1e065a3bb41006859f",
+      "digest": "sha256:6390fcbbdaa24f8cd043bad4e2a1b63d6756913ef8a013e6dda5ff5c9e087ffc",
       "path": ".appsdk/contracts/records/plan-record.schema.json",
       "source": "contracts/records/plan-record.schema.json"
     },
@@ -562,7 +562,7 @@
     },
     {
       "class": "docs",
-      "digest": "sha256:03207804ae25e27d4407e39b55ac8ee6fe77cb167d29bf98f0fe8e84b1207ec0",
+      "digest": "sha256:579b42b8b32a7729770516b1625273477678eb3ae7c727c0143ba3521778f747",
       "path": ".appsdk/docs/design/appsdk-project-integration.md",
       "source": "docs/design/appsdk-project-integration.md"
     },
@@ -592,31 +592,31 @@
     },
     {
       "class": "docs",
-      "digest": "sha256:e880ed56924f092e24a4f32ed1542f06a8f5cf2b38d7b9d75918a045e7d95b0d",
+      "digest": "sha256:7ad74f93f03757c284d3191432d84e393683109d9ab0432474ed22b3dd9952e2",
       "path": ".appsdk/docs/design/appsdk-guidance-framework.md",
       "source": "docs/design/appsdk-guidance-framework.md"
     },
     {
       "class": "docs",
-      "digest": "sha256:b9f4724c839d0312f8c8c3e29dc3ad941325d7132f6771f84388643545f39d42",
+      "digest": "sha256:0f08229756f0692a742f2d843d144d14ff25093d0ef254aa5ef04c1df23e7330",
       "path": ".appsdk/docs/test-design/appsdk-guidance-framework.md",
       "source": "docs/test-design/appsdk-guidance-framework.md"
     },
     {
       "class": "docs",
-      "digest": "sha256:403b032b001b3b072889f5c6f795c12ebbb360681e095360e31acff3e3c69f0c",
+      "digest": "sha256:1da85c79fa8a04ce6d033337b5d1ef72f3083957337eb2db35471f5bb6e426ca",
       "path": ".appsdk/docs/architecture/development-process-control-harness.md",
       "source": "docs/architecture/development-process-control-harness.md"
     },
     {
       "class": "docs",
-      "digest": "sha256:aea9f2e097bb875271aa68cfd8f8c3f53c9f8273094b29976b4dfb684e513663",
+      "digest": "sha256:e1e288dcad4311effe3c74f1a77971c665b8192fb4db733e74b609b1721cf54c",
       "path": ".appsdk/docs/architecture/appsdk-governance-architecture.md",
       "source": "docs/architecture/appsdk-governance-architecture.md"
     },
     {
       "class": "docs",
-      "digest": "sha256:7c69da6074ead5628d4152f287321f65986cc9b73091a4702854fa3d9db80bf0",
+      "digest": "sha256:e30234cfc51b1fabd9c9f2cb4bfc02a00b9d31af93294efae419657216fc8de5",
       "path": ".appsdk/docs/design/project-memory.md",
       "source": "docs/design/project-memory.md"
     },
@@ -627,38 +627,44 @@
       "source": "docs/design/appsdk-global-registry.md"
     },
     {
+      "class": "docs",
+      "digest": "sha256:9bf3366bb75f9a1ce8187bcacf94c63b6c504b688d4f1ee9c63fa850b0799d95",
+      "path": ".appsdk/docs/design/appsdk-ontology-governance.md",
+      "source": "docs/design/appsdk-ontology-governance.md"
+    },
+    {
       "class": "rules",
-      "digest": "sha256:fea5be938055d2a41a921cff25dfcf154a7df645f747c4470e38e57ab7dce91c",
+      "digest": "sha256:5fd3f37133164daa5b968cba5bce0d4a6b90384e6398d41bbef63b04be154a60",
       "path": ".appsdk/rules/appsdk-project-governance.md",
       "source": "skills/appsdk-project-governance/SKILL.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:fea5be938055d2a41a921cff25dfcf154a7df645f747c4470e38e57ab7dce91c",
+      "digest": "sha256:5fd3f37133164daa5b968cba5bce0d4a6b90384e6398d41bbef63b04be154a60",
       "path": ".appsdk/skills/appsdk-project-governance/SKILL.md",
       "source": "skills/appsdk-project-governance/SKILL.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:caeea787723f1e9bf6b0cfb9d506f1a59c8cf680de5f125b08f604b75c0ba2d4",
+      "digest": "sha256:a96ea714a0fd1ef59ed86c7f174e26b32d97498ee75de860793ab5a6798ecd22",
       "path": ".appsdk/skills/appsdk-project-governance/agents/openai.yaml",
       "source": "skills/appsdk-project-governance/agents/openai.yaml"
     },
     {
       "class": "skills",
-      "digest": "sha256:565eb018676581216e97017506401734c10e60244fe3def4d7dc3fe64c9252c3",
+      "digest": "sha256:c05e5935cdfa10b977a5baaf1f127913f38415c209472f94336c752a4355ace1",
       "path": ".appsdk/skills/appsdk-project-governance/appsdk-guidance.json",
       "source": "skills/appsdk-project-governance/appsdk-guidance.json"
     },
     {
       "class": "skills",
-      "digest": "sha256:ad14d33e7e1abb42072d8c22c2ab1b4236b2544f658ac566be0bc2277f6f2f68",
+      "digest": "sha256:372e2fed3fd0a600542eaa8f12108b7b25e0b8a14b354c53b2f2c0f3a587cda0",
       "path": ".appsdk/skills/appsdk-project-governance/references/bootstrap-migration.md",
       "source": "skills/appsdk-project-governance/references/bootstrap-migration.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:7bd973e57e149f28e137933bcd5033d33e967f8d58836aec39140a4659689e78",
+      "digest": "sha256:c960759880c55becc2059e9788596b25aa5efcd741caed2621e7a871a8ef0c18",
       "path": ".appsdk/skills/appsdk-project-governance/references/command-surface.md",
       "source": "skills/appsdk-project-governance/references/command-surface.md"
     },
@@ -670,61 +676,67 @@
     },
     {
       "class": "skills",
-      "digest": "sha256:360fc78310d3c5b86e40e93b02301ea0f80af59418ac297309e4ca11d402c94b",
+      "digest": "sha256:3eac5735204647987fdee99cb5adfa5ce22604c0ea29a7e72a15bcb406c35d09",
       "path": ".appsdk/skills/appsdk-project-governance/references/development-debug.md",
       "source": "skills/appsdk-project-governance/references/development-debug.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:04ab122f2d91e31fc7e928701f134d16d600658bd710bd50bc7fa4b2fae2273e",
+      "digest": "sha256:8c412cee2abfc684f7e7a741bf80e151e4a2d625d08ae92951fdbd6d8b902ce6",
       "path": ".appsdk/skills/appsdk-project-governance/references/goal-prompt.md",
       "source": "skills/appsdk-project-governance/references/goal-prompt.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:f99489bd4a42613c2b8057544ac2ac9cfa46b1c32cb609ce1bf72c3cd54a73ea",
+      "digest": "sha256:463ab6a8f6b47e77c2dc972d94f47445bacc28e83e63f4b1a2ce31b0d6b9bfe8",
       "path": ".appsdk/skills/appsdk-project-governance/references/init-prompts.md",
       "source": "skills/appsdk-project-governance/references/init-prompts.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:0be5085bc51909f6cf32f14b0555cb9ce56a71a3b9f512c835e42378e3e51a2a",
+      "digest": "sha256:c598bac788178c06f188bb5c071cdffdfb8a10769a1e7610264315aa73f44388",
+      "path": ".appsdk/skills/appsdk-project-governance/references/ontology-governance.md",
+      "source": "skills/appsdk-project-governance/references/ontology-governance.md"
+    },
+    {
+      "class": "skills",
+      "digest": "sha256:6509781622652fa50b9b5742e1ac47e55c8bd7857d71bc4303916ad387f3536b",
       "path": ".appsdk/skills/appsdk-project-governance/references/process-control-harness.md",
       "source": "skills/appsdk-project-governance/references/process-control-harness.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:b9967a608432282fffb1908a696ed0143f09a85ff5a5ed846a52311d78903ae4",
+      "digest": "sha256:dbf36994e2e78ef51c155960a2d0224b8e496cc42b4aedea3783788b0076576c",
       "path": ".appsdk/skills/appsdk-project-governance/references/review-delivery.md",
       "source": "skills/appsdk-project-governance/references/review-delivery.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:a1e634e4a5ec8cb1cd1ec6a1ff29d828a59dad9b61816760738e4269a9e23d73",
+      "digest": "sha256:b37300d728dedb33ad52b79ceda177a3d6eb887c62ccfeb7228baefc713a3b1c",
       "path": ".appsdk/skills/appsdk-project-governance/references/authoritative-review-template.md",
       "source": "skills/appsdk-project-governance/references/authoritative-review-template.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:3cee6eb1142427e81d0d762da31694578ae0b2786e76713bbdd6d2d9cfb7674b",
+      "digest": "sha256:0d9a6c9741aef9aeff555e86f9b8728e6195328ec09dabb608603894ba27e15b",
       "path": ".appsdk/skills/appsdk-project-governance/references/state-paths.md",
       "source": "skills/appsdk-project-governance/references/state-paths.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:d99648503a9e6433b7f29e7528abda505fddd8e0386186c07dd0f1a209d929a9",
+      "digest": "sha256:f0a8e7b433129b3de9004f64b9d29b83017e7f426adf36606d57d69a3b78ffa6",
       "path": ".appsdk/skills/appsdk-project-governance/references/subagents-config.md",
       "source": "skills/appsdk-project-governance/references/subagents-config.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:609935299de8141bd25a38e02f6ae4dc4852ae3b330d52c33debf36044a71c8b",
+      "digest": "sha256:623bb8b4ea7ca3d86cc93afa1e1f8387d93dff529f75193044e66a1e8f9bd56a",
       "path": ".appsdk/skills/appsdk-migration/SKILL.md",
       "source": "skills/appsdk-migration/SKILL.md"
     },
     {
       "class": "skills",
-      "digest": "sha256:aed7e89edd4d233778eafdfe66b7fd0e0be45cd1e13a9edfba8e061bcbce4dbf",
+      "digest": "sha256:b1c69ce58008f42f4bb3f32f39d0a315a0173fc7006e58b03ebc9c52dd452d3c",
       "path": ".appsdk/skills/project-memory/SKILL.md",
       "source": "skills/project-memory/SKILL.md"
     }
