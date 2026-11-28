@@ -310,7 +310,7 @@ fn final_provider_http_projection_requires_a_complete_matching_exhausted_respons
             true,
             Some(witness.clone())
         ),
-        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(ref value)
+        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(ref value)
             if value == &witness
     ));
     assert!(matches!(
@@ -422,7 +422,7 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
 
     assert_eq!(
         result.terminal_disposition,
-        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(upstream))
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(upstream))
     );
     assert!(result.terminal_projection.is_some());
     assert_eq!(result.event.health_record.state, "last_candidate_terminal");
