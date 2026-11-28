@@ -48,7 +48,7 @@ impl V3OpenAiChatToolCallProjection {
                 "openai-chat",
             )
             .map_err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec)?;
-        let custom_tool_names = registry
+        let mut custom_tool_names: BTreeMap<String, V3ClientCustomToolName> = registry
             .identities()
             .filter(|identity| {
                 identity.kind == provider_compat_core::namespace_tools::ToolKind::Custom
@@ -65,6 +65,7 @@ impl V3OpenAiChatToolCallProjection {
                 )
             })
             .collect();
+        insert_unambiguous_namespaced_custom_aliases(&registry, &mut custom_tool_names);
         let mcp_tool_identities = registry.restore_identities();
         let native_tool_search = registry.declares_native_tool_search();
         Ok(Self {
@@ -81,6 +82,49 @@ impl V3OpenAiChatToolCallProjection {
             &self.mcp_tool_identities,
             self.native_tool_search,
         )
+    }
+}
+
+fn insert_unambiguous_namespaced_custom_aliases(
+    registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
+    custom_tool_names: &mut BTreeMap<String, V3ClientCustomToolName>,
+) {
+    use provider_compat_core::namespace_tools::ToolKind;
+    let mut leaf_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut dotted_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for identity in registry.identities() {
+        if !matches!(identity.kind, ToolKind::Function | ToolKind::Custom) {
+            continue;
+        }
+        *leaf_counts.entry(identity.leaf_name.as_str()).or_insert(0) += 1;
+        if identity.is_namespaced() {
+            let dotted = format!("{}.{}", identity.client_namespace(), identity.leaf_name);
+            *dotted_counts.entry(dotted).or_insert(0) += 1;
+        }
+    }
+    for identity in registry.identities() {
+        if identity.kind != ToolKind::Custom || !identity.is_namespaced() {
+            continue;
+        }
+        let target = V3ClientCustomToolName {
+            name: identity.leaf_name.clone(),
+            namespace: Some(identity.client_namespace()),
+        };
+        if leaf_counts.get(identity.leaf_name.as_str()) == Some(&1)
+            && !registry
+                .declared_wire_names()
+                .contains(&identity.leaf_name)
+            && !custom_tool_names.contains_key(&identity.leaf_name)
+        {
+            custom_tool_names.insert(identity.leaf_name.clone(), target.clone());
+        }
+        let dotted = format!("{}.{}", identity.client_namespace(), identity.leaf_name);
+        if dotted_counts.get(&dotted) == Some(&1)
+            && !registry.declared_wire_names().contains(&dotted)
+            && !custom_tool_names.contains_key(&dotted)
+        {
+            custom_tool_names.insert(dotted, target);
+        }
     }
 }
 

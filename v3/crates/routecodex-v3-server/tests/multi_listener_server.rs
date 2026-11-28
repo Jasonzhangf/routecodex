@@ -20203,3 +20203,163 @@ async fn a50622c_gemini_store_public() {
     shutdown.send(()).unwrap();
     std::env::remove_var("V3_P6_TEST_KEY");
 }
+
+#[tokio::test]
+async fn responses_relay_openai_chat_namespaced_custom_exec_unprefixed_leaf_roundtrip_blackbox() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _test_guard = TEST_LOCK.lock().await;
+    let turn_counter = Arc::new(AtomicUsize::new(0));
+    let captured_bodies = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let turn_counter_route = Arc::clone(&turn_counter);
+    let captured_bodies_route = Arc::clone(&captured_bodies);
+
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(body): axum::Json<Value>| {
+            let turn_counter = Arc::clone(&turn_counter_route);
+            let captured_bodies = Arc::clone(&captured_bodies_route);
+            async move {
+                let turn = turn_counter.fetch_add(1, Ordering::SeqCst);
+                captured_bodies.lock().await.push(body);
+                if turn == 0 {
+                    axum::Json(json!({
+                        "id": "chatcmpl_leaf_exec_turn1",
+                        "object": "chat.completion",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [{
+                                    "id": "call_00_leaf_exec",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "exec",
+                                        "arguments": "{\"input\":\"const r = await tools.exec_command({cmd:\\\"pwd\\\"}); text(r.output);\"}"
+                                    }
+                                }]
+                            },
+                            "finish_reason": "tool_calls"
+                        }]
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "id": "chatcmpl_leaf_exec_turn2",
+                        "object": "chat.completion",
+                        "choices": [{
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "pwd completed"
+                            },
+                            "finish_reason": "stop"
+                        }]
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider_base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    std::env::set_var("V3_35AA_RELAY_FAIL_KEY", "secret-fail-key");
+    std::env::set_var("V3_35AA_RELAY_OK_KEY", "secret-ok-key");
+    let handle = spawn_v3_server_aggregate(responses_relay_openai_chat_status_manifest(
+        free_port(),
+        free_port(),
+        &provider_base_url,
+        Some(&provider_base_url),
+        60_000,
+    ))
+    .await
+    .unwrap();
+
+    let client = reqwest::Client::new();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let additional_tools = json!({
+        "type": "additional_tools",
+        "role": "developer",
+        "tools": [{
+            "type": "namespace",
+            "name": "functions",
+            "tools": [{
+                "type": "custom",
+                "name": "exec",
+                "description": "Run JavaScript code"
+            }]
+        }]
+    });
+
+    let first = client
+        .post(&endpoint)
+        .json(&json!({
+            "model": "client-test",
+            "input": [
+                additional_tools.clone(),
+                {"role": "user", "content": "run pwd"}
+            ],
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let first_body: Value = first.json().await.unwrap();
+    let call = &first_body["output"][0];
+    assert_eq!(call["type"], "custom_tool_call", "unexpected output item: {first_body}");
+    assert_eq!(call["namespace"], "functions");
+    assert_eq!(call["name"], "exec");
+    assert_eq!(call["call_id"], "call_00_leaf_exec");
+    assert_eq!(
+        call["input"],
+        "const r = await tools.exec_command({cmd:\"pwd\"}); text(r.output);"
+    );
+
+    let second = client
+        .post(&endpoint)
+        .json(&json!({
+            "model": "client-test",
+            "input": [
+                additional_tools,
+                {"role": "user", "content": "run pwd"},
+                call.clone(),
+                {"type": "custom_tool_call_output", "call_id": "call_00_leaf_exec", "output": "/tmp"}
+            ],
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let second_body: Value = second.json().await.unwrap();
+    assert_eq!(second_body["status"], "completed");
+
+    let captured = captured_bodies.lock().await;
+    assert_eq!(captured.len(), 2);
+    assert!(
+        captured[1]["messages"].as_array().is_some_and(|msgs| {
+            msgs.iter().any(|m| {
+                m["role"] == "tool"
+                    && m["tool_call_id"] == "call_00_leaf_exec"
+                    && m["content"] == "/tmp"
+            })
+        }),
+        "turn 2 must carry paired tool output: {:?}",
+        captured[1]
+    );
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
+    std::env::remove_var("V3_35AA_RELAY_FAIL_KEY");
+    std::env::remove_var("V3_35AA_RELAY_OK_KEY");
+}
