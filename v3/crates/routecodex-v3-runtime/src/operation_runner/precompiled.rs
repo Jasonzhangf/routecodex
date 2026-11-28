@@ -20,6 +20,12 @@ const ERROR_GRAPH_JSON: &str =
 const ERR02_NODE: &str = "error_err02_classified";
 const ERR05_NODE: &str = "error_err05_execution_decision";
 const ERROR02_TO_05_SLICE_ID: &str = "v3.operation_runner.error.error_err02_to_error_err05";
+const REQUEST_GRAPH_INPUT_ARC: &str = "source-request";
+const REQUEST_GRAPH_OUTPUT_ARC: &str = "transport-request";
+const RESPONSE_GRAPH_INPUT_ARC: &str = "provider-raw";
+const RESPONSE_GRAPH_OUTPUT_ARC: &str = "client-frame-candidate";
+const ERROR_GRAPH_INPUT_ARC: &str = "source-failure";
+const ERROR_GRAPH_OUTPUT_ARC: &str = "internal-error-outcome";
 const OPERATOR_NAMES: &[&str] = &[
     "routecodex.v3.error.err01_source_raised",
     "routecodex.v3.error.err02_classified",
@@ -351,6 +357,104 @@ impl PreparedOperationRunner {
             .map(|output| output.payload.clone())
             .ok_or_else(|| OperationRunnerError::new("Error02-05 slice omitted its output"))
     }
+
+    fn node_id_for_operator(
+        &self,
+        kind: V3OperationGraph,
+        name: &str,
+        version: &str,
+    ) -> Option<String> {
+        self.nodes.iter().find_map(|((node_kind, node_id), node)| {
+            (*node_kind == kind && node.slot.name == name && node.slot.version == version)
+                .then(|| node_id.clone())
+        })
+    }
+
+    /// Runs one complete canonical graph in a single Runtime::run invocation.
+    ///
+    /// Every node must be bound to exactly one operator. Typed control that a
+    /// later node needs is carried by the operator instances themselves (for
+    /// example through shared Arc<Mutex<..>> slots), so the caller never
+    /// returns to the outer Rust loop between graph nodes.
+    fn run_whole_graph(
+        &self,
+        kind: V3OperationGraph,
+        input: Value,
+        operators: Vec<Box<dyn Operator>>,
+    ) -> Result<Value, OperationRunnerError> {
+        let (graph, input_arc, output_arc) = match kind {
+            V3OperationGraph::Request => (
+                &self.request,
+                REQUEST_GRAPH_INPUT_ARC,
+                REQUEST_GRAPH_OUTPUT_ARC,
+            ),
+            V3OperationGraph::Response => (
+                &self.response,
+                RESPONSE_GRAPH_INPUT_ARC,
+                RESPONSE_GRAPH_OUTPUT_ARC,
+            ),
+            V3OperationGraph::Error => (&self.error, ERROR_GRAPH_INPUT_ARC, ERROR_GRAPH_OUTPUT_ARC),
+        };
+        let execution_id = next_execution_id(kind, "whole_graph");
+        let mut bound_slots = BoundSlots {
+            execution_id: execution_id.clone(),
+            slots: Vec::new(),
+        };
+        let mut bound_nodes = BTreeSet::new();
+        for operator in operators {
+            let name = operator.name();
+            let version = operator.version();
+            let node_id = self
+                .node_id_for_operator(kind, name, version)
+                .ok_or_else(|| {
+                    OperationRunnerError::new(format!(
+                        "operator {name}@{version} is not a canonical {} graph node",
+                        kind.label()
+                    ))
+                })?;
+            if !bound_nodes.insert(node_id.clone()) {
+                return Err(OperationRunnerError::new(format!(
+                    "{} graph node {node_id} received more than one operator binding",
+                    kind.label()
+                )));
+            }
+            let node = self.nodes.get(&(kind, node_id.clone())).ok_or_else(|| {
+                OperationRunnerError::new(format!("unknown canonical node {node_id}"))
+            })?;
+            node.slot.bind(&execution_id, operator)?;
+            bound_slots.slots.push(Arc::clone(&node.slot));
+        }
+        let expected: BTreeSet<String> = graph.node_ids().map(str::to_string).collect();
+        if bound_nodes != expected {
+            let missing = expected
+                .difference(&bound_nodes)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(OperationRunnerError::new(format!(
+                "{} graph is missing operator bindings for nodes: {missing}",
+                kind.label()
+            )));
+        }
+        let identity = graph_identity(graph, execution_id);
+        let result = Runtime::new(BTreeSet::new()).run(
+            graph,
+            identity,
+            HashMap::from([(input_arc.to_string(), input)]),
+            &Cancellation::default(),
+        );
+        result
+            .map_err(OperationRunnerError::from)?
+            .outputs
+            .get(output_arc)
+            .map(|output| output.payload.clone())
+            .ok_or_else(|| {
+                OperationRunnerError::new(format!(
+                    "{} graph did not produce sink {output_arc}",
+                    kind.label()
+                ))
+            })
+    }
 }
 
 struct ArcOperator(Arc<ScopedOperatorSlot>);
@@ -544,6 +648,20 @@ pub(crate) fn run_precompiled_error_02_to_05(
     operators: Vec<Box<dyn Operator>>,
 ) -> Result<Value, OperationRunnerError> {
     precompiled_runner()?.run_error_02_to_05(input, operators)
+}
+
+pub fn run_precompiled_request_graph(
+    input: Value,
+    operators: Vec<Box<dyn Operator>>,
+) -> Result<Value, OperationRunnerError> {
+    precompiled_runner()?.run_whole_graph(V3OperationGraph::Request, input, operators)
+}
+
+pub fn run_precompiled_response_graph(
+    input: Value,
+    operators: Vec<Box<dyn Operator>>,
+) -> Result<Value, OperationRunnerError> {
+    precompiled_runner()?.run_whole_graph(V3OperationGraph::Response, input, operators)
 }
 
 pub fn initialize() -> Result<(), OperationRunnerError> {
