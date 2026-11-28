@@ -557,7 +557,7 @@ async fn terminate_sidecar_by_record(
 // before the record is deleted. The dead-group fast path runs the same cleanup
 // as the post-SIGKILL path; otherwise a sidecar that exited first would leave
 // `hooks-sidecar.sock` behind with no record to verify it on the next start.
-fn finish_forced_sidecar_cleanup(
+pub(super) fn finish_forced_sidecar_cleanup(
     instance_dir: &Path,
     record_path: &Path,
     record: &V3HooksSidecarProcessRecord,
@@ -582,7 +582,7 @@ fn finish_forced_sidecar_cleanup(
     Ok(ForcedSidecarCleanup::RecordRemoved)
 }
 
-fn control_socket_exists_as_socket(path: &Path) -> Result<bool, V3LifecycleError> {
+pub(super) fn control_socket_exists_as_socket(path: &Path) -> Result<bool, V3LifecycleError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(metadata.file_type().is_socket()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -590,6 +590,7 @@ fn control_socket_exists_as_socket(path: &Path) -> Result<bool, V3LifecycleError
     }
 }
 
+#[cfg(test)]
 pub(super) fn remove_control_socket_if_present(path: &Path) -> Result<(), V3LifecycleError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_socket() => remove_file_if_present(path),

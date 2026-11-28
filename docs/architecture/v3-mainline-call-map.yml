@@ -741,6 +741,7 @@ chains:
       side_channel_writes: []
 - chain_id: v3.provider_compat_profile.request
   owner_feature_id: v3.provider_compat_profile_loading
+  agent_message_contract: Direct registered request hook and Relay Compat06 delegate once to apply_v3_provider_req_compat_to_provider_payload, then encode separately. Direct consumes its selected-model-bound request; Relay consumes provider_semantic. The helper returns the adjusted pre-encoding body or a typed incompatibility and content-free drops; no retry loop or runtime node is introduced.
   summary: The request provider-compat node consumes the adjacent provider-semantic payload plus the selected target capability and provider-policy carrier, validates the normal-payload boundary, applies the selected provider-family wire profile, projects the provider-declared output cap, applies the provider-configurable reasoning-effort override, and preserves representable images and paired tool receipts across the complete forwarded history independently of target capability metadata.
   edges:
   - step_id: v3-provider-compat-profile-request-01
@@ -5735,6 +5736,7 @@ chains:
     owner_feature_id: v3.protocol_conversion_field_parity
     semantic_contract:
       - Consume Responses input strictly left to right without sorting messages, declarations, calls, or results.
+      - Native agent_message alone creates responses_agent_message carrying the complete native item and original ordinal; caller reserved projection keys are removed before input/messages merge. Responses Outbound restores ordered native tool/agent runs while canonical Chat retains tool adjacency.
       - Project only contiguous assistant semantic items into one Chat assistant turn and stop at every message or tool-result boundary.
       - Apply only the registered black-box Codex compatibility exception `v3.responses_inbound.codex_builtin_integer_schema`: exact built-in `exec_command`/`write_stdin` tool schema fields may project direct `number` types to `integer`; no generic, user-tool, value, outbound, or metadata rewrite is permitted.
     resource_flow:

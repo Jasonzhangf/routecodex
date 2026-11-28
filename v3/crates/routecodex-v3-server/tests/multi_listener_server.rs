@@ -1,5 +1,8 @@
 #![allow(clippy::clone_on_copy)]
 
+#[path = "support/a8f8b54_agent_message.rs"]
+mod a8f8b54_agent_message;
+
 use axum::{
     body::Body,
     extract::State,
@@ -19718,16 +19721,13 @@ async fn v3_listener_survives_real_accept_error_child_blackbox() {
     handle.shutdown().await;
 }
 
-/// Regression for sample openai-responses-router-gpt-6-luna-...-2981185-369:
-/// xingchiapi/gpt-6.1-sol returned HTTP 200
-/// "Encrypted function output content could not be decrypted or decoded" because
-/// a Responses Beta `agent_message` content part of type `encrypted_content`
-/// (Fernet host session ciphertext) leaked onto the Responses provider wire.
+/// Native Responses history must remain lossless for an unprofiled provider.
 /// Real public entry: client request -> responses direct provider projection ->
-/// controlled upstream captures the outgoing body. The ciphertext part must be
-/// stripped before provider wire while the visible `input_text` part survives.
+/// controlled upstream captures the outgoing body. Both the opaque encrypted
+/// part and visible input text must survive. Provider-private profiles perform
+/// their scoped compatibility adjustment after this standard projection.
 #[tokio::test]
-async fn responses_direct_agent_message_encrypted_content_never_reaches_provider_wire() {
+async fn responses_direct_agent_message_encrypted_content_reaches_provider_wire() {
     let _test_guard = TEST_LOCK.lock().await;
     let _home_guard = TestHomeGuard::new("agent-message-cipher-direct");
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
@@ -19802,10 +19802,12 @@ async fn responses_direct_agent_message_encrypted_content_never_reaches_provider
         .as_array()
         .expect("agent_message content array");
     assert!(
-        parts
-            .iter()
-            .all(|part| part.get("type").and_then(|v| v.as_str()) != Some("encrypted_content")),
-        "Fernet ciphertext part must be stripped before provider wire: {}",
+        parts.iter().any(|part| {
+            part.get("type").and_then(|v| v.as_str()) == Some("encrypted_content")
+                && part.get("encrypted_content").and_then(|v| v.as_str())
+                    == Some("gAAAA_FERNET_HOST_CIPHER")
+        }),
+        "native Fernet ciphertext part must reach the unprofiled provider wire: {}",
         capture.body
     );
     assert!(

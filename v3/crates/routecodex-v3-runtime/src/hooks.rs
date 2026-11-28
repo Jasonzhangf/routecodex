@@ -610,10 +610,12 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
         )
         .and_then(|mut registry| {
             if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
-                && matches!(
+                && (matches!(
                     profile,
                     crate::hub_v1::V3ProviderCompatProfileId::Passthrough
-                )
+                ) || profile
+                    .as_str()
+                    .eq_ignore_ascii_case(provider_compat_core::XINGCHIAPI_AGENT_MESSAGE_PROFILE))
             {
                 registry.project_responses_passthrough_request(&mut request_body)?;
             } else {
