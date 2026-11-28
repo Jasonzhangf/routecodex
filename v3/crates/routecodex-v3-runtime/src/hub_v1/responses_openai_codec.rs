@@ -110,7 +110,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     .trim()
                     .eq_ignore_ascii_case("assistant");
                 let mut message = build_v3_openai_chat_message_from_responses_message(item)?;
-                if native_responses {
+                if native_responses && pending_tool_message_index.is_some() {
                     attach_native_responses_input_order(&mut message, input_index);
                 }
                 append_v3_openai_chat_message_preserving_tool_adjacency(
@@ -128,7 +128,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
             }
             "output_text" => {
                 let mut message = build_v3_openai_chat_assistant_output_text_message(item);
-                if native_responses {
+                if native_responses && pending_tool_message_index.is_some() {
                     attach_native_responses_input_order(&mut message, input_index);
                 }
                 append_v3_openai_chat_message_preserving_tool_adjacency(
@@ -142,7 +142,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
             }
             "reasoning" => {
                 if let Some(mut message) = build_v3_openai_chat_assistant_reasoning_message(item) {
-                    if native_responses {
+                    if native_responses && pending_tool_message_index.is_some() {
                         attach_native_responses_input_order(&mut message, input_index);
                     }
                     append_v3_openai_chat_message_preserving_tool_adjacency(
