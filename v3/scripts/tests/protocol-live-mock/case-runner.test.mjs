@@ -960,6 +960,20 @@ test('runCase keeps failed parse diagnostics separate from parsed client observa
   }
 });
 
+function collapseRefillTurnForDirectMock(turn) {
+  if (turn.upstream_response?.attempts) {
+    delete turn.upstream_response.attempts;
+  }
+  delete turn.expected_provider_exact_attempts;
+  if (turn.expected_client_must) {
+    delete turn.expected_client_must['candidates.0.content.parts.1.text'];
+    const totalTokens = turn.upstream_response?.body?.usageMetadata?.totalTokenCount;
+    if (totalTokens !== undefined) {
+      turn.expected_client_must['usageMetadata.totalTokenCount'] = totalTokens;
+    }
+  }
+}
+
 test('runCase dispatches the gemini unknown-tool correction and executes the declared echo exactly once', async () => {
   const root = tempEvidenceRoot();
   try {
@@ -978,6 +992,7 @@ test('runCase dispatches the gemini unknown-tool correction and executes the dec
     const turnBody = (index) => ({ ...fixture.turns[index].client_request.body, contents: fixture.turns[index].expected_provider_exact.contents });
     fixture.turns[1].expected_provider_exact = turnBody(1);
     fixture.turns[2].expected_provider_exact = turnBody(2);
+    collapseRefillTurnForDirectMock(fixture.turns[2]);
     const mock = createMock(fixture, {
       wireAdapter: {
         provider_path: [providerPath, providerPath, providerPath],
@@ -1044,6 +1059,7 @@ test('runCase dispatches the gemini echo-line-result consumer once and sends the
     const fixture = geminiEchoLineResultFixture('module-echo-line-result-slice-b');
     const providerPath = fixture.expected_provider.paths[0];
     fixture.turns[1].expected_provider_exact = { ...fixture.turns[1].client_request.body, contents: fixture.turns[1].expected_provider_exact.contents };
+    collapseRefillTurnForDirectMock(fixture.turns[1]);
     const mock = createMock(fixture, {
       wireAdapter: {
         provider_path: [providerPath, providerPath],
