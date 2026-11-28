@@ -187,7 +187,7 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
     })
 }
 
-fn normalize_provider_response_with_context(
+pub(super) fn normalize_provider_response_with_context(
     mut input: ProviderRespCompat02ProviderCompat,
     projection_context: Option<&V3AnthropicResponsesProjectionContext>,
 ) -> Result<V3HubRespInbound02Normalized, String> {
