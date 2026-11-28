@@ -14,7 +14,7 @@ const OPERATOR_VERSION: &str = "1";
 const NODE_ID: &str = "error_err05_execution_decision";
 
 pub(crate) struct Err05ExecutionDecisionOperator {
-    exhaustion: Mutex<Option<V3Error04TargetExhaustionDecision>>,
+    exhaustion: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
     recovery: Mutex<Option<V3Error05RecoveryAdmissionWitness>>,
     output: Arc<Mutex<Option<V3Error05ExecutionDecision>>>,
 }
@@ -26,7 +26,19 @@ impl Err05ExecutionDecisionOperator {
         output: Arc<Mutex<Option<V3Error05ExecutionDecision>>>,
     ) -> Self {
         Self {
-            exhaustion: Mutex::new(Some(exhaustion)),
+            exhaustion: Arc::new(Mutex::new(Some(exhaustion))),
+            recovery: Mutex::new(recovery),
+            output,
+        }
+    }
+
+    pub(crate) fn from_shared_input(
+        exhaustion: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
+        recovery: Option<V3Error05RecoveryAdmissionWitness>,
+        output: Arc<Mutex<Option<V3Error05ExecutionDecision>>>,
+    ) -> Self {
+        Self {
+            exhaustion,
             recovery: Mutex::new(recovery),
             output,
         }
@@ -55,7 +67,8 @@ impl Operator for Err05ExecutionDecisionOperator {
             .exhaustion
             .lock()
             .map_err(|_| "Error05 exhaustion holder is poisoned".to_string())?
-            .take()
+            .as_ref()
+            .cloned()
             .ok_or_else(|| "Error05 exhaustion decision was already consumed".to_string())?;
         let recovery = self
             .recovery

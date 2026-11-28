@@ -14,7 +14,7 @@ const OPERATOR_VERSION: &str = "1";
 const NODE_ID: &str = "error_err03_target_local_action";
 
 pub(crate) struct V3Error03TargetLocalActionOperator {
-    classified: V3Error02Classified,
+    classified: Arc<Mutex<Option<Result<V3Error02Classified, String>>>>,
     scope: V3ErrorActionScope,
     candidates_remaining: usize,
     side_output: Arc<Mutex<Option<V3Error03TargetLocalAction>>>,
@@ -23,6 +23,20 @@ pub(crate) struct V3Error03TargetLocalActionOperator {
 impl V3Error03TargetLocalActionOperator {
     pub(crate) fn new(
         classified: V3Error02Classified,
+        scope: V3ErrorActionScope,
+        candidates_remaining: usize,
+        side_output: Arc<Mutex<Option<V3Error03TargetLocalAction>>>,
+    ) -> Self {
+        Self {
+            classified: Arc::new(Mutex::new(Some(Ok(classified)))),
+            scope,
+            candidates_remaining,
+            side_output,
+        }
+    }
+
+    pub(crate) fn from_shared_input(
+        classified: Arc<Mutex<Option<Result<V3Error02Classified, String>>>>,
         scope: V3ErrorActionScope,
         candidates_remaining: usize,
         side_output: Arc<Mutex<Option<V3Error03TargetLocalAction>>>,
@@ -54,8 +68,15 @@ impl Operator for V3Error03TargetLocalActionOperator {
     }
 
     fn execute(&self, _input: Value, _context: &OperatorContext) -> Result<Value, String> {
+        let classified = self
+            .classified
+            .lock()
+            .map_err(|_| "Error03 classified input holder is poisoned".to_string())?
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "Error03 classified input was not produced".to_string())??;
         let result = build_v3_error_03_target_local_action_from_v3_error_02(
-            self.classified.clone(),
+            classified,
             self.scope.clone(),
             self.candidates_remaining,
         );

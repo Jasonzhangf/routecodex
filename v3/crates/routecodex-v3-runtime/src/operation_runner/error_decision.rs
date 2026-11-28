@@ -50,46 +50,28 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     let err04_output = Arc::new(Mutex::new(None));
     let err05_output = Arc::new(Mutex::new(None));
 
-    // Err03 and Err04 need the typed outputs produced by the preceding
-    // precompiled node. Their identities are fixed by the canonical graph, so
-    // the side outputs are bound before the single slice execution starts.
-    let classified = source.clone();
-    let classified = routecodex_v3_error::build_v3_error_02_classified_from_v3_error_01(classified);
-    let action = routecodex_v3_error::build_v3_error_03_target_local_action_from_v3_error_02(
-        classified.clone(),
-        scope.clone(),
-        route_pool_remaining_after_exclusion,
-    );
-    let exhaustion =
-        routecodex_v3_error::build_v3_error_04_target_exhaustion_decision_with_target_recovery(
-            action.clone(),
-            route_pool_remaining_after_exclusion,
-            default_pool_available,
-            same_provider_retry_available,
-            target_recovery_pending,
-        );
     let operators: Vec<Box<dyn Operator>> = vec![
         Box::new(Err02ClassifiedOperator::new(
             source,
             None,
             Arc::clone(&err02_output),
         )),
-        Box::new(V3Error03TargetLocalActionOperator::new(
-            classified,
+        Box::new(V3Error03TargetLocalActionOperator::from_shared_input(
+            Arc::clone(&err02_output),
             scope,
             route_pool_remaining_after_exclusion,
             Arc::clone(&err03_output),
         )),
-        Box::new(V3Error04TargetExhaustionOperator::new(
-            action,
+        Box::new(V3Error04TargetExhaustionOperator::from_shared_input(
+            Arc::clone(&err03_output),
             route_pool_remaining_after_exclusion,
             default_pool_available,
             same_provider_retry_available,
             target_recovery_pending,
             Arc::clone(&err04_output),
         )),
-        Box::new(Err05ExecutionDecisionOperator::new(
-            exhaustion.clone(),
+        Box::new(Err05ExecutionDecisionOperator::from_shared_input(
+            Arc::clone(&err04_output),
             recovery,
             Arc::clone(&err05_output),
         )),
