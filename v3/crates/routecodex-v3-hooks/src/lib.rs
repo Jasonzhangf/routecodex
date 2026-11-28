@@ -20,6 +20,21 @@ mod handler;
 pub use handler::*;
 
 pub const PROTOCOL: &str = "rcc-hooks-sidecar/v1";
+pub const CONTROL_BIND_RECEIPT_PROTOCOL: &str = "rcc-hooks-control-bind-receipt/v1";
+pub const CONTROL_BIND_RECEIPT_ENV: &str = "ROUTECODEX_HOOKSD_BIND_RECEIPT";
+pub const CONTROL_BIND_ATTEMPT_ENV: &str = "ROUTECODEX_HOOKSD_BIND_ATTEMPT";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlBindReceipt {
+    pub protocol: String,
+    pub attempt_id: String,
+    pub process_group_id: libc::pid_t,
+    pub socket_path: PathBuf,
+    pub device: u64,
+    pub inode: u64,
+    pub is_socket: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

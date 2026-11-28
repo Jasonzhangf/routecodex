@@ -219,7 +219,13 @@ impl V3ProjectionDropContext {
             if record.provider_id.is_none() {
                 record.provider_id = self.provider_id.clone();
             }
-            record.source_value = self.source_value_at(&record.json_path);
+            record.source_value =
+                if record.reason == "provider_profile_omitted_unrepresentable_content_part" {
+                    // Private opaque parts must never be copied into diagnostics.
+                    Value::Null
+                } else {
+                    self.source_value_at(&record.json_path)
+                };
         }
         self.emit(records);
     }

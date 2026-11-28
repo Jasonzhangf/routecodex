@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use routecodex_v3_hooks::{
     hooks_unavailable, AppServerSocketConfig, ControlServer, HookHandlersConfig,
-    HooksUnavailableReason, NativeAppServerTransport, PROTOCOL,
+    HooksUnavailableReason, NativeAppServerTransport, CONTROL_BIND_ATTEMPT_ENV,
+    CONTROL_BIND_RECEIPT_ENV, PROTOCOL,
 };
 
 fn main() {
@@ -76,6 +77,21 @@ fn main() {
                 std::process::exit(1);
             }
         };
+        if let Some(receipt_path) = std::env::var_os(CONTROL_BIND_RECEIPT_ENV) {
+            let attempt_id = match std::env::var(CONTROL_BIND_ATTEMPT_ENV) {
+                Ok(attempt_id) if !attempt_id.is_empty() => attempt_id,
+                _ => {
+                    eprintln!(
+                        "rccv3-hooksd bind receipt failed: {CONTROL_BIND_ATTEMPT_ENV} is missing"
+                    );
+                    std::process::exit(1);
+                }
+            };
+            if let Err(error) = server.write_bind_receipt(Path::new(&receipt_path), &attempt_id) {
+                eprintln!("rccv3-hooksd bind receipt failed: {error}");
+                std::process::exit(1);
+            }
+        }
         print_ready(Some(socket), state_file.as_deref());
         if let Err(error) = server.serve_forever() {
             eprintln!("rccv3-hooksd control server failed: {error}");

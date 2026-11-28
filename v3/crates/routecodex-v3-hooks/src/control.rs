@@ -4,7 +4,7 @@ use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -289,6 +289,29 @@ impl ControlServer {
         Self::with_state(socket_path, None)
     }
 
+    /// Publish the exact socket identity created by this server for the
+    /// lifecycle attempt that spawned it. The lifecycle uses this receipt as
+    /// ownership evidence; a pre-existing socket cannot acquire it because
+    /// this server never binds that path.
+    pub fn write_bind_receipt(&self, path: &Path, attempt_id: &str) -> std::io::Result<()> {
+        if control_socket_identity(&self.socket_path) != Some(self.socket_identity) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "bound control socket identity is no longer present",
+            ));
+        }
+        let receipt = ControlBindReceipt {
+            protocol: CONTROL_BIND_RECEIPT_PROTOCOL.to_string(),
+            attempt_id: attempt_id.to_string(),
+            process_group_id: unsafe { libc::getpgrp() },
+            socket_path: self.socket_path.clone(),
+            device: self.socket_identity.device,
+            inode: self.socket_identity.inode,
+            is_socket: self.socket_identity.is_socket,
+        };
+        write_bind_receipt_atomic(path, &receipt)
+    }
+
     pub fn with_state(socket_path: &Path, state_path: Option<&Path>) -> std::io::Result<Self> {
         let transport = AnyAppServerTransport::Disabled(DisabledTransport);
         let core = match state_path {
@@ -471,6 +494,27 @@ impl ControlServer {
         remove_owned_control_socket(&self.socket_path, self.socket_identity)?;
         result
     }
+}
+
+fn write_bind_receipt_atomic(path: &Path, receipt: &ControlBindReceipt) -> std::io::Result<()> {
+    let temporary_path = path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary_path)?;
+        serde_json::to_writer(&mut file, receipt)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        std::fs::rename(&temporary_path, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary_path);
+    }
+    result
 }
 
 fn remove_owned_control_socket(
@@ -696,6 +740,60 @@ mod tests {
             "control socket must be owner-only, not group/other reachable"
         );
         drop(server);
+        let _ = std::fs::remove_file(socket_path);
+    }
+
+    #[test]
+    fn control_server_publishes_exact_bind_receipt() {
+        let socket_path = std::path::Path::new("/tmp").join(format!(
+            "rccv3-hooksd-receipt-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let receipt_path = socket_path.with_extension("receipt.json");
+        let server = ControlServer::new(&socket_path).expect("bind control socket");
+
+        server
+            .write_bind_receipt(&receipt_path, "attempt-receipt")
+            .expect("publish bind receipt");
+
+        let receipt: ControlBindReceipt =
+            serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
+        assert_eq!(receipt.protocol, CONTROL_BIND_RECEIPT_PROTOCOL);
+        assert_eq!(receipt.attempt_id, "attempt-receipt");
+        assert_eq!(receipt.process_group_id, unsafe { libc::getpgrp() });
+        assert_eq!(receipt.socket_path, socket_path);
+        assert!(receipt.is_socket);
+        let metadata = std::fs::symlink_metadata(&socket_path).unwrap();
+        assert_eq!(receipt.device, metadata.dev());
+        assert_eq!(receipt.inode, metadata.ino());
+
+        let missing_receipt = socket_path
+            .parent()
+            .unwrap()
+            .join("rccv3-hooksd-missing-receipt")
+            .join("receipt.json");
+        let identity_before_failed_receipt = std::fs::symlink_metadata(&socket_path).unwrap();
+        assert!(server
+            .write_bind_receipt(&missing_receipt, "attempt-missing")
+            .is_err());
+        assert!(!missing_receipt.exists());
+        let identity_after_failed_receipt = std::fs::symlink_metadata(&socket_path).unwrap();
+        assert_eq!(
+            identity_before_failed_receipt.dev(),
+            identity_after_failed_receipt.dev()
+        );
+        assert_eq!(
+            identity_before_failed_receipt.ino(),
+            identity_after_failed_receipt.ino()
+        );
+        assert!(identity_after_failed_receipt.file_type().is_socket());
+
+        drop(server);
+        let _ = std::fs::remove_file(receipt_path);
         let _ = std::fs::remove_file(socket_path);
     }
 

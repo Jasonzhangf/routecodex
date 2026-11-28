@@ -1,7 +1,14 @@
 use super::*;
 use crate::tests::{TEST_ENV_LOCK, TEST_HOOKS_INSTALL_RECORD_ENV};
-use std::os::unix::fs::PermissionsExt;
+use routecodex_v3_hooks::{CONTROL_BIND_ATTEMPT_ENV, CONTROL_BIND_RECEIPT_ENV};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
 use tempfile::TempDir;
+use tokio::process::Command as TokioCommand;
 
 fn write_executable(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
@@ -21,6 +28,93 @@ fn write_record(root: &Path, bin_directory: &Path, record_path: &Path) {
         .to_string(),
     )
     .unwrap();
+}
+
+const FAKE_BIND_RECEIPT_RUBY: &str = r##"def write_bind_receipt(path)
+  stat = File.lstat(path)
+  receipt_path = ENV.fetch("ROUTECODEX_HOOKSD_BIND_RECEIPT")
+  receipt = {
+    protocol: "rcc-hooks-control-bind-receipt/v1",
+    attempt_id: ENV.fetch("ROUTECODEX_HOOKSD_BIND_ATTEMPT"),
+    process_group_id: Process.getpgrp,
+    socket_path: path,
+    device: stat.dev,
+    inode: stat.ino,
+    is_socket: stat.socket?
+  }
+  temporary_path = "#{receipt_path}.tmp-#{Process.pid}"
+  File.write(temporary_path, JSON.generate(receipt))
+  File.rename(temporary_path, receipt_path)
+end
+"##;
+
+struct TestHealthHolder {
+    running: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+    socket_path: PathBuf,
+}
+
+impl TestHealthHolder {
+    fn bind(socket_path: &Path) -> Self {
+        let listener = UnixListener::bind(socket_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let running = Arc::new(AtomicBool::new(true));
+        let thread_running = Arc::clone(&running);
+        let thread = thread::spawn(move || {
+            while thread_running.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = String::new();
+                        if BufReader::new(stream.try_clone().unwrap())
+                            .read_line(&mut request)
+                            .is_ok()
+                        {
+                            let _ = writeln!(
+                                stream,
+                                r#"{{"protocol":"rcc-hooks-sidecar/v1","ok":true,"result":{{"status":"ok"}}}}"#
+                            );
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            running,
+            thread: Some(thread),
+            socket_path: socket_path.to_path_buf(),
+        }
+    }
+
+    fn health(&self) -> serde_json::Value {
+        let mut stream = UnixStream::connect(&self.socket_path).unwrap();
+        writeln!(stream, r#"{{"method":"health"}}"#).unwrap();
+        let mut response = String::new();
+        BufReader::new(stream).read_line(&mut response).unwrap();
+        serde_json::from_str(&response).unwrap()
+    }
+}
+
+impl Drop for TestHealthHolder {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        let _ = UnixStream::connect(&self.socket_path);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
+fn bind_receipt_files(instance_dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(instance_dir)
+        .unwrap()
+        .map(|entry| PathBuf::from(entry.unwrap().file_name()))
+        .filter(|name| name.to_string_lossy().starts_with("hooks-sidecar-bind-"))
+        .collect()
 }
 
 #[tokio::test]
@@ -348,10 +442,13 @@ async fn internal_hooksd_control_loss_degrades_running_instance_while_anchor_is_
     fs::create_dir(&bin_directory).unwrap();
     fs::write(
         &hooksd_script,
-        r#"require "socket"
+        [
+            FAKE_BIND_RECEIPT_RUBY,
+            r#"require "socket"
 require "json"
 
 socket = UNIXServer.new(ARGV[0])
+write_bind_receipt(ARGV[0])
 puts JSON.generate({ protocol: "rcc-hooks-sidecar/v1", ready: true })
 $stdout.flush
 loop do
@@ -369,6 +466,8 @@ loop do
   client.close
 end
 "#,
+        ]
+        .concat(),
     )
     .unwrap();
     write_executable(
@@ -409,6 +508,10 @@ end
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
+    assert!(
+        bind_receipt_files(&instance_dir).is_empty(),
+        "successful adoption must consume the per-attempt bind receipt"
+    );
     let hooksd_pid: libc::pid_t = fs::read_to_string(&hooksd_pid_path)
         .unwrap()
         .trim()
@@ -462,10 +565,13 @@ async fn internal_hooksd_invalid_health_response_degrades_running_instance() {
     fs::create_dir(&bin_directory).unwrap();
     fs::write(
         &hooksd_script,
-        r#"require "socket"
+        [
+            FAKE_BIND_RECEIPT_RUBY,
+            r#"require "socket"
 require "json"
 
 socket = UNIXServer.new(ARGV[0])
+write_bind_receipt(ARGV[0])
 puts JSON.generate({ protocol: "rcc-hooks-sidecar/v1", ready: true })
 $stdout.flush
 loop do
@@ -482,6 +588,8 @@ loop do
   client.close
 end
 "#,
+        ]
+        .concat(),
     )
     .unwrap();
     write_executable(
@@ -563,16 +671,21 @@ async fn internal_hooksd_socket_loss_before_identity_capture_degrades_running_in
     fs::create_dir(&bin_directory).unwrap();
     fs::write(
         &hooksd_script,
-        r#"require "socket"
+        [
+            FAKE_BIND_RECEIPT_RUBY,
+            r#"require "socket"
 require "json"
 
 socket = UNIXServer.new(ARGV[0])
+write_bind_receipt(ARGV[0])
 puts JSON.generate({ protocol: "rcc-hooks-sidecar/v1", ready: true })
 $stdout.flush
 socket.close
 File.unlink(ARGV[0])
 sleep
 "#,
+        ]
+        .concat(),
     )
     .unwrap();
     write_executable(
@@ -634,10 +747,13 @@ async fn internal_hooksd_replacement_socket_degrades_running_instance() {
     fs::create_dir(&bin_directory).unwrap();
     fs::write(
         &hooksd_script,
-        r#"require "socket"
+        [
+            FAKE_BIND_RECEIPT_RUBY,
+            r#"require "socket"
 require "json"
 
 socket = UNIXServer.new(ARGV[0])
+write_bind_receipt(ARGV[0])
 puts JSON.generate({ protocol: "rcc-hooks-sidecar/v1", ready: true })
 $stdout.flush
 loop do
@@ -651,6 +767,8 @@ loop do
   client.close
 end
 "#,
+        ]
+        .concat(),
     )
     .unwrap();
     write_executable(
@@ -770,10 +888,13 @@ async fn internal_hooksd_wrong_protocol_health_degrades_running_instance() {
     fs::create_dir(&bin_directory).unwrap();
     fs::write(
         &hooksd_script,
-        r#"require "socket"
+        [
+            FAKE_BIND_RECEIPT_RUBY,
+            r#"require "socket"
 require "json"
 
 socket = UNIXServer.new(ARGV[0])
+write_bind_receipt(ARGV[0])
 puts JSON.generate({ protocol: "rcc-hooks-sidecar/v1", ready: true })
 $stdout.flush
 loop do
@@ -787,6 +908,8 @@ loop do
   client.close
 end
 "#,
+        ]
+        .concat(),
     )
     .unwrap();
     write_executable(
@@ -842,11 +965,29 @@ async fn internal_hooksd_start_failure_removes_control_socket_after_owned_group_
     let record_path = root.path().join("install.json");
     let bin_directory = root.path().join("bin");
     let hooksd_binary = bin_directory.join("rccv3-hooksd");
+    let bind_failure_script = root.path().join("bind-then-fail.rb");
     fs::create_dir(&instance_dir).unwrap();
     fs::create_dir(&bin_directory).unwrap();
+    fs::write(
+        &bind_failure_script,
+        format!(
+            "{FAKE_BIND_RECEIPT_RUBY}
+require \"socket\"
+require \"json\"
+socket = UNIXServer.new(ARGV[0])
+write_bind_receipt(ARGV[0])
+sleep 0.1
+exit 17
+"
+        ),
+    )
+    .unwrap();
     write_executable(
         &hooksd_binary,
-        "#!/bin/sh\n/usr/bin/ruby -rsocket -e 'UNIXServer.new(ARGV[0])' \"$2\"\nexit 17\n",
+        &format!(
+            "#!/bin/sh\n/usr/bin/ruby '{}' \"$2\"\n",
+            bind_failure_script.display()
+        ),
     );
     write_record(root.path(), &bin_directory, &record_path);
     std::env::set_var(TEST_HOOKS_INSTALL_RECORD_ENV, &record_path);
@@ -865,6 +1006,10 @@ async fn internal_hooksd_start_failure_removes_control_socket_after_owned_group_
         "a failed startup must remove the control socket it owned"
     );
     assert!(!instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE).exists());
+    assert!(
+        bind_receipt_files(&instance_dir).is_empty(),
+        "failed-start cleanup must remove the consumed bind receipt"
+    );
 
     write_executable(
         &hooksd_binary,
@@ -880,7 +1025,218 @@ async fn internal_hooksd_start_failure_removes_control_socket_after_owned_group_
 
 #[tokio::test]
 #[cfg(unix)]
-async fn stale_record_without_control_socket_identity_is_reaped_before_internal_start() {
+async fn internal_hooksd_failure_reads_bind_receipt_after_owned_group_stops() {
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    let root = TempDir::new().unwrap();
+    let instance_dir = root.path().join("instance");
+    let bind_on_termination_script = root.path().join("bind-on-termination.rb");
+    fs::create_dir(&instance_dir).unwrap();
+    fs::write(
+        &bind_on_termination_script,
+        format!(
+            "{FAKE_BIND_RECEIPT_RUBY}
+require \"socket\"
+require \"json\"
+socket = UNIXServer.new(ARGV[0])
+trap(\"TERM\") do
+  write_bind_receipt(ARGV[0])
+  socket.close
+  exit 0
+end
+sleep
+"
+        ),
+    )
+    .unwrap();
+    let control_socket = instance_dir.join("hooks-sidecar.sock");
+    let group_leader = TokioCommand::new("/bin/sh")
+        .arg("-c")
+        .arg("trap '' TERM INT; trap 'exit 0' USR1; read -r line")
+        .stdin(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let process_group_id = group_leader.id().unwrap() as libc::pid_t;
+    let leader_start_token = process_start_token(process_group_id as u32)
+        .unwrap()
+        .unwrap();
+    let attempt =
+        HooksSidecarBindAttempt::new(&instance_dir, process_group_id, &leader_start_token);
+    let child = TokioCommand::new("/usr/bin/ruby")
+        .arg(&bind_on_termination_script)
+        .arg(&control_socket)
+        .env(CONTROL_BIND_RECEIPT_ENV, &attempt.receipt_path)
+        .env(CONTROL_BIND_ATTEMPT_ENV, &attempt.attempt_id)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(process_group_id)
+        .spawn()
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !control_socket.exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "fixture did not bind"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !attempt.receipt_path.exists(),
+        "fixture must publish only from its termination trap"
+    );
+
+    let error = match finish_sidecar_start_failure(
+        V3LifecycleError::HooksSidecarStartCancelled,
+        Some(child),
+        group_leader,
+        process_group_id,
+        process_group_id as u32,
+        &leader_start_token,
+        &instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE),
+        Some(&control_socket),
+        None,
+    )
+    .await
+    {
+        Ok(_) => panic!("cancelled start failure must propagate error"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        error,
+        V3LifecycleError::HooksSidecarStartCancelled
+    ));
+
+    assert!(
+        !control_socket.exists(),
+        "cleanup must consume the bind receipt published immediately before the owned group exits"
+    );
+    assert!(
+        bind_receipt_files(&instance_dir).is_empty(),
+        "the consumed receipt must be removed"
+    );
+    assert!(!instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE).exists());
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn internal_hooksd_failed_bind_preserves_preexisting_live_socket_and_health() {
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    let root = TempDir::new().unwrap();
+    let instance_dir = root.path().join("instance");
+    let record_path = root.path().join("install.json");
+    let bin_directory = root.path().join("bin");
+    fs::create_dir(&instance_dir).unwrap();
+    fs::create_dir(&bin_directory).unwrap();
+    let control_socket = instance_dir.join("hooks-sidecar.sock");
+    let holder = TestHealthHolder::bind(&control_socket);
+    let holder_identity = fs::symlink_metadata(&control_socket).unwrap();
+    write_executable(
+        &bin_directory.join("rccv3-hooksd"),
+        "#!/bin/sh\n/usr/bin/ruby -rsocket -e 'UNIXServer.new(ARGV[0])' \"$2\"\n",
+    );
+    write_record(root.path(), &bin_directory, &record_path);
+    fs::write(instance_dir.join("pid.cache"), "runtime-pid").unwrap();
+    fs::write(instance_dir.join("control.json"), "runtime-control").unwrap();
+    write_status(
+        &instance_dir,
+        "hooks-preexisting-holder",
+        V3ManagedRunState::Running,
+        None,
+    )
+    .unwrap();
+    std::env::set_var(TEST_HOOKS_INSTALL_RECORD_ENV, &record_path);
+
+    let (sidecar, detail) = start_managed_hooks_sidecar(&instance_dir).await.unwrap();
+    assert!(sidecar.is_none());
+    let detail = detail.unwrap();
+    assert!(detail.contains("hooks_unavailable:crashed"));
+    assert!(detail.contains("exited before readiness"));
+    assert!(
+        control_socket.exists(),
+        "failed bind must preserve the holder path"
+    );
+    let after = fs::symlink_metadata(&control_socket).unwrap();
+    assert_eq!(after.dev(), holder_identity.dev());
+    assert_eq!(after.ino(), holder_identity.ino());
+    assert!(after.file_type().is_socket());
+    let health = holder.health();
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["result"]["status"], "ok");
+
+    let stderr = fs::read_to_string(instance_dir.join("hooks-sidecar.stderr.log")).unwrap();
+    assert!(
+        stderr.contains("Address already in use"),
+        "OS error must remain durable: {stderr}"
+    );
+    let status: V3ManagedStatusRecord = read_json(&instance_dir.join("status.json")).unwrap();
+    assert_eq!(status.state, V3ManagedRunState::Running);
+    assert_eq!(status.detail.as_deref(), None);
+    assert_eq!(
+        fs::read_to_string(instance_dir.join("pid.cache")).unwrap(),
+        "runtime-pid"
+    );
+    assert_eq!(
+        fs::read_to_string(instance_dir.join("control.json")).unwrap(),
+        "runtime-control"
+    );
+    assert!(
+        bind_receipt_files(&instance_dir).is_empty(),
+        "a failed bind must leave no receipt claiming the holder socket"
+    );
+    assert!(
+        instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE).exists(),
+        "the unresolved process record must be retained while the socket identity is unknown"
+    );
+
+    drop(holder);
+    std::env::remove_var(TEST_HOOKS_INSTALL_RECORD_ENV);
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn internal_hooksd_failure_without_bind_receipt_preserves_socket_and_process_record() {
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    let root = TempDir::new().unwrap();
+    let instance_dir = root.path().join("instance");
+    let record_path = root.path().join("install.json");
+    let bin_directory = root.path().join("bin");
+    fs::create_dir(&instance_dir).unwrap();
+    fs::create_dir(&bin_directory).unwrap();
+    write_executable(
+        &bin_directory.join("rccv3-hooksd"),
+        "#!/bin/sh\n/usr/bin/ruby -rsocket -e 'UNIXServer.new(ARGV[0]); exit 17' \"$2\"\n",
+    );
+    write_record(root.path(), &bin_directory, &record_path);
+    std::env::set_var(TEST_HOOKS_INSTALL_RECORD_ENV, &record_path);
+
+    let (first_sidecar, first_detail) = start_managed_hooks_sidecar(&instance_dir).await.unwrap();
+    assert!(first_sidecar.is_none());
+    let first_detail = first_detail.unwrap();
+    assert!(first_detail.contains("hooks_unavailable:crashed"));
+    assert!(first_detail.contains("control socket identity is unavailable"));
+
+    let control_socket = instance_dir.join("hooks-sidecar.sock");
+    let process_record = instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE);
+    assert!(control_socket.exists());
+    assert!(process_record.exists());
+    let first_identity = fs::symlink_metadata(&control_socket).unwrap();
+
+    let (second_sidecar, second_detail) = start_managed_hooks_sidecar(&instance_dir).await.unwrap();
+    assert!(second_sidecar.is_none());
+    let second_detail = second_detail.unwrap();
+    assert!(second_detail.contains("control socket identity is unavailable"));
+    assert!(control_socket.exists());
+    assert!(process_record.exists());
+    let second_identity = fs::symlink_metadata(&control_socket).unwrap();
+    assert_eq!(second_identity.dev(), first_identity.dev());
+    assert_eq!(second_identity.ino(), first_identity.ino());
+
+    std::env::remove_var(TEST_HOOKS_INSTALL_RECORD_ENV);
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn stale_record_without_control_socket_identity_preserves_current_leaf_and_runtime() {
     let _guard = TEST_ENV_LOCK.lock_async().await;
     let root = TempDir::new().unwrap();
     let instance_dir = root.path().join("instance");
@@ -895,10 +1251,10 @@ async fn stale_record_without_control_socket_identity_is_reaped_before_internal_
     write_record(root.path(), &bin_directory, &record_path);
 
     // A previous run was killed before it could persist the control-socket
-    // identity and left its bound socket behind.
+    // identity. The current leaf belongs to a different live holder.
     let control_socket = instance_dir.join("hooks-sidecar.sock");
-    let stale_socket = std::os::unix::net::UnixListener::bind(&control_socket).unwrap();
-    drop(stale_socket);
+    let holder = TestHealthHolder::bind(&control_socket);
+    let holder_identity = fs::symlink_metadata(&control_socket).unwrap();
     let mut dead_child = Command::new("sleep")
         .arg("30")
         .process_group(0)
@@ -921,16 +1277,59 @@ async fn stale_record_without_control_socket_identity_is_reaped_before_internal_
         .to_string(),
     )
     .unwrap();
+    fs::write(instance_dir.join("pid.cache"), "runtime-pid").unwrap();
+    fs::write(instance_dir.join("control.json"), "runtime-control").unwrap();
+    write_status(
+        &instance_dir,
+        "stale-identity-runtime",
+        V3ManagedRunState::Running,
+        None,
+    )
+    .unwrap();
     std::env::set_var(TEST_HOOKS_INSTALL_RECORD_ENV, &record_path);
 
-    let sidecar = start_configured_hooks_sidecar(&instance_dir)
-        .await
-        .expect("stale control-socket cleanup must not fail startup")
-        .expect("the ready sidecar must start");
-    sidecar.stop().await.unwrap();
+    let (sidecar, detail) = start_managed_hooks_sidecar(&instance_dir).await.unwrap();
+    let sidecar_started = sidecar.is_some();
+    if let Some(sidecar) = sidecar {
+        sidecar.stop().await.unwrap();
+    }
 
-    assert!(!control_socket.exists());
-    assert!(!instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE).exists());
+    assert!(
+        !sidecar_started,
+        "optional hooks must not start over an unowned socket"
+    );
+    let detail = detail.expect("the unresolved ownership must be reported");
+    assert!(
+        detail.contains("control socket identity is unavailable"),
+        "unexpected optional-hooks detail: {detail}"
+    );
+    assert!(
+        control_socket.exists(),
+        "the current leaf must remain protected"
+    );
+    let after = fs::symlink_metadata(&control_socket).unwrap();
+    assert_eq!(after.dev(), holder_identity.dev());
+    assert_eq!(after.ino(), holder_identity.ino());
+    assert!(after.file_type().is_socket());
+    let health = holder.health();
+    assert_eq!(health["result"]["status"], "ok");
+    assert!(
+        instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE).exists(),
+        "the unresolved process record must remain for recovery"
+    );
+    assert_eq!(
+        fs::read_to_string(instance_dir.join("pid.cache")).unwrap(),
+        "runtime-pid"
+    );
+    assert_eq!(
+        fs::read_to_string(instance_dir.join("control.json")).unwrap(),
+        "runtime-control"
+    );
+    let status: V3ManagedStatusRecord = read_json(&instance_dir.join("status.json")).unwrap();
+    assert_eq!(status.state, V3ManagedRunState::Running);
+    assert_eq!(status.detail.as_deref(), None);
+
+    drop(holder);
     std::env::remove_var(TEST_HOOKS_INSTALL_RECORD_ENV);
 }
 
