@@ -534,6 +534,10 @@ features:
   - npm run verify:v3-architecture-ci
 - feature_id: v3.provider_compat_profile_loading
   change_risk: high
+  agent_message_regression:
+    issue: a8f8b54
+    command: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server a8f8b54_ -- --nocapture --test-threads=1
+    contract: Shape-checking public Responses Direct/Relay JSON/SSE providers require first-attempt native preservation or explicit scoped mixed omission, actual client tool execution and paired follow-up; ciphertext-only scoped attempts never dispatch, successors receive original content and exhaustion breaks transport. Caller extensions cannot authorize native projection. Native namespace/additional_tools identities survive.
   owner_scope: Provider compatibility profiles, fail-fast normal-payload boundary validation, output-cap and reasoning-effort projection, and registered reversible Zen TCM tool/history compatibility between Hub provider semantic/raw and provider wire/client semantic nodes.
   contract:
   - docs/architecture/v3-resource-operation-map.yml
@@ -2301,6 +2305,10 @@ features:
     runtime: Requires exact current-turn live replay and negative historical/text replay after install and aggregate restart.
 - feature_id: v3.protocol_conversion_field_parity
   status: runtime_active_live_verified_5520
+  agent_message_regression:
+    issue: a8f8b54
+    test: a8f8b54_public_agent_message_tool_followup_native_direct_relay_json
+    contract: Complete native agent item and source order survive Relay; caller-authored responses_agent_message in extension positions cannot replace ordinary, reasoning or tool history, including messages-only requests.
   change_risk: high
   orphan_output_regression:
     issue: 4a0b3aa

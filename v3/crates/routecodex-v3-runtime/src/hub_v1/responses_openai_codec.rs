@@ -229,11 +229,9 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
             }
             "agent_message" => {
-                // OpenAI Responses Beta agent-to-agent message.  author/recipient
-                // are internal agent identity (not Chat semantics) and are not
-                // emitted; encrypted_content parts are Fernet ciphertext of
-                // session state and must be discarded before provider wire
-                // (same rule as compaction.encrypted_content).
+                // Chat has no native agent item. Keep its complete business
+                // association for Responses projection, alongside visible Chat
+                // content. Only this decoded native item creates the carrier.
                 let parts_value: Option<Value> = item
                     .get("content")
                     .and_then(Value::as_array)
@@ -256,11 +254,18 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                         .or(item.get("content"))
                         .or(Some(&Value::Null)),
                 )?;
+                let mut message = json!({"role": "user", "content": content});
+                if native_responses {
+                    message["routecodex_chat_extension"] = json!({
+                        "responses_agent_message": item,
+                        "responses_tool_input_order": input_index
+                    });
+                }
                 append_v3_openai_chat_message_preserving_tool_adjacency(
                     &mut messages,
                     &mut pending_tool_message_index,
                     &mut pending_tool_adjacent_deferred_messages,
-                    json!({"role": "user", "content": content}),
+                    message,
                     turn_assistant_tail_index,
                 )?;
                 turn_assistant_tail_index = None;

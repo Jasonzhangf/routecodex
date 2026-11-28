@@ -1497,6 +1497,7 @@ features:
   - npm run verify:v3-architecture-ci
 - feature_id: v3.provider_compat_profile_loading
   status: active
+  agent_message_contract: Explicit responses:xingchiapi-agent-message on the selected Responses target removes only immediate encrypted_content parts of mixed native agent items, records content-free request-scoped omissions, and rejects ciphertext-only items through the existing typed Error chain before dispatch. Native targets preserve complete items. Direct retains native namespace/additional_tools projection and shares the Relay compat owner once.
   owner_kind: rust_ssot
   owner_scope: Provider compatibility profile loading, payload-boundary validation, provider-declared output-cap projection, provider-configurable reasoning-effort override, and the explicitly registered reversible Zen TCM executor/native-tool representation at adjacent request and response Compat nodes only.
   owner_module: v3.provider_compat_core
@@ -2774,6 +2775,7 @@ features:
   - Control state must arrive through typed side-channel facts; payload cannot rebuild it.
   - 'Source status is not runtime closeout: install, aggregate restart, and exact positive/reverse live replay remain required before delivery.'
 - feature_id: v3.protocol_conversion_field_parity
+  agent_message_contract: Only decoded native agent_message creates responses_agent_message with complete business fields and source ordinal. Inbound removes caller-origin reserved projection keys before history merge, including messages-only input. Responses Outbound restores native items and interleaved tool order using the existing ordered native-item run; unrelated generated history is not sorted.
   terminal_fidelity:
     issue: 0e129d0
     source_owner: V3HubRespInbound02Normalized source_terminal_reason and typed source-protocol normal-completion witness

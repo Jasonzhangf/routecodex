@@ -1197,6 +1197,10 @@ pub(crate) fn build_responses_input_from_chat_messages(
         let Some(row) = message.as_object() else {
             continue;
         };
+        if let Some(agent) = message.pointer("/routecodex_chat_extension/responses_agent_message") {
+            output.push((source_order(message), agent.clone()));
+            continue;
+        }
         let role = row
             .get("role")
             .and_then(Value::as_str)
@@ -1251,7 +1255,7 @@ pub(crate) fn build_responses_input_from_chat_messages(
         ));
     }
     // Canonical Chat groups pending calls, while Responses represents separate
-    // items. Restore their source order within each native tool-item run.
+    // items. Restore their source order within each native tool/agent run.
     for group in output.chunk_by_mut(|left, right| left.0.is_some() && right.0.is_some()) {
         group.sort_by_key(|(order, _)| *order);
     }

@@ -1089,6 +1089,7 @@ resources:
     identity: [requestId, providerProtocol, direction, topLevelField]
     semantic_contract:
       normal_payload: Provider compatibility preserves registered protocol/business fields.
+      agent_message: Selected-target explicit responses:xingchiapi-agent-message is the only private omission authority. Complete native agent items and their source ordinal are business extensions; profile, omission diagnostics and incompatibility remain typed side channels. Omission records contain paths and reasons without ciphertext.
       request_invalid_classification: Request-shape codec failures at request_protocol are
         typed as InvalidRequest and projected as HTTP 400; they never enter provider health,
         retry, or reselection.

@@ -611,10 +611,12 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
         )
         .and_then(|mut registry| {
             if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
-                && matches!(
+                && (matches!(
                     profile,
                     crate::hub_v1::V3ProviderCompatProfileId::Passthrough
-                )
+                ) || profile
+                    .as_str()
+                    .eq_ignore_ascii_case(provider_compat_core::XINGCHIAPI_AGENT_MESSAGE_PROFILE))
             {
                 registry.project_responses_passthrough_request(&mut request_body)?;
             } else {
@@ -635,8 +637,8 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
             )
             .map(|(_, source)| source)
         })?;
-    let (compat_body, custom_tool_function_binding) =
-        crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload(
+    let (compat_body, custom_tool_function_binding, mut compat_drops) =
+        crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload_with_drops(
             request_body,
             candidate,
             provider_protocol,
@@ -652,6 +654,7 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
             )
             .map(|(_, source)| source)
         })?;
+    drop_context.restamp_and_emit(&mut compat_drops);
     request_body = compat_body;
     let secret = v3_provider_auth_secret_handle_from_declaration_fields(
         candidate.oauth_declaration.as_ref(),

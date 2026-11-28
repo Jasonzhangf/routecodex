@@ -154,7 +154,13 @@ impl V3ProjectionDropContext {
         for record in records.iter_mut() {
             record.request_id = self.request_id.clone();
             record.entry_port = self.entry_port.clone();
-            record.source_value = self.source_value_at(&record.json_path);
+            record.source_value =
+                if record.reason == "provider_profile_omitted_unrepresentable_content_part" {
+                    // Private opaque parts must never be copied into diagnostics.
+                    Value::Null
+                } else {
+                    self.source_value_at(&record.json_path)
+                };
         }
         self.emit(records);
     }

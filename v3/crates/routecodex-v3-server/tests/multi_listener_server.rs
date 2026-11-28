@@ -1,5 +1,8 @@
 #![allow(clippy::clone_on_copy)]
 
+#[path = "support/a8f8b54_agent_message.rs"]
+mod a8f8b54_agent_message;
+
 use axum::{
     body::Body,
     extract::State,
