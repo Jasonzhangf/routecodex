@@ -75,6 +75,10 @@ pub fn build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(
 pub fn build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(
     mut input: V3HubReqInbound01ClientRaw,
 ) -> Result<V3HubReqInbound02Normalized, String> {
+    // Reserved Responses projection carriers are runtime-owned. Remove any
+    // caller-authored copy at every client ingress before a decoder can add a
+    // trusted native association from the source protocol.
+    strip_caller_agent_projection_keys(Arc::make_mut(&mut input.payload.0));
     let side_output = Arc::new(Mutex::new(None));
     let operator = NormalizeRequestLosslesslyOperator {
         entry_protocol: input.entry_protocol,
@@ -414,6 +418,9 @@ fn comparable_chat_content(content: &Value) -> &Value {
 }
 
 fn responses_merged_chat_canonical(raw: &Value) -> Result<Value, String> {
+    let mut raw = raw.clone();
+    strip_caller_agent_projection_keys(&mut raw);
+    let raw = &raw;
     let mut canonical =
         super::responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound_compat(raw)
             .map_err(|error| format!("Responses inbound canonicalization failed: {error}"))?;
@@ -427,6 +434,41 @@ fn responses_merged_chat_canonical(raw: &Value) -> Result<Value, String> {
         canonical["messages"] = Value::Array(merge_responses_chat_histories(source, decoded)?);
     }
     Ok(canonical)
+}
+
+/// Inspect protocol extension positions only. Native agent business data,
+/// tool arguments/results and arbitrary similarly named nested keys are opaque.
+fn strip_caller_agent_projection_keys(payload: &mut Value) {
+    fn strip(row: &mut Value) {
+        if let Some(extension) = row
+            .get_mut("routecodex_chat_extension")
+            .and_then(Value::as_object_mut)
+        {
+            extension.remove("responses_agent_message");
+            extension.remove("responses_tool_input_order");
+        }
+        if let Some(calls) = row.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for call in calls {
+                if let Some(extension) = call
+                    .get_mut("routecodex_chat_extension")
+                    .and_then(Value::as_object_mut)
+                {
+                    extension.remove("responses_agent_message");
+                    extension.remove("responses_tool_input_order");
+                }
+            }
+        }
+    }
+    strip(payload);
+    for key in ["input", "messages"] {
+        if let Some(rows) = payload.get_mut(key).and_then(Value::as_array_mut) {
+            for row in rows {
+                if row["type"] != "agent_message" {
+                    strip(row);
+                }
+            }
+        }
+    }
 }
 
 /// The complete business contribution inbound accepts for a Responses payload.

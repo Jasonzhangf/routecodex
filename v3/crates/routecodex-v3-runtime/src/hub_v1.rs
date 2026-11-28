@@ -16,6 +16,7 @@ pub use provider_compat_error::{
     extract_v3_provider_compat_boundary_field, provider_compat_boundary_source,
     V3ProviderCompatError, V3ProviderCompatErrorClassification,
 };
+pub(crate) use provider_req_compat_06_provider_compat::apply_v3_provider_req_compat_to_provider_payload_with_drops;
 
 mod provider_request_dry_run;
 pub(crate) use provider_request_dry_run::{

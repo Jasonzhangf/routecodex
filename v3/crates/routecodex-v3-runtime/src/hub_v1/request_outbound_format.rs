@@ -1288,6 +1288,10 @@ pub(crate) fn build_responses_input_from_chat_messages(
         let Some(row) = message.as_object() else {
             continue;
         };
+        if let Some(agent) = message.pointer("/routecodex_chat_extension/responses_agent_message") {
+            output.push((source_order(message), agent.clone()));
+            continue;
+        }
         let role = row
             .get("role")
             .and_then(Value::as_str)
@@ -1306,10 +1310,12 @@ pub(crate) fn build_responses_input_from_chat_messages(
         if role.eq_ignore_ascii_case("assistant") {
             if let Some(reasoning) = chat_assistant_reasoning_to_responses_input_item(row)? {
                 match reasoning {
-                    Value::Array(reasoning_items) => {
-                        output.extend(reasoning_items.into_iter().map(|item| (None, item)))
-                    }
-                    reasoning_item => output.push((None, reasoning_item)),
+                    Value::Array(reasoning_items) => output.extend(
+                        reasoning_items
+                            .into_iter()
+                            .map(|item| (source_order(message), item)),
+                    ),
+                    reasoning_item => output.push((source_order(message), reasoning_item)),
                 }
             }
             if let Some(tool_calls) = row.get("tool_calls").and_then(Value::as_array) {
@@ -1330,7 +1336,7 @@ pub(crate) fn build_responses_input_from_chat_messages(
             .transpose()?
             .unwrap_or_else(|| Value::Array(Vec::new()));
         output.push((
-            None,
+            source_order(message),
             Value::Object(Map::from_iter([
                 ("type".to_string(), Value::String("message".to_string())),
                 (
@@ -1342,7 +1348,7 @@ pub(crate) fn build_responses_input_from_chat_messages(
         ));
     }
     // Canonical Chat groups pending calls, while Responses represents separate
-    // items. Restore their source order within each native tool-item run.
+    // items. Restore their source order within each native tool/agent run.
     for group in output.chunk_by_mut(|left, right| left.0.is_some() && right.0.is_some()) {
         group.sort_by_key(|(order, _)| *order);
     }

@@ -1430,15 +1430,10 @@ mod tests {
     }
 
     #[test]
-    fn wire_strips_agent_message_encrypted_content_part_for_gpt_family_target() {
-        // Regression for sample openai-responses-router-gpt-6-luna-...-2981185-369:
-        // xingchiapi/gpt-6.1-sol returned HTTP 200
-        // "Encrypted function output content could not be decrypted or decoded"
-        // because the Responses Beta agent_message content carried a
-        // type=encrypted_content (Fernet host ciphertext) part. gpt-6.1-sol is a
-        // gpt-family model, so request-side cipher cleanup was skipped and the
-        // ciphertext leaked onto the provider wire. The Chat codec already drops
-        // these parts; the Responses wire must do the same for every target.
+    fn wire_preserves_native_agent_message_for_gpt_family_target() {
+        // Native Responses history is provider data. A GPT-family target must
+        // receive the complete decoded item. Provider-private incompatibility
+        // is handled only by an explicitly selected compatibility profile.
         let mut target = target();
         target.canonical_model_id = "gpt-6.1-sol".into();
         let body = json!({
@@ -1457,10 +1452,12 @@ mod tests {
             build_v3_provider_12_responses_wire_payload("req-agent-message", target, body).unwrap();
         let parts = wire.body()["input"][0]["content"].as_array().unwrap();
         assert!(
-            parts
-                .iter()
-                .all(|p| p.get("type").and_then(|v| v.as_str()) != Some("encrypted_content")),
-            "agent_message encrypted_content ciphertext must not reach provider wire: {parts:?}"
+            parts.iter().any(|p| {
+                p.get("type").and_then(|v| v.as_str()) == Some("encrypted_content")
+                    && p.get("encrypted_content").and_then(|v| v.as_str())
+                        == Some("gAAAA_FERNET_HOST_CIPHER")
+            }),
+            "native agent_message encrypted_content must reach provider wire: {parts:?}"
         );
         assert!(
             parts
