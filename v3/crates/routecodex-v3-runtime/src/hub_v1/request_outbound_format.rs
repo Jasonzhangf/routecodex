@@ -1310,13 +1310,11 @@ pub(crate) fn build_responses_input_from_chat_messages(
         if role.eq_ignore_ascii_case("assistant") {
             if let Some(reasoning) = chat_assistant_reasoning_to_responses_input_item(row)? {
                 match reasoning {
-                    Value::Array(reasoning_items) => {
-                        output.extend(
-                            reasoning_items
-                                .into_iter()
-                                .map(|item| (source_order(message), item)),
-                        )
-                    }
+                    Value::Array(reasoning_items) => output.extend(
+                        reasoning_items
+                            .into_iter()
+                            .map(|item| (source_order(message), item)),
+                    ),
                     reasoning_item => output.push((source_order(message), reasoning_item)),
                 }
             }

@@ -19,7 +19,10 @@ struct AgentUpstreamState {
 fn agent(cipher_only: bool, suffix: &str) -> Value {
     let mut parts = vec![json!({"type":"encrypted_content","encrypted_content":"opaque-fixture"})];
     if !cipher_only {
-        parts.insert(0, json!({"type":"input_text","text":format!("agent envelope {suffix}")}));
+        parts.insert(
+            0,
+            json!({"type":"input_text","text":format!("agent envelope {suffix}")}),
+        );
     }
     json!({"type":"agent_message","id":format!("agent-native-{suffix}"),"author":"/root","recipient":"/worker",
         "unknown":{"responses_agent_message":"business-value"},"content":parts})
@@ -49,28 +52,24 @@ fn tool_declared(body: &Value) -> bool {
             tools.iter().any(|namespace| {
                 namespace["type"] == "namespace"
                     && namespace["name"] == "calc"
-                    && namespace["tools"]
-                        .as_array()
-                        .is_some_and(|tools| {
-                            tools.iter().any(|tool| {
-                                tool["type"] == "function"
-                                    && tool["name"] == "safe_add"
-                                    && tool["strict"] == true
-                                    && schema_matches(tool)
-                            })
+                    && namespace["tools"].as_array().is_some_and(|tools| {
+                        tools.iter().any(|tool| {
+                            tool["type"] == "function"
+                                && tool["name"] == "safe_add"
+                                && tool["strict"] == true
+                                && schema_matches(tool)
                         })
+                    })
             })
         })
     };
     let has_flattened_safe_add = |tools: &Value| {
         tools.as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|tool| {
-                    tool["type"] == "function"
-                        && tool["name"] == "calc__safe_add"
-                        && schema_matches(tool)
-                })
+            tools.iter().any(|tool| {
+                tool["type"] == "function"
+                    && tool["name"] == "calc__safe_add"
+                    && schema_matches(tool)
+            })
         })
     };
     body["input"].as_array().is_some_and(|items| {
@@ -115,12 +114,7 @@ fn agent_matches(body: &Value, policy: AgentPolicy, suffixes: &[&str]) -> bool {
             .collect::<Vec<_>>();
         actual.len() == suffixes.len()
             && actual.iter().zip(suffixes).all(|(actual, suffix)| {
-                actual
-                    == &expected_agent(
-                        policy == AgentPolicy::NativeCipherOnly,
-                        suffix,
-                        policy,
-                    )
+                actual == &expected_agent(policy == AgentPolicy::NativeCipherOnly, suffix, policy)
             })
     })
 }
@@ -547,7 +541,11 @@ async fn a8f8b54_public_caller_agent_projection_extension_is_ignored() {
             "caller extension must not create agent authority on {path}: {}",
             capture.body
         );
-        let expected_text = if path == "responses" { "hello" } else { "hello-chat" };
+        let expected_text = if path == "responses" {
+            "hello"
+        } else {
+            "hello-chat"
+        };
         assert!(
             capture.body.to_string().contains(expected_text),
             "normal message must survive on {path}: {}",
@@ -603,7 +601,10 @@ async fn a8f8b54_public_relay_preserves_interleaved_ordinary_message_and_agent_o
     let status = response.status();
     let wire = response.text().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{wire}");
-    assert_eq!(client_response(&wire, false)["output"][0]["content"][0]["text"], "sum=5");
+    assert_eq!(
+        client_response(&wire, false)["output"][0]["content"][0]["text"],
+        "sum=5"
+    );
     let capture = timeout(Duration::from_secs(5), captures.recv())
         .await
         .unwrap()
