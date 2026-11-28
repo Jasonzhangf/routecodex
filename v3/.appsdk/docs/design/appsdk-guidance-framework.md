@@ -43,8 +43,8 @@ IDs are invalid.
 3. validates each declared JSON guidance contract;
 4. orders sources by precedence then source ID;
 5. rejects duplicate domain, node, edge, and rule IDs;
-6. emits source digests, merged workflows/rules, and a deterministic manifest
-   hash to `.appsdk/guidance/compiled.json`.
+6. emits declared source context and merged workflows/rules to
+   `.appsdk/guidance/compiled.json`, without source digest wrappers.
 
 Compilation is deterministic: timestamps and absolute paths are excluded. The
 same source bytes and project contract produce identical output in every
@@ -91,20 +91,24 @@ proposal schema. They never choose technical implementation details.
 
 ### Initialization intake
 
-`guide init` is the standard entry before an agent creates a task plan. It
+When persistent Guidance is selected, `guide init` is the read-only intake before
+an agent creates its Guidance task plan. Advisory work does not require setup. It
 returns `guide_flow_required`, the selected goal/module/workflow projection,
 present declared sources in precedence order, missing optional context, exact
 `$skill-id` suggestions from a declared Skill contract or `<skill-id>/SKILL.md`
-path, and mode-specific questions. Develop intake confirms requirements,
-architecture closure, and delivery depth. Debug intake confirms the failing
-sample, causal experiment, and old-sample replay.
+path, and only unresolved questions already declared in `.appsdk/goal.json`;
+it does not emit fixed domain confirmations. Internal technical, scope,
+ownership, and collaboration questions go to the owning Skill or Collab peer.
+The user is asked only for a genuinely uncovered durable authorization, a
+human-exclusive fact, or a change to an explicit hard constraint, naming the
+precise missing decision and affected scope. `next` is the single next action.
 
 Normal task intake never scans undeclared Skill directories and never writes
 task state. If approved guidance has not been compiled, it returns the missing
 `guide compile` and repeatable `guide init` commands. `new` and configured
-`init` print this onboarding sequence. After the Agent reads context and asks
-only unresolved questions, it runs the projected domain command and submits
-PlanProposal; `guide plan` is the first task-state write.
+`init` print this onboarding sequence. After resolving declared gaps through the
+responsible owner, the Agent uses another domain projection only for missing
+context and submits PlanProposal; `guide plan` is the first task-state write.
 
 When an existing `.appsdk/project.json` has no `guidance` member, `appsdk init`
 preserves that contract and all lifecycle truth, installs missing Guide bundle
@@ -122,15 +126,22 @@ project source remains a candidate until explicit user authorization and
 declaration in the project contract. The standard template is advisory
 comparison material and is never an active rule source.
 
-Bootstrap output includes existing project/module state, candidate source paths
-and digests, Skill invocation suggestions, unresolved workflow/command/rule
-ownership questions, a `GuidanceSetupProposal` schema, and the post-approval
-compile/verify commands. It writes neither durable rules nor
-`.appsdk-control`. The Agent reads effective upstream rules, project AGENTS and
-Skills, actual test commands, and CI/hook entrypoints; records each difference
-with owner, delete/merge/narrow/add action, basis, retained safeguard, and
-entrypoint impact; reuses session authorization that already covers a
-difference; and asks only for uncovered changes.
+Bootstrap output includes existing project/module state, candidate source paths,
+precedence where declared, the standard template where applicable with its
+path and necessary version, Skill invocation suggestions, a
+`GuidanceSetupProposal` schema, and the post-approval compile/verify commands.
+Sources carry no digest wrapper. Bootstrap emits no fixed internal human
+questions; its `questions` list contains only declared, still-unresolved gaps,
+while internal workflow, command, ownership, and template-comparison facts are
+handled through the owning peer, designer, or master. It writes neither
+durable rules nor `.appsdk-control`. The Agent reads effective upstream rules,
+project AGENTS and Skills, actual test commands, and CI/hook entrypoints;
+records each difference with owner, delete/merge/narrow/add action, basis,
+retained safeguard, and entrypoint impact; reuses session authorization that
+already covers a difference; and asks the user only for a genuinely uncovered
+durable authorization, a human-exclusive fact, or a change to an explicit hard
+constraint, naming the precise missing decision and affected scope. `next` is
+the single next action; no mirrored command sequence is emitted.
 
 After the authorized changes, the Agent edits project-owned AGENTS, local
 Skills, machine contracts, and the source declaration in a clean owner worktree;
@@ -141,10 +152,12 @@ compile step.
 Repeated `appsdk init` refreshes `.appsdk/templates/minimal/AGENTS.md` from the
 current Bundle without overwriting the project-owned root `AGENTS.md`. A
 configured project may then request bootstrap with task `guidance-upgrade`.
-The output uses `setup_kind=template_upgrade_review`, binds the reference path,
-version, and digest, and asks the Agent to read current rules first. The
-proposal separates recommended changes, retained project rules, and declined
-template items. It writes no project, lifecycle, or task state before approval.
+The output uses `setup_kind=template_upgrade_review`, binds the reference path
+and necessary version without a digest wrapper, and asks the Agent to read
+current rules first. The proposal separates recommended changes, retained
+project rules, and declined template items. It writes no project, lifecycle, or
+task state before the authorized changes. Authorization already covering a
+change is reused; only uncovered durable changes require user approval.
 Repeated initialization and unrelated version refreshes do not trigger a
 whole-project rule audit. The advisory reference is outside the strict SDK
 resource-integrity set, so its absence cannot block ordinary verification or
@@ -185,11 +198,13 @@ Required proposal fields:
 ```
 
 The proposal must not contain `current_node`, `next_transition`, source hashes,
-or a rule-context hash. AppSDK derives them. Nodes must form one adjacent path
+or a rule-context hash. AppSDK derives the current node and next transition.
+Nodes must form one adjacent path
 from the selected domain entry. Owner must match the node's resolved canonical
 owner. Scope must remain inside the module's owned/contract paths.
 
-The persisted PlanRecord adds a RuleContextSnapshot and a canonical plan hash.
+The persisted PlanRecord adds goal, owner, and declared rule-source context,
+plus a canonical plan hash for execution-record revision selection.
 The first release stores active plans in `.appsdk-control`; it does not make an
 unfinished plan part of the committed project truth.
 
@@ -207,7 +222,9 @@ gate_contract_changed | dependency_input_changed
 
 AppSDK appends a PlanRevisionRecord, retains the old PlanRecord and events, and
 replaces only the active projection. Existing history is never overwritten.
-Scope, owner, source, manifest, or forbidden-rule drift cannot be auto-admitted.
+Goal or declared owner changes require an explicit revision. Ordinary scoped
+file edits and Git commits do not freeze the active Plan or require a revision.
+The listed revision reasons remain available for explicit revisions.
 
 ## 6. Execution event ledger
 
@@ -232,8 +249,10 @@ Only the projected next step may be updated. `pass` on a node requiring
 evidence needs at least one evidence ID. `fail` or `blocked` records evidence
 and keeps the workflow blocked. Scope or owner changes require a plan revision.
 
-Before append, AppSDK recomputes the rule context. Drift rejects the update and
-returns the required revision reason. Event append is atomic and idempotent.
+Before appending a new event, AppSDK checks the current goal and declared owner.
+A change rejects the update and returns the required revision reason. An
+identical accepted-event retry remains idempotent, including after goal drift;
+conflicting input for the same event ID is rejected. Event append is atomic.
 
 ## 7. Lifecycle bridge
 
