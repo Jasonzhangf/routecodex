@@ -1625,8 +1625,15 @@ impl V3HooksSidecarProcess {
             cleanup_codexapp_socket(cleanup)?;
         }
         if let Some(control_socket_path) = self.control_socket_path.as_ref() {
-            if let Some(identity) = self.control_socket_identity {
-                remove_file_if_identity_matches(control_socket_path, identity)?;
+            match self.control_socket_identity {
+                Some(identity) => remove_file_if_identity_matches(control_socket_path, identity)?,
+                None if control_socket_exists_as_socket(control_socket_path)? => {
+                    return Err(V3LifecycleError::HooksControlValidation(
+                        "hooks sidecar control socket identity is unavailable; process record preserved"
+                            .to_string(),
+                    ));
+                }
+                None => {}
             }
         }
         if self.process_record_path.exists() {

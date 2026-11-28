@@ -1314,22 +1314,47 @@ async fn stop_without_control_socket_identity_preserves_live_replacement() {
     let leader_start_token = process_start_token(process_group_id as u32)
         .unwrap()
         .unwrap();
+    let process_record_path = instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE);
+    fs::write(
+        &process_record_path,
+        serde_json::json!({
+            "schema_version": SCHEMA_VERSION,
+            "process_group_id": process_group_id,
+            "leader_pid": process_group_id,
+            "leader_start_token": leader_start_token,
+        })
+        .to_string(),
+    )
+    .unwrap();
     let sidecar = V3HooksSidecarProcess {
         child,
         group_leader: None,
         process_group_id,
         leader_pid: process_group_id as u32,
         leader_start_token,
-        process_record_path: instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE),
+        process_record_path: process_record_path.clone(),
         control_socket_path: Some(control_socket.clone()),
         control_socket_identity: None,
         degraded_detail: None,
         socket_cleanup: None,
     };
 
-    sidecar.stop().await.unwrap();
+    let error = match sidecar.stop().await {
+        Ok(()) => panic!("stop without socket identity must report preserved record"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("control socket identity is unavailable"),
+        "unexpected stop error: {error}"
+    );
 
     assert!(control_socket.exists());
+    assert!(
+        process_record_path.exists(),
+        "unresolved process record must remain while socket identity is unavailable"
+    );
     let after = fs::symlink_metadata(&control_socket).unwrap();
     assert_eq!(after.dev(), replacement_identity.dev());
     assert_eq!(after.ino(), replacement_identity.ino());
