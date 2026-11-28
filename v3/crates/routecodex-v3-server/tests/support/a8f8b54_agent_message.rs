@@ -152,7 +152,7 @@ fn response_for(body: &Value, allow_interleaved_between: bool) -> Value {
             && input.get(index + output_offset).is_some_and(|item| {
                 item["type"] == "function_call_output"
                     && item["call_id"] == "call_a8f8b54"
-                    && item["output"] == json!({"sum":5}).to_string()
+                    && item["output"] == "{\"sum\":5}"
             })
             && call_identity_matches
             && arguments == Some(json!({"a":2,"b":3}));
