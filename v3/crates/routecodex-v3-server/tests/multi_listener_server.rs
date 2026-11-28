@@ -20316,7 +20316,10 @@ async fn responses_relay_openai_chat_namespaced_custom_exec_unprefixed_leaf_roun
     assert_eq!(first.status(), StatusCode::OK);
     let first_body: Value = first.json().await.unwrap();
     let call = &first_body["output"][0];
-    assert_eq!(call["type"], "custom_tool_call", "unexpected output item: {first_body}");
+    assert_eq!(
+        call["type"], "custom_tool_call",
+        "unexpected output item: {first_body}"
+    );
     assert_eq!(call["namespace"], "functions");
     assert_eq!(call["name"], "exec");
     assert_eq!(call["call_id"], "call_00_leaf_exec");

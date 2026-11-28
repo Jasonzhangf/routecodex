@@ -111,9 +111,7 @@ fn insert_unambiguous_namespaced_custom_aliases(
             namespace: Some(identity.client_namespace()),
         };
         if leaf_counts.get(identity.leaf_name.as_str()) == Some(&1)
-            && !registry
-                .declared_wire_names()
-                .contains(&identity.leaf_name)
+            && !registry.declared_wire_names().contains(&identity.leaf_name)
             && !custom_tool_names.contains_key(&identity.leaf_name)
         {
             custom_tool_names.insert(identity.leaf_name.clone(), target.clone());
