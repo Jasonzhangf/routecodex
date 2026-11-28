@@ -109,7 +109,10 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     .unwrap_or("user")
                     .trim()
                     .eq_ignore_ascii_case("assistant");
-                let message = build_v3_openai_chat_message_from_responses_message(item)?;
+                let mut message = build_v3_openai_chat_message_from_responses_message(item)?;
+                if native_responses {
+                    attach_native_responses_input_order(&mut message, input_index);
+                }
                 append_v3_openai_chat_message_preserving_tool_adjacency(
                     &mut messages,
                     &mut pending_tool_message_index,
@@ -124,17 +127,24 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 }
             }
             "output_text" => {
+                let mut message = build_v3_openai_chat_assistant_output_text_message(item);
+                if native_responses {
+                    attach_native_responses_input_order(&mut message, input_index);
+                }
                 append_v3_openai_chat_message_preserving_tool_adjacency(
                     &mut messages,
                     &mut pending_tool_message_index,
                     &mut pending_tool_adjacent_deferred_messages,
-                    build_v3_openai_chat_assistant_output_text_message(item),
+                    message,
                     turn_assistant_tail_index,
                 )?;
                 turn_assistant_tail_index = Some(messages.len() - 1);
             }
             "reasoning" => {
-                if let Some(message) = build_v3_openai_chat_assistant_reasoning_message(item) {
+                if let Some(mut message) = build_v3_openai_chat_assistant_reasoning_message(item) {
+                    if native_responses {
+                        attach_native_responses_input_order(&mut message, input_index);
+                    }
                     append_v3_openai_chat_message_preserving_tool_adjacency(
                         &mut messages,
                         &mut pending_tool_message_index,
@@ -452,6 +462,22 @@ fn project_responses_reasoning_to_chat_fields(
     }
     Ok(())
 }
+
+fn attach_native_responses_input_order(message: &mut Value, input_index: usize) {
+    let Some(message) = message.as_object_mut() else {
+        return;
+    };
+    let extension = message
+        .entry("routecodex_chat_extension")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(extension) = extension.as_object_mut() {
+        extension.insert(
+            "responses_tool_input_order".to_string(),
+            Value::Number(input_index.into()),
+        );
+    }
+}
+
 pub(crate) fn append_v3_openai_chat_message_preserving_tool_adjacency(
     messages: &mut Vec<Value>,
     pending_tool_message_index: &mut Option<usize>,

@@ -1229,9 +1229,13 @@ pub(crate) fn build_responses_input_from_chat_messages(
             if let Some(reasoning) = chat_assistant_reasoning_to_responses_input_item(row)? {
                 match reasoning {
                     Value::Array(reasoning_items) => {
-                        output.extend(reasoning_items.into_iter().map(|item| (None, item)))
+                        output.extend(
+                            reasoning_items
+                                .into_iter()
+                                .map(|item| (source_order(message), item)),
+                        )
                     }
-                    reasoning_item => output.push((None, reasoning_item)),
+                    reasoning_item => output.push((source_order(message), reasoning_item)),
                 }
             }
             if let Some(tool_calls) = row.get("tool_calls").and_then(Value::as_array) {
@@ -1252,7 +1256,7 @@ pub(crate) fn build_responses_input_from_chat_messages(
             .transpose()?
             .unwrap_or_else(|| Value::Array(Vec::new()));
         output.push((
-            None,
+            source_order(message),
             Value::Object(Map::from_iter([
                 ("type".to_string(), Value::String("message".to_string())),
                 (

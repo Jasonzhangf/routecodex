@@ -75,9 +75,10 @@ pub fn build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(
 pub fn build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(
     mut input: V3HubReqInbound01ClientRaw,
 ) -> Result<V3HubReqInbound02Normalized, String> {
-    if input.entry_protocol == V3HubEntryProtocol::Responses {
-        strip_caller_agent_projection_keys(Arc::make_mut(&mut input.payload.0));
-    }
+    // Reserved Responses projection carriers are runtime-owned. Remove any
+    // caller-authored copy at every client ingress before a decoder can add a
+    // trusted native association from the source protocol.
+    strip_caller_agent_projection_keys(Arc::make_mut(&mut input.payload.0));
     let side_output = Arc::new(Mutex::new(None));
     let operator = NormalizeRequestLosslesslyOperator {
         entry_protocol: input.entry_protocol,
@@ -444,6 +445,7 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
             .and_then(Value::as_object_mut)
         {
             extension.remove("responses_agent_message");
+            extension.remove("responses_tool_input_order");
         }
         if let Some(calls) = row.get_mut("tool_calls").and_then(Value::as_array_mut) {
             for call in calls {
@@ -452,6 +454,7 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
                     .and_then(Value::as_object_mut)
                 {
                     extension.remove("responses_agent_message");
+                    extension.remove("responses_tool_input_order");
                 }
             }
         }
