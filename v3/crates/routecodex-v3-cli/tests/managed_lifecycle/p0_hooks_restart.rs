@@ -37,11 +37,27 @@ fn configure_hooks(root: &TempDir) -> (PathBuf, PathBuf) {
     let marker = install_root.join("started");
     let daemon = bin_directory.join("rccv3-hooksd");
     fs::write(&daemon, format!(r#"#!/usr/bin/env python3
-import json, os, socket, sys
+import json, os, socket, stat, sys
 path = sys.argv[sys.argv.index('--socket') + 1]
 server = socket.socket(socket.AF_UNIX)
 server.bind(path)
 server.listen()
+receipt_path = os.environ.get('ROUTECODEX_HOOKSD_BIND_RECEIPT')
+attempt_id = os.environ.get('ROUTECODEX_HOOKSD_BIND_ATTEMPT')
+if receipt_path and attempt_id:
+    st = os.lstat(path)
+    tmp_path = f"{{receipt_path}}.tmp"
+    with open(tmp_path, 'w') as receipt_file:
+        json.dump({{
+            'protocol': 'rcc-hooks-control-bind-receipt/v1',
+            'attempt_id': attempt_id,
+            'process_group_id': os.getpgrp(),
+            'socket_path': path,
+            'device': st.st_dev,
+            'inode': st.st_ino,
+            'is_socket': stat.S_ISSOCK(st.st_mode),
+        }}, receipt_file)
+    os.replace(tmp_path, receipt_path)
 with open({:?}, 'a') as marker:
     marker.write(str(os.getpid()) + '\n')
 print(json.dumps({{"protocol":"rcc-hooks-sidecar/v1","ready":True}}), flush=True)
