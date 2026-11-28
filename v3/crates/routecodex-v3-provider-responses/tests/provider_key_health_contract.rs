@@ -6,9 +6,9 @@ use routecodex_v3_error::{
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityReader, V3ProviderCooldownCoordinator, V3ProviderFailureAction,
     V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderHealthStore,
-    V3ProviderKeyHealthProjection, V3ProviderKeyHealthStore, V3ProviderPrecoolObservationOutcome,
-    V3ProviderProbePurpose, V3ProviderRateLimitProbeDisposition, V3ProviderRecoveryKind,
-    V3ProviderSchedulingProjection,
+    V3ProviderKeyHealthProjection, V3ProviderKeyHealthStore, V3ProviderKeyRef,
+    V3ProviderPrecoolObservationOutcome, V3ProviderProbePurpose,
+    V3ProviderRateLimitProbeDisposition, V3ProviderRecoveryKind, V3ProviderSchedulingProjection,
 };
 
 fn real_http_provider_action(status: u16, code: &str) -> V3ProviderFailureAction {
@@ -184,10 +184,8 @@ fn two_429_observations_spanning_two_minutes_do_not_cool() {
     assert!(
         store
             .scheduling_projection_for_key_with_interface(
-                "p",
+                V3ProviderKeyRef::new("p", "sibling", "m"),
                 "responses",
-                "sibling",
-                "m",
                 1,
                 1,
                 121000
@@ -209,10 +207,8 @@ fn tenth_mixed_failure_commits_one_hour_and_requires_owned_business_trial() {
     assert!(
         store
             .scheduling_projection_for_key_with_interface(
-                "p",
+                V3ProviderKeyRef::new("p", "k", "m"),
                 "responses",
-                "k",
-                "m",
                 1,
                 1,
                 3_601_010
@@ -1736,10 +1732,8 @@ fn provider_health_cooldown_is_isolated_between_interfaces() {
 
     let cooled_interface = store
         .scheduling_projection_for_key_with_interface(
-            "provider-a",
+            V3ProviderKeyRef::new("provider-a", "key-a", "model-a"),
             "responses",
-            "key-a",
-            "model-a",
             1,
             1,
             900_103,
@@ -1747,10 +1741,8 @@ fn provider_health_cooldown_is_isolated_between_interfaces() {
         .expect("cooled interface projection");
     let sibling_interface = store
         .scheduling_projection_for_key_with_interface(
-            "provider-a",
+            V3ProviderKeyRef::new("provider-a", "key-a", "model-a"),
             "chat",
-            "key-a",
-            "model-a",
             1,
             1,
             900_103,
@@ -1780,13 +1772,25 @@ fn precool_observation_acquires_without_cooldown_score_or_fake_blocked_until() {
         .is_empty());
     assert!(
         store
-            .scheduling_projection_for_key_with_interface("p", "responses", "k", "m", 1, 1, 100)
+            .scheduling_projection_for_key_with_interface(
+                V3ProviderKeyRef::new("p", "k", "m"),
+                "responses",
+                1,
+                1,
+                100
+            )
             .expect("projection")
             .available
     );
     assert_eq!(
         store
-            .scheduling_projection_for_key_with_interface("p", "responses", "k", "m", 1, 1, 100)
+            .scheduling_projection_for_key_with_interface(
+                V3ProviderKeyRef::new("p", "k", "m"),
+                "responses",
+                1,
+                1,
+                100
+            )
             .expect("projection")
             .score_milli,
         100,
@@ -1804,7 +1808,13 @@ fn precool_observation_acquires_without_cooldown_score_or_fake_blocked_until() {
         .provider_precool_observation_permit_is_current(&permit)
         .expect("permit closed"));
     let after = store
-        .scheduling_projection_for_key_with_interface("p", "responses", "k", "m", 1, 1, 101)
+        .scheduling_projection_for_key_with_interface(
+            V3ProviderKeyRef::new("p", "k", "m"),
+            "responses",
+            1,
+            1,
+            101,
+        )
         .expect("after projection");
     assert!(after.available);
     assert_eq!(after.score_milli, 100);
@@ -1873,7 +1883,13 @@ fn cancelled_precool_observation_releases_capacity_without_cooling() {
         .expect("due keys")
         .is_empty());
     let projection = store
-        .scheduling_projection_for_key_with_interface("p", "responses", "k", "m", 1, 1, 200)
+        .scheduling_projection_for_key_with_interface(
+            V3ProviderKeyRef::new("p", "k", "m"),
+            "responses",
+            1,
+            1,
+            200,
+        )
         .expect("projection after cancellation");
     assert!(projection.available);
     assert_eq!(projection.score_milli, 100);
@@ -2199,4 +2215,144 @@ fn a_429_during_an_outstanding_cooldown_preserves_the_committed_restriction() {
             .expect("projection after recovery")
             .available
     );
+}
+
+#[test]
+fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_inflate_each_other()
+{
+    use routecodex_v3_provider_responses::{V3ProviderFailurePolicy, V3ProviderMatchedPolicyRule};
+
+    let store = V3ProviderKeyHealthStore::default();
+    let http_403 = V3ProviderFailureAction {
+        recovery: V3ProviderRecoveryKind::RecoverableCounted,
+        failure_threshold: 10,
+        failure_fingerprint: build_v3_provider_global_error_fingerprint(403).unwrap(),
+        cooldown_ms: 3_600_000,
+        ..V3ProviderFailureAction::recoverable("http_403")
+    };
+    for step in 0..9_u64 {
+        let proj = store
+            .record_provider_failure_action("p", "a", "m", &http_403, 1_000 + step)
+            .unwrap();
+        assert!(proj.available);
+        assert_eq!(proj.failure_streak, (step + 1) as u32);
+    }
+
+    // One matched transport policy failure must not wipe out the 9x HTTP 403 streak or clear `failure_streak_is_http_403`.
+    let conn_closed_action = V3ProviderFailureAction {
+        recovery: V3ProviderRecoveryKind::RecoverableCounted,
+        failure_threshold: 3,
+        failure_fingerprint: None,
+        cooldown_ms: 5_000,
+        ..V3ProviderFailureAction::recoverable("connection_closed")
+    };
+    let policy_rule = V3ProviderMatchedPolicyRule {
+        policy_id: "xingchiapi_transport_connection_closed",
+        failure_threshold: 3,
+        cooldown_ms: 5_000,
+    };
+    let during_policy = store
+        .record_provider_failure_action_with_matched_policy_for_interface(
+            "p",
+            "default",
+            "a",
+            "m",
+            &conn_closed_action,
+            1_020,
+            Some(policy_rule),
+        )
+        .unwrap();
+    assert!(during_policy.available);
+    assert_eq!(
+        during_policy.failure_streak, 9,
+        "policy failure must preserve generic HTTP 403 streak"
+    );
+
+    // Next HTTP 403 must reach 10 and commit cooldown immediately rather than restarting at 1.
+    let tenth_403 = store
+        .record_provider_failure_action("p", "a", "m", &http_403, 1_030)
+        .unwrap();
+    assert!(tenth_403.cooldown);
+    assert_eq!(tenth_403.failure_streak, 10);
+
+    // Conversely, policy streaks must never inflate generic failure_streak on an identity.
+    let store2 = V3ProviderKeyHealthStore::default();
+    for step in 0..2_u64 {
+        let p = store2
+            .record_provider_failure_action_with_matched_policy_for_interface(
+                "p2",
+                "default",
+                "a2",
+                "m2",
+                &conn_closed_action,
+                2_000 + step,
+                Some(policy_rule),
+            )
+            .unwrap();
+        assert!(p.available);
+        assert_eq!(
+            p.failure_streak, 0,
+            "policy streak must not inflate generic failure_streak"
+        );
+    }
+    let http_500 = V3ProviderFailureAction {
+        recovery: V3ProviderRecoveryKind::RecoverableCounted,
+        failure_threshold: 10,
+        failure_fingerprint: build_v3_provider_global_error_fingerprint(500).unwrap(),
+        cooldown_ms: 3_600_000,
+        ..V3ProviderFailureAction::recoverable("http_500")
+    };
+    let after_500 = store2
+        .record_provider_failure_action("p2", "a2", "m2", &http_500, 2_010)
+        .unwrap();
+    assert!(after_500.available);
+    assert_eq!(
+        after_500.failure_streak, 1,
+        "generic failure_streak after 2 policy hits + 1 HTTP 500 must be 1, not inflated to 2 or 3"
+    );
+
+    // Also verify V3ProviderFailureRecord reports policy-owned failure_count on policy hits cleanly.
+    let base_policy = V3ProviderFailurePolicy {
+        failure_threshold: 10,
+        cooldown_ms: 3_600_000,
+        ..V3ProviderFailurePolicy::default()
+    };
+    let store3 = V3ProviderHealthStore::default();
+    let session_scope = V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
+        .expect("session scope");
+    let r1 = store3
+        .record_provider_failure_in_session_with_matched_policy_for_interface(
+            &session_scope,
+            "p3",
+            "default",
+            Some("a3"),
+            Some("m3"),
+            Some("http_403"),
+            build_v3_provider_global_error_fingerprint(403).unwrap(),
+            3_000,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(r1.failure_count, 1);
+    let r_pol = store3
+        .record_provider_failure_in_session_with_matched_policy_for_interface(
+            &session_scope,
+            "p3",
+            "default",
+            Some("a3"),
+            Some("m3"),
+            Some("connection_closed"),
+            None,
+            3_001,
+            Some("xingchiapi_transport_connection_closed"),
+            Some(V3ProviderFailurePolicy {
+                failure_threshold: 3,
+                cooldown_ms: 5_000,
+                ..base_policy
+            }),
+        )
+        .unwrap();
+    assert_eq!(r_pol.failure_count, 1);
+    assert_eq!(r_pol.state, "healthy");
 }

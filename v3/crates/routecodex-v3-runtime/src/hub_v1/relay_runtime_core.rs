@@ -11,16 +11,13 @@
 //! 收敛；JSON 响应链（resp01->02->03->04->05->06）经 `project_json_response` 收敛。
 
 use super::relay_runtime_shared::{
-    handle_provider_failure_with_response_code, provider_response_governance_failure,
-    relay_handoff_entry_state,
+    provider_response_governance_failure, relay_handoff_entry_state,
 };
 use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
 use crate::operation_runner::plan_execution::{
-    run_v3_plan_execution_operator_with_probes, V3PlanExecutionModePolicy, V3PlanExecutionStop,
-    V3PlanExecutionTargetSource,
+    V3PlanExecutionModePolicy, V3PlanExecutionStop, V3PlanExecutionTargetSource,
 };
-use crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key;
 use crate::provider_failure_runtime_policy::{
     v3_relay_provider_policy_now_epoch_ms, v3_relay_provider_target_selection_sample,
     V3ProviderFailureRuntimeHealth, V3RelayProviderFailurePolicyContext,
@@ -31,7 +28,7 @@ use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_provider_responses::{
     ResponsesTransport, V3ProviderError, V3ProviderRequestHeader, V3ProviderResponseBody,
-    V3ProviderSseStream, V3ResponsesProviderTarget, V3Transport13ResponsesHttpRequest,
+    V3ProviderSseStream,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,12 +90,34 @@ pub(super) fn guard_v3_relay_sse_payload(
 /// Relay SSE 首帧守卫：provider 返回 SSE 后、投影前 await 首帧。首帧错误/空流/
 /// 挂起超时 -> V3ProviderError，走 provider 失败策略(reselect 切 provider)。
 /// 保证 provider SSE 错误在响应头前被捕获并切 provider，客户端无感、对话不断流。
+#[cfg(test)]
 async fn guard_relay_sse_first_frame(
+    request_id: &str,
+    provider_id: &str,
+    provider_protocol: V3HubProviderWireProtocol,
+    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
+    sse_first_frame_timeout_ms: Option<u64>,
+    allow_responses_incomplete: bool,
+) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
+    guard_relay_sse_first_frame_with_elapsed(
+        request_id,
+        provider_id,
+        provider_protocol,
+        stream,
+        sse_first_frame_timeout_ms,
+        std::time::Duration::ZERO,
+        allow_responses_incomplete,
+    )
+    .await
+}
+
+pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
     request_id: &str,
     provider_id: &str,
     provider_protocol: V3HubProviderWireProtocol,
     mut stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     sse_first_frame_timeout_ms: Option<u64>,
+    sse_first_frame_elapsed: std::time::Duration,
     allow_responses_incomplete: bool,
 ) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
     use futures_util::StreamExt;
@@ -113,7 +132,8 @@ async fn guard_relay_sse_first_frame(
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),
             reason: "published provider SSE first-frame timeout is missing".to_string(),
-        })?;
+        })?
+        .saturating_sub(sse_first_frame_elapsed);
     let first_frame_deadline = tokio::time::Instant::now() + first_frame_timeout;
     let first = tokio::time::timeout_at(first_frame_deadline, stream.next())
         .await
@@ -285,27 +305,98 @@ pub(crate) fn guard_v3_provider_sse_attempt_deadline(
     ))
 }
 
+fn sse_chunk_has_non_keepalive_frame(
+    decoder: &mut routecodex_v3_sse::SseIncrementalDecoder,
+    chunk: &[u8],
+) -> bool {
+    let raw = routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(chunk);
+    let Ok(frames) = decoder.push(raw) else {
+        // Defer SSE framing errors to the downstream protocol decoder so it owns classification.
+        return true;
+    };
+    for frame in frames {
+        if crate::hub_v1::is_v3_provider_sse_transport_keepalive_frame(frame.frame().fields()) {
+            continue;
+        }
+        let data = crate::hub_v1::collect_v3_provider_sse_json_data(frame.frame().fields());
+        let trimmed = data.trim();
+        if trimmed.is_empty() || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(trimmed)
+        {
+            continue;
+        }
+        if serde_json::from_str::<Value>(trimmed)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .as_deref()
+            == Some("ping")
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 pub(crate) fn guard_v3_provider_sse_idle(
     request_id: &str,
     provider_id: &str,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     idle_timeout: std::time::Duration,
 ) -> routecodex_v3_provider_responses::V3ProviderSseStream {
+    guard_v3_provider_sse_idle_with_first_frame_elapsed(
+        request_id,
+        provider_id,
+        stream,
+        idle_timeout,
+        std::time::Duration::ZERO,
+    )
+}
+
+pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
+    request_id: &str,
+    provider_id: &str,
+    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
+    idle_timeout: std::time::Duration,
+    first_frame_elapsed: std::time::Duration,
+) -> routecodex_v3_provider_responses::V3ProviderSseStream {
     use futures_util::StreamExt;
     let request_id = request_id.to_string();
     let provider_id = provider_id.to_string();
+    let initial_budget = idle_timeout.saturating_sub(first_frame_elapsed);
+    let initial_deadline = Some(tokio::time::Instant::now() + initial_budget);
+    let decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
+        routecodex_v3_sse::SseTransportLimits::default(),
+    );
     Box::pin(futures_util::stream::unfold(
-        (stream, false),
-        move |(mut stream, timed_out)| {
+        (stream, false, initial_deadline, decoder),
+        move |(mut stream, timed_out, mut first_frame_deadline, mut decoder)| {
             let request_id = request_id.clone();
             let provider_id = provider_id.clone();
             async move {
                 if timed_out {
                     return None;
                 }
-                match tokio::time::timeout(idle_timeout, stream.next()).await {
-                    Ok(Some(Ok(chunk))) => Some((Ok(chunk), (stream, false))),
-                    Ok(Some(Err(error))) => Some((Err(error), (stream, false))),
+                let next = match first_frame_deadline {
+                    Some(deadline) => tokio::time::timeout_at(deadline, stream.next()).await,
+                    None => tokio::time::timeout(idle_timeout, stream.next()).await,
+                };
+                match next {
+                    Ok(Some(Ok(chunk))) => {
+                        if first_frame_deadline.is_some()
+                            && sse_chunk_has_non_keepalive_frame(&mut decoder, &chunk)
+                        {
+                            first_frame_deadline = None;
+                        }
+                        Some((Ok(chunk), (stream, false, first_frame_deadline, decoder)))
+                    }
+                    Ok(Some(Err(error))) => {
+                        Some((Err(error), (stream, false, first_frame_deadline, decoder)))
+                    }
                     Ok(None) => None,
                     Err(_) => Some((
                         Err(V3ProviderError::Transport {
@@ -316,7 +407,7 @@ pub(crate) fn guard_v3_provider_sse_idle(
                                 idle_timeout.as_millis()
                             ),
                         }),
-                        (stream, true),
+                        (stream, true, first_frame_deadline, decoder),
                     )),
                 }
             }
@@ -326,7 +417,7 @@ pub(crate) fn guard_v3_provider_sse_idle(
 
 pub(crate) use super::relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, v3_provider_sse_idle_timeout,
-    v3_relay_transport_response_timeout, V3RelayCoreError,
+    v3_relay_transport_response_timeout, v3_relay_transport_send_timeout, V3RelayCoreError,
 };
 
 /// 单次执行完成后，codec 从治理后响应里发布的 Chat Process 事实与治理后
@@ -721,7 +812,7 @@ where
     let mut same_candidate_retries = BTreeMap::<String, usize>::new();
     let mut last_external_http = None;
     let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
-    let mut active_attempt_dispatched = false;
+    let mut active_attempt_dispatched;
     macro_rules! active_failure {
         ($context:expr, $selected:expr, $failure:expr, $state:expr, $retry:expr, $events:expr $(,)?) => {
             active_failure!($context, $selected, $failure, $state, $retry, $events, None)
@@ -810,7 +901,7 @@ where
                     ));
                 }
                 Err(V3PlanExecutionStop::Exhausted {
-                    expanded: exhausted_expanded,
+                    expanded: _exhausted_expanded,
                     exhaustion,
                     source,
                     ..
@@ -1061,8 +1152,11 @@ where
         if let Err(timing_error) = runtime_timing.start_external() {
             return Err(V3RelayCoreError::Target(timing_error));
         }
-        let attempt_timeout =
-            v3_relay_transport_response_timeout(manifest, &selected_target_provider_id);
+        let attempt_timeout = v3_relay_transport_send_timeout(
+            manifest,
+            &selected_target_provider_id,
+            transport_request.stream_intent(),
+        );
         let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
         last_external_http = None;
         request_execution_control.begin_actual_send();
@@ -1182,6 +1276,8 @@ where
             return Err(V3RelayCoreError::Target(timing_error));
         }
         let provider_status = provider_raw.status();
+        let sse_first_frame_elapsed =
+            std::time::Duration::from_millis(provider_raw.sse_first_frame_elapsed_ms());
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 let provider_value: Value = match serde_json::from_slice(&bytes) {
@@ -1237,7 +1333,7 @@ where
                 let projection = if has_business_content {
                     refill.round = None;
                     C::project_json_response(
-                        &request_id,
+                        request_id,
                         failure_session_scope.session_id(),
                         provider_value,
                         provider_wire_protocol,
@@ -1339,7 +1435,7 @@ where
                 observability.timing = Some(
                     runtime_timing
                         .finish_runtime()
-                        .map_err(|timing_error| V3RelayCoreError::Target(timing_error))?,
+                        .map_err(V3RelayCoreError::Target)?,
                 );
                 if let Some(pending) = route_policy_pending.as_ref() {
                     pending
@@ -1372,12 +1468,13 @@ where
                 );
                 let first_frame_result = match tokio::time::timeout_at(
                     attempt_deadline,
-                    guard_relay_sse_first_frame(
+                    guard_relay_sse_first_frame_with_elapsed(
                         request_id,
                         &selected_target_provider_id,
                         provider_wire_protocol,
                         stream,
                         sse_first_frame_timeout_ms,
+                        sse_first_frame_elapsed,
                         C::ENTRY_PROTOCOL == V3HubEntryProtocol::OpenAiChat,
                     ),
                 )
@@ -1457,7 +1554,11 @@ where
                     v3_provider_sse_idle_timeout(manifest, &selected_target_provider_id)
                         .map_err(V3RelayCoreError::Target)?,
                 );
-                let stream_observation = V3RuntimeStreamObservation::default();
+                let stream_observation = V3RuntimeStreamObservation::default()
+                    .with_projection_drop_context(drop_ctx.clone().with_attempt_target(
+                        &selected.route.pool_id,
+                        &selected_target_provider_id,
+                    ));
                 let idle_guarded_stream = observe_v3_provider_sse(
                     idle_guarded_stream,
                     stream_observation.clone(),
@@ -1475,8 +1576,11 @@ where
                         Arc::clone(&local_failure),
                     );
                     let materialized =
-                        super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response(
-                            provider_wire_protocol, stream).await;
+                        super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
+                            provider_wire_protocol,
+                            stream,
+                            &stream_observation,
+                        ).await;
                     if let Some(error) = local_failure
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
@@ -1606,7 +1710,7 @@ where
                     ));
                 }
                 let projected_sse = match C::project_sse(
-                    &request_id,
+                    request_id,
                     idle_guarded_stream,
                     provider_wire_protocol,
                     selected_target_compatibility_profile,
@@ -1962,7 +2066,7 @@ where
                 observability.timing = Some(
                     runtime_timing
                         .finish_runtime()
-                        .map_err(|timing_error| V3RelayCoreError::Target(timing_error))?,
+                        .map_err(V3RelayCoreError::Target)?,
                 );
                 if let Some(pending) = route_policy_pending.as_ref() {
                     pending
@@ -2048,7 +2152,7 @@ where
     };
     loop {
         carrier.round = None;
-        let output = execute_v3_relay_runtime_core::<C, T>(
+        let output = Box::pin(execute_v3_relay_runtime_core::<C, T>(
             manifest,
             server_id,
             failure_session_scope.clone(),
@@ -2058,13 +2162,13 @@ where
             payload.clone(),
             transport,
             provider_health.clone(),
-            retry_policy.clone(),
+            retry_policy,
             Vec::new(),
             true,
             initial_handoff.take(),
             &mut failure_events,
             &mut carrier,
-        )
+        ))
         .await
         .map_err(|error| (error, failure_events.clone()))?;
         let Some(round) = carrier.round.take() else {

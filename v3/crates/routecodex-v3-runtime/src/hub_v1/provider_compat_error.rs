@@ -54,7 +54,6 @@ pub(crate) fn classify_v3_provider_compat_error(
     } else if matches!(stage, "request" | "request_protocol")
         && (reason.starts_with("ProviderCompatIncompatibleContent")
             || reason.contains("MalformedOutboundField")
-            || reason.contains("UnmappedOutboundFields")
             || reason.contains("codec malformed"))
     {
         V3ProviderCompatError {

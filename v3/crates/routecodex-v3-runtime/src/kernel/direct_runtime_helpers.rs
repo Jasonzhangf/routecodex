@@ -13,7 +13,10 @@ fn v3_direct_retired_continuation_error(
 
 fn v3_direct_admit_pinned_target(
     selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
-) -> Result<routecodex_v3_target::V3Target10ConcreteProviderSelected, V3ResponsesDirectRuntimeOutput>
+) -> Result<
+    routecodex_v3_target::V3Target10ConcreteProviderSelected,
+    Box<V3ResponsesDirectRuntimeOutput>,
+>
 {
     // A pinned route is selected once by Router/Target. Sending the request is
     // not a second admission boundary.
@@ -148,6 +151,7 @@ pub(crate) struct V3DirectProviderFailurePolicyContext<
     'ctx,
     R: V3ProviderAvailabilityReader + ?Sized,
 > {
+    manifest: Option<&'ctx V3Config05ManifestPublished>,
     failure_session_scope: &'ctx V3ProviderFailureSessionScope,
     provider_health: &'ctx V3ProviderFailureRuntimeHealth,
     recovery_control: Option<&'ctx crate::execution_control::V3RequestExecutionControl>,
@@ -158,8 +162,8 @@ pub(crate) struct V3DirectProviderFailurePolicyContext<
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectPolicyFailure {
-    pub(crate) original_source: V3Error01SourceRaised,
-    pub(crate) policy_failure: V3Error01SourceRaised,
+    pub(crate) original_source: Box<V3Error01SourceRaised>,
+    pub(crate) policy_failure: Box<V3Error01SourceRaised>,
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyState<'state> {
@@ -174,14 +178,14 @@ fn direct_policy_failure(
     error: impl std::fmt::Display,
 ) -> DirectPolicyFailure {
     DirectPolicyFailure {
-        original_source: original_source.clone(),
+        original_source: Box::new(original_source.clone()),
         // A policy failure is the diagnostic leaf, not another Source01 run.
-        policy_failure: build_v3_error_01_source_raised(
+        policy_failure: Box::new(build_v3_error_01_source_raised(
             V3ErrorSourceKind::RuntimeFailure,
             source_stage,
             "v3_route_target_runtime_failure",
             error.to_string(),
-        ),
+        )),
     }
 }
 
@@ -234,19 +238,24 @@ fn run_v3_direct_policy_error_02_to_05_decision(
 
 fn record_v3_direct_provider_failure_record(
     provider_health: &V3ProviderFailureRuntimeHealth,
+    manifest: Option<&V3Config05ManifestPublished>,
     failure_session_scope: &V3ProviderFailureSessionScope,
     selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
     source: &V3Error01SourceRaised,
+    status: u16,
     now_epoch_ms: u64,
 ) -> crate::shared::V3DirectSourceResult<V3ProviderFailureRecord> {
     provider_health
-        .record_provider_failure_record_from_source_for_interface(
+        .record_provider_failure_record_from_source_with_policy_for_interface(
+            manifest,
             failure_session_scope,
             &selected.candidate.provider_id,
             &selected.candidate.interface_id,
+            Some(&selected.candidate.provider_type),
             Some(&selected.candidate.auth_alias),
             Some(&selected.candidate.model_id),
             source,
+            status,
             now_epoch_ms,
         )
         .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
@@ -431,7 +440,7 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
         )
         .expect_err("the SDK must reject a non-object Error02 projection");
 
-        assert_eq!(failure.original_source, original_source);
+        assert_eq!(failure.original_source.as_ref(), &original_source);
         assert_eq!(
             failure.policy_failure.source_kind,
             V3ErrorSourceKind::RuntimeFailure
@@ -461,7 +470,7 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
         );
         assert_eq!(
             output.diagnostic_source.as_ref(),
-            Some(&failure.policy_failure)
+            Some(failure.policy_failure.as_ref())
         );
         assert_eq!(output.diagnostic_cause.as_ref(), Some(&original_source));
         assert_eq!(
@@ -477,7 +486,7 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
         );
         assert_eq!(
             no_response.diagnostic_source.as_ref(),
-            Some(&policy_failure)
+            Some(policy_failure.as_ref())
         );
         assert_eq!(
             no_response.diagnostic_cause.as_ref(),
@@ -679,10 +688,12 @@ targets = [
         provider_health
             .store()
             .record_provider_cooldown_failure_for_interface(
-                "a",
+                routecodex_v3_provider_responses::V3ProviderIdentityRef::new(
+                    "a",
+                    Some("ka"),
+                    Some("m"),
+                ),
                 "default",
-                Some("ka"),
-                Some("m"),
                 "test cooldown",
                 now_ms,
                 600_000,
@@ -776,10 +787,12 @@ targets = [
         provider_health
             .store()
             .record_provider_cooldown_failure_for_interface(
-                "a",
+                routecodex_v3_provider_responses::V3ProviderIdentityRef::new(
+                    "a",
+                    Some("ka"),
+                    Some("m"),
+                ),
                 "default",
-                Some("ka"),
-                Some("m"),
                 "test cooldown",
                 now_ms,
                 600_000,
@@ -1171,7 +1184,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
                                     failure_now_ms,
                                 )
                                 .available)
-                            .then(|| key)
+                            .then_some(key)
                     });
                 }
             }
@@ -1283,21 +1296,25 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     } else {
         match record_v3_direct_provider_failure_record(
             context.provider_health,
+            context.manifest,
             context.failure_session_scope,
             selected,
             &source,
+            status,
             failure_now_ms,
         ) {
             Ok(record) => record,
             Err(Ok(policy_failure)) => {
                 return Err(DirectPolicyFailure {
-                    original_source: source.clone(),
-                    policy_failure,
+                    original_source: Box::new(source.clone()),
+                    policy_failure: Box::new(policy_failure),
                 })
             }
             Err(Err(fault)) => {
                 return Err(DirectPolicyFailure {
-                    original_source: fault.original_source.unwrap_or_else(|| source.clone()),
+                    original_source: fault
+                        .original_source
+                        .unwrap_or_else(|| Box::new(source.clone())),
                     policy_failure: fault.policy_failure,
                 })
             }
