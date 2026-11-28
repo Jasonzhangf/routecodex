@@ -64,13 +64,30 @@ AppServerTransport      -> session_status + send_message trait boundary
   starve timers.
 - Control server health and shutdown round-trip are covered by a real Unix
   socket test.
+- Internal `rccv3-hooksd` startup receives a unique per-attempt bind-receipt
+  path and attempt ID from the lifecycle. After `ControlServer` binds, hooksd
+  atomically publishes the exact socket device/inode/type, exact socket path,
+  process-group ID, protocol, and attempt ID. The lifecycle consumes and
+  removes this receipt on success or failed-start cleanup. It removes a socket
+  after failed startup only when the receipt matches that attempt and the
+  current leaf still has the recorded socket identity. Missing, malformed,
+  foreign, or replacement-identity receipts preserve the leaf. Receipt write
+  failure does not create ownership evidence. A failed bind against a live
+  pre-existing socket therefore leaves its path and listener intact, with
+  `EADDRINUSE` retained in durable stderr; an owned bind followed by failure
+  before readiness is still removed after the attempt's process group stops.
+  Covered by
+  `internal_hooksd_failed_bind_preserves_preexisting_live_socket_and_health`,
+  `internal_hooksd_start_failure_removes_control_socket_after_owned_group_stops`,
+  and `control_server_publishes_exact_bind_receipt`.
 - Control-socket bind never unlinks an existing path: `ControlServer` binds
   directly and fails `AddrInUse` when any path is present, so a second daemon
   can never remove a live daemon's socket. Stale-socket cleanup is owned by the
   lifecycle start path, which removes a leftover control socket only after it
   has verified the persisted process-group identity and confirmed the previous
   group is dead. The stop path removes the socket only after the owned group is
-  confirmed stopped. Covered by
+  confirmed stopped and only when the persisted socket identity is present.
+  A missing receipt or persisted identity leaves the socket in place. Covered by
   `control_server_refuses_to_hijack_live_socket`.
 - Handlers mounted through `ControlRequest::MountHandler` are persisted and
   re-mounted on restart through the same `mount_handler_config` path, so a

@@ -1,6 +1,8 @@
 use super::*;
 use routecodex_v3_hooks::{
-    hooks_unavailable, HooksUnavailableReason, PROTOCOL as RCC_HOOKS_SIDECAR_PROTOCOL,
+    hooks_unavailable, ControlBindReceipt, HooksUnavailableReason, CONTROL_BIND_ATTEMPT_ENV,
+    CONTROL_BIND_RECEIPT_ENV, CONTROL_BIND_RECEIPT_PROTOCOL,
+    PROTOCOL as RCC_HOOKS_SIDECAR_PROTOCOL,
 };
 use serde_json::Value;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -66,11 +68,67 @@ struct CodexAppSocketIdentity {
 }
 
 #[derive(Debug)]
-struct CodexAppSocketCleanup {
+pub(super) struct CodexAppSocketCleanup {
     path: PathBuf,
     install_root: PathBuf,
     pre_start_identity: Option<CodexAppSocketIdentity>,
     startup_identity: Option<CodexAppSocketIdentity>,
+}
+
+pub(super) struct HooksSidecarBindAttempt {
+    pub(super) receipt_path: PathBuf,
+    pub(super) attempt_id: String,
+    process_group_id: libc::pid_t,
+    socket_path: PathBuf,
+}
+
+impl HooksSidecarBindAttempt {
+    pub(super) fn new(
+        instance_dir: &Path,
+        process_group_id: libc::pid_t,
+        leader_start_token: &str,
+    ) -> Self {
+        let attempt_id = format!("{process_group_id}-{leader_start_token}")
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                    character
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>();
+        Self {
+            receipt_path: instance_dir.join(format!("hooks-sidecar-bind-{attempt_id}.json")),
+            attempt_id,
+            process_group_id,
+            socket_path: instance_dir.join("hooks-sidecar.sock"),
+        }
+    }
+
+    fn read_identity(&self) -> Option<CodexAppSocketIdentity> {
+        let receipt: ControlBindReceipt =
+            serde_json::from_slice(&fs::read(&self.receipt_path).ok()?).ok()?;
+        if receipt.protocol != CONTROL_BIND_RECEIPT_PROTOCOL
+            || receipt.attempt_id != self.attempt_id
+            || receipt.process_group_id != self.process_group_id
+            || receipt.socket_path != self.socket_path
+            || !receipt.is_socket
+        {
+            return None;
+        }
+        let identity = CodexAppSocketIdentity {
+            device: receipt.device,
+            inode: receipt.inode,
+            is_socket: receipt.is_socket,
+        };
+        sidecar_control_socket_identity_matches(&self.socket_path, Some(identity))
+            .then_some(identity)
+    }
+
+    fn remove_receipt(&self) -> Result<(), V3LifecycleError> {
+        remove_file_if_present(&self.receipt_path)
+    }
 }
 
 impl From<&CodexAppSocketCleanup> for PersistedCodexAppSocketCleanup {
@@ -721,8 +779,7 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
         return Err(V3LifecycleError::HooksSidecarStartCancelled);
     }
     let process_record_path = instance_dir.join(HOOKS_SIDECAR_PROCESS_FILE);
-    let mut stale_process_group_confirmed_dead = false;
-    let mut stale_control_socket_identity = None;
+    let control_socket = instance_dir.join("hooks-sidecar.sock");
     if process_record_path.exists() {
         if hooks_sidecar_process_group_is_alive(instance_dir)? {
             return Err(optional_hooks_error(
@@ -731,17 +788,31 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
                 ),
             ));
         }
-        let stale_record = read_json::<V3HooksSidecarProcessRecord>(&process_record_path).ok();
-        if let Some(cleanup) = stale_record
-            .as_ref()
-            .and_then(|record| record.codexapp_socket_cleanup.as_ref())
-        {
-            cleanup_codexapp_socket(&cleanup.into())?;
+        match read_json::<V3HooksSidecarProcessRecord>(&process_record_path) {
+            Ok(stale_record) => {
+                if finish_forced_sidecar_cleanup(instance_dir, &process_record_path, &stale_record)?
+                    == ForcedSidecarCleanup::RecordPreserved
+                {
+                    return Err(optional_hooks_error(
+                        V3LifecycleError::HooksControlValidation(
+                            "hooks sidecar control socket identity is unavailable for stale cleanup"
+                                .to_string(),
+                        ),
+                    ));
+                }
+            }
+            Err(_) => {
+                if control_socket_exists_as_socket(&control_socket)? {
+                    return Err(optional_hooks_error(
+                        V3LifecycleError::HooksControlValidation(
+                            "hooks sidecar control socket identity is unavailable for stale cleanup"
+                                .to_string(),
+                        ),
+                    ));
+                }
+                fs::remove_file(&process_record_path)?;
+            }
         }
-        stale_control_socket_identity =
-            stale_record.and_then(|record| record.control_socket_identity);
-        fs::remove_file(&process_record_path)?;
-        stale_process_group_confirmed_dead = true;
     }
     let runtime_mode = hooks_runtime_mode(&record, &record_path)
         .map_err(|error| optional_hooks_error_reason(HooksUnavailableReason::Missing, error))?;
@@ -791,20 +862,6 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
     } else {
         None
     };
-    let control_socket = instance_dir.join("hooks-sidecar.sock");
-    if internal_hooksd.is_some() && stale_process_group_confirmed_dead {
-        // Stale-socket cleanup belongs to the lifecycle owner, which has just
-        // verified the persisted process-group identity: a record that exists
-        // and is still alive already returned above, and an unverifiable
-        // record propagates before this point. The new sidecar has not been
-        // spawned yet, so any leftover socket in this owned instance directory
-        // is stale; remove it by recorded identity when available, otherwise
-        // only after confirming the path is still a socket.
-        match stale_control_socket_identity {
-            Some(identity) => remove_file_if_identity_matches(&control_socket, identity)?,
-            None => remove_control_socket_if_present(&control_socket)?,
-        }
-    }
     let appserver_socket = if internal_hooksd.is_some() {
         optional_record_path(&record, "appserver_socket").map_err(optional_hooks_error)?
     } else {
@@ -898,12 +955,36 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
             .await;
         }
     };
+    let bind_attempt = internal_hooksd
+        .as_ref()
+        .map(|_| HooksSidecarBindAttempt::new(instance_dir, process_group_id, &leader_start_token));
+    if let Some(attempt) = bind_attempt.as_ref() {
+        if let Err(error) = remove_file_if_present(&attempt.receipt_path) {
+            return finish_sidecar_start_failure(
+                optional_hooks_error(error),
+                None,
+                group_leader,
+                process_group_id,
+                leader_pid,
+                &leader_start_token,
+                &process_record_path,
+                Some(control_socket.as_path()),
+                socket_cleanup,
+            )
+            .await;
+        }
+    }
     let mut sidecar_command = if let Some(binary) = internal_hooksd.as_deref() {
         let mut command = TokioCommand::new(binary);
         command.env(
             "ROUTECODEX_HOOKSD_PARENT_PID",
             std::process::id().to_string(),
         );
+        if let Some(attempt) = bind_attempt.as_ref() {
+            command
+                .env(CONTROL_BIND_RECEIPT_ENV, &attempt.receipt_path)
+                .env(CONTROL_BIND_ATTEMPT_ENV, &attempt.attempt_id);
+        }
         command.arg("--socket").arg(&control_socket);
         if let Some(socket) = appserver_socket.as_deref() {
             command.arg("--appserver-socket").arg(socket);
@@ -1136,11 +1217,9 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
         )
         .await;
     }
-    let control_socket_identity = internal_hooksd.as_ref().and_then(|_| {
-        fs::symlink_metadata(&control_socket)
-            .ok()
-            .map(|metadata| codexapp_socket_identity(&metadata))
-    });
+    let control_socket_identity = bind_attempt
+        .as_ref()
+        .and_then(HooksSidecarBindAttempt::read_identity);
     if internal_hooksd.is_some() {
         let mut record: V3HooksSidecarProcessRecord = match read_json(&process_record_path) {
             Ok(record) => record,
@@ -1173,6 +1252,22 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
                 socket_cleanup,
             )
             .await;
+        }
+        if let Some(attempt) = bind_attempt.as_ref() {
+            if let Err(error) = attempt.remove_receipt() {
+                return finish_sidecar_start_failure(
+                    optional_hooks_error(error),
+                    Some(child),
+                    group_leader,
+                    process_group_id,
+                    leader_pid,
+                    &leader_start_token,
+                    &process_record_path,
+                    Some(control_socket.as_path()),
+                    socket_cleanup,
+                )
+                .await;
+            }
         }
     }
     if internal_hooksd.is_none() {
@@ -1297,7 +1392,7 @@ fn optionalize_hooks_setup_error(error: V3LifecycleError) -> V3LifecycleError {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn finish_sidecar_start_failure(
+pub(super) async fn finish_sidecar_start_failure(
     startup: V3LifecycleError,
     mut child: Option<Child>,
     mut group_leader: Child,
@@ -1308,11 +1403,11 @@ async fn finish_sidecar_start_failure(
     control_socket_path: Option<&Path>,
     mut socket_cleanup: Option<CodexAppSocketCleanup>,
 ) -> Result<Option<V3HooksSidecarProcess>, V3LifecycleError> {
-    let control_socket_identity = control_socket_path.and_then(|path| {
-        fs::symlink_metadata(path)
-            .ok()
-            .map(|metadata| codexapp_socket_identity(&metadata))
-    });
+    let bind_attempt = control_socket_path
+        .and_then(Path::parent)
+        .map(|instance_dir| {
+            HooksSidecarBindAttempt::new(instance_dir, process_group_id, leader_start_token)
+        });
     if let Some(cleanup) = socket_cleanup.as_mut() {
         cleanup.startup_identity = match fs::symlink_metadata(&cleanup.path) {
             Ok(metadata) => Some(codexapp_socket_identity(&metadata)),
@@ -1330,6 +1425,9 @@ async fn finish_sidecar_start_failure(
     .await;
     match termination {
         Ok(()) => {
+            let control_socket_identity = bind_attempt
+                .as_ref()
+                .and_then(HooksSidecarBindAttempt::read_identity);
             let mut cleanup_failure = None;
             if let Err(error) = remove_file_if_present(process_record_path) {
                 cleanup_failure = Some(format!(
@@ -1349,10 +1447,13 @@ async fn finish_sidecar_start_failure(
                             None => detail,
                         });
                     }
-                } else if let Err(error) = remove_control_socket_if_present(control_socket_path) {
+                }
+            }
+            if let Some(attempt) = bind_attempt.as_ref() {
+                if let Err(error) = attempt.remove_receipt() {
                     let detail = format!(
-                        "hooks sidecar control socket cleanup failed: {}; {error}",
-                        control_socket_path.display()
+                        "hooks sidecar bind receipt cleanup failed: {}; {error}",
+                        attempt.receipt_path.display()
                     );
                     cleanup_failure = Some(match cleanup_failure {
                         Some(existing) => format!("{existing}; {detail}"),
@@ -1482,9 +1583,8 @@ impl V3HooksSidecarProcess {
             cleanup_codexapp_socket(cleanup)?;
         }
         if let Some(control_socket_path) = self.control_socket_path.as_ref() {
-            match self.control_socket_identity {
-                Some(identity) => remove_file_if_identity_matches(control_socket_path, identity)?,
-                None => remove_control_socket_if_present(control_socket_path)?,
+            if let Some(identity) = self.control_socket_identity {
+                remove_file_if_identity_matches(control_socket_path, identity)?;
             }
         }
         if self.process_record_path.exists() {
