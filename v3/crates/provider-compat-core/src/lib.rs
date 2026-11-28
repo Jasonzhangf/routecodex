@@ -22,6 +22,8 @@ pub use custom_tool_function::SseState as CustomToolFunctionSseState;
 pub use custom_tool_function::PROFILE as CUSTOM_TOOL_FUNCTION_PROFILE;
 pub use custom_tool_function::{compile_custom_tool_function_binding, CustomToolFunctionBinding};
 
+pub const XINGCHIAPI_AGENT_MESSAGE_PROFILE: &str = "responses:xingchiapi-agent-message";
+
 /// DeepSeek Console Go responses 网关的响应侧 custom/function 工具回射入口：
 /// 上游以 `function_call` 返回映射过的 function 工具（exec_command 等），客户端
 /// 声明的是 custom 工具形态，必须在进入客户端前回射为 `custom_tool_call`，
@@ -141,6 +143,53 @@ pub mod req_outbound_stage3_compat {
 }
 
 pub fn run_req_outbound_stage3_compat(
+    input: ReqOutboundCompatInput,
+) -> Result<CompatResult, String> {
+    run_req_outbound_stage3_compat_with_drops(input).map(|(result, _)| result)
+}
+
+/// Private omissions carry paths only; opaque content never enters diagnostics.
+pub fn run_req_outbound_stage3_compat_with_drops(
+    mut input: ReqOutboundCompatInput,
+) -> Result<(CompatResult, Vec<String>), String> {
+    let mut drops = Vec::new();
+    if pick_compat_profile(&input).as_deref() == Some(XINGCHIAPI_AGENT_MESSAGE_PROFILE)
+        && provider_protocol_matches(
+            input.adapter_context.provider_protocol.as_ref(),
+            "openai-responses",
+        )
+    {
+        if let Some(items) = input.payload.get_mut("input").and_then(Value::as_array_mut) {
+            for (index, item) in items.iter_mut().enumerate() {
+                if item["type"] != "agent_message" {
+                    continue;
+                }
+                let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) else {
+                    continue;
+                };
+                let removed = parts
+                    .iter()
+                    .filter(|part| part["type"] == "encrypted_content")
+                    .count();
+                if removed == 0 {
+                    continue;
+                }
+                if removed == parts.len() {
+                    return Err(format!("ProviderCompatIncompatibleContent path=$.input[{index}].content profile={XINGCHIAPI_AGENT_MESSAGE_PROFILE}"));
+                }
+                for (part_index, part) in parts.iter().enumerate() {
+                    if part["type"] == "encrypted_content" {
+                        drops.push(format!("$.input[{index}].content[{part_index}]"));
+                    }
+                }
+                parts.retain(|part| part["type"] != "encrypted_content");
+            }
+        }
+    }
+    run_req_outbound_stage3_compat_inner(input).map(|result| (result, drops))
+}
+
+fn run_req_outbound_stage3_compat_inner(
     input: ReqOutboundCompatInput,
 ) -> Result<CompatResult, String> {
     validate_provider_payload_boundary(&input.payload)?;
