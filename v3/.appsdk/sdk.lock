@@ -1,7 +1,7 @@
 {
   "binary_ref": "project-sdk",
-  "bundle_digest": "sha256:62dbfd44f5c8ef38352420da3263ff397f206bf3fad0e5a9769f48a8f8eed09c",
-  "bundle_manifest_digest": "sha256:47142ab097093bab968410f4d296009e643fa7fc87acca4c24f8dd2f50a9d40b",
+  "bundle_digest": "sha256:fb0ffa7cdd65029dbfe2fb7838703a91f0a6eaaecd6262687af802348cba2be7",
+  "bundle_manifest_digest": "sha256:083f7edcfcb76cbf96b89a3350ff3621821b459ced91535527fb63b9d37e12dc",
   "bundle_resources": {
     "contracts": [
       "contracts/sdk-bundle.manifest.json",
@@ -109,7 +109,8 @@
       "docs/architecture/development-process-control-harness.md",
       "docs/architecture/appsdk-governance-architecture.md",
       "docs/design/project-memory.md",
-      "docs/design/appsdk-global-registry.md"
+      "docs/design/appsdk-global-registry.md",
+      "docs/design/appsdk-ontology-governance.md"
     ],
     "rules": [
       "skills/appsdk-project-governance/SKILL.md"
@@ -124,6 +125,7 @@
       "skills/appsdk-project-governance/references/development-debug.md",
       "skills/appsdk-project-governance/references/goal-prompt.md",
       "skills/appsdk-project-governance/references/init-prompts.md",
+      "skills/appsdk-project-governance/references/ontology-governance.md",
       "skills/appsdk-project-governance/references/process-control-harness.md",
       "skills/appsdk-project-governance/references/review-delivery.md",
       "skills/appsdk-project-governance/references/authoritative-review-template.md",
@@ -139,7 +141,8 @@
   "previous_bundle_digest": "sha256:8f1e5af4b6bc757df2328f02f5de70479e17e157dc475262cacb7c1484161358",
   "previous_bundle_digests": [
     "sha256:8f1e5af4b6bc757df2328f02f5de70479e17e157dc475262cacb7c1484161358",
-    "sha256:868fe60e645e4215c87a511c04f940589d7d1096e1835e8d444da44357a85bd4"
+    "sha256:868fe60e645e4215c87a511c04f940589d7d1096e1835e8d444da44357a85bd4",
+    "sha256:62dbfd44f5c8ef38352420da3263ff397f206bf3fad0e5a9769f48a8f8eed09c"
   ],
   "sdk": "appsdk",
   "version": "0.1.0015"
