@@ -127,7 +127,7 @@ impl ProviderRespCompat02ProviderCompat {
     }
 }
 
-fn apply_v3_provider_resp_compat(
+pub(super) fn apply_v3_provider_resp_compat(
     input: &V3ProviderRespInbound01Raw,
     profile: &V3ProviderCompatProfileId,
 ) -> Result<Value, V3ProviderCompatError> {

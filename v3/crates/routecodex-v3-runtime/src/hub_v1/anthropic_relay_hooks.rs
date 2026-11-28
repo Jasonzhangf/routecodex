@@ -1,7 +1,7 @@
 use super::{
     anthropic_codec::encode_v3_anthropic_request_as_responses_semantic,
     build_v3_hub_req_inbound_01_client_raw, build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01,
-    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03,
+    try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector,
     validate_v3_anthropic_hub_response_payload_for_client_projection, V3AnthropicCodecError,
     V3HubEntryProtocol, V3HubExecutionMode, V3HubOpaquePayload, V3HubProviderWireProtocol,
     V3HubReqInbound01ClientRaw, V3HubReqInbound02Normalized, V3HubRespChatProcess03Governed,
@@ -20,6 +20,8 @@ pub enum V3AnthropicRelayProtocolHookError {
     ProviderWireProtocolNotResponses,
     #[error(transparent)]
     Codec(#[from] V3AnthropicCodecError),
+    #[error("operation runner failed: {0}")]
+    OperationRunner(String),
 }
 
 impl V3HubReqInbound02Normalized {
@@ -111,7 +113,8 @@ pub fn run_v3_anthropic_relay_client_projection_hook(
         entry_protocol,
         transport_intent,
     )?;
-    Ok(build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03(governed))
+    try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(governed, Ok)
+        .map_err(|error| V3AnthropicRelayProtocolHookError::OperationRunner(error.to_string()))
 }
 
 fn assert_anthropic_relay_responses_axes(
