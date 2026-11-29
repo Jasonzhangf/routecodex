@@ -1,3 +1,4 @@
+pub mod skeleton;
 mod common;
 pub(crate) use common::{
     v3_feature_enabled_for_server, v3_tool_thinking_enabled_for_server, V3HubOpaquePayload,

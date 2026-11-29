@@ -1,3 +1,6 @@
+pub mod identity_policy;
+pub use identity_policy::*;
+
 use routecodex_v3_debug::V3Debug01NodeEventRegistered;
 use serde::Serialize;
 
