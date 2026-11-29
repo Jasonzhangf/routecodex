@@ -390,6 +390,7 @@ pub(crate) fn signal_explicit_pid(
     Err(V3LifecycleError::Io(error))
 }
 
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -399,6 +400,26 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let handle = win32_proc::OpenProcess(
+            win32_proc::PROCESS_QUERY_LIMITED_INFORMATION | win32_proc::SYNCHRONIZE,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            return win32_proc::GetLastError() == win32_proc::ERROR_ACCESS_DENIED;
+        }
+        let wait_status = win32_proc::WaitForSingleObject(handle, 0);
+        win32_proc::CloseHandle(handle);
+        wait_status == win32_proc::WAIT_TIMEOUT
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -473,7 +494,9 @@ mod win32_proc {
     }
 
     pub(super) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    pub(super) const STILL_ACTIVE: u32 = 259;
+    pub(super) const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub(super) const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    pub(super) const ERROR_ACCESS_DENIED: u32 = 5;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -482,10 +505,8 @@ mod win32_proc {
             inherit_handle: i32,
             process_id: u32,
         ) -> *mut core::ffi::c_void;
-        pub(super) fn GetExitCodeProcess(
-            process: *mut core::ffi::c_void,
-            exit_code: *mut u32,
-        ) -> i32;
+        pub(super) fn WaitForSingleObject(handle: *mut core::ffi::c_void, milliseconds: u32)
+            -> u32;
         pub(super) fn GetProcessTimes(
             process: *mut core::ffi::c_void,
             creation_time: *mut FileTime,
@@ -494,6 +515,7 @@ mod win32_proc {
             user_time: *mut FileTime,
         ) -> i32;
         pub(super) fn CloseHandle(object: *mut core::ffi::c_void) -> i32;
+        pub(super) fn GetLastError() -> u32;
     }
 }
 
@@ -503,13 +525,15 @@ pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3Lifecycl
         return Ok(None);
     }
     unsafe {
-        let handle = win32_proc::OpenProcess(win32_proc::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = win32_proc::OpenProcess(
+            win32_proc::PROCESS_QUERY_LIMITED_INFORMATION | win32_proc::SYNCHRONIZE,
+            0,
+            pid,
+        );
         if handle.is_null() {
             return Ok(None);
         }
-        let mut exit_code: u32 = 0;
-        let still_running = win32_proc::GetExitCodeProcess(handle, &mut exit_code) != 0
-            && exit_code == win32_proc::STILL_ACTIVE;
+        let still_running = win32_proc::WaitForSingleObject(handle, 0) == win32_proc::WAIT_TIMEOUT;
         let mut creation = win32_proc::FileTime {
             dw_low_date_time: 0,
             dw_high_date_time: 0,

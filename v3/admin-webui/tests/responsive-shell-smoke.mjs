@@ -357,6 +357,29 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(panelText.includes("Score unavailable for 1 active-key member(s)."), `dashboard must surface unavailable notice: ${panelText}`);
     assert.ok(!panelText.includes("All providers and keys are healthy"), "dashboard must not claim healthy when score_milli is unavailable");
 
+    activeKeysBody = {
+      pools: [
+        {
+          server_id: "broken",
+          routing_group_id: { toString: null },
+          pool_id: { toString: null },
+          health: [{ provider_id: "p_bad", auth_alias: { toString: null }, model_id: "m_bad", eligible: false, score_milli: { toString: null } }],
+        },
+        {
+          server_id: "alpha",
+          routing_group_id: "shared",
+          pool_id: "default",
+          health: [{ provider_id: "p1", auth_alias: "k1", model_id: "m1", eligible: true, score_milli: 75 }],
+        },
+      ],
+      errors: [],
+    };
+    globalThis.document.getElementById("refresh-btn").click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const malformedMixText = collectMockText(cooldownPanel).join("\n");
+    assert.ok(malformedMixText.includes("alpha / shared / default"), `valid pool must still render alongside malformed pool: ${malformedMixText}`);
+    assert.ok(malformedMixText.includes("p_bad"), `malformed non-string fields must degrade without throwing: ${malformedMixText}`);
+
     activeKeysBody = { pools: [], errors: [] };
     globalThis.document.getElementById("refresh-btn").click();
     await new Promise((resolve) => setTimeout(resolve, 25));

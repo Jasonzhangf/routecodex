@@ -279,6 +279,15 @@ async fn send_selection_control(
         )
     })?;
     let status = response.status();
+    let is_json = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            let lower = value.to_ascii_lowercase();
+            lower.contains("application/json") || lower.contains("+json")
+        })
+        .unwrap_or(false);
     let body_bytes = response.bytes().await.map_err(|error| {
         (
             StatusCode::BAD_GATEWAY,
@@ -286,21 +295,12 @@ async fn send_selection_control(
         )
     })?;
     if !status.is_success() {
-        return match serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-            Ok(payload) => Ok((status, Json(payload))),
-            Err(_) => {
-                let text = String::from_utf8_lossy(&body_bytes).trim().to_string();
-                let msg = if text.is_empty() {
-                    status
-                        .canonical_reason()
-                        .unwrap_or("selection control error")
-                        .to_string()
-                } else {
-                    text
-                };
-                Err((status, msg))
+        if is_json {
+            if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+                return Ok((status, Json(payload)));
             }
-        };
+        }
+        return Err((status, String::from_utf8_lossy(&body_bytes).into_owned()));
     }
     let payload: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|error| {
         (
@@ -587,7 +587,26 @@ mod selection_control_tests {
                 listener_503,
                 Router::new().route(
                     "/_routecodex/selection/active-keys",
-                    get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining") }),
+                    get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining\n") }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        let listener_plain_json = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_plain_json = listener_plain_json.local_addr().unwrap().port();
+        let task_plain_json = tokio::spawn(async move {
+            axum::serve(
+                listener_plain_json,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(|| async {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            "{\"fake\":true}\n",
+                        )
+                    }),
                 ),
             )
             .await
@@ -605,6 +624,7 @@ mod selection_control_tests {
             format!(
                 "version = 3\n\
                  [servers.alpha]\nbind = \"127.0.0.1\"\nport = {port_ok}\n[servers.alpha.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
+                 [servers.delta_plain_json]\nbind = \"127.0.0.1\"\nport = {port_plain_json}\n[servers.delta_plain_json.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
                  [servers.gamma_draining]\nbind = \"127.0.0.1\"\nport = {port_503}\n[servers.gamma_draining.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n"
             ),
         )
@@ -631,16 +651,19 @@ mod selection_control_tests {
         assert_eq!(pools.len(), 1);
         assert_eq!(pools[0]["server_id"], "alpha");
         let errors = body["errors"].as_array().unwrap();
-        assert_eq!(errors.len(), 2);
+        assert_eq!(errors.len(), 3);
         assert_eq!(errors[0]["server_id"], "alpha");
         assert_eq!(errors[0]["status"], 502);
         assert!(errors[0]["error"]
             .as_str()
             .unwrap()
             .contains("pool entry must be an object"));
-        assert_eq!(errors[1]["server_id"], "gamma_draining");
+        assert_eq!(errors[1]["server_id"], "delta_plain_json");
         assert_eq!(errors[1]["status"], 503);
-        assert_eq!(errors[1]["error"], "draining");
+        assert_eq!(errors[1]["error"], "{\"fake\":true}\n");
+        assert_eq!(errors[2]["server_id"], "gamma_draining");
+        assert_eq!(errors[2]["status"], 503);
+        assert_eq!(errors[2]["error"], "draining\n");
 
         let direct = client
             .get(format!(
@@ -650,14 +673,16 @@ mod selection_control_tests {
             .await
             .unwrap();
         assert_eq!(direct.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(direct.text().await.unwrap(), "draining");
+        assert_eq!(direct.text().await.unwrap(), "draining\n");
 
         admin_task.abort();
         task_ok.abort();
         task_503.abort();
+        task_plain_json.abort();
         let _ = admin_task.await;
         let _ = task_ok.await;
         let _ = task_503.await;
+        let _ = task_plain_json.await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

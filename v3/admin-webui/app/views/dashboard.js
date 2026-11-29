@@ -297,11 +297,27 @@ function renderPorts(data) {
   );
 }
 
+function safeText(value, fallback = "") {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return fallback;
+}
+
+function finiteScore(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function renderScoreBar(scoreMilli) {
-  if (scoreMilli == null || !Number.isFinite(Number(scoreMilli))) {
+  const numeric = finiteScore(scoreMilli);
+  if (numeric === null) {
     return el("span", "muted", "score n/a");
   }
-  const score = Math.max(10, Math.min(150, Number(scoreMilli)));
+  const score = Math.max(10, Math.min(150, numeric));
   const wrap = el("span", "score-cell");
   const track = el("span", "score-bar-track");
   const fill = el("span", `score-bar-fill ${score < 50 ? "bad" : score < 85 ? "warn" : ""}`);
@@ -326,17 +342,20 @@ function renderDashboardCooldowns() {
   let missingScoreCount = 0;
   for (const pool of pools) {
     if (!pool || typeof pool !== "object") continue;
+    const serverId = safeText(pool.server_id);
+    const routingGroupId = safeText(pool.routing_group_id);
+    const poolId = safeText(pool.pool_id);
     for (const item of Array.isArray(pool.health) ? pool.health : []) {
       if (!item || typeof item !== "object") continue;
-      const hasScore = item.score_milli != null && Number.isFinite(Number(item.score_milli));
+      const score = finiteScore(item.score_milli);
+      const hasScore = score !== null;
       if (!hasScore) missingScoreCount += 1;
-      const score = hasScore ? Number(item.score_milli) : null;
       if (item.eligible === false || (score != null && score < 100) || !hasScore) {
         healthItems.push({
-          server_id: pool.server_id,
-          routing_group_id: pool.routing_group_id,
-          pool_id: pool.pool_id,
           ...item,
+          server_id: serverId,
+          routing_group_id: routingGroupId,
+          pool_id: poolId,
         });
       }
     }
@@ -347,7 +366,8 @@ function renderDashboardCooldowns() {
   if (state.activeKeysError) unavailableMessages.push(`Active-key queue state unavailable: ${state.activeKeysError}`);
   if (missingScoreCount > 0) unavailableMessages.push(`Score unavailable for ${missingScoreCount} active-key member(s).`);
   for (const err of queueErrors) {
-    unavailableMessages.push(`Listener ${err.server_id || "unknown"} queue unavailable (${err.status || "error"}): ${err.error || "control error"}`);
+    if (!err || typeof err !== "object") continue;
+    unavailableMessages.push(`Listener ${safeText(err.server_id, "unknown")} queue unavailable (${safeText(err.status, "error")}): ${safeText(err.error, "control error")}`);
   }
   if (!cooldownEntries.length && !healthItems.length && !unavailableMessages.length) {
     panel.replaceChildren(el("div", "muted", "No active cooldowns or degraded active-key members reported."));
@@ -386,7 +406,7 @@ function renderDashboardCooldowns() {
   }
   for (const item of healthItems) {
     const tr = el("tr");
-    const idTd = el("td", "mono", `${item.provider_id || "—"} / ${item.auth_alias || "—"} (${item.model_id || "—"})`);
+    const idTd = el("td", "mono", `${safeText(item.provider_id, "—")} / ${safeText(item.auth_alias, "—")} (${safeText(item.model_id, "—")})`);
     idTd.dataset.label = "Identity";
     const poolLabelParts = [];
     if (item.server_id) poolLabelParts.push(item.server_id);
@@ -396,12 +416,12 @@ function renderDashboardCooldowns() {
     poolTd.dataset.label = "Port / Pool";
     const statusTd = el("td");
     statusTd.dataset.label = "Status";
-    const hasScore = item.score_milli != null && Number.isFinite(Number(item.score_milli));
+    const hasScore = finiteScore(item.score_milli) !== null;
     statusTd.appendChild(badge(item.eligible === false || !hasScore ? "warn" : "ok"));
     const scoreTd = el("td");
     scoreTd.dataset.label = "score_milli";
     scoreTd.appendChild(renderScoreBar(item.score_milli));
-    const reasonTd = el("td", "muted", item.reason || (!hasScore ? "score unavailable" : "degraded weight"));
+    const reasonTd = el("td", "muted", safeText(item.reason) || (!hasScore ? "score unavailable" : "degraded weight"));
     reasonTd.dataset.label = "Remaining / Reason";
     tr.append(idTd, poolTd, statusTd, scoreTd, reasonTd);
     tbody.appendChild(tr);
