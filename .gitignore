@@ -19,8 +19,6 @@ samples/
 configsamples/
 tests/fixtures/
 tests/**/fixtures/
-sharedmodule/**/test/fixtures/
-sharedmodule/**/tests/fixtures/
 **/fixtures/
 !v3/fixtures/
 !v3/fixtures/**
@@ -66,7 +64,6 @@ scripts/demo-*.mjs
 
 # Local memsearch notes
 memory/
-!sharedmodule/llmswitch-core/src/servertool/handlers/memory/
 !.appsdk/contracts/memory/
 !v3/.appsdk/contracts/memory/
 !v4/.appsdk/contracts/memory/
@@ -82,9 +79,6 @@ botpy.log
 **/*.backup
 **/*.backup2
 **/*.backup3
-sharedmodule/llmswitch-core/CACHE.md
-sharedmodule/llmswitch-core/note.md
-sharedmodule/llmswitch-core/rust-core/note.md
 
 # Local agent/tooling state (never commit)
 .agent-state/
@@ -111,7 +105,6 @@ sharedmodule/llmswitch-core/rust-core/note.md
 
 # Project-local skills are repository source. Tool runtime state belongs in
 # .agent-state/ or .agent-collab/, never under .agents/.
-sharedmodule/llmswitch-core/router_hotpath_napi.node
 # mempalace/hypatia local artifacts now live under .local-index/
 .mempalace/
 # Rust build artifacts (cargo target/)
@@ -120,8 +113,6 @@ v3/build-control/
 v3/generated/
 v3/dist/
 v3/artifacts/
-sharedmodule/llmswitch-core/rust-core/target/
-sharedmodule/llmswitch-core-migrated/
 # Custom cargo target dirs and side-band rustc artifacts (e.g. .target-rcc-*, .target-*)
 .shared-*/.target-*/
 **/.target-*/
@@ -139,29 +130,11 @@ v3/build-control
 # E2E / stress test scratch artifacts (random-size files, never source-of-truth)
 *.bin
 zterm-e2e-download-*.bin
-# llmswitch-core src/tools generated files
-sharedmodule/llmswitch-core/src/tools/*.js
-sharedmodule/llmswitch-core/src/tools/*.d.ts
-sharedmodule/llmswitch-core/src/tools/*.js.map
-sharedmodule/llmswitch-core/src/tools/**/*.js
-sharedmodule/llmswitch-core/src/tools/**/*.d.ts
-sharedmodule/llmswitch-core/src/tools/**/*.js.map
-# Generated TS emit under sharedmodule/llmswitch-core/src (keep source TS tracked)
-sharedmodule/llmswitch-core/src/**/*.js
-sharedmodule/llmswitch-core/src/**/*.d.ts
-sharedmodule/llmswitch-core/src/**/*.js.map
-sharedmodule/llmswitch-core/test-results/
-sharedmodule/test-results/
-sharedmodule/llmswitch-core/src/conversion/shared/request-meta-store.ts
-sharedmodule/llmswitch-core/src/router/virtual-router/provider-runtime-ingress.ts
-tests/sharedmodule/provider-runtime-ingress.spec.ts
 thinking_history.rs
-sharedmodule/llmswitch-core/src/sse/test/chat-converter.test.ts
 tmp-*
 *.bak
 
 docs/design/virtual-router-risk-audit.md
-sharedmodule/llmswitch-core/rust-core/crates/router-hotpath-napi/src/virtual_router_engine/routing/key_utils.rs
 docs/design/route-classifier-simplify.md
 __ROUTECODEX_NO_SESSION_DIR_OVERRIDE__/
 

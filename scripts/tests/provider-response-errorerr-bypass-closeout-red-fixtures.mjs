@@ -27,7 +27,7 @@ function runVerifier(name, relativePath, source, expectedSubstring) {
   writeSource(relativePath, source);
   const result = spawnSync(
     process.execPath,
-    ['scripts/architecture/verify-provider-response-errorerr-bypass-closeout.mjs'],
+    ['v3/scripts/architecture/run-declarative-gates.mjs', '--gate', 'provider-response-errorerr-bypass-closeout'],
     {
       cwd: root,
       env: {
@@ -50,7 +50,7 @@ function runVerifier(name, relativePath, source, expectedSubstring) {
 seedCleanFixture();
 const clean = spawnSync(
   process.execPath,
-  ['scripts/architecture/verify-provider-response-errorerr-bypass-closeout.mjs'],
+  ['v3/scripts/architecture/run-declarative-gates.mjs', '--gate', 'provider-response-errorerr-bypass-closeout'],
   {
     cwd: root,
     env: {
