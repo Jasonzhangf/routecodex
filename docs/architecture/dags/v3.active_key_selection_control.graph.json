@@ -56,19 +56,22 @@
       "id":"Project selection control result",
       "operator":"routecodex.v3.admin.project_selection_result",
       "operator_version":"1",
-      "inputs":["Listener control outcome"],
+      "inputs":["Target listener plan","Local listener command","Scoped selection action","Listener control outcome"],
       "output":{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":[],"writes":[]},
-      "notes":"Sole HTTP exit for all control modes (scoped GET/POST and unscoped GET, including 0 enabled listeners, target resolution errors, lock timeouts, raw listener error bytes, and object pool validation)."
+      "notes":"Sole HTTP exit for all control modes: receives Target outcome on dispatched listener requests, Server pre-Target rejection outcomes (403/410/400/404), Admin pre-HTTP outcomes (lock timeout / transport unreachable), or direct resolver results (0 enabled listeners or target error)."
     }
   ],
   "edges":[
     {"from":"Resolve selection targets","to":"Read endpoint record and forward HTTP control","arc_id":"Target listener plan"},
+    {"from":"Resolve selection targets","to":"Project selection control result","arc_id":"Target listener plan"},
     {"from":"Read endpoint record and forward HTTP control","to":"Authorize peer and dispatch control","arc_id":"Local listener command"},
+    {"from":"Read endpoint record and forward HTTP control","to":"Project selection control result","arc_id":"Local listener command"},
     {"from":"Authorize peer and dispatch control","to":"Execute Target selection mode","arc_id":"Scoped selection action"},
+    {"from":"Authorize peer and dispatch control","to":"Project selection control result","arc_id":"Scoped selection action"},
     {"from":"Execute Target selection mode","to":"Project selection control result","arc_id":"Listener control outcome"}
   ],
   "outputs":["Selection control result"],
