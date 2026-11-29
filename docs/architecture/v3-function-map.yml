@@ -1580,7 +1580,7 @@ features:
     builder_symbol: build_v3_hub_req_inbound_01_client_raw
   - node: V3HubReqInbound02Normalized
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
-    builder_symbol: build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01
+    builder_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
   - node: V3HubReqChatProcess04Governed
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_chat_process_04_governed.rs
     builder_symbol: build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02
@@ -1598,7 +1598,7 @@ features:
     builder_symbol: build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - node: V3ProviderReqOutbound08WirePayload
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
-    builder_symbol: build_v3_provider_req_outbound_08_from_provider_req_compat_06
+    builder_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
   - node: V3ProviderReqOutbound09TransportRequest
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     builder_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
@@ -1616,10 +1616,10 @@ features:
     builder_symbol: build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02
   - node: V3HubRespOutbound05ClientSemantic
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
-    builder_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    builder_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
   - node: V3ServerRespOutbound06ClientFrame
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
-    builder_symbol: build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05
+    builder_symbol: try_build_v3_server_resp_outbound_06_with_framer
   shared_helper_owner_files:
   - file: v3/crates/routecodex-v3-runtime/src/hub_v1/common.rs
     owner_boundary: shared enums/value types used by multiple nodes; no node-local
@@ -1674,19 +1674,19 @@ features:
   - build_v3_hub_req_inbound_01_client_raw
   - build_v3_provider_resp_inbound_01_raw
   adjacent_builder_symbols:
-  - build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01
+  - build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
   - build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02
   - build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04
   - build_v3_hub_req_target_06_from_v3_hub_req_execution_05
   - build_v3_hub_req_outbound_07_from_v3_hub_req_target_06
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
-  - build_v3_provider_req_outbound_08_from_provider_req_compat_06
+  - build_v3_provider_req_outbound_08_wire_from_compat_06
   - build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
   - build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
   - build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
   - build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02
-  - build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
-  - build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05
+  - try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
+  - try_build_v3_server_resp_outbound_06_with_framer
   config_owner_file: v3/crates/routecodex-v3-config/src/validate.rs
   config_symbols:
   - compile_hub_v1
@@ -3882,7 +3882,7 @@ features:
     owner: live_snapshot
     responsibility: Capture foundation response snapshots and project runtime observability; function bodies and caller behavior are preserved.
   decomposition_edges:
-  - caller: execute_v3_anthropic_relay_runtime_inner
+  - caller: execute_v3_relay_runtime_core
     callees: [closeout_anthropic_relay_response, closeout_anthropic_relay_sse_response]
   - caller: execute_v3_responses_direct_runtime_kernel_core_resident
     callees: [resolve_v3_direct_request_execution_control, finish_v3_direct_runtime_timing]
@@ -4390,7 +4390,6 @@ features:
   - v3-provider-action-gate-37
   - v3-provider-action-gate-38
   - v3-provider-action-gate-46
-  - v3-provider-action-gate-47
   - v3-provider-action-gate-48
   - v3-provider-action-gate-49
   - v3-provider-action-gate-50
@@ -5053,7 +5052,7 @@ features:
   - V3AdaptiveConcurrencyRateLimitSample
   - V3ProviderResponsesTransport::send
   - ProviderResponsesTransport::send_probe
-  - execute_v3_anthropic_relay_runtime_inner
+  - execute_v3_relay_runtime_core
   - probe_v3_provider_global_target
   - spawn_v3_server_aggregate
   allowed_paths:

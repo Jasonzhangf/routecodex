@@ -20,7 +20,8 @@ flowchart TD
   TerminalCommit[V3ProviderActionGateTerminalCommitted]
   SuccessObserved[V3ProviderActionSuccessObserved]
   FailureObserved[V3ProviderActionFailureObserved]
-  SuccessFinalize[V3ProviderActionSuccessFinalize]
+  AnthropicRelay[V3AnthropicRelayRuntime]
+  RelayCore[V3RelayCore]
   SuccessRecorded[V3ProviderActionSuccessRecorded]
   FailureRecorded[V3ProviderActionFailureRecorded]
   ProviderRaw[V3ProviderRespInbound01Raw]
@@ -39,8 +40,7 @@ flowchart TD
   FailureObserved -->|v3-provider-action-gate-36| FailureRecorded
   ProviderRaw -->|v3-provider-action-gate-37| SuccessObserved
   SuccessObserved -->|v3-provider-action-gate-38| SuccessRecorded
-  ProviderRaw -->|v3-provider-action-gate-46| SuccessFinalize
-  SuccessFinalize -->|v3-provider-action-gate-47| SuccessRecorded
+  AnthropicRelay -->|v3-provider-action-gate-46| RelayCore
   ProviderRaw -->|v3-provider-action-gate-48| ProviderCodec
   ProviderCodec -->|v3-provider-action-gate-49| ProviderOutcome
   ProviderRaw -->|v3-provider-action-gate-50| ProviderCodec

@@ -115,9 +115,12 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
         macro_rules! commit_route_policy_if_present {
             () => {{
                 if let Some(pending) = route_policy_pending.as_ref() {
-                    pending
-                        .commit::<String>()
-                        .map_err(V3ResponsesRelayRuntimeError::Target)?;
+                    if let Err(error) = pending.commit::<String>() {
+                        eprintln!(
+                            "[route-policy] non-fatal commit warning req={}: {error}",
+                            input.request_id
+                        );
+                    }
                 }
             }};
         }
@@ -754,9 +757,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 handle_error_before_resp03!(attempt_budget.admit_transport_attempt().map_err(
                     |error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
                 ));
-            handle_error_before_resp03!(runtime_timing
-                .start_external()
-                .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming));
+            runtime_timing.start_external_nonfatal(&input.request_id, "responses_relay");
             last_external_http = None;
             request_execution_control.begin_actual_send();
             active_attempt_dispatched = true;
@@ -783,9 +784,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     last_external_http = Some(
                         crate::hub_v1::relay_runtime_shared::external_http_witness(&response),
                     );
-                    handle_error_before_resp03!(runtime_timing
-                        .finish_external()
-                        .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming));
+                    runtime_timing
+                        .finish_external_nonfatal(&input.request_id, "responses_relay_external");
                     let mut failure = if let Some(reason) = &response.body_read_failure {
                         let mut failure = provider_runtime_failure(
                             V3ProviderError::ResponseBody {
@@ -850,9 +850,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     continue;
                 }
                 Err(error) => {
-                    handle_error_before_resp03!(runtime_timing
-                        .finish_external()
-                        .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming));
+                    runtime_timing
+                        .finish_external_nonfatal(&input.request_id, "responses_relay_external");
                     if let Some(witness) =
                         crate::hub_v1::external_http_witness_from_provider_error(&error)
                     {
@@ -906,9 +905,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             if provider_raw.body_kind()
                 == routecodex_v3_provider_responses::V3ProviderResponseBodyKind::Json
             {
-                handle_error_before_resp03!(runtime_timing
-                    .finish_external()
-                    .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming));
+                runtime_timing
+                    .finish_external_nonfatal(&input.request_id, "responses_relay_external");
             }
             let provider_status = provider_raw.status();
             let sse_first_frame_elapsed =
@@ -1173,9 +1171,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     observability.usage =
                         extract_v3_runtime_usage_summary(&finalized_provider_value);
                     // Resp03 response-side tool projection.
-                    observability.timing = Some(handle_error_before_resp03!(runtime_timing
-                        .finish_runtime()
-                        .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming)));
+                    observability.timing = runtime_timing
+                        .finish_runtime_nonfatal(&input.request_id, "responses_relay_complete");
                     let max_refills =
                         super::resp_chat_process_03_governed::
                             v3_chat_process_refill_max_consecutive();
@@ -1303,9 +1300,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             error.to_string(),
                         ));
                     }
-                    handle_error_before_resp03!(runtime_timing
-                        .finish_external()
-                        .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming));
+                    runtime_timing
+                        .finish_external_nonfatal(&input.request_id, "responses_relay_external");
                     let provider_value = match provider_value_result {
                         Ok(value) => value,
                         Err(error) => {
@@ -1486,13 +1482,17 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     .and_then(|snapshot| snapshot.usage)
                             });
                     // Resp03 response-side tool projection.
-                    let timing = handle_error_before_resp03!(runtime_timing
-                        .finish_runtime()
-                        .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming));
-                    observability.timing = Some(timing);
-                    stream_observation
-                        .record_timing(timing)
-                        .map_err(V3ResponsesRelayRuntimeError::RuntimeTiming)?;
+                    if let Some(timing) = runtime_timing
+                        .finish_runtime_nonfatal(&input.request_id, "responses_relay_sse_closeout")
+                    {
+                        observability.timing = Some(timing);
+                        if let Err(error) = stream_observation.record_timing(timing) {
+                            eprintln!(
+                                "[runtime-timing] non-fatal stream_observation warning req={}: {error}",
+                                input.request_id
+                            );
+                        }
+                    }
                     let client_response_is_sse =
                         client_response_transport_intent == V3HubTransportIntent::Sse;
                     let max_refills =

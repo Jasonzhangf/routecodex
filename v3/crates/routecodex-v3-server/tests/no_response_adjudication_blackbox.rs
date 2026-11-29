@@ -1429,21 +1429,35 @@ async fn refill_continuation_captures_provider_reasoning_public() {
             json!("rsn_provider_capture"),
             "{process}"
         );
-        assert_eq!(
-            reasoning[0]["encrypted_content"],
-            json!("opaque-refill-cipher"),
-            "{process}"
-        );
+        if process == "chat" {
+            assert!(
+                reasoning[0]["encrypted_content"].is_null(),
+                "{process}: Chat Process response must drop encrypted_content"
+            );
+        } else {
+            assert_eq!(
+                reasoning[0]["encrypted_content"],
+                json!("opaque-refill-cipher"),
+                "{process}"
+            );
+        }
         assert_eq!(
             reasoning[1]["id"],
             json!("rsn_provider_capture_second"),
             "{process}"
         );
-        assert_eq!(
-            reasoning[1]["encrypted_content"],
-            json!("opaque-refill-cipher-second"),
-            "{process}"
-        );
+        if process == "chat" {
+            assert!(
+                reasoning[1]["encrypted_content"].is_null(),
+                "{process}: Chat Process response must drop encrypted_content"
+            );
+        } else {
+            assert_eq!(
+                reasoning[1]["encrypted_content"],
+                json!("opaque-refill-cipher-second"),
+                "{process}"
+            );
+        }
         assert_eq!(
             reasoning[2]["id"],
             json!("rsn_provider_capture_plaintext"),
@@ -1538,14 +1552,14 @@ async fn refill_continuation_messages_shape_keeps_reasoning_association_public()
         "every provider-origin reasoning item must replay: {input:?}"
     );
     assert_eq!(reasoning[0].1["id"], json!("rsn_provider_capture"));
-    assert_eq!(
-        reasoning[0].1["encrypted_content"],
-        json!("opaque-refill-cipher")
+    assert!(
+        reasoning[0].1["encrypted_content"].is_null(),
+        "Chat Process response must drop encrypted_content"
     );
     assert_eq!(reasoning[1].1["id"], json!("rsn_provider_capture_second"));
-    assert_eq!(
-        reasoning[1].1["encrypted_content"],
-        json!("opaque-refill-cipher-second")
+    assert!(
+        reasoning[1].1["encrypted_content"].is_null(),
+        "Chat Process response must drop encrypted_content"
     );
     assert_eq!(
         reasoning[2].1["id"],

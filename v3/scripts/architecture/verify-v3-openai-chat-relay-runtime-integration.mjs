@@ -62,7 +62,7 @@ for (const phrase of [
   'build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request',
   'hooks.govern(resp02',
   'try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector',
-  'build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05',
+  'try_build_v3_server_resp_outbound_06_with_framer',
   'V3_ERROR_CHAIN_NODE_IDS',
   'SseIncrementalDecoder',
 ]) requireText(runtimeSurface, `${runtimePath}+${relayCorePath}+${relaySharedPath}`, phrase);

@@ -98,16 +98,13 @@ function removeEdge(document, chainId, stepId) {
 const positiveCases = [
   {
     name: 'typed macro calls accept an omitted optional trailing comma',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
-    mutate: (source) => source.replace(/response_processing_code,(\s*\)\s*\.await\?)/gu, 'response_processing_code$1'),
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs',
+    mutate: (source) => source.replace(/response_processing_code,(\s*\))/gu, 'response_processing_code$1'),
   },
   {
-    name: 'cleaned Anthropic owner passes through the live shared typed-action relation',
+    name: 'cleaned Anthropic owner delegates through relay_runtime_core',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
-    mutate: (source) => source.replace(
-      'use super::relay_runtime_shared::provider_response_governance_failure;',
-      '// Positive fixture: this owner relies on the shared typed-action consumer.\nuse super::relay_runtime_shared::provider_response_governance_failure;',
-    ),
+    mutate: (source) => `// Positive fixture: Anthropic relay delegates to shared relay_runtime_core.\n${source}`,
   },
 ];
 const cases = [
@@ -118,13 +115,13 @@ const cases = [
     diagnostic: /policy call must forward response_processing_code/u,
   },
   {
-    name: 'typed macro invocation survives only in a dead expression arm',
+    name: 'Anthropic refill entry stops delegating to relay_runtime_core',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
     mutate: (source) => source.replace(
-      /if let Some\(failure\) = (active_failure!\((?:(?!active_failure!)[\s\S])*?response_processing_code,\s*\)\s*\.await\?)/u,
-      'if let Some(failure) = if false { $1 } else { Some(failure) }',
+      'execute_v3_relay_runtime_with_chat_process_refill_and_options::<',
+      'bypass_anthropic_relay_refill::<',
     ),
-    diagnostic: /response-code call .* must directly drive the failure branch/u,
+    diagnostic: /must delegate to execute_v3_relay_runtime_with_chat_process_refill_and_options/u,
   },
   {
     name: 'Direct inner policy bypasses the owning failure recorder',
@@ -631,47 +628,23 @@ const cases = [
     diagnostic: /missing npm --prefix v3 run verify:ci/u,
   },
   {
-    name: 'Anthropic real failure calls disappear behind typed-action decoys',
+    name: 'Anthropic single attempt stops delegating to relay_runtime_core',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
-    mutate: (source) => source
-      .replace(
-        'use super::relay_runtime_shared::{',
-        'use routecodex_v3_error::V3Error05ExecutionAction;\n'
-          + "const _: fn(&V3Error05ExecutionAction) -> &'static str =\n"
-          + '    V3Error05ExecutionAction::observability_label;\n'
-          + '// V3Error05ExecutionAction decoy\n'
-          + 'use super::relay_runtime_shared::{',
-      )
-      .replaceAll('active_failure!(', 'bypass_provider_failure!(')
-      .replaceAll(
-        'handle_provider_failure_with_response_code_and_active_keys(',
-        'bypass_provider_failure_with_response_code(',
-      ),
-    diagnostic: /active_failure macro must delegate|expected eight live active_failure calls/u,
+    mutate: (source) => source.replace(
+      'execute_v3_relay_runtime_core::<V3AnthropicRelayCodec,',
+      'bypass_anthropic_relay_single::<V3AnthropicRelayCodec,',
+    ),
+    diagnostic: /must delegate to execute_v3_relay_runtime_core/u,
   },
   {
-    name: 'Anthropic response-code caller disappears while ordinary caller remains',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
-    mutate: (source) => source.replaceAll('response_processing_code,', ''),
-    diagnostic: /expected two response-code calls/u,
+    name: 'Shared relay failure handler stops calling typed Error05 policy',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    mutate: (source) => source.replace(
+      'crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
+      'crate::provider_failure_runtime_policy::bypass_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
+    ),
+    diagnostic: /v3-provider-action-gate-anthropic-typed-policy|policy call/u,
   },
-  ...['both', 'first', 'second'].map((site) => ({
-    name: `Anthropic ${site} response-code caller loses its final typed code`,
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
-    mutate: (source) => {
-      let callIndex = 0;
-      return source.replace(
-        /response_processing_code,(\s*\)\s*\.await\?)/gu,
-        (argument, tail) => {
-          callIndex += 1;
-          return site === 'both' || callIndex === (site === 'first' ? 1 : 2)
-            ? `None,${tail}`
-            : argument;
-        },
-      );
-    },
-    diagnostic: /response-code call \d+ must forward response_processing_code as its final argument/u,
-  })),
   {
     name: 'Shared policy output is disconnected behind a dead nested policy call',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',

@@ -278,7 +278,8 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
                 // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
                 V3RelayCoreError::Target(message)
                 | V3RelayCoreError::StaticRegistry(message)
-                | V3RelayCoreError::EndpointPath(message) => {
+                | V3RelayCoreError::EndpointPath(message)
+                | V3RelayCoreError::ExecutionControlResponse(message) => {
                     V3OpenAiChatRelayRuntimeError::Target(message)
                 }
             };

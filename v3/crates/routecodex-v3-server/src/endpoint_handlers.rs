@@ -541,6 +541,16 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             );
             match outcome {
                 V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
+                    if let Some(response) = persist_v3_responses_direct_terminal_error_evidence(
+                        &state,
+                        &entry_protocol,
+                        &path,
+                        &request_id,
+                        &handoff.request_payload,
+                        &terminal,
+                    ) {
+                        return response;
+                    }
                     if record_v3_live_snapshot_projection(
                         &state,
                         &trace_scope,
@@ -724,6 +734,16 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         );
         match outcome {
             V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
+                if let Some(response) = persist_v3_responses_direct_terminal_error_evidence(
+                    &state,
+                    &entry_protocol,
+                    &path,
+                    &request_id,
+                    &raw_request_payload,
+                    &terminal,
+                ) {
+                    return response;
+                }
                 if record_v3_live_snapshot_projection(
                     &state,
                     &trace_scope,

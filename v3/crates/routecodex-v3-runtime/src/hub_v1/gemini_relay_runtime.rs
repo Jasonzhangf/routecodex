@@ -249,7 +249,9 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
                 attempted_candidates,
             },
             // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
-            V3RelayCoreError::Target(message) | V3RelayCoreError::StaticRegistry(message) => {
+            V3RelayCoreError::Target(message)
+            | V3RelayCoreError::StaticRegistry(message)
+            | V3RelayCoreError::ExecutionControlResponse(message) => {
                 V3GeminiRelayRuntimeError::Target(message)
             }
         })?;

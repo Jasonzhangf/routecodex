@@ -355,11 +355,11 @@ pub fn build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(
 /// 进入下游投影前删除。响应侧只消费该标记，不重复判定。
 fn strip_v3_resp03_encrypted_reasoning_content(
     mut input: V3HubRespInbound02Normalized,
-    retain_response_cipher: bool,
+    _retain_response_cipher: bool,
 ) -> V3HubRespInbound02Normalized {
     // Anthropic signature 是否保留只由 raw provider source witness 决定；
     // 不根据密文文本形状猜测协议来源，也不被唯一 GPT 候选例外绕过。
-    // 唯一密文剥离 hook（provider-responses）：direct 与 relay 响应侧共用。
+    // Chat Process 响应阶段一律丢弃 encrypted_content，避免跨 provider 密文泄漏。
     let source_provider_protocol = input.provider_raw().source_provider_protocol;
     let payload = std::sync::Arc::make_mut(&mut input.previous.previous.payload.0);
     match source_provider_protocol {
@@ -367,21 +367,15 @@ fn strip_v3_resp03_encrypted_reasoning_content(
         V3HubProviderWireProtocol::Anthropic => {
             routecodex_v3_provider_responses::apply_v3_response_cipher_policy(payload, false, true);
         }
-        // Responses wire：唯一 GPT 候选才保留官方密文，其余全剥非工具密文。
+        // Responses wire：Chat Process 响应一律剥离非工具密文。
         V3HubProviderWireProtocol::Responses => {
-            if !retain_response_cipher {
-                routecodex_v3_provider_responses::apply_v3_response_cipher_policy(
-                    payload, false, false,
-                );
-            }
+            routecodex_v3_provider_responses::apply_v3_response_cipher_policy(
+                payload, false, false,
+            );
         }
-        // Chat wire 的 reasoning 业务形状必须存活（b878f6c 契约）。
+        // Chat wire 的 reasoning 业务形状必须存活（b878f6c 契约）；只清理本地密文。
         V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Gemini => {
-            if !retain_response_cipher {
-                routecodex_v3_provider_responses::apply_v3_chat_reasoning_cipher_policy(
-                    payload, false,
-                );
-            }
+            routecodex_v3_provider_responses::apply_v3_chat_reasoning_cipher_policy(payload, false);
         }
     }
     input

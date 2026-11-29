@@ -82,8 +82,8 @@ if (!callMapChain) {
 } else {
   const expectedCallees = new Map([
     ['v3-anthropic-relay-12', 'build_provider_resp_compat_02_from_v3_provider_resp_inbound_01'],
-    ['v3-anthropic-relay-15', 'build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03'],
-    ['v3-anthropic-relay-16', 'build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05'],
+    ['v3-anthropic-relay-15', 'try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector'],
+    ['v3-anthropic-relay-16', 'try_build_v3_server_resp_outbound_06_with_framer'],
   ]);
   for (const [stepId, calleeSymbol] of expectedCallees) {
     const edge = callMapChain.edges?.find((candidate) => candidate.step_id === stepId);

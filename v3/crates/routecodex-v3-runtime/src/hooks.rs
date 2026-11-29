@@ -1163,7 +1163,10 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             code: Some(format!("HTTP_{}", response.status)),
             provider_id: Some(response.provider_id.clone()),
             upstream_request_id: upstream_request_id_from_headers(&response.headers),
-            message: Some(format!("provider returned HTTP {}", response.status)),
+            message: Some(crate::shared::format_v3_provider_http_error_message(
+                response.status,
+                &response.body,
+            )),
         },
         V3ProviderError::Transport {
             provider_id,
