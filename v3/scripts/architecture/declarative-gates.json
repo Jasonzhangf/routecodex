@@ -11,25 +11,226 @@
       ]
     },
     {
+      "id": "orphan-scripts-ablation",
+      "description": "Deleted historical root orphan scripts and samples remain absent",
+      "mustNotExist": [
+        "scripts/verification/samples/openai-responses-list-local-files.json",
+        "scripts/dead_function_analyzer.py",
+        "scripts/run-bg.sh",
+        "scripts/run-fg-gtimeout.sh",
+        "scripts/ci/llmswitch-ts-shell-reference-audit.mjs",
+        "scripts/responses-compare-server.mjs",
+        "scripts/anthropic-compare-modes.mjs",
+        "scripts/anthropic-toolcall.mjs",
+        "scripts/tests/anthropic-chat-e2e.mjs",
+        "scripts/tests/apply-patch-standard-scenarios.mjs",
+        "scripts/tests/apply-patch-freeform-10000-online.mjs",
+        "scripts/tests/replay-orphan-followup-sample.mjs",
+        "scripts/verify-health.mjs",
+        "scripts/e2e-responses-tool-loop.mjs",
+        "scripts/fc-responses-from-snapshot.mjs",
+        "scripts/glm1210-curl-test.sh",
+        "scripts/compare-responses-request.mjs",
+        "scripts/compare-responses-sse.mjs"
+      ]
+    },
+    {
       "id": "install-scripts-default-config",
       "description": "Install scripts default to ~/.rcc/config.toml instead of config.v3.toml",
       "assertions": [
         {
-          "file": "scripts/install-global.sh",
-          "mustContain": ["$HOME/.rcc/config.toml"],
-          "mustNotContain": ["config.v3.toml"]
-        },
-        {
-          "file": "scripts/install-release.sh",
+          "files": ["scripts/install-global.sh", "scripts/install-release.sh"],
           "mustContain": ["$HOME/.rcc/config.toml"],
           "mustNotContain": ["config.v3.toml"]
         }
       ]
     },
     {
+      "id": "provider-response-errorerr-bypass-closeout",
+      "description": "Deleted TS ErrorErr bridge files must stay physically deleted",
+      "mustNotExist": [
+        "src/server/runtime/http-server/executor/provider-response-converter.ts",
+        "src/server/runtime/http-server/executor/request-executor-provider-send-failure.ts",
+        "src/server/runtime/http-server/executor/request-executor-provider-failure.ts",
+        "src/server/runtime/http-server/executor/provider-response-sse-error-normalizer.ts",
+        "tests/server/runtime/http-server/executor/provider-response-converter-empty-sse.spec.ts"
+      ]
+    },
+    {
+      "id": "v3-client-sse-head-commit",
+      "description": "Client SSE transport boundary stays owned by routecodex-v3-server without runtime/provider/JSON imports",
+      "assertions": [
+        {
+          "file": "docs/architecture/v3-function-map.yml",
+          "mustContain": [
+            "feature_id: v3.client_sse_head_commit",
+            "owner_crate: routecodex-v3-server",
+            "v3/crates/routecodex-v3-server/src/client_sse_transport.rs",
+            "v3.front.request_activity_gate",
+            "v3-client-sse-head-commit-01",
+            "v3/crates/routecodex-v3-runtime/src",
+            "v3/crates/routecodex-v3-provider-responses/src"
+          ]
+        },
+        {
+          "file": "docs/architecture/v3-mainline-call-map.yml",
+          "mustContain": [
+            "step_id: v3-client-sse-head-commit-01",
+            "owner_feature_id: v3.client_sse_head_commit"
+          ]
+        },
+        {
+          "file": "v3/crates/routecodex-v3-server/src/client_sse_transport.rs",
+          "forbiddenImports": [
+            "routecodex_v3_runtime",
+            "routecodex_v3_provider",
+            "serde_json",
+            "regex"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v3-cargo-no-global-dead-code-allow",
+      "description": "v3/Cargo.toml must not globally silence dead_code",
+      "assertions": [
+        {
+          "file": "v3/Cargo.toml",
+          "mustNotMatch": ["dead_code\\s*=\\s*\"allow\""]
+        }
+      ]
+    },
+    {
+      "id": "v3-kernel-direct-hook-binding",
+      "description": "kernel.rs keeps direct binding to responses_direct_prepare_before_send",
+      "assertions": [
+        {
+          "file": "v3/crates/routecodex-v3-runtime/src/kernel.rs",
+          "mustContain": [
+            "execute_v3_responses_direct_runtime_kernel_core_resident",
+            "crate::hooks::responses_direct_prepare_before_send"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v3-crate-isolation-server",
+      "description": "routecodex-v3-server src/lib.rs must not import routecodex_v3_provider_responses",
+      "assertions": [
+        {
+          "file": "v3/crates/routecodex-v3-server/src/lib.rs",
+          "forbiddenImports": ["routecodex_v3_provider_responses"]
+        }
+      ]
+    },
+    {
+      "id": "v3-crate-isolation-cli",
+      "description": "routecodex-v3-cli must not depend on routecodex-v3-provider-responses",
+      "assertions": [
+        {
+          "file": "v3/crates/routecodex-v3-cli/Cargo.toml",
+          "mustNotContain": ["routecodex-v3-provider-responses"]
+        }
+      ]
+    },
+    {
+      "id": "v3-crate-isolation-virtual-router",
+      "description": "routecodex-v3-virtual-router must not depend on routecodex-v3-provider-responses",
+      "assertions": [
+        {
+          "file": "v3/crates/routecodex-v3-virtual-router/Cargo.toml",
+          "mustNotContain": ["routecodex-v3-provider-responses"]
+        }
+      ]
+    },
+    {
+      "id": "v3-error-identity-policy-pure",
+      "description": "identity_policy.rs stays zero-I/O pure operator without tokio/reqwest/std::fs",
+      "assertions": [
+        {
+          "file": "v3/crates/routecodex-v3-error/src/identity_policy.rs",
+          "mustContain": ["evaluate_identity_policy", "CompiledHealthAndQueuePolicy"],
+          "forbiddenImports": ["tokio", "reqwest", "std::fs", "std::net"]
+        }
+      ]
+    },
+    {
+      "id": "v3-hub-v1-assets-prompt",
+      "description": "Claude Code system prompt asset resides in hub_v1/assets/",
+      "mustExist": ["v3/crates/routecodex-v3-runtime/src/hub_v1/assets/claude_code_system_prompt.md"],
+      "mustNotExist": ["v3/crates/routecodex-v3-runtime/src/hub_v1/claude_code_system_prompt.md"]
+    },
+    {
+      "id": "v3-hub-v1-lossless-envelope",
+      "description": "hub_v1 skeleton exposes lossless envelope module",
+      "mustExist": [
+        "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/mod.rs",
+        "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/lossless_envelope.rs"
+      ]
+    },
+    {
+      "id": "v3-runtime-shared-parts-split",
+      "description": "shared.rs stays modularized under shared_parts/",
+      "mustExist": [
+        "v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs",
+        "v3/crates/routecodex-v3-runtime/src/shared_parts/stream_idle_budget.rs",
+        "v3/crates/routecodex-v3-runtime/src/shared_parts/protocol_helpers.rs",
+        "v3/crates/routecodex-v3-runtime/src/shared_parts/sse_observation.rs"
+      ]
+    },
+    {
+      "id": "v3-runtime-tool-markup-harvest-split",
+      "description": "tool_markup_harvest stays modularized",
+      "mustExist": [
+        "v3/crates/routecodex-v3-runtime/src/tool_markup_harvest/mod.rs",
+        "v3/crates/routecodex-v3-runtime/src/tool_markup_harvest/harvest.rs",
+        "v3/crates/routecodex-v3-runtime/src/tool_markup_harvest/sse_rewrite.rs"
+      ]
+    },
+    {
+      "id": "v3-server-frames-split",
+      "description": "server frames stay modularized under frames/",
+      "mustExist": [
+        "v3/crates/routecodex-v3-server/src/frames/mod.rs",
+        "v3/crates/routecodex-v3-server/src/frames/http_json.rs",
+        "v3/crates/routecodex-v3-server/src/frames/sse_frames.rs",
+        "v3/crates/routecodex-v3-server/src/frames/ws_frames.rs"
+      ]
+    },
+    {
+      "id": "v3-server-handlers-split",
+      "description": "server handlers stay modularized under handlers/",
+      "mustExist": [
+        "v3/crates/routecodex-v3-server/src/handlers/mod.rs",
+        "v3/crates/routecodex-v3-server/src/handlers/health_meta.rs",
+        "v3/crates/routecodex-v3-server/src/handlers/non_responses.rs",
+        "v3/crates/routecodex-v3-server/src/handlers/responses_dry_run.rs"
+      ]
+    },
+    {
+      "id": "v3-server-webui-observability-split",
+      "description": "server webui_observability stays modularized",
+      "mustExist": [
+        "v3/crates/routecodex-v3-server/src/webui_observability/mod.rs",
+        "v3/crates/routecodex-v3-server/src/webui_observability/types.rs",
+        "v3/crates/routecodex-v3-server/src/webui_observability/projection.rs",
+        "v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs"
+      ]
+    },
+    {
+      "id": "v3-admin-observability-split",
+      "description": "admin observability helpers stay modularized",
+      "mustExist": [
+        "v3/crates/routecodex-v3-admin/src/api/observability/dto.rs",
+        "v3/crates/routecodex-v3-admin/src/api/observability/query_parse.rs",
+        "v3/crates/routecodex-v3-admin/src/api/observability/row_projection.rs"
+      ]
+    },
+    {
       "id": "webui-smoke-tests-relocated",
       "description": "Admin WebUI smoke tests live under v3/admin-webui/tests/",
       "mustExist": [
+        "v3/admin-webui/tests/responsive-shell-smoke.mjs",
         "v3/admin-webui/tests/requests-filter-smoke.mjs",
         "v3/admin-webui/tests/requests-usage-layout-smoke.mjs",
         "v3/admin-webui/tests/routes-reload-smoke.mjs",
@@ -40,6 +241,100 @@
         "v3/admin-webui/tests/records-network-facet-smoke.mjs",
         "v3/admin-webui/tests/records-status-origin-smoke.mjs",
         "v3/admin-webui/tests/records-error-terminal-status-smoke.mjs"
+      ]
+    },
+    {
+      "id": "webui-html-no-inline-style-zero-cdn",
+      "description": "Admin WebUI HTML pages have viewport meta, zero inline <style>, and zero external CDNs",
+      "assertions": [
+        {
+          "files": [
+            "v3/admin-webui/index.html",
+            "v3/admin-webui/requests.html",
+            "v3/admin-webui/providers.html",
+            "v3/admin-webui/routes.html",
+            "v3/admin-webui/deploy.html"
+          ],
+          "mustContain": ["<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"],
+          "mustNotMatch": ["<style[\\s>]", "https?://[^\\s\"']*cdn"]
+        }
+      ]
+    },
+    {
+      "id": "webui-css-modular-imports",
+      "description": "styles.css imports modular stylesheets under styles/",
+      "mustExist": [
+        "v3/admin-webui/styles/tokens.css",
+        "v3/admin-webui/styles/shell.css",
+        "v3/admin-webui/styles/components.css",
+        "v3/admin-webui/styles/responsive-cards.css",
+        "v3/admin-webui/styles/views/usage.css",
+        "v3/admin-webui/styles/views/routes.css",
+        "v3/admin-webui/styles/views/providers.css",
+        "v3/admin-webui/styles/views/deploy.css"
+      ],
+      "assertions": [
+        {
+          "file": "v3/admin-webui/styles.css",
+          "mustContain": ["@import url(\"/styles/tokens.css\")", "@import url(\"/styles/responsive-cards.css\")"]
+        }
+      ]
+    },
+    {
+      "id": "webui-responsive-mobile-budget",
+      "description": "Mobile <=768px CSS enforces touch targets, 16px inputs, bottom tabs, and zero overflow",
+      "assertions": [
+        {
+          "file": "v3/admin-webui/styles/responsive-cards.css",
+          "mustContain": [
+            "@media (max-width: 768px)",
+            "overflow-x: hidden",
+            "min-height: 44px",
+            "font-size: 16px",
+            ".mobile-tab-bar"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "webui-providers-submodules-under-budget",
+      "description": "Providers view submodules stay under 560 lines",
+      "assertions": [
+        {
+          "files": [
+            "v3/admin-webui/app/views/providers/index.js",
+            "v3/admin-webui/app/views/providers/context.js",
+            "v3/admin-webui/app/views/providers/inventory.js",
+            "v3/admin-webui/app/views/providers/wizard.js",
+            "v3/admin-webui/app/views/providers/patrol.js",
+            "v3/admin-webui/app/views/providers/bulk-import.js"
+          ],
+          "maxLines": 560
+        }
+      ]
+    },
+    {
+      "id": "webui-shell-guardrails",
+      "description": "shell.js exposes Global Pulse, theme toggle, Cmd+K, reload confirmation, and mobile tabs",
+      "assertions": [
+        {
+          "file": "v3/admin-webui/app/shell.js",
+          "mustContain": [
+            "global-pulse",
+            "reload-confirm-dialog",
+            "cmdk-dialog",
+            "mobile-tab-bar",
+            "applyTheme"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "git-main-protection-hooks",
+      "description": "Git pre-commit and pre-push hooks exist for main protection",
+      "mustExist": [
+        ".githooks/pre-commit",
+        ".githooks/pre-push"
       ]
     }
   ]
