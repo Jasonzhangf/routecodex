@@ -33,7 +33,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     input: V3ResponsesRelayRuntimeInput,
     transport: &'a T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3ResponsesRelayRetryPolicy,
+    _retry_policy: V3ResponsesRelayRetryPolicy,
     allow_exhaustion_rescue_probe: bool,
     provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
@@ -56,7 +56,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
             input,
             transport,
             provider_health,
-            retry_policy,
+            _retry_policy,
             allow_exhaustion_rescue_probe,
             provider_failure_event_sink,
             route_selection_event_sink,
@@ -82,7 +82,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
     input: V3ResponsesRelayRuntimeInput,
     transport: &'a T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3ResponsesRelayRetryPolicy,
+    _retry_policy: V3ResponsesRelayRetryPolicy,
     allow_exhaustion_rescue_probe: bool,
     provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
@@ -383,14 +383,12 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             initial_execution_mode,
         );
         trace.push("V3HubReqExecution05Planned");
-        let mut same_candidate_retries = BTreeMap::<String, usize>::new();
         let mut last_external_http = None;
         let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
         let mut active_attempt_dispatched;
         let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
         let attempt_budget = request_execution_control.attempt_budget();
         let mut provider_send_attempts = attempt_budget.transport_attempts();
-        let shared_retry_policy = retry_policy.as_shared_policy();
         let provider_failure_health = provider_health.clone();
         let failure_context = V3RelayProviderFailurePolicyContext {
             recovery_control: Some(&request_execution_control),
@@ -398,7 +396,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             captured_target_09: Some(&retained_expanded),
             failure_session_scope: input.failure_session_scope.clone(),
             provider_health: &provider_failure_health,
-            retry_policy: shared_retry_policy,
             deterministic_sample,
         };
         loop {
@@ -621,7 +618,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             failure,
                             &mut V3ResponsesRelayProviderRetryState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 retry_selected: &mut retry_selected,
                                 provider_failure_events: &mut provider_failure_events,
                                 provider_failure_event_sink: provider_failure_event_sink.as_ref(),
@@ -830,7 +826,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             failure,
                             &mut V3ResponsesRelayProviderRetryState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 retry_selected: &mut retry_selected,
                                 provider_failure_events: &mut provider_failure_events,
                                 provider_failure_event_sink: provider_failure_event_sink.as_ref(),
@@ -876,7 +871,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             failure,
                             &mut V3ResponsesRelayProviderRetryState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 retry_selected: &mut retry_selected,
                                 provider_failure_events: &mut provider_failure_events,
                                 provider_failure_event_sink: provider_failure_event_sink.as_ref(),
@@ -937,7 +931,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     failure,
                                     &mut V3ResponsesRelayProviderRetryState {
                                         failed_candidates: &mut failed_candidates,
-                                        same_candidate_retries: &mut same_candidate_retries,
                                         retry_selected: &mut retry_selected,
                                         provider_failure_events: &mut provider_failure_events,
                                         provider_failure_event_sink: provider_failure_event_sink
@@ -984,7 +977,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                         failure,
                                         &mut V3ResponsesRelayProviderRetryState {
                                             failed_candidates: &mut failed_candidates,
-                                            same_candidate_retries: &mut same_candidate_retries,
                                             retry_selected: &mut retry_selected,
                                             provider_failure_events: &mut provider_failure_events,
                                             provider_failure_event_sink:
@@ -1038,7 +1030,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 failure,
                                 &mut V3ResponsesRelayProviderRetryState {
                                     failed_candidates: &mut failed_candidates,
-                                    same_candidate_retries: &mut same_candidate_retries,
                                     retry_selected: &mut retry_selected,
                                     provider_failure_events: &mut provider_failure_events,
                                     provider_failure_event_sink: provider_failure_event_sink
@@ -1067,9 +1058,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 provider_semantic_body: &provider_semantic_body,
                                 manifest,
                                 server_id: &input.server_id,
-                                provider_id: Some(&selected_target_provider_id),
-                                interface_id: Some(&selected_target_interface_id),
-                                expected_model_id: &selected_target_model_id,
                                 provider_protocol: hook_provider_protocol,
                                 source_provider_protocol: provider_wire_protocol,
                                 namespace_registry: &namespace_registry,
@@ -1104,7 +1092,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                         failure.clone(),
                                         &mut V3ResponsesRelayProviderRetryState {
                                             failed_candidates: &mut failed_candidates,
-                                            same_candidate_retries: &mut same_candidate_retries,
                                             retry_selected: &mut retry_selected,
                                             provider_failure_events: &mut provider_failure_events,
                                             provider_failure_event_sink:
@@ -1320,7 +1307,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     failure,
                                     &mut V3ResponsesRelayProviderRetryState {
                                         failed_candidates: &mut failed_candidates,
-                                        same_candidate_retries: &mut same_candidate_retries,
                                         retry_selected: &mut retry_selected,
                                         provider_failure_events: &mut provider_failure_events,
                                         provider_failure_event_sink: provider_failure_event_sink
@@ -1360,9 +1346,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 provider_semantic_body: &provider_semantic_body,
                                 manifest,
                                 server_id: &input.server_id,
-                                provider_id: Some(&selected_target_provider_id),
-                                interface_id: Some(&selected_target_interface_id),
-                                expected_model_id: &selected_target_model_id,
                                 provider_protocol: hook_provider_protocol,
                                 source_provider_protocol: provider_wire_protocol,
                                 namespace_registry: &namespace_registry,
@@ -1397,7 +1380,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                         failure.clone(),
                                         &mut V3ResponsesRelayProviderRetryState {
                                             failed_candidates: &mut failed_candidates,
-                                            same_candidate_retries: &mut same_candidate_retries,
                                             retry_selected: &mut retry_selected,
                                             provider_failure_events: &mut provider_failure_events,
                                             provider_failure_event_sink:

@@ -20,7 +20,6 @@ pub(crate) struct SseObjectFrame {
     data_present: bool,
     done: bool,
     json_valid: bool,
-    raw_utf8_valid: bool,
 }
 
 impl SseObjectFrame {
@@ -37,7 +36,6 @@ impl SseObjectFrame {
             data_present: true,
             done: false,
             json_valid: true,
-            raw_utf8_valid: true,
         })
     }
 
@@ -76,7 +74,6 @@ impl SseObjectFrame {
             data_present: data_text.is_some(),
             done,
             json_valid,
-            raw_utf8_valid: frame.frame().raw_utf8_valid(),
         }
     }
 
@@ -104,10 +101,6 @@ impl SseObjectFrame {
 
     pub(crate) fn is_json_valid(&self) -> bool {
         self.json_valid
-    }
-
-    pub(crate) fn raw_utf8_valid(&self) -> bool {
-        self.raw_utf8_valid
     }
 
     pub(crate) fn replace_data_value(&mut self, data_value: Value) {
@@ -201,31 +194,6 @@ pub(crate) fn process_sse_object_frame<C: SseObjectConsumer>(
     Ok(build_sse_transport_out_04_from_sse_transport_in_03(
         &rewritten,
     ))
-}
-
-pub(crate) fn process_sse_object_json<C: SseObjectConsumer>(
-    data_json: impl Into<String>,
-    consumer: &mut C,
-) -> Result<String, SseObjectError> {
-    let mut object = SseObjectFrame::from_json(data_json)?;
-    consumer.consume(&mut object)?;
-    object
-        .normalized_data_json()
-        .ok_or_else(|| SseObjectError::Consumer {
-            message: "JSON object has no data".to_owned(),
-        })
-}
-
-pub(crate) fn project_sse_frame_json(
-    frame: &SseTransportIn03ValidatedFrameStream,
-) -> Result<Vec<u8>, SseObjectError> {
-    let object = SseObjectFrame::from_frame(frame);
-    object
-        .normalized_data_json()
-        .map(|data| data.into_bytes())
-        .ok_or_else(|| SseObjectError::Consumer {
-            message: "object has no JSON data".to_owned(),
-        })
 }
 
 #[cfg(test)]

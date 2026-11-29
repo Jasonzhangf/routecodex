@@ -45,6 +45,7 @@ use self::request_outbound_responses_items::{
     chat_content_to_responses_content, chat_tool_call_to_responses_input_item,
     chat_tool_result_to_responses_input_item,
 };
+#[cfg(test)]
 pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical(
     payload: &Value,
 ) -> Result<Value, String> {
@@ -71,6 +72,7 @@ pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical_recordin
         drop_context,
     )
 }
+#[cfg(test)]
 pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode(
     payload: &Value,
     web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode,
@@ -105,12 +107,14 @@ pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode
         drop_context,
     )
 }
+#[cfg(test)]
 pub(crate) fn build_v3_openai_responses_standard_request_from_chat_canonical(
     payload: &Value,
 ) -> Result<Value, String> {
     build_v3_openai_responses_standard_request_for_selected_target(payload, true)
 }
 
+#[cfg(test)]
 pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target(
     payload: &Value,
     has_web_search_capability: bool,
@@ -164,21 +168,6 @@ pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target_wit
         has_web_search_capability,
     );
     Ok((projected, drops))
-}
-
-fn build_v3_openai_responses_request_from_chat_canonical(payload: &Value) -> Result<Value, String> {
-    let drop_context = V3ProjectionDropContext::disabled();
-    let (value, mut drops) =
-        build_v3_openai_responses_request_from_chat_canonical_with_drops(payload)?;
-    drop_context.restamp_and_emit(&mut drops);
-    Ok(value)
-}
-
-/// non-error carrier：把投影阶段的丢弃记录交给请求作用域盖章落盘。
-fn build_v3_openai_responses_request_from_chat_canonical_with_drops(
-    payload: &Value,
-) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(payload, false)
 }
 
 fn build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(
@@ -445,6 +434,7 @@ fn normalize_responses_target_token_and_logprob_fields(payload: &mut Value) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_v3_anthropic_provider_request_source_from_chat_canonical(
     payload: &Value,
     entry_protocol: V3HubEntryProtocol,
@@ -520,6 +510,7 @@ impl V3OutboundTargetProtocol {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn project_outbound_payload_for_target_protocol(
     source: &Value,
     target_protocol: V3OutboundTargetProtocol,
@@ -643,6 +634,7 @@ pub(crate) fn project_outbound_payload_for_target_protocol_preserving_custom_too
     )
 }
 
+#[cfg(test)]
 pub(crate) fn project_outbound_payload_for_selected_target_protocol(
     source: &Value,
     target_protocol: V3OutboundTargetProtocol,

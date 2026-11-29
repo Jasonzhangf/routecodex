@@ -1451,5 +1451,6 @@ fn parse_v3_openai_chat_json_usage(
     })
 }
 
+#[cfg(test)]
 #[path = "openai_chat_sse_tree_tests.rs"]
 mod tests;

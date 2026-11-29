@@ -1,9 +1,7 @@
 use super::V3ProviderCompatErrorClassification;
 use super::*;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
-use crate::provider_failure_runtime_policy::{
-    V3ProviderFailureRuntimeHealth, V3RelayProviderFailureRetryPolicy,
-};
+use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, V3ErrorSourceKind, V3ProviderFailureSessionScope,
@@ -163,7 +161,6 @@ pub async fn execute_v3_gemini_relay_runtime_with_default_transport_provider_hea
         input,
         &ReqwestResponsesTransport::default(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         Some(handoff),
         None,
     )
@@ -190,16 +187,8 @@ pub async fn execute_v3_gemini_relay_runtime_with_provider_health<T: ResponsesTr
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
 ) -> Result<V3GeminiRelayRuntimeOutput, V3GeminiRelayRuntimeError> {
-    execute_v3_gemini_relay_runtime_inner(
-        manifest,
-        input,
-        transport,
-        provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
-        None,
-        None,
-    )
-    .await
+    execute_v3_gemini_relay_runtime_inner(manifest, input, transport, provider_health, None, None)
+        .await
 }
 
 async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
@@ -207,7 +196,6 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
     input: V3GeminiRelayRuntimeInput,
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 ) -> Result<V3GeminiRelayRuntimeOutput, V3GeminiRelayRuntimeError> {
@@ -231,7 +219,6 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             input.payload,
             transport,
             provider_health,
-            retry_policy,
             initial_handoff,
             active_keys,
         )
@@ -243,11 +230,6 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             V3RelayCoreError::ResponseGovernance(error) => {
                 V3GeminiRelayRuntimeError::Target(error.to_string())
             }
-            V3RelayCoreError::ProviderPoolExhausted {
-                attempted_candidates,
-            } => V3GeminiRelayRuntimeError::ProviderPoolExhausted {
-                attempted_candidates,
-            },
             // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
             V3RelayCoreError::Target(message)
             | V3RelayCoreError::StaticRegistry(message)
@@ -269,7 +251,6 @@ pub async fn execute_v3_gemini_relay_runtime_with_active_keys(
         input,
         crate::default_responses_transport(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         None,
         active_keys,
     )

@@ -17,7 +17,6 @@ use std::sync::Arc;
 /// provider 502. The source string names the typed Error01 fact this transport
 /// path actually holds; it is not the typed `V3Error06ClientProjected` of the
 /// Direct lane, so `exposed` stays false and no Error06 projection is claimed.
-
 pub(crate) async fn execute_v3_responses_relay_provider_request_dry_run(
     manifest: &V3Config05ManifestPublished,
     debug: &V3DebugRuntime,

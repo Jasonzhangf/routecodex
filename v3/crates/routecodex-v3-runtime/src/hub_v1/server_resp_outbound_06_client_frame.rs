@@ -32,6 +32,7 @@ where
     })
 }
 
+#[cfg(test)]
 pub(crate) fn try_build_v3_server_resp_outbound_06_with_framer_and_memory_raw_capture(
     input: V3HubRespOutbound05ClientSemantic,
     memory_raw_capture: &routecodex_v3_config::V3MemoryRawCaptureManifest,

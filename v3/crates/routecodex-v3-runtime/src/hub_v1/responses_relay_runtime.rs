@@ -1,31 +1,35 @@
 use super::common::V3ChatProcessRefillDisposition;
 use super::*;
+#[cfg(test)]
+use crate::project_v3_debug_failure;
 use crate::provider_failure_runtime_policy::{
     project_v3_client_disconnect, provider_runtime_failure_stage,
     v3_relay_provider_policy_now_epoch_ms, v3_relay_provider_target_selection_sample,
     V3ProviderFailureRuntimeHealth, V3RelayProviderFailurePolicyContext,
-    V3RelayProviderFailurePolicyState, V3RelayProviderFailureRetryPolicy,
+    V3RelayProviderFailurePolicyState,
 };
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};
-use crate::{project_v3_debug_failure, V3ResponsesProtocolExecutionPlan};
+use crate::V3ResponsesProtocolExecutionPlan;
 use futures_util::StreamExt;
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
+#[cfg(test)]
 use routecodex_v3_debug::V3DebugError;
 use routecodex_v3_error::{
     V3Error05ExecutionAction, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
     V3ProviderFailureSessionScope, V3_ERROR_CHAIN_NODE_IDS,
 };
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderAuthHandle;
 use routecodex_v3_provider_responses::{
-    v3_provider_auth_handle_from_manifest_entry, ReqwestResponsesTransport, ResponsesTransport,
-    V3ProviderAuthHandle, V3ProviderError, V3ProviderHealthListenerScope, V3ProviderHealthStore,
-    V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseHeader,
-    V3ResponsesProviderTarget, V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
+    ReqwestResponsesTransport, ResponsesTransport, V3ProviderError, V3ProviderHealthListenerScope,
+    V3ProviderHealthStore, V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseHeader,
+    V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -453,7 +457,6 @@ async fn handle_v3_responses_relay_provider_failure(
             .map(V3ProviderFailureDirective::policy),
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: state.failed_candidates,
-            same_candidate_retries: state.same_candidate_retries,
             trace: state.trace,
             last_external_http: state.last_external_http,
         },
@@ -1319,6 +1322,7 @@ pub(super) fn project_v3_responses_client_completed_response(response: &Value) -
     projected
 }
 
+#[cfg(test)]
 pub(super) fn selected_interface_has_responses_contract(
     manifest: &V3Config05ManifestPublished,
     provider_id: &str,
@@ -1330,50 +1334,6 @@ pub(super) fn selected_interface_has_responses_contract(
         .and_then(|provider| provider.interfaces.get(interface_id))
         .and_then(|interface| interface.responses.as_ref())
         .is_some()
-}
-
-pub(crate) fn provider_target(
-    manifest: &V3Config05ManifestPublished,
-    selected: &routecodex_v3_target::V3TargetCandidate,
-) -> Result<V3ResponsesProviderTarget, V3ResponsesRelayRuntimeError> {
-    let provider = manifest
-        .providers
-        .get(&selected.provider_id)
-        .ok_or_else(|| {
-            V3ResponsesRelayRuntimeError::Target("selected provider missing".to_string())
-        })?;
-    let auth = provider
-        .auth
-        .entries
-        .iter()
-        .find(|entry| entry.alias == selected.auth_alias)
-        .ok_or_else(|| {
-            V3ResponsesRelayRuntimeError::Target("selected auth handle missing".to_string())
-        })?;
-    let secret = v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)
-        .map_err(V3ResponsesRelayRuntimeError::Target)?
-        .secret;
-    Ok(V3ResponsesProviderTarget {
-        provider_id: selected.provider_id.clone(),
-        interface_id: selected.interface_id.clone(),
-        provider_type: selected.provider_type.clone(),
-        base_url: selected.base_url.clone(),
-        canonical_model_id: selected.model_id.clone(),
-        wire_model: selected.wire_model.clone(),
-        compatibility_profile: selected.compatibility_profile.clone(),
-        headers: provider.headers.clone(),
-        auth: V3ProviderAuthHandle {
-            alias: selected.auth_alias.clone(),
-            secret,
-        },
-        responses_transport: selected.responses_transport,
-        websocket_v2_url: selected.websocket_v2_url.clone(),
-        provider_request_cleanup: selected.provider_request_cleanup.clone(),
-        request_timeout_ms: provider.request_timeout_ms,
-        sse_first_frame_timeout_ms: provider.sse_first_frame_timeout_ms,
-        initial_concurrency_budget: selected.initial_concurrency_budget,
-        concurrency_acquire_timeout_ms: selected.concurrency_acquire_timeout_ms,
-    })
 }
 
 #[cfg(test)]
@@ -1462,12 +1422,10 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             captured_target_09: None,
             failure_session_scope: failure_session_scope.clone(),
             provider_health: &health,
-            retry_policy: V3RelayProviderFailureRetryPolicy::default(),
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
         let mut failed_candidates = BTreeSet::new();
-        let mut same_candidate_retries = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let selected_observability = V3RuntimeObservability::default();
@@ -1477,7 +1435,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             active_episode: None,
             active_attempt_dispatched: false,
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             retry_selected: &mut retry_selected,
             provider_failure_events: &mut provider_failure_events,
             provider_failure_event_sink: None,
@@ -1527,7 +1484,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         );
         assert!(output.error_operator_fault.is_none());
         assert_eq!(failed_candidates.len(), 1);
-        assert!(same_candidate_retries.is_empty());
         assert!(retry_selected.is_none());
         assert_eq!(provider_failure_events.len(), 1);
         assert!(
@@ -1600,12 +1556,10 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             captured_target_09: None,
             failure_session_scope: failure_session_scope.clone(),
             provider_health: &health,
-            retry_policy: V3RelayProviderFailureRetryPolicy::default(),
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
         let mut failed_candidates = BTreeSet::new();
-        let mut same_candidate_retries = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let selected_observability = V3RuntimeObservability::default();
@@ -1615,7 +1569,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             active_episode: None,
             active_attempt_dispatched: false,
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             retry_selected: &mut retry_selected,
             provider_failure_events: &mut provider_failure_events,
             provider_failure_event_sink: None,
@@ -1636,7 +1589,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             "seeded operator fault must not become a client projection"
         );
         assert!(failed_candidates.is_empty());
-        assert!(same_candidate_retries.is_empty());
         assert!(retry_selected.is_none());
         assert!(provider_failure_events.is_empty());
         assert!(trace.is_empty());

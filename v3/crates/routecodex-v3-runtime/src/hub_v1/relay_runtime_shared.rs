@@ -49,7 +49,6 @@ pub enum V3RelayCoreError {
     Target(String),
     ResponseGovernance(super::V3HubRelayResponseError),
     ExecutionControlResponse(String),
-    ProviderPoolExhausted { attempted_candidates: Vec<String> },
 }
 
 impl fmt::Display for V3RelayCoreError {
@@ -62,9 +61,6 @@ impl fmt::Display for V3RelayCoreError {
             V3RelayCoreError::ExecutionControlResponse(message) => {
                 write!(f, "execution control response: {message}")
             }
-            V3RelayCoreError::ProviderPoolExhausted {
-                attempted_candidates,
-            } => write!(f, "provider pool exhausted after {attempted_candidates:?}"),
         }
     }
 }
@@ -363,57 +359,6 @@ pub(crate) fn bind_v3_selected_business_auth_kind(
         | V3HubProviderWireProtocol::Anthropic
         | V3HubProviderWireProtocol::OpenAiChat => Ok(request),
     }
-}
-
-/// provider 失败策略执行（共享版；替代各协议 `handle_provider_failure` 副本）。
-///
-/// 返回 `Ok(Some(failure))` 表示 terminal（需投影输出）；`Ok(None)` 表示已重排
-/// （retry_selected 已更新，主循环 continue）。
-pub async fn handle_provider_failure(
-    context: &V3RelayProviderFailurePolicyContext<'_>,
-    selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    failure: V3RelayProviderFailure,
-    state: &mut V3RelayProviderFailurePolicyState<'_>,
-    retry_selected: &mut Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
-    provider_failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
-) -> Result<Option<V3RelayProviderFailure>, String> {
-    handle_provider_failure_with_response_code_and_active_keys(
-        context,
-        selected,
-        failure,
-        state,
-        retry_selected,
-        provider_failure_events,
-        None,
-        None,
-        None,
-        false,
-    )
-    .await
-}
-
-pub(crate) async fn handle_provider_failure_with_response_code(
-    context: &V3RelayProviderFailurePolicyContext<'_>,
-    selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    failure: V3RelayProviderFailure,
-    state: &mut V3RelayProviderFailurePolicyState<'_>,
-    retry_selected: &mut Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
-    provider_failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
-    response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
-) -> Result<Option<V3RelayProviderFailure>, String> {
-    handle_provider_failure_with_response_code_and_active_keys(
-        context,
-        selected,
-        failure,
-        state,
-        retry_selected,
-        provider_failure_events,
-        response_processing_code,
-        None,
-        None,
-        false,
-    )
-    .await
 }
 
 pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(

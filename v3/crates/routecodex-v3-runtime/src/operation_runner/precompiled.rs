@@ -1,8 +1,4 @@
-use super::{
-    OperationRunnerError, CANONICAL_REQUEST_GRAPH_ID, CANONICAL_REQUEST_GRAPH_VERSION,
-    CLIENT_JSON_ARC, FIELD_PROFILES_YAML, GOVERNED_REQUEST_ARC, REQUEST_GRAPH_JSON,
-    SOURCE_REQUEST_ARC, STANDARD_PROVIDER_REQUEST_ARC,
-};
+use super::{OperationRunnerError, REQUEST_GRAPH_JSON};
 use pipeline_runtime::{
     ArcId, Cancellation, CompiledGraph, Graph, Identity, Operator, OperatorContext, Registry,
     Runtime, ValueType,
@@ -723,55 +719,4 @@ pub fn compiled_graph_node_ids(
         V3OperationGraph::Error => &runner.error,
     };
     Ok(graph.node_ids().map(str::to_string).collect())
-}
-
-pub(crate) fn ensure_request_contract(
-    slice: &Graph,
-    node_id: &str,
-    input_arc: &str,
-    output_arc: &str,
-) -> Result<(), OperationRunnerError> {
-    if slice.id != format!("{CANONICAL_REQUEST_GRAPH_ID}.{node_id}")
-        || slice.version != CANONICAL_REQUEST_GRAPH_VERSION
-        || slice.inputs.first().map(|input| input.id.as_str()) != Some(input_arc)
-        || slice.outputs.as_slice() != [output_arc]
-    {
-        return Err(OperationRunnerError::new(format!(
-            "request node `{node_id}` does not match its canonical graph contract"
-        )));
-    }
-    Ok(())
-}
-
-pub(crate) fn request_capture_contract() -> Result<(), OperationRunnerError> {
-    precompiled_runner()?;
-    Ok(())
-}
-
-pub(crate) fn request_standard_contract() -> Result<(), OperationRunnerError> {
-    precompiled_runner()?;
-    Ok(())
-}
-
-pub(crate) fn request_capture_input_arc() -> &'static str {
-    SOURCE_REQUEST_ARC
-}
-
-pub(crate) fn request_capture_output_arc() -> &'static str {
-    CLIENT_JSON_ARC
-}
-
-pub(crate) fn request_standard_input_arc() -> &'static str {
-    GOVERNED_REQUEST_ARC
-}
-
-pub(crate) fn request_standard_output_arc() -> &'static str {
-    STANDARD_PROVIDER_REQUEST_ARC
-}
-
-pub(crate) fn ensure_field_profile_loaded() -> Result<(), OperationRunnerError> {
-    if FIELD_PROFILES_YAML.trim().is_empty() {
-        return Err(OperationRunnerError::new("field profile manifest is empty"));
-    }
-    Ok(())
 }

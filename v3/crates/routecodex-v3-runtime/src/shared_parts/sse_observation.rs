@@ -1,8 +1,8 @@
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
     is_v3_provider_sse_keepalive_text, normalize_v3_provider_sse_json_data_for_event_name,
-    parse_v3_provider_sse_json_data,
-    V3ProviderResponsesJsonFrameOutcome, V3RuntimeStreamObservation,
+    parse_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome,
+    V3RuntimeStreamObservation,
 };
 use crate::nodes::V3ProviderAttemptSseStream;
 use crate::shared_custom_tool_function_sse::{
@@ -10,21 +10,26 @@ use crate::shared_custom_tool_function_sse::{
 };
 use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{
-    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3InternalErrorCode,
+    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
 };
-use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderResp14Raw, V3ProviderSseStream,
-};
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderResp14Raw;
+use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderSseStream};
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder, SseTransportError,
     SseTransportLimits,
 };
 
-use super::stream_idle_budget::{
-    direct_external_error, direct_internal_error, direct_plain_error, v3_direct_sse_default_timeout, V3DirectSourceError, V3DirectSourceResult,
+#[cfg(test)]
+use super::protocol_helpers::{
+    project_provider_raw_to_client_payload_inner, V3ProviderResponseProjection,
 };
-use super::protocol_helpers::{project_provider_raw_to_client_payload_with_plan, V3ProviderResponseProjection};
+#[cfg(test)]
+use super::stream_idle_budget::v3_direct_sse_default_timeout;
+use super::stream_idle_budget::{
+    direct_external_error, direct_internal_error, direct_plain_error, V3DirectSourceError,
+    V3DirectSourceResult,
+};
 
 pub(crate) fn build_v3_provider_sse_json_error(
     provider_id: &str,
@@ -47,6 +52,7 @@ pub(crate) fn build_v3_provider_sse_json_error(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn observed_sse_client_stream(
     provider_id: String,
     stream: V3ProviderSseStream,
@@ -66,6 +72,7 @@ pub(crate) fn observed_sse_client_stream(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn observed_sse_client_stream_with_timeout(
     provider_id: String,
     stream: V3ProviderSseStream,
@@ -115,7 +122,7 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
     compatibility_profile: Option<&str>,
     custom_tool_function_binding: Option<provider_compat_core::CustomToolFunctionBinding>,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-    request_id: Option<String>,
+    _request_id: Option<String>,
 ) -> V3ProviderAttemptSseStream {
     struct ObservedState {
         stream: V3ProviderSseStream,
@@ -128,7 +135,6 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
         compatibility_profile: Option<String>,
         compatibility_buffer: Vec<u8>,
         custom_tool_function_sse_state: provider_compat_core::CustomToolFunctionSseState,
-        request_id: Option<String>,
     }
 
     V3ProviderAttemptSseStream::new(Box::pin(stream::unfold(
@@ -145,7 +151,6 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
             custom_tool_function_sse_state: provider_compat_core::CustomToolFunctionSseState::new(
                 custom_tool_function_binding.unwrap_or_default(),
             ),
-            request_id,
         },
         move |mut state| async move {
             if state.done {
@@ -348,7 +353,10 @@ pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk(chunk: &[u8]) -> Vec<u8> {
     output.into_bytes()
 }
 
-pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk_buffered(buffer: &mut Vec<u8>, chunk: &[u8]) -> Vec<u8> {
+pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk_buffered(
+    buffer: &mut Vec<u8>,
+    chunk: &[u8],
+) -> Vec<u8> {
     buffer.extend_from_slice(chunk);
     let mut output = Vec::new();
     while let Some(end) = buffer.windows(2).position(|window| window == b"\n\n") {
@@ -363,7 +371,10 @@ pub(crate) fn is_cc_sol_thinking_tags_profile(profile: &str) -> bool {
     matches!(profile.trim(), "responses:thinking-tags" | "responses:cc")
 }
 
-pub(crate) fn apply_deepseek_console_go_sse_chunk_buffered(buffer: &mut Vec<u8>, chunk: &[u8]) -> Vec<u8> {
+pub(crate) fn apply_deepseek_console_go_sse_chunk_buffered(
+    buffer: &mut Vec<u8>,
+    chunk: &[u8],
+) -> Vec<u8> {
     buffer.extend_from_slice(chunk);
     let mut output = Vec::new();
     while let Some(end) = buffer.windows(2).position(|window| window == b"\n\n") {
@@ -586,7 +597,10 @@ pub(crate) fn provider_body_source(error: V3ProviderError) -> V3DirectSourceErro
     }
 }
 
-pub(crate) fn sse_transport_source(provider_id: &str, error: SseTransportError) -> V3DirectSourceError {
+pub(crate) fn sse_transport_source(
+    provider_id: &str,
+    error: SseTransportError,
+) -> V3DirectSourceError {
     direct_external_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
@@ -603,6 +617,7 @@ pub(crate) fn sse_transport_source(provider_id: &str, error: SseTransportError) 
     )
 }
 
+#[cfg(test)]
 pub(crate) async fn project_provider_raw_to_client_payload(
     raw: V3ProviderResp14Raw,
 ) -> V3DirectSourceResult<V3ProviderResponseProjection> {
@@ -623,5 +638,5 @@ pub(crate) async fn project_provider_raw_to_client_payload(
         },
     )
     .expect("test raw compatibility profile must compile");
-    project_provider_raw_to_client_payload_with_plan(raw, &plan, false).await
+    project_provider_raw_to_client_payload_inner(raw, &plan, false, false).await
 }

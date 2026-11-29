@@ -7,7 +7,6 @@
 use crate::hub_v1::V3HubProviderWireProtocol;
 use crate::hub_v1::V3ToolThinkingTurnContext;
 use crate::runtime_timing::V3RuntimeTimingState;
-use routecodex_v3_config::V3Config05ManifestPublished;
 
 #[path = "direct_response_hooks_dsml.rs"]
 mod dsml;
@@ -102,18 +101,6 @@ pub(crate) fn apply_v3_direct_response_projection_hooks_with_identities(
         provider_protocol,
     );
     crate::hub_v1::restore_v3_responses_namespace_identities(payload, namespace_tool_identities);
-}
-
-pub(crate) fn apply_v3_memory_raw_capture_json_payload(
-    payload: &mut serde_json::Value,
-    manifest: &V3Config05ManifestPublished,
-    request_id: &str,
-) {
-    apply_v3_memory_raw_capture_json_payload_with_config(
-        payload,
-        &manifest.memory_raw_capture,
-        request_id,
-    );
 }
 
 pub(crate) fn apply_v3_memory_raw_capture_json_payload_with_config(

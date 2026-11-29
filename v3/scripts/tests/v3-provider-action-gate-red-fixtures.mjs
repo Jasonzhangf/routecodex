@@ -688,10 +688,10 @@ const cases = [
   },
   {
     name: 'Anthropic shared failure delegation is disconnected',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs',
     mutate: (source) => source.replaceAll(
-      '    handle_provider_failure_with_response_code_and_active_keys(\n',
-      '    bypass_provider_failure_with_response_code(\n',
+      'handle_provider_failure_with_response_code_and_active_keys(\n',
+      'bypass_provider_failure_with_response_code(\n',
     ),
     diagnostic: /does not call handle_provider_failure_with_response_code_and_active_keys/u,
   },

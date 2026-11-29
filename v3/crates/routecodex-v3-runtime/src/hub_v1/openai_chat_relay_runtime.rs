@@ -1,9 +1,7 @@
 use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
-use crate::provider_failure_runtime_policy::{
-    V3ProviderFailureRuntimeHealth, V3RelayProviderFailureRetryPolicy,
-};
+use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
@@ -170,7 +168,6 @@ pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport_provide
         input,
         crate::default_responses_transport(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         V3HubExecutionMode::Relay,
         Some(handoff),
         None,
@@ -222,7 +219,6 @@ pub async fn execute_v3_openai_chat_relay_runtime_with_provider_health_and_execu
         input,
         transport,
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         execution_mode,
         None,
         None,
@@ -235,7 +231,6 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
     input: V3OpenAiChatRelayRuntimeInput,
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     execution_mode: V3HubExecutionMode,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
@@ -260,18 +255,12 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
             input.payload,
             transport,
             provider_health,
-            retry_policy,
             initial_handoff,
             active_keys,
         )
         .await
         .map_err(|(error, failure_events)| {
             let source = match error {
-                V3RelayCoreError::ProviderPoolExhausted {
-                    attempted_candidates,
-                } => V3OpenAiChatRelayRuntimeError::ProviderPoolExhausted {
-                    attempted_candidates,
-                },
                 V3RelayCoreError::ResponseGovernance(error) => {
                     V3OpenAiChatRelayRuntimeError::Response(error)
                 }
@@ -306,7 +295,6 @@ pub async fn execute_v3_openai_chat_relay_runtime_with_active_keys(
         input,
         crate::default_responses_transport(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         V3HubExecutionMode::Relay,
         None,
         active_keys,
@@ -724,7 +712,6 @@ struct V3OpenAiChatSseState {
     /// 请求侧 VR 路由决策算好的"保留响应密文"标记，SSE 帧级 Resp03 消费。
     retain_response_cipher: bool,
     stream_observation: V3RuntimeStreamObservation,
-    tool_thinking_enabled: bool,
     provider_outcome: V3OpenAiChatSseProviderOutcome,
 }
 
@@ -770,7 +757,7 @@ fn project_sse_stream(
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
     retain_response_cipher: bool,
-    tool_thinking_enabled: bool,
+    _tool_thinking_enabled: bool,
     stream_observation: V3RuntimeStreamObservation,
     provider_outcome: V3OpenAiChatSseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
@@ -787,7 +774,6 @@ fn project_sse_stream(
         done: false,
         compatibility_profile,
         retain_response_cipher,
-        tool_thinking_enabled,
         stream_observation,
         provider_outcome,
     };

@@ -8,7 +8,6 @@ use routecodex_v3_runtime::{
     V3HubTransportIntent, V3ProviderRespInbound01RawContext,
 };
 use serde_json::{json, Value};
-use std::{fs, path::Path};
 
 fn relay_raw(
     payload: Value,
@@ -22,22 +21,6 @@ fn relay_raw(
         V3HubInvocationSource::Client,
         transport,
     )
-}
-
-fn real_5555_sample_json(sample_dir_name: &str, file_name: &str) -> Option<Value> {
-    let home = std::env::var_os("HOME")?;
-    for base in [
-        Path::new(&home).join(".rcc/codex-samples/openai-responses/ports/5555"),
-        Path::new(&home).join(".rcc/codex-samples/openai-responses/port-5555"),
-    ] {
-        let file = base.join(sample_dir_name).join(file_name);
-        if !file.exists() {
-            continue;
-        }
-        let content = fs::read_to_string(file).ok()?;
-        return serde_json::from_str(&content).ok();
-    }
-    None
 }
 #[test]
 fn provider_resp_compat_profile_loads_before_chat_process_tool_governance() {
@@ -81,6 +64,7 @@ fn provider_resp_compat_profile_loads_before_chat_process_tool_governance() {
     );
     assert_eq!(resp03.terminality(), V3HubResponseTerminality::NonTerminal);
 }
+#[test]
 fn passthrough_profile_does_not_harvest_minimax_text_tool_calls() {
     let hooks = compile_v3_hub_relay_response_hooks();
     let raw = relay_raw(

@@ -102,41 +102,6 @@ fn body(model: &str) -> Value {
     })
 }
 
-fn classify_error(
-    request: Value,
-    mode: V3ResolveTargetExecutionMode,
-) -> (String, V3Error01SourceRaised) {
-    let side_output = Arc::new(Mutex::new(None));
-    let error = ResolveTargetOperator {
-        has_unprojected_history_images: false,
-        mode,
-        side_output: Arc::clone(&side_output),
-    }
-    .execute(
-        request,
-        &OperatorContext {
-            identity: pipeline_runtime::Identity {
-                project_id: "routecodex-v3".to_string(),
-                graph_id: "resolve-target-error-test".to_string(),
-                graph_version: "1".to_string(),
-                execution_id: "resolve-target-error".to_string(),
-                attempt_id: "client-entry".to_string(),
-            },
-            node_id: "resolve_target".to_string(),
-        },
-    )
-    .expect_err("invalid routing input must fail the operator");
-    let typed = side_output
-        .lock()
-        .expect("side output lock")
-        .take()
-        .expect("typed error is required");
-    let Err(Ok(typed)) = typed else {
-        panic!("side output must preserve the typed source without an SDK operator fault");
-    };
-    (error, typed)
-}
-
 #[test]
 fn relay_fresh_uses_sdk_input_for_resolution_and_preserves_complete_value() {
     let scope = "resolve_target_sdk_input";

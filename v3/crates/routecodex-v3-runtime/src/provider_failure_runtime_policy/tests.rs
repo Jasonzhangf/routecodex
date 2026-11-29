@@ -1,5 +1,4 @@
 use super::*;
-use crate::provider_action_gate::V3ProviderActionRecoveryTransition;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
@@ -8,7 +7,6 @@ use routecodex_v3_error::{
 };
 use serde_json::json;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::Notify;
 
 #[test]
@@ -40,70 +38,6 @@ fn late_compact_preserves_newer_conversation_turn_limit_rejections() {
     assert!(!health.provider_blocked_until_compact(&scope, "old"));
     assert!(health.provider_blocked_until_compact(&scope, "new"));
     assert!(health.provider_blocked_until_compact(&other, "old"));
-}
-
-// Test the post-observation policy separately from the public hold tests.
-// Await the real declared action gate, then finish a qualified physical
-// observation. No sleep, forced due time or synthetic cooldown is used.
-pub(crate) async fn complete_due_precool_failures(
-    health: &V3ProviderFailureRuntimeHealth,
-    now_ms: u64,
-) {
-    let tickets: Vec<_> = health
-        .precool
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(identity, action)| (identity.clone(), action.ticket.clone()))
-        .collect();
-    for (identity, ticket) in tickets {
-        let transition = tokio::time::timeout(
-            Duration::from_secs(15),
-            health
-                .action_gate
-                .wait_for_recovery_ticket(&ticket, ticket.key().provider_scope.clone()),
-        )
-        .await
-        .expect("declared observation gate must become due")
-        .unwrap();
-        let V3ProviderActionRecoveryTransition::Admitted(mut admission) = transition else {
-            panic!("isolated test observation must retain its current action: {transition:?}");
-        };
-        let permit = health
-            .store
-            .acquire_provider_precool_probe_for_interface(
-                &identity.provider_id,
-                &identity.interface_id,
-                identity.auth_alias.as_deref(),
-                identity.model_id.as_deref(),
-            )
-            .unwrap()
-            .expect("test observation must own the exact physical probe");
-        let observation = V3PrecoolObservationGuard {
-            health: health.clone(),
-            identity: identity.clone(),
-            generation: ticket.generation(),
-            _admission: admission.take_permit().expect("current action admission"),
-        };
-        let cancellation = V3ProviderProbeCancellationGuard {
-            store: health.store.clone(),
-            permit,
-        };
-        health
-            .complete_precool_observation(
-                &observation,
-                &cancellation,
-                Err(V3ProviderHealthProbeFailure::Provider(
-                    V3ProviderError::Transport {
-                        request_id: "controlled-negative-observation".into(),
-                        provider_id: identity.provider_id.clone(),
-                        reason: "controlled failed observation after declared hold".into(),
-                    },
-                )),
-                now_ms,
-            )
-            .unwrap();
-    }
 }
 
 #[path = "tests/terminal_projection.rs"]
@@ -358,16 +292,13 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         )
         .unwrap(),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let mut failed = BTreeSet::new();
-    let mut retries = BTreeMap::new();
     let mut trace = Vec::new();
     let mut witness = None;
     let mut state = V3RelayProviderFailurePolicyState {
         failed_candidates: &mut failed,
-        same_candidate_retries: &mut retries,
         trace: &mut trace,
         last_external_http: &mut witness,
     };
@@ -459,12 +390,10 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         "held-only default cannot count as a health successor"
     );
     let mut failed = BTreeSet::new();
-    let mut retries = BTreeMap::new();
     let mut trace = Vec::new();
     let mut witness = None;
     let mut held_state = V3RelayProviderFailurePolicyState {
         failed_candidates: &mut failed,
-        same_candidate_retries: &mut retries,
         trace: &mut trace,
         last_external_http: &mut witness,
     };
@@ -1475,7 +1404,6 @@ async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429
     };
     manifest.providers.remove("primary");
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1488,12 +1416,10 @@ async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
         failed_candidates: &mut failed_candidates,
-        same_candidate_retries: &mut same_candidate_retries,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -1576,7 +1502,6 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -1745,7 +1670,6 @@ async fn transport_error_selects_untried_same_provider_sibling_key() {
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1758,12 +1682,10 @@ async fn transport_error_selects_untried_same_provider_sibling_key() {
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
         failed_candidates: &mut failed_candidates,
-        same_candidate_retries: &mut same_candidate_retries,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -1915,7 +1837,6 @@ public_code = "E_PATH_RATE_LIMIT"
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1924,12 +1845,10 @@ public_code = "E_PATH_RATE_LIMIT"
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-path-project")
             .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
         failed_candidates: &mut failed_candidates,
-        same_candidate_retries: &mut same_candidate_retries,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -2023,7 +1942,6 @@ targets = [
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -2032,7 +1950,6 @@ targets = [
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
             .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let matched_policy = manifest
@@ -2051,7 +1968,6 @@ targets = [
         Some(matched_policy),
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -2066,7 +1982,7 @@ targets = [
     assert_eq!(result.event.action, "terminal_route_and_default_exhausted");
     assert!(result.retry_selected.is_none());
     assert!(result.terminal_projection.is_some());
-    assert!(same_candidate_retries.is_empty());
+    assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
 }
 
 #[tokio::test]
@@ -2079,7 +1995,6 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -2088,11 +2003,11 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-codec")
             .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::from_manifest(&manifest),
         deterministic_sample: 0,
     };
     assert_eq!(
-        context.retry_policy.same_candidate_retries, 0,
+        V3RelayProviderFailureRetryPolicy::from_manifest(&manifest).same_candidate_retries,
+        0,
         "the default path must never expose a same-candidate retry budget"
     );
     let result = run_v3_relay_provider_failure_policy(
@@ -2106,7 +2021,6 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -2119,8 +2033,8 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
         "codec failure must never spend the same-candidate retry budget"
     );
     assert!(
-        same_candidate_retries.is_empty(),
-        "codec failure must not allocate a same-candidate retry counter: {same_candidate_retries:?}"
+        !trace.contains(&"V3TargetPolicyRetriedSame"),
+        "codec failure must not allocate a same-candidate retry counter"
     );
     assert!(
         !trace.contains(&"V3TargetPolicyRetriedSame"),

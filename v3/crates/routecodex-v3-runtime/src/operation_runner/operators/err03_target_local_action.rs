@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::operation_runner::{
     run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
 };
@@ -11,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 const OPERATOR_NAME: &str = "routecodex.v3.error.err03_target_local_action";
 const OPERATOR_VERSION: &str = "1";
+#[cfg(test)]
 const NODE_ID: &str = "error_err03_target_local_action";
 
 pub(crate) struct V3Error03TargetLocalActionOperator {
@@ -21,6 +23,7 @@ pub(crate) struct V3Error03TargetLocalActionOperator {
 }
 
 impl V3Error03TargetLocalActionOperator {
+    #[cfg(test)]
     pub(crate) fn new(
         classified: V3Error02Classified,
         scope: V3ErrorActionScope,
@@ -90,6 +93,7 @@ impl Operator for V3Error03TargetLocalActionOperator {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_v3_error_03_target_local_action_operator(
     input: Value,
     classified: V3Error02Classified,

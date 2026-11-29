@@ -1,11 +1,12 @@
 use crate::hub_v1::{
-    classify_v3_openai_chat_sse_chunk, classify_v3_provider_sse_json_data,
-    classify_v3_responses_sse_event, normalize_v3_provider_sse_json_data_with_event_name,
-    project_v3_openai_chat_sse_chunk_json, project_v3_responses_sse_event_json,
-    V3HubProviderWireProtocol, V3OpenAiChatSseHookInput, V3OpenAiChatSseSemanticObject,
-    V3OpenAiChatSseTreeError, V3ProviderResponsesJsonFrameOutcome, V3ResponsesSseHookInput,
-    V3ResponsesSseSemanticObject, V3ResponsesSseTreeError, V3RuntimeStreamObservation,
+    classify_v3_openai_chat_sse_chunk, classify_v3_responses_sse_event,
+    normalize_v3_provider_sse_json_data_with_event_name, project_v3_openai_chat_sse_chunk_json,
+    project_v3_responses_sse_event_json, V3HubProviderWireProtocol, V3OpenAiChatSseHookInput,
+    V3OpenAiChatSseSemanticObject, V3OpenAiChatSseTreeError, V3ResponsesSseHookInput,
+    V3ResponsesSseSemanticObject, V3ResponsesSseTreeError,
 };
+#[cfg(test)]
+use crate::hub_v1::{classify_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome};
 use crate::sse_object_pipeline::{
     SseObjectConsumer, SseObjectConsumerAction, SseObjectError, SseObjectFrame,
 };
@@ -58,7 +59,6 @@ pub(crate) struct V3DirectSseContentConsumer {
     pub(crate) request_id: Option<String>,
     pub(crate) namespace_tool_identities:
         provider_compat_core::namespace_identity::NamespaceToolAliases,
-    pub(crate) stream_observation: Option<V3RuntimeStreamObservation>,
 }
 
 /// Direct response business-hook catalog.
@@ -98,6 +98,7 @@ impl V3DirectSseTypedHookCatalog {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn with_responses(
         mut self,
         notify: for<'a> fn(&V3ResponsesSseHookInput<'a>),
@@ -105,16 +106,6 @@ impl V3DirectSseTypedHookCatalog {
     ) -> Self {
         self.responses_notify = notify;
         self.responses_rewrite = rewrite;
-        self
-    }
-
-    pub(crate) const fn with_chat(
-        mut self,
-        notify: for<'a> fn(&V3OpenAiChatSseHookInput<'a>),
-        rewrite: fn(&mut V3OpenAiChatSseSemanticObject) -> Result<(), V3OpenAiChatSseTreeError>,
-    ) -> Self {
-        self.chat_notify = notify;
-        self.chat_rewrite = rewrite;
         self
     }
 
@@ -157,12 +148,6 @@ impl Default for V3DirectSseTypedHookCatalog {
 
 fn noop_responses_notify(_input: &V3ResponsesSseHookInput<'_>) {}
 
-fn noop_responses_rewrite(
-    _semantic: &mut V3ResponsesSseSemanticObject,
-) -> Result<(), V3ResponsesSseTreeError> {
-    Ok(())
-}
-
 fn noop_chat_notify(_input: &V3OpenAiChatSseHookInput<'_>) {}
 
 fn noop_chat_rewrite(
@@ -172,6 +157,7 @@ fn noop_chat_rewrite(
 }
 
 impl V3DirectSseContentConsumer {
+    #[cfg(test)]
     pub(crate) fn with_provider_protocol(
         mut self,
         provider_protocol: V3HubProviderWireProtocol,
@@ -190,6 +176,7 @@ impl V3DirectSseContentConsumer {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_provider_response_compat_profile(mut self, profile: Option<String>) -> Self {
         self.provider_response_compat_profile = profile;
         self
@@ -384,12 +371,14 @@ fn project_direct_client_data(
 ///
 /// The consumer records provider failure facts only. Error01-06 projection
 /// remains owned by the runtime error pipeline and is not reconstructed here.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct V3ProviderSseErrorConsumer {
     pub(crate) provider_protocol: V3HubProviderWireProtocol,
     pub(crate) failure: Option<(String, String)>,
 }
 
+#[cfg(test)]
 impl V3ProviderSseErrorConsumer {
     pub(crate) fn new(provider_protocol: V3HubProviderWireProtocol) -> Self {
         Self {
@@ -399,6 +388,7 @@ impl V3ProviderSseErrorConsumer {
     }
 }
 
+#[cfg(test)]
 impl SseObjectConsumer for V3ProviderSseErrorConsumer {
     fn consume(
         &mut self,

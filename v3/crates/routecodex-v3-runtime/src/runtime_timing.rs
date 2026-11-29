@@ -134,6 +134,7 @@ impl V3RuntimeTimingState {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn is_finished(&self) -> Result<bool, String> {
         Ok(self.lock()?.finished)
     }

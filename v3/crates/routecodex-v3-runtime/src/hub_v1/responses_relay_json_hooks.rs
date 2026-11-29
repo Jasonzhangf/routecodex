@@ -8,9 +8,6 @@ pub(crate) struct V3ResponsesRelayJsonResponseHookInput<'a> {
     pub(crate) provider_semantic_body: &'a Value,
     pub(crate) manifest: &'a V3Config05ManifestPublished,
     pub(crate) server_id: &'a str,
-    pub(crate) provider_id: Option<&'a str>,
-    pub(crate) interface_id: Option<&'a str>,
-    pub(crate) expected_model_id: &'a str,
     pub(crate) provider_protocol: V3HubProviderWireProtocol,
     pub(crate) source_provider_protocol: V3HubProviderWireProtocol,
     pub(crate) namespace_registry:
@@ -31,6 +28,7 @@ pub(crate) struct V3ResponsesRelayJsonResponseHookInput<'a> {
 /// Compatibility entry for callers that do not need refill facts. The typed
 /// invocation source stays `Client`; Runtime-launched refills call the
 /// `_with_invocation_source` owner directly.
+#[cfg(test)]
 pub(crate) fn run_json_response_hooks(
     input: V3ResponsesRelayJsonResponseHookInput<'_>,
     trace: &mut Vec<&'static str>,

@@ -9,6 +9,7 @@ use crate::kernel::direct_sse_consumers::{
 };
 use crate::nodes::{V3SseAttemptFrame, V3SseAttemptStream, V3SseFrameDisposition};
 
+#[cfg(test)]
 fn wrap_direct_sse_provider_event_json_observation_stream(
     source: V3ProviderAttemptSseStream,
     stream_observation: V3RuntimeStreamObservation,
@@ -79,7 +80,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                 strip_client_response_id,
                 deepseek_console_go,
                 request_id,
-                stream_observation: Some(stream_observation.clone()),
                 provider_response_compat_profile,
                 namespace_tool_identities,
                 ..Default::default()
@@ -215,6 +215,7 @@ impl V3DirectSseSemanticState {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn collect_direct_sse_attempt_after_terminal(
     stream: V3SseAttemptStream,
     provider_protocol: V3HubProviderWireProtocol,
@@ -230,6 +231,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_memory(
     stream: V3SseAttemptStream,
     provider_protocol: V3HubProviderWireProtocol,
@@ -817,6 +819,7 @@ pub(crate) fn split_direct_sse_committed_chunks(
 /// delivered. Flushed bytes cannot be corrected later; the refill assembly
 /// uses this count to avoid synthesizing an undelivered item for content the
 /// client already received.
+#[cfg(test)]
 pub(crate) fn count_direct_sse_output_items(frames: &[Vec<u8>]) -> usize {
     let mut highest: Option<u64> = None;
     for segment in split_direct_sse_committed_chunks(frames) {
@@ -930,6 +933,7 @@ pub(crate) fn inspect_direct_sse_governed_frames(
 
 /// Rewrite the terminal frame's `response.usage` with the accumulated summary
 /// while leaving every other segment byte-for-byte unchanged.
+#[cfg(test)]
 pub(crate) fn rewrite_direct_sse_terminal_usage(
     segment: &[u8],
     usage: &crate::hub_v1::V3RuntimeUsageSummary,
@@ -1028,6 +1032,7 @@ pub(crate) fn shift_direct_sse_output_index(segment: &[u8], offset: usize) -> Ve
 /// terminal summary. This parser stays for captured-sample triage and is the
 /// architecture-gate anchor that forbids using SSE event metadata as provider
 /// semantic source.
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct V3DirectSseProviderFacts {
     pub(crate) has_source_summary: bool,
@@ -1037,6 +1042,7 @@ pub(crate) struct V3DirectSseProviderFacts {
 }
 
 /// Inspect buffered raw provider SSE frames for the Direct refill facts.
+#[cfg(test)]
 pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderFacts {
     let mut facts = V3DirectSseProviderFacts::default();
     let mut output_items = Vec::new();
@@ -1420,6 +1426,7 @@ pub(crate) fn sdk_fault_leaf_source(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compat_source(
     stage: &'static str,
     error: &crate::hub_v1::V3ProviderCompatError,
@@ -1495,29 +1502,6 @@ pub(crate) fn source_failure_output(
     )
 }
 
-/// Terminate an attempt whose first business frame already crossed the client
-/// commit point.
-///
-/// The client keeps the frames it received and never sees a provider status,
-/// error code, or error payload. The typed failure stays in the Error chain for
-/// diagnosis, and the attempt is not retried: a second attempt would append a
-/// second response to the same committed client channel.
-pub(crate) fn post_commit_client_transport_break_output(
-    source: Result<
-        V3Error01SourceRaised,
-        crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
-    >,
-    last_external_http: Option<V3ExternalHttpWitness>,
-    node_trace: Vec<&'static str>,
-    hook_registry: &V3HookRegistry,
-) -> V3ResponsesDirectRuntimeOutput {
-    let mut output = source_failure_output(source, last_external_http, node_trace, hook_registry);
-    // No client payload exists after commit: the server projects a transport
-    // break and the committed channel ends without an error frame.
-    output.terminal_disposition = Some(V3ProviderTerminalDisposition::NoResponse);
-    output
-}
-
 pub(crate) fn source_failure_output_with_observability_and_snapshots(
     source: Result<
         V3Error01SourceRaised,
@@ -1571,22 +1555,6 @@ pub(crate) fn operator_fault_output(
 ) -> V3ResponsesDirectRuntimeOutput {
     let _ = hook_registry;
     operator_fault_output_with_observability_and_snapshots(fault, node_trace, None, None, None)
-}
-
-pub(crate) fn operator_fault_output_with_observability(
-    fault: crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
-    node_trace: Vec<&'static str>,
-    hook_registry: &V3HookRegistry,
-    observability: Option<V3RuntimeObservability>,
-) -> V3ResponsesDirectRuntimeOutput {
-    let _ = hook_registry;
-    operator_fault_output_with_observability_and_snapshots(
-        fault,
-        node_trace,
-        observability,
-        None,
-        None,
-    )
 }
 
 pub(crate) fn operator_fault_output_with_observability_and_snapshots(
@@ -1746,20 +1714,6 @@ pub(crate) fn target_exhausted_output_with_observability(
     };
     output.terminal_disposition = Some(disposition);
     output
-}
-
-pub(crate) fn projected_error_output_with_observability(
-    projected: routecodex_v3_error::V3Error06ClientProjected,
-    node_trace: Vec<&'static str>,
-    observability: Option<V3RuntimeObservability>,
-) -> V3ResponsesDirectRuntimeOutput {
-    projected_error_output_with_observability_and_snapshots(
-        projected,
-        node_trace,
-        observability,
-        None,
-        None,
-    )
 }
 
 pub(crate) fn projected_error_output_with_observability_and_snapshots(

@@ -114,7 +114,6 @@ pub(crate) enum V3PlanExecutionOutcome {
         expanded: V3Target09CandidateSetExpanded,
         exhaustion: V3TargetExhaustion,
         source: Option<V3Error01SourceRaised>,
-        request_local_excluded_candidates: BTreeSet<String>,
     },
     Failed(V3Error01SourceRaised),
     OperatorFault(crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault),
@@ -135,7 +134,6 @@ enum PlanExecutionOperatorOutput {
         expanded: V3Target09CandidateSetExpanded,
         exhaustion: V3TargetExhaustion,
         source: Option<V3Error01SourceRaised>,
-        request_local_excluded_candidates: BTreeSet<String>,
     },
     Failed(V3Error01SourceRaised),
     OperatorFault(crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault),
@@ -318,7 +316,6 @@ impl PlanExecutionOperator {
                                 expanded,
                                 exhaustion,
                                 source: None,
-                                request_local_excluded_candidates: exclusions,
                             }
                         }
                     }
@@ -413,6 +410,7 @@ impl Operator for PlanExecutionOperator {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_v3_plan_execution_operator(
     target_resolved_request: Value,
     manifest: V3Config05ManifestPublished,
@@ -432,34 +430,6 @@ pub(crate) fn run_v3_plan_execution_operator(
         failure_session_scope,
         provider_health,
         None,
-        request_local_excluded_candidates,
-        now_ms,
-        deterministic_sample,
-        preferred_selected.map(V3PreferredSelection::Fresh),
-        mode_policy,
-    )
-}
-
-pub(crate) fn run_v3_plan_execution_operator_with_active_keys(
-    target_resolved_request: Value,
-    manifest: V3Config05ManifestPublished,
-    target_source: V3PlanExecutionTargetSource,
-    failure_session_scope: V3ProviderFailureSessionScope,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-    request_local_excluded_candidates: BTreeSet<String>,
-    now_ms: u64,
-    deterministic_sample: u64,
-    preferred_selected: Option<V3Target10ConcreteProviderSelected>,
-    mode_policy: V3PlanExecutionModePolicy,
-) -> Result<V3PlanExecutionOutcome, OperationRunnerError> {
-    run_v3_plan_execution_operator_with_selection_state(
-        target_resolved_request,
-        manifest,
-        target_source,
-        failure_session_scope,
-        provider_health,
-        active_keys,
         request_local_excluded_candidates,
         now_ms,
         deterministic_sample,
@@ -551,12 +521,10 @@ fn run_v3_plan_execution_operator_with_selection_state(
                     expanded,
                     exhaustion,
                     source,
-                    request_local_excluded_candidates,
                 } => V3PlanExecutionOutcome::Exhausted {
                     expanded,
                     exhaustion,
                     source,
-                    request_local_excluded_candidates,
                 },
                 PlanExecutionOperatorOutput::Failed(source) => {
                     V3PlanExecutionOutcome::Failed(source)
@@ -575,6 +543,7 @@ pub(crate) struct V3PlanExecutionPreplan {
     pub(crate) request_local_excluded_candidates: BTreeSet<String>,
 }
 
+#[cfg(test)]
 pub(crate) fn run_v3_plan_execution_preplan_operator(
     target_resolved_request: Value,
     manifest: V3Config05ManifestPublished,
@@ -736,6 +705,7 @@ pub(crate) async fn await_v3_plan_execution_with_deadline(
 /// excluded by local capacity state; no recovery, probe or Deferred wait exists
 /// on the request path. The request budget is retained only for the original
 /// residence deadline.
+#[cfg(test)]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
