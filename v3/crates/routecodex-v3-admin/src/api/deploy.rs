@@ -585,38 +585,114 @@ fn read_instance_records() -> Vec<ManagedInstanceRecord> {
     records
 }
 
+#[derive(Clone)]
+enum RawPidProbe {
+    Dead,
+    #[cfg(any(target_os = "linux", test))]
+    Linux(ProcTokenProbe<u64>),
+    #[cfg(any(target_os = "windows", test))]
+    Windows(ProcTokenProbe<u64>),
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    Unix {
+        is_alive: bool,
+        macos: ProcTokenProbe<String>,
+        linux: ProcTokenProbe<u64>,
+        windows: ProcTokenProbe<u64>,
+    },
+}
+
+fn capture_host_pid_probe(pid: u32) -> RawPidProbe {
+    if pid == 0 {
+        return RawPidProbe::Dead;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return RawPidProbe::Linux(linux_proc_probe(pid));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return RawPidProbe::Windows(windows_process_start_probe(pid));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        if !pid_is_alive(pid) {
+            return RawPidProbe::Dead;
+        }
+        RawPidProbe::Unix {
+            is_alive: true,
+            macos: macos_process_start_probe(pid),
+            linux: ProcTokenProbe::Unverified,
+            windows: ProcTokenProbe::Unverified,
+        }
+    }
+}
+
+fn evaluate_raw_pid_probe(
+    raw: &RawPidProbe,
+    pid: u32,
+    expected_token: Option<&str>,
+) -> PidOwnershipLiveness {
+    match raw {
+        RawPidProbe::Dead => PidOwnershipLiveness::Dead,
+        #[cfg(any(target_os = "linux", test))]
+        RawPidProbe::Linux(probe) => {
+            pid_ownership_liveness_linux(pid, expected_token, |_| probe.clone())
+        }
+        #[cfg(any(target_os = "windows", test))]
+        RawPidProbe::Windows(probe) => {
+            pid_ownership_liveness_windows(pid, expected_token, |_| probe.clone())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        RawPidProbe::Unix {
+            is_alive,
+            macos,
+            linux,
+            windows,
+        } => {
+            if !*is_alive {
+                return PidOwnershipLiveness::Dead;
+            }
+            verify_start_token(
+                pid,
+                expected_token,
+                |_| macos.clone(),
+                |_| linux.clone(),
+                |_| windows.clone(),
+            )
+        }
+    }
+}
+
 fn select_and_project_instance(
     records: &[ManagedInstanceRecord],
     served_config_path: &Path,
 ) -> Option<ManagedInstanceProjection> {
-    select_and_project_instance_with(records, served_config_path, &pid_ownership_liveness)
+    select_and_project_instance_with(records, served_config_path, &capture_host_pid_probe)
 }
 
 fn select_and_project_instance_with(
     records: &[ManagedInstanceRecord],
     served_config_path: &Path,
-    liveness_for: &dyn Fn(u32, Option<&str>) -> PidOwnershipLiveness,
+    probe_for_pid: &dyn Fn(u32) -> RawPidProbe,
 ) -> Option<ManagedInstanceProjection> {
-    let cache = std::cell::RefCell::new(std::collections::HashMap::<
-        (u32, Option<String>),
-        PidOwnershipLiveness,
-    >::new());
+    let cache = std::cell::RefCell::new(std::collections::HashMap::<u32, RawPidProbe>::new());
     let cached_liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
-        let key = (pid, token.map(str::to_string));
-        if let Some(&value) = cache.borrow().get(&key) {
-            return value;
-        }
-        let value = liveness_for(pid, token);
-        cache.borrow_mut().insert(key, value);
-        value
+        let raw = {
+            let existing = cache.borrow().get(&pid).cloned();
+            if let Some(raw) = existing {
+                raw
+            } else {
+                let raw = probe_for_pid(pid);
+                cache.borrow_mut().insert(pid, raw.clone());
+                raw
+            }
+        };
+        evaluate_raw_pid_probe(&raw, pid, token)
     };
     select_instance_with(records, served_config_path, &cached_liveness)
         .map(|record| project_instance_with(record, served_config_path, &cached_liveness))
 }
 
-/// Prefer the live / active / most recently updated instance whose published declaration
-/// points at the served config; otherwise fall back to the most recently written instance
-/// and report `config_match: false`.
 #[cfg(test)]
 fn select_instance<'a>(
     records: &'a [ManagedInstanceRecord],
@@ -958,7 +1034,7 @@ fn windows_process_start_probe(pid: u32) -> ProcTokenProbe<u64> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), test))]
 fn windows_process_start_probe(_pid: u32) -> ProcTokenProbe<u64> {
     ProcTokenProbe::Unverified
 }
@@ -998,11 +1074,12 @@ fn macos_process_start_probe(pid: u32) -> ProcTokenProbe<String> {
     ))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), test))]
 fn macos_process_start_probe(_pid: u32) -> ProcTokenProbe<String> {
     ProcTokenProbe::Unverified
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn linux_proc_stat_start_ticks_if_live(stat: &str) -> ProcTokenProbe<u64> {
     let Some((_, fields)) = stat.rsplit_once(") ") else {
         return ProcTokenProbe::Unverified;
@@ -1021,6 +1098,7 @@ fn linux_proc_stat_start_ticks_if_live(stat: &str) -> ProcTokenProbe<u64> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn linux_proc_probe_stat_result(stat_res: Result<String, std::io::Error>) -> ProcTokenProbe<u64> {
     match stat_res {
         Ok(stat) => linux_proc_stat_start_ticks_if_live(&stat),
@@ -1029,6 +1107,7 @@ fn linux_proc_probe_stat_result(stat_res: Result<String, std::io::Error>) -> Pro
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn linux_proc_probe(pid: u32) -> ProcTokenProbe<u64> {
     linux_proc_probe_stat_result(std::fs::read_to_string(format!("/proc/{pid}/stat")))
 }
@@ -1139,6 +1218,7 @@ fn pid_ownership_liveness_windows(
     }
 }
 
+#[cfg(test)]
 fn pid_ownership_liveness_with(
     pid: u32,
     expected_token: Option<&str>,
@@ -1172,6 +1252,7 @@ fn pid_ownership_liveness_with(
     }
 }
 
+#[cfg(test)]
 fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershipLiveness {
     #[cfg(target_os = "linux")]
     {
@@ -2126,29 +2207,16 @@ mod instance_selection_tests {
         ];
         let liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
             match pid {
-                // Even if an initial `is_alive` read returned `true` right before process exit,
-                // observing a zombie `Z` stat in the token snapshot must still return `Dead`.
-                101 => pid_ownership_liveness_with(
-                    pid,
-                    token,
-                    |_| true,
-                    |_| ProcTokenProbe::Unverified,
-                    |_| linux_proc_probe_stat_result(Ok(zombie_stat.to_string())),
-                    |_| ProcTokenProbe::Unverified,
-                ),
-                102 => pid_ownership_liveness_with(
-                    pid,
-                    token,
-                    |_| true,
-                    |_| ProcTokenProbe::Unverified,
-                    |_| {
-                        linux_proc_probe_stat_result(Ok(
-                            "102 (rccv3) S 1 102 102 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987655 0 0"
-                                .to_string(),
-                        ))
-                    },
-                    |_| ProcTokenProbe::Unverified,
-                ),
+                // Observing a zombie `Z` stat in `/proc/<pid>/stat` must return `Dead` on every host.
+                101 => pid_ownership_liveness_linux(pid, token, |_| {
+                    linux_proc_probe_stat_result(Ok(zombie_stat.to_string()))
+                }),
+                102 => pid_ownership_liveness_linux(pid, token, |_| {
+                    linux_proc_probe_stat_result(Ok(
+                        "102 (rccv3) S 1 102 102 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987655 0 0"
+                            .to_string(),
+                    ))
+                }),
                 _ => PidOwnershipLiveness::Dead,
             }
         };
@@ -2340,28 +2408,41 @@ mod instance_selection_tests {
         let config_path = dir.join("config.toml");
         std::fs::write(&config_path, "version = 3\n").unwrap();
 
-        let records = vec![instance_record(
-            &dir,
-            "v3-live",
-            &config_path,
-            "running",
-            9500,
-            Some(4242),
-            Some("linux:987655"),
-        )];
+        // Two records share the same PID with different start tokens (recycled-PID scenario);
+        // the OS probe must still execute at most once per unique PID across selection + projection.
+        let records = vec![
+            instance_record(
+                &dir,
+                "v3-stale-recycled",
+                &config_path,
+                "running",
+                9900,
+                Some(4242),
+                Some("linux:111111"),
+            ),
+            instance_record(
+                &dir,
+                "v3-live",
+                &config_path,
+                "running",
+                9500,
+                Some(4242),
+                Some("linux:987655"),
+            ),
+        ];
         let probe_calls = std::cell::Cell::new(0usize);
-        let probe = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
+        let probe_pid = |_pid: u32| -> RawPidProbe {
             probe_calls.set(probe_calls.get() + 1);
-            pid_ownership_liveness_linux(pid, token, |_| ProcTokenProbe::Live(987655))
+            RawPidProbe::Linux(ProcTokenProbe::Live(987655))
         };
-        let projected = select_and_project_instance_with(&records, &config_path, &probe)
+        let projected = select_and_project_instance_with(&records, &config_path, &probe_pid)
             .expect("selected projection");
         assert_eq!(projected.instance_id, "v3-live");
         assert_eq!(projected.pid_alive, Some(true));
         assert_eq!(
             probe_calls.get(),
             1,
-            "selection + projection must probe the selected PID at most once"
+            "selection + projection must probe each unique PID at most once even across different start tokens"
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2375,18 +2456,7 @@ mod instance_selection_tests {
         std::fs::write(&config_path, "version = 3\n").unwrap();
 
         let handle_opens = std::cell::Cell::new(0usize);
-        let liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
-            pid_ownership_liveness_windows(pid, token, |_| {
-                handle_opens.set(handle_opens.get() + 1);
-                windows_eval_wait_and_times(0xFFFF_FFFF, 0, 0, 100, 1)
-            })
-        };
-        assert_eq!(
-            liveness(4242, Some("windows:133700000000000000")),
-            PidOwnershipLiveness::AliveUnverified
-        );
-        assert_eq!(handle_opens.get(), 1);
-        let record = instance_record(
+        let records = vec![instance_record(
             &dir,
             "v3-win-waitfail",
             &config_path,
@@ -2394,11 +2464,15 @@ mod instance_selection_tests {
             9500,
             Some(4242),
             Some("windows:133700000000000000"),
-        );
-        assert_eq!(
-            project_instance_with(&record, &config_path, &liveness).pid_alive,
-            None
-        );
+        )];
+        let probe_pid = |_pid: u32| -> RawPidProbe {
+            handle_opens.set(handle_opens.get() + 1);
+            RawPidProbe::Windows(windows_eval_wait_and_times(0xFFFF_FFFF, 0, 0, 100, 1))
+        };
+        let projected = select_and_project_instance_with(&records, &config_path, &probe_pid)
+            .expect("projected instance");
+        assert_eq!(handle_opens.get(), 1);
+        assert_eq!(projected.pid_alive, None);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

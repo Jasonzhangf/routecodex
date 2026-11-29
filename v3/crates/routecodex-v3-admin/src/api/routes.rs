@@ -163,24 +163,27 @@ async fn resolve_selection_targets(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
+type SelectionControlError = (axum::http::StatusCode, String);
+
 type SelectionControlOutcomeEntry = (
     usize,
     String,
-    Result<SelectionControlRawResponse, (axum::http::StatusCode, String)>,
+    Result<SelectionControlRawResponse, SelectionControlError>,
 );
 
 enum SelectionOutcomeProjection {
     Scoped {
-        raw: SelectionControlRawResponse,
+        outcome: Result<SelectionControlRawResponse, SelectionControlError>,
         is_get: bool,
     },
-    Aggregate(Vec<SelectionControlOutcomeEntry>),
+    Aggregate(Result<Vec<SelectionControlOutcomeEntry>, SelectionControlError>),
 }
 
 fn project_selection_result(input: SelectionOutcomeProjection) -> ControlResult {
     use axum::http::StatusCode;
     match input {
-        SelectionOutcomeProjection::Scoped { raw, is_get } => {
+        SelectionOutcomeProjection::Scoped { outcome, is_get } => {
+            let raw = outcome?;
             if raw.status.is_success() {
                 let payload: serde_json::Value =
                     serde_json::from_slice(&raw.body_bytes).map_err(|error| {
@@ -214,6 +217,7 @@ fn project_selection_result(input: SelectionOutcomeProjection) -> ControlResult 
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
         }
         SelectionOutcomeProjection::Aggregate(results) => {
+            let results = results?;
             let mut pools = Vec::new();
             let mut errors = Vec::new();
             for (_, server_id, outcome) in results {
@@ -229,21 +233,25 @@ fn project_selection_result(input: SelectionOutcomeProjection) -> ControlResult 
 }
 
 async fn aggregate_active_keys(state: &AppState) -> ControlResult {
-    let targets = resolve_selection_targets(state, None).await?;
-
-    use futures_util::stream::{self, StreamExt};
-    let mut results = stream::iter(targets.into_iter().enumerate().map(
-        |(index, (server_id, bind, port, record_path))| async move {
-            let outcome = send_selection_control(&server_id, &bind, port, record_path, None).await;
-            (index, server_id, outcome)
-        },
-    ))
-    .buffer_unordered(8)
-    .collect::<Vec<_>>()
-    .await;
-    results.sort_by_key(|(index, _, _)| *index);
-
-    project_selection_result(SelectionOutcomeProjection::Aggregate(results))
+    let outcome = match resolve_selection_targets(state, None).await {
+        Ok(targets) => {
+            use futures_util::stream::{self, StreamExt};
+            let mut results = stream::iter(targets.into_iter().enumerate().map(
+                |(index, (server_id, bind, port, record_path))| async move {
+                    let outcome =
+                        send_selection_control(&server_id, &bind, port, record_path, None).await;
+                    (index, server_id, outcome)
+                },
+            ))
+            .buffer_unordered(8)
+            .collect::<Vec<_>>()
+            .await;
+            results.sort_by_key(|(index, _, _)| *index);
+            Ok(results)
+        }
+        Err(error) => Err(error),
+    };
+    project_selection_result(SelectionOutcomeProjection::Aggregate(outcome))
 }
 
 fn collect_aggregate_listener_outcome(
@@ -360,10 +368,14 @@ async fn forward_selection_control(
     body: Option<serde_json::Value>,
 ) -> ControlResult {
     let is_get = body.is_none();
-    let mut targets = resolve_selection_targets(state, Some(server_id)).await?;
-    let (resolved_id, bind, port, record_path) = targets.remove(0);
-    let raw = send_selection_control(&resolved_id, &bind, port, record_path, body).await?;
-    project_selection_result(SelectionOutcomeProjection::Scoped { raw, is_get })
+    let outcome = match resolve_selection_targets(state, Some(server_id)).await {
+        Ok(mut targets) => {
+            let (resolved_id, bind, port, record_path) = targets.remove(0);
+            send_selection_control(&resolved_id, &bind, port, record_path, body).await
+        }
+        Err(error) => Err(error),
+    };
+    project_selection_result(SelectionOutcomeProjection::Scoped { outcome, is_get })
 }
 
 async fn send_selection_control(

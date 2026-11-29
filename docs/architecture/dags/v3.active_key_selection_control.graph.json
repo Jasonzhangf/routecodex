@@ -26,7 +26,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":["v3.server.active_key_control_endpoint_record"],"writes":[]},
-      "notes":"Reads Server-owned v3.server.active_key_control_endpoint_record under deadline-bounded shared lock before sending HTTP GET or POST."
+      "notes":"Reads Server-owned v3.server.active_key_control_endpoint_record under deadline-bounded shared lock before sending HTTP GET or POST for 0..N targets; empty targets and pre-HTTP errors pass directly to project_selection_result without invoking Server."
     },
     {
       "id":"Authorize peer and dispatch control",
@@ -38,7 +38,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":[],"writes":[]},
-      "notes":"Shared loopback peer check invoked by both direct listener handlers (GET active_keys_status and POST active_keys_release) before scope and revocation checks."
+      "notes":"Runs on each listener HTTP request (omitted when target count is 0 or Admin failed before HTTP); direct handlers GET active_keys_status and POST active_keys_release check loopback peer before scope/revocation."
     },
     {
       "id":"Execute Target selection mode",
@@ -50,7 +50,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":["v3.target.active_key_state"]},
-      "notes":"Runs V3ActiveKeySelectionState::snapshot in GET mode or V3ActiveKeySelectionState::release in POST mode (mutating state only on POST) and encodes Server json_response."
+      "notes":"Runs when Server dispatches into Target: V3ActiveKeySelectionState::snapshot on GET or V3ActiveKeySelectionState::release on POST (mutating state only on POST); empty/transport-error envelopes pass through unchanged."
     },
     {
       "id":"Project selection control result",
@@ -62,7 +62,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":[],"writes":[]},
-      "notes":"Scoped GET/POST validates/preserves raw listener status and bytes; unscoped GET joins 0..N listener outcomes via collect_aggregate_listener_outcome with no endpoint-record read."
+      "notes":"Sole HTTP exit for all control modes (scoped GET/POST and unscoped GET, including 0 enabled listeners, target resolution errors, lock timeouts, raw listener error bytes, and object pool validation)."
     }
   ],
   "edges":[
