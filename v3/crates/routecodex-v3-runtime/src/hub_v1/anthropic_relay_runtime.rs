@@ -529,7 +529,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         trace: &mut Vec<&'static str>,
         compatibility_profile: Option<&str>,
         _retain_response_cipher: bool,
-        _tool_thinking_enabled: bool,
+        tool_thinking_enabled: bool,
         _expected_model_id: &str,
         _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
         refill: &mut super::relay_runtime_core::V3RelayRefillCarrier,
@@ -559,7 +559,8 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         let (client_response, _) = closeout_anthropic_relay_response(
             resp01,
             request_id,
-            &V3HubRelayResponseHookProfile::empty(),
+            &V3HubRelayResponseHookProfile::empty()
+                .with_tool_thinking_enabled(tool_thinking_enabled),
             trace,
             Some(refill),
             move |finalized| {
@@ -588,17 +589,11 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         provider_wire_protocol: V3HubProviderWireProtocol,
         transport_intent: V3HubTransportIntent,
         compatibility_profile: Option<&'a str>,
+        tool_thinking_enabled: bool,
         attempt_drop_context: &'a crate::projection_drop_log::V3ProjectionDropContext,
         trace: &'a mut Vec<&'static str>,
         refill: &'a mut super::relay_runtime_core::V3RelayRefillCarrier,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<(Value, V3RuntimeStreamObservation), V3RelayCoreError>,
-                > + Send
-                + 'a,
-        >,
-    > {
+    ) -> super::relay_runtime_core::V3RelayBufferedSseFuture<'a> {
         Box::pin(async move {
             let resp01 = build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
                 chunks,
@@ -615,7 +610,8 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             closeout_anthropic_relay_sse_response(
                 resp01,
                 request_id,
-                &V3HubRelayResponseHookProfile::empty(),
+                &V3HubRelayResponseHookProfile::empty()
+                    .with_tool_thinking_enabled(tool_thinking_enabled),
                 attempt_drop_context,
                 trace,
                 Some(refill),
