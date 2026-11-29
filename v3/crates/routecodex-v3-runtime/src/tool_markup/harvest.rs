@@ -1,6 +1,6 @@
 //! Complete Responses Direct tool-envelope projection. No routing or error policy.
 use crate::direct_response_hooks::V3DirectResponseHookFailure;
-use crate::tool_markup_parser::{
+use crate::tool_markup::{
     scan_tool_markup, ParsedToolCall, ToolMarkupDeclarations, ToolMarkupIdentity, ToolMarkupKind,
     ToolMarkupParamKind, ToolMarkupSegment,
 };

@@ -15,15 +15,15 @@ const cases = [
   [
     'SSE compat call-map drift',
     callMap,
-    'step_id: v3-anthropic-relay-12\n    from_node: V3ProviderRespInbound01Raw\n    to_node: ProviderRespCompat02ProviderCompat\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs\n    callee_symbol: build_provider_resp_compat_02_from_v3_provider_resp_inbound_01',
-    'step_id: v3-anthropic-relay-12\n    from_node: V3ProviderRespInbound01Raw\n    to_node: ProviderRespCompat02ProviderCompat\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs\n    callee_symbol: build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse_removed',
+    'step_id: v3-anthropic-relay-12\n    from_node: V3ProviderRespInbound01Raw\n    to_node: ProviderRespCompat02ProviderCompat\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs\n    callee_symbol: build_provider_resp_compat_02_from_v3_provider_resp_inbound_01',
+    'step_id: v3-anthropic-relay-12\n    from_node: V3ProviderRespInbound01Raw\n    to_node: ProviderRespCompat02ProviderCompat\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs\n    callee_symbol: build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse_removed',
     /v3-anthropic-relay-12 must call/,
   ],
   [
     'Resp05 payload call-map drift',
     callMap,
-    'step_id: v3-anthropic-relay-15\n    from_node: V3HubRespChatProcess03Governed\n    to_node: V3HubRespOutbound05ClientSemantic\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs\n    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector',
-    'step_id: v3-anthropic-relay-15\n    from_node: V3HubRespChatProcess03Governed\n    to_node: V3HubRespOutbound05ClientSemantic\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs\n    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector_removed',
+    'step_id: v3-anthropic-relay-15\n    from_node: V3HubRespChatProcess03Governed\n    to_node: V3HubRespOutbound05ClientSemantic\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs\n    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector',
+    'step_id: v3-anthropic-relay-15\n    from_node: V3HubRespChatProcess03Governed\n    to_node: V3HubRespOutbound05ClientSemantic\n    caller_symbol: execute_v3_anthropic_relay_runtime\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs\n    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector_removed',
     /v3-anthropic-relay-15 must call/,
   ],
 ];

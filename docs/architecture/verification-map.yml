@@ -132,7 +132,7 @@ verification:
   - docs/architecture/verification-map.yml
   integration:
   - v3/crates/routecodex-v3-provider-responses/src/shared.rs
-  - v3/crates/routecodex-v3-runtime/src/shared.rs
+  - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   smoke:
   - npm run test:v3-sse-transport-core

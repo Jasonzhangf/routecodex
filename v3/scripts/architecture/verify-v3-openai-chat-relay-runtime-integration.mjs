@@ -4,9 +4,9 @@ import { basename, resolve } from 'node:path';
 
 if (basename(process.cwd()) === 'v3') process.chdir(resolve(process.cwd(), '..'));
 
-const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs';
-const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs';
-const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs';
+const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs';
+const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
+const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs';
 const hubPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs';
 const testsPath = 'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs';
 const designPath = 'docs/goals/v3-openai-chat-relay-runtime-integration-test-design.md';

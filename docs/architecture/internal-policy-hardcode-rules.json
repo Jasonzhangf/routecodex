@@ -72,7 +72,7 @@
       "ruleId": "provider-action-timing-default-in-rust"
     },
     {
-      "pathContains": "v3/crates/routecodex-v3-runtime/src/shared.rs",
+      "pathContains": "v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs",
       "pattern": "default_provider_sse_first_frame_timeout_ms",
       "ruleId": "provider-timeout-default-in-rust"
     }

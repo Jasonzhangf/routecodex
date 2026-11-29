@@ -186,7 +186,7 @@ const cases = [
   },
   {
     name: 'Malformed arguments mainline edge moves away from adjacent field projector', file: 'docs/architecture/v3-mainline-call-map.yml',
-    from: 'caller_symbol: build_v3_openai_chat_assistant_tool_call_message\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs\n    callee_symbol: project_v3_responses_tool_call_to_openai_chat',
+    from: 'caller_symbol: build_v3_openai_chat_assistant_tool_call_message\n    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs\n    callee_symbol: project_v3_responses_tool_call_to_openai_chat',
     to: 'caller_symbol: responses_openai_chat_field_parity_unpaired_malformed_arguments_preserve_exact_string_without_reselect\n    caller_file: v3/crates/routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs\n    callee_symbol: project_v3_responses_tool_call_to_openai_chat',
     diagnostic: /malformed-arguments runtime edge caller_symbol/u,
   },

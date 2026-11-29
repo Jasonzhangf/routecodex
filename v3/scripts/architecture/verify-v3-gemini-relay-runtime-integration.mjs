@@ -12,10 +12,10 @@ const root = existsSync(resolve(cwd, 'v3/crates'))
     : resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const failures = [];
 
-const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs';
-const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs';
-const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs';
-const codecPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs';
+const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs';
+const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
+const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs';
+const codecPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs';
 const hubPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs';
 const testsPath = 'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs';
 const designPath = 'docs/goals/v3-gemini-relay-runtime-integration-test-design.md';

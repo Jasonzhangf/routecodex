@@ -1,5 +1,6 @@
 use super::relay_runtime_shared::provider_response_governance_failure;
 use super::*;
+#[path = "anthropic_relay_runtime/response_closeout.rs"]
 mod response_closeout;
 use crate::provider_failure_runtime_policy::{
     project_v3_client_disconnect, provider_runtime_failure_stage, V3ProviderFailureRuntimeHealth,

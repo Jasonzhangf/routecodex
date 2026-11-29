@@ -195,7 +195,7 @@ fn resolve_target_from_value(
             let classified = router
                 .classify_request_with_facts(manifest, server_id, endpoint_path, facts)
                 .map_err(|error| {
-                    crate::shared::raise_v3_runtime_failure_source(
+                    crate::shared_parts::raise_v3_runtime_failure_source(
                         "V3Router05RequestClassified",
                         "v3_route_target_runtime_failure",
                         error.to_string(),
@@ -220,7 +220,7 @@ fn resolve_target_from_value(
                     *now_epoch_ms,
                 )
                 .map_err(|error| {
-                    crate::shared::raise_v3_runtime_failure_source(
+                    crate::shared_parts::raise_v3_runtime_failure_source(
                         "V3Router05RequestClassified",
                         "v3_route_target_runtime_failure",
                         error,
@@ -233,7 +233,7 @@ fn resolve_target_from_value(
                     has_unprojected_history_images,
                 )
                 .map_err(|error| {
-                    crate::shared::v3_route_plan_error_source(
+                    crate::shared_parts::v3_route_plan_error_source(
                         "V3Router06RoutePoolResolved",
                         "v3_route_target_runtime_failure",
                         error,
@@ -242,7 +242,7 @@ fn resolve_target_from_value(
             let opaque_hit = router
                 .hit_opaque_target_plan_once(plan, 0)
                 .map_err(|error| {
-                    crate::shared::raise_v3_runtime_failure_source(
+                    crate::shared_parts::raise_v3_runtime_failure_source(
                         "V3Router07OpaqueTargetHitOnce",
                         "v3_route_target_runtime_failure",
                         error.to_string(),

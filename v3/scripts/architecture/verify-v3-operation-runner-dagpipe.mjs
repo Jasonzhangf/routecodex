@@ -1296,7 +1296,7 @@ if (!requestCaptureNormalizeMapEdge) {
   const normalizationBinding = {
     status: 'runtime_bound',
     caller_symbol: 'V3HubRelayRequestHooks::run',
-    caller_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_request.rs',
+    caller_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs',
     callee_symbol: 'build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01',
     callee_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs',
   };

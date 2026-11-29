@@ -145,7 +145,7 @@ fn projected_delta_text(frames: &[Vec<u8>]) -> String {
 }
 
 fn expect_ordinary_source<T>(
-    result: crate::shared::V3DirectSourceResult<T>,
+    result: crate::shared_parts::V3DirectSourceResult<T>,
 ) -> V3Error01SourceRaised {
     match result {
         Err(Ok(source)) => source,
@@ -1571,7 +1571,7 @@ async fn run_buffered_attempt_with_hooks(
         &crate::direct_response_hooks::V3DirectDsmlContext,
     )>,
 ) -> BufferedRun {
-    let chunks: Vec<crate::shared::V3DirectSourceResult<Vec<u8>>> =
+    let chunks: Vec<crate::shared_parts::V3DirectSourceResult<Vec<u8>>> =
         chunks.into_iter().map(Ok).collect();
     let source: crate::nodes::V3ProviderAttemptSseInnerStream = Box::pin(stream::iter(chunks));
     let projected = wrap_direct_sse_provider_event_json_observation_stream(
@@ -1621,7 +1621,7 @@ async fn buffered_with_hooks(chunks: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         &serde_json::json!({}),
         &std::collections::HashMap::new(),
     );
-    let chunks: Vec<crate::shared::V3DirectSourceResult<Vec<u8>>> =
+    let chunks: Vec<crate::shared_parts::V3DirectSourceResult<Vec<u8>>> =
         chunks.into_iter().map(Ok).collect();
     let source: crate::nodes::V3ProviderAttemptSseInnerStream = Box::pin(stream::iter(chunks));
     let projected = wrap_direct_sse_provider_event_json_observation_stream(
@@ -1654,7 +1654,7 @@ async fn buffered_with_hooks_seals(chunks: Vec<Vec<u8>>) -> bool {
         &serde_json::json!({}),
         &std::collections::HashMap::new(),
     );
-    let chunks: Vec<crate::shared::V3DirectSourceResult<Vec<u8>>> =
+    let chunks: Vec<crate::shared_parts::V3DirectSourceResult<Vec<u8>>> =
         chunks.into_iter().map(Ok).collect();
     let source: crate::nodes::V3ProviderAttemptSseInnerStream = Box::pin(stream::iter(chunks));
     let projected = wrap_direct_sse_provider_event_json_observation_stream(

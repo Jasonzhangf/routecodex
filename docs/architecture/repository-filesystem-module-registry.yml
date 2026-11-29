@@ -153,15 +153,15 @@ modules:
   - v3/crates/routecodex-v3-runtime/src/direct_response_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/lib.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
-  - v3/crates/routecodex-v3-runtime/src/shared.rs
+  - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs
   - v3/crates/routecodex-v3-provider-responses/tests/support/wire_unit.rs
   - v3/crates/routecodex-v3-target/src/tests/mod.rs
   - v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs
   - v3/crates/routecodex-v3-runtime/src/selected_provider_model_binding.rs

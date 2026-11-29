@@ -10,7 +10,7 @@
     "owner": "v3.hub_relay_runtime_closeout",
     "paths": [
       "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/provider_stream_materialization.rs",
-      "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_tests_extra.rs"
+      "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs"
     ]
   },
   "gates": [

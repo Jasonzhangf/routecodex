@@ -502,7 +502,7 @@ function requireShapeBranchTransformContract(matrix) {
     paths.requestOutboundFormat,
     paths.requestOutboundResponsesItems,
     paths.anthropicCodec,
-    'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs',
+    'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs',
   ]);
   const requiredGroups = {
     'content.image_url': {

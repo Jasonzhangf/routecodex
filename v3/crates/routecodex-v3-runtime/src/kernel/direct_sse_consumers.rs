@@ -196,7 +196,7 @@ pub(crate) fn build_v3_sse_transport_error_source(
 ) -> Result<V3Error01SourceRaised, crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault>
 {
     let exported = SseTransportErrorExport::from(error);
-    crate::shared::direct_source_error(
+    crate::shared_parts::direct_source_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         exported.code,
@@ -272,7 +272,7 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         // ProviderResponseCompat plan block, and the typed projection already
         // ran, matching Relay's ordering exactly.
         if let Some(profile) = self.provider_response_compat_profile.as_deref() {
-            rewritten = crate::shared::apply_direct_provider_response_compat_value(
+            rewritten = crate::shared_parts::apply_direct_provider_response_compat_value(
                 rewritten,
                 profile,
                 provider_protocol,

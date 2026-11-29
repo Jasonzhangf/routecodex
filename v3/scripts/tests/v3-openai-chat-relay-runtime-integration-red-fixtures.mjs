@@ -6,8 +6,8 @@ import { spawnSync } from 'node:child_process';
 
 const repo = basename(process.cwd()) === 'v3' ? resolve(process.cwd(), '..') : process.cwd();
 const verifier = resolve(repo, 'v3/scripts/architecture/verify-v3-openai-chat-relay-runtime-integration.mjs');
-const runtime = 'v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs';
-const relayCore = 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs';
+const runtime = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs';
+const relayCore = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
 const cases = [
   ['missing Req06', relayCore, '        trace.push("V3HubReqTarget06Resolved");', '', /V3HubReqTarget06Resolved/],
   ['transport skipped', relayCore, 'transport.send(transport_request)', 'transport.skip(transport_request)', /transport\.send/],
@@ -20,7 +20,7 @@ const cases = [
 const copied = [
   runtime,
   relayCore,
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1.rs',
   'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs',
   'docs/goals/v3-openai-chat-relay-runtime-integration-test-design.md',

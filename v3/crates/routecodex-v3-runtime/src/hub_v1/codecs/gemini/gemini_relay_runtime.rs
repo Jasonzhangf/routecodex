@@ -548,14 +548,14 @@ pub fn project_v3_gemini_relay_runtime_failure(
             V3ProviderCompatErrorClassification::RequestPayloadInvalid => {
                 super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", &error)
             }
-            V3ProviderCompatErrorClassification::Other => crate::shared::direct_plain_error(
+            V3ProviderCompatErrorClassification::Other => crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3HubRuntime",
                 "gemini_relay_runtime_error",
                 error.to_string(),
             ),
         },
-        error => crate::shared::direct_plain_error(
+        error => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "gemini_relay_runtime_error",
@@ -1417,7 +1417,7 @@ mod tests {
             "compat:passthrough".to_string(),
             "provider response compat failed".to_string(),
         );
-        let expected = crate::shared::direct_plain_error(
+        let expected = crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "gemini_relay_runtime_error",
@@ -1444,7 +1444,7 @@ mod tests {
             "compat:passthrough".to_string(),
             "provider response compat failed".to_string(),
         );
-        let source = crate::shared::direct_plain_error(
+        let source = crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "gemini_relay_runtime_error",

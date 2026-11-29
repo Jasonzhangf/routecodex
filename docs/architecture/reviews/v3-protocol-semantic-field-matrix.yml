@@ -166,7 +166,7 @@ audit_truth_contract:
         mode/allowedFunctionNames semantics, but remaining
         generationConfig/safety/citation/grounding/usage semantics are not fully
         expanded.
-      required_owner: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs and
+      required_owner: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs and
         gemini_relay_runtime.rs
       closeout_status: needs_runtime_goal
       closeout_rule: Implement Gemini semantic mapping as protocol extensions or
@@ -953,26 +953,26 @@ chat_semantic_translation_groups:
             request.input[].content[].image_url or request.input[].content[].url
             is present
           maps_to: request.messages[].content[].image_url.url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_image_url_maps_only_to_chat_image_url_url
         - protocol: anthropic
           source_condition: request.messages[].content[].type == "image" and
             request.messages[].content[].source.type == "url"
           maps_to: request.messages[].content[].image_url.url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_image_source_url_maps_only_to_chat_image_url_url
       negative:
         - protocol: anthropic
           forbidden_source: request.messages[].content[].type == "image" and
             request.messages[].content[].source.type == "base64"
           must_not_map_to: request.messages[].content[].image_url.url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_image_base64_does_not_collapse_to_chat_image_url_url
         - protocol: gemini
           forbidden_source: request.contents[].parts[].inlineData.data or
             inlineData.mimeType or fileData.fileUri
           must_not_map_to: request.messages[].content[].image_url.url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_inline_or_file_data_does_not_collapse_to_chat_image_url_url
   - group_id: content.image_detail
     standard_chat_field: request.messages[].content[].image_url.detail
@@ -1070,24 +1070,24 @@ chat_semantic_translation_groups:
             request.messages[].content[].source.type == "base64" with non-empty
             data
           maps_to: request.messages[].content[].media.inline_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_image_base64_data_maps_to_chat_inline_media_data
         - protocol: gemini
           source_condition: request.contents[].parts[].inlineData.data
           maps_to: request.messages[].content[].media.inline_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_inline_data_maps_to_chat_inline_media_data
       negative:
         - protocol: anthropic
           forbidden_source: request.messages[].content[].type == "image" and
             request.messages[].content[].source.type == "url"
           must_not_map_to: request.messages[].content[].media.inline_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_image_url_does_not_map_to_inline_media_data
         - protocol: gemini
           forbidden_source: request.contents[].parts[].inlineData.mimeType
           must_not_map_to: request.messages[].content[].media.inline_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_inline_mime_type_does_not_map_to_inline_media_data
   - group_id: content.media_mime_type
     standard_chat_field: request.messages[].content[].media.mime_type
@@ -1125,24 +1125,24 @@ chat_semantic_translation_groups:
           source_condition: request.messages[].content[].type in ["image", "document"] and
             request.messages[].content[].source.media_type on base64 source
           maps_to: request.messages[].content[].media.mime_type
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_image_base64_media_type_maps_to_chat_media_mime_type
         - protocol: gemini
           source_condition: request.contents[].parts[].inlineData.mimeType or fileData.mimeType
           maps_to: request.messages[].content[].media.mime_type
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_inline_and_file_mime_type_maps_to_chat_media_mime_type
       negative:
         - protocol: anthropic
           forbidden_source: request.messages[].content[].type in ["image", "document"] and
             request.messages[].content[].source.data
           must_not_map_to: request.messages[].content[].media.mime_type
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_image_base64_data_does_not_map_to_chat_media_mime_type
         - protocol: gemini
           forbidden_source: request.contents[].parts[].fileData.fileUri
           must_not_map_to: request.messages[].content[].media.mime_type
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_file_uri_does_not_map_to_chat_media_mime_type
   - group_id: content.file_id
     standard_chat_field: request.messages[].content[].file.file_id
@@ -1177,7 +1177,7 @@ chat_semantic_translation_groups:
           source_condition: request.input[].type selects a file branch and
             request.input[].content[].file_id
           maps_to: request.messages[].content[].file.file_id
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_file_id_maps_to_chat_file_file_id
       negative:
         - protocol: responses
@@ -1185,12 +1185,12 @@ chat_semantic_translation_groups:
             request.input[].content[].file_url or
             request.input[].content[].filename
           must_not_map_to: request.messages[].content[].file.file_id
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_file_non_id_fields_do_not_collapse_to_chat_file_file_id
         - protocol: gemini
           forbidden_source: request.contents[].parts[].fileData.fileUri
           must_not_map_to: request.messages[].content[].file.file_id
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_file_uri_does_not_collapse_to_chat_file_file_id
   - group_id: content.file_data
     standard_chat_field: request.messages[].content[].file.file_data
@@ -1228,13 +1228,13 @@ chat_semantic_translation_groups:
           source_condition: request.input[].type selects a file branch and
             request.input[].content[].file_data
           maps_to: request.messages[].content[].file.file_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_file_data_maps_to_chat_file_file_data
         - protocol: anthropic
           source_condition: request.messages[].content[].type == "document" and
             request.messages[].content[].source.type == "base64" with data
           maps_to: request.messages[].content[].file.file_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
           required_test: anthropic_document_base64_data_maps_to_chat_file_file_data
       negative:
         - protocol: responses
@@ -1242,12 +1242,12 @@ chat_semantic_translation_groups:
             request.input[].content[].file_url or
             request.input[].content[].filename
           must_not_map_to: request.messages[].content[].file.file_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_file_non_data_fields_do_not_collapse_to_chat_file_file_data
         - protocol: gemini
           forbidden_source: request.contents[].parts[].inlineData.data without file-kind evidence
           must_not_map_to: request.messages[].content[].file.file_data
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_inline_media_data_does_not_collapse_to_chat_file_file_data_without_file_kind
   - group_id: content.file_name
     standard_chat_field: request.messages[].content[].file.filename
@@ -1314,23 +1314,23 @@ chat_semantic_translation_groups:
           source_condition: request.input[].type selects a file branch and
             request.input[].content[].file_url
           maps_to: request.messages[].content[].file.file_url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_file_url_maps_to_chat_file_file_url
         - protocol: gemini
           source_condition: request.contents[].parts[].fileData.fileUri
           maps_to: request.messages[].content[].file.file_url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_file_data_file_uri_maps_to_chat_file_file_url
       negative:
         - protocol: responses
           forbidden_source: request.input[].content[].image_url or request.input[].content[].url
           must_not_map_to: request.messages[].content[].file.file_url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
           required_test: responses_input_image_url_does_not_collapse_to_chat_file_file_url
         - protocol: gemini
           forbidden_source: request.contents[].parts[].inlineData.data
           must_not_map_to: request.messages[].content[].file.file_url
-          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+          owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
           required_test: gemini_inline_data_does_not_collapse_to_chat_file_file_url
   - group_id: tool.declaration
     standard_chat_field: request.tools
@@ -5363,7 +5363,7 @@ protocol_specific_chat_extensions:
       extension_owner: chat.extensions.anthropic.server_tools
       current_impl: partial
       runtime_evidence:
-        - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs::responses_web_search_call_as_anthropic_server_tool_history
+        - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs::responses_web_search_call_as_anthropic_server_tool_history
         - v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs::responses_hosted_web_search_between_tool_call_and_output_preserves_anthropic_adjacency
   gemini:
     tool_config:
@@ -5412,11 +5412,11 @@ protocol_specific_chat_extensions:
       projection: Preserve each original candidate terminal and metadata; project content.parts once into output. Existing Resp03 transformation owners remap output_indices from exact item derivation and removal to final client positions, including think harvest, toolreason aggregation and local websearch interception. Responses created/in_progress snapshots with empty output defer this terminal extension; the terminal snapshot retains complete outcomes and final positions. Missing candidate index uses its source array position. This is business data only, with no routing, health, retry or decoder state.
       terminal_owner: interpret_gemini_terminal
       source_owners:
-        - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_terminal_semantics.rs
-        - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_responses_codec.rs
+        - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_terminal_semantics.rs
+        - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
         - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
         - v3/crates/routecodex-v3-runtime/src/hub_v1/servertool_hooks.rs
-        - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+        - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
       current_impl: response_normalized
 extended_openai_chat_semantic_superset:
   contract: Chat Process protocol is OpenAI Chat plus extension fields. The
@@ -11418,9 +11418,9 @@ outbound_projection_contract:
   control_provenance: typed_owner_not_business_key_spelling
   projector_owner: adjacent_outbound_codec
   projectors:
-    openai_chat_and_responses: v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format.rs
-    anthropic: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
-    gemini: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+    openai_chat_and_responses: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+    anthropic: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    gemini: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   legacy_outbound_consumption_statuses:
     mapped: Source field is emitted under an equivalent target field.
     transformed: Source field is emitted through an adjacent codec shape conversion.

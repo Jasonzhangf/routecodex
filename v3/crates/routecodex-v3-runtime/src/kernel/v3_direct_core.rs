@@ -342,7 +342,7 @@ where
                 return direct_runtime_helpers_stream::target_exhausted_output_with_observability(
                     source.map_or_else(
                         || {
-                            crate::shared::direct_plain_error(
+                            crate::shared_parts::direct_plain_error(
                                 V3ErrorSourceKind::TargetPoolExhausted,
                                 "V3Target10ConcreteProviderSelected",
                                 "selected_target_exhausted",
@@ -1530,7 +1530,7 @@ where
                         .project_complete_direct_json(&mut body, &direct_dsml_context)
                         .map_err(crate::hooks::direct_complete_response_error_source);
                     if let Err(source) = normalization.and_then(|()| {
-                        crate::shared::enforce_v3_provider_json_attempt_admission(
+                        crate::shared_parts::enforce_v3_provider_json_attempt_admission(
                             response_projection.compat_plan.provider_protocol,
                             &body,
                             &C::policy_target(&policy).candidate.provider_id,

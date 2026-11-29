@@ -55,7 +55,7 @@ fn known_part(part: &Value) -> bool {
 fn scan<'a>(
     text: &'a str,
     context: &V3HubRelaySerializedToolContext,
-) -> Result<crate::tool_markup_parser::ToolMarkupScan<'a>, V3HubRelayResponseError> {
+) -> Result<crate::tool_markup::ToolMarkupScan<'a>, V3HubRelayResponseError> {
     let result = scan_tool_markup(text, &context.declarations);
     if result.incomplete_tool_invocation {
         return Err(V3HubRelayResponseError::UnharvestableToolMarkup);

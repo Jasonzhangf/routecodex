@@ -4,7 +4,7 @@ use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 use crate::operation_runner::{
     run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
 };
-use crate::tool_markup_parser::{
+use crate::tool_markup::{
     scan_tool_markup, ParsedToolCall, ToolMarkupDeclarations, ToolMarkupIdentity, ToolMarkupKind,
     ToolMarkupParamKind, ToolMarkupSegment,
 };
@@ -17,11 +17,11 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
-#[path = "resp_chat_process_tool_markup.rs"]
+#[path = "operators/chat_process_resp/resp_chat_process_tool_markup.rs"]
 mod tool_markup;
 pub(crate) use tool_markup::harvest_chat_text;
 
-include!("resp_chat_process_03_governed_provider_identity.rs");
+include!("operators/chat_process_resp/resp_chat_process_03_governed_provider_identity.rs");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct V3ToolThinkingFields {
@@ -3072,11 +3072,11 @@ fn normalize_v3_apply_patch_freeform_input_for_client(arguments_text: &str) -> S
 }
 
 #[cfg(test)]
-#[path = "resp_chat_process_03_governed_tests.rs"]
+#[path = "operators/chat_process_resp/resp_chat_process_03_governed_tests.rs"]
 mod resp_chat_process_03_governed_tests;
 
 #[cfg(test)]
-#[path = "resp_chat_process_03_governed_inline_tests.rs"]
+#[path = "operators/chat_process_resp/resp_chat_process_03_governed_inline_tests.rs"]
 mod tests;
 
 #[cfg(test)]

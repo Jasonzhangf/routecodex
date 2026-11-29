@@ -37,26 +37,26 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs',
   'v3/crates/routecodex-v3-runtime/tests/support/openai_chat_relay_runtime_unit.rs',
   'v3/crates/routecodex-v3-runtime/src/sse_object_pipeline.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_sse_tree.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_sse_json_codec.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_responses_event_classification.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/responses_sse_tree.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_responses_event_classification.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/tests.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/tests/exact_pin.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/tests/protocol_mode_lock.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
   'v3/crates/routecodex-v3-server/src/console/impl_bulk.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_tests_extra.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_failures.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/provider_stream_materialization.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/responses_provider_event_codec.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime_sse.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime_helpers.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime_sse.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs',
   'v3/crates/routecodex-v3-runtime/tests/provider_action_gate_contract.rs',
   'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs',
   'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs',
@@ -98,25 +98,25 @@ function removeEdge(document, chainId, stepId) {
 const positiveCases = [
   {
     name: 'typed macro calls accept an omitted optional trailing comma',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
     mutate: (source) => source.replace(/response_processing_code,(\s*\))/gu, 'response_processing_code$1'),
   },
   {
     name: 'cleaned Anthropic owner delegates through relay_runtime_core',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs',
     mutate: (source) => `// Positive fixture: Anthropic relay delegates to shared relay_runtime_core.\n${source}`,
   },
 ];
 const cases = [
   {
     name: 'shared policy drops only its typed response code argument',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace('        state,\n        response_processing_code,\n        active_source,', '        state,\n        None,\n        active_source,'),
     diagnostic: /policy call must forward response_processing_code/u,
   },
   {
     name: 'Anthropic refill entry stops delegating to relay_runtime_core',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs',
     mutate: (source) => source.replace(
       'execute_v3_relay_runtime_with_chat_process_refill_and_options::<',
       'bypass_anthropic_relay_refill::<',
@@ -266,7 +266,7 @@ const cases = [
   },
   {
     name: 'Responses Relay re-introduces retained recovery state',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
     mutate: (source) => `${source}\nlet mut pending_provider_action_recovery = None;\n`,
     diagnostic: /Responses Relay must not wait or admit on the request path/u,
   },
@@ -526,7 +526,7 @@ const cases = [
   },
   {
     name: 'Responses Relay accepts response.done as provider semantic terminal',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
     mutate: (source) => source.replace(
       'Some("response.completed") => Some("completed".to_string()),',
       'Some("response.completed" | "response.done") => Some("completed".to_string()),',
@@ -535,7 +535,7 @@ const cases = [
   },
   {
     name: 'Responses Relay event codec accepts response.done as provider semantic terminal',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/responses_provider_event_codec.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs',
     mutate: (source) => source.replace(
       '| "response.done"',
       '| "response.done_removed"',
@@ -544,7 +544,7 @@ const cases = [
   },
   {
     name: 'Direct provider outcome accepts response.done as provider semantic terminal',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_responses_event_classification.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_responses_event_classification.rs',
     mutate: (source) => source.replace(
       'if matches!(event_type, "response.completed" | "response.incomplete") {',
       'if matches!(event_type, "response.completed" | "response.incomplete" | "response.done") {',
@@ -580,7 +580,7 @@ const cases = [
   },
   {
     name: 'Responses Relay failure ingress bypasses active-key outcome custody',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
     mutate: (source) => source.replaceAll(
       'run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
       'run_v3_relay_provider_failure_policy_with_response_source(',
@@ -629,7 +629,7 @@ const cases = [
   },
   {
     name: 'Anthropic single attempt stops delegating to relay_runtime_core',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs',
     mutate: (source) => source.replace(
       'execute_v3_relay_runtime_core::<V3AnthropicRelayCodec,',
       'bypass_anthropic_relay_single::<V3AnthropicRelayCodec,',
@@ -638,7 +638,7 @@ const cases = [
   },
   {
     name: 'Shared relay failure handler stops calling typed Error05 policy',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
       'crate::provider_failure_runtime_policy::bypass_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
@@ -647,7 +647,7 @@ const cases = [
   },
   {
     name: 'Shared policy output is disconnected behind a dead nested policy call',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'let mut result = match crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
       'if false { crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(); }\n'
@@ -657,7 +657,7 @@ const cases = [
   },
   {
     name: 'Shared policy returns a different Ok binding',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace('Ok(result) => result,', 'Ok(result) => unrelated_result,'),
     diagnostic: /must return the policy Ok binding/u,
   },
@@ -670,7 +670,7 @@ const cases = [
     'let action = unrelated_action;',
   ].map((statement) => ({
     name: `Shared policy binding changes before consumption: ${statement}`,
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'match result.decision.action {',
       `${statement}\n    match result.decision.action {`,
@@ -679,7 +679,7 @@ const cases = [
   })),
   {
     name: 'Shared catch-all mentions the missing typed variant only inside its body',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'V3Error05ExecutionAction::Reselect => {',
       'other => { let _ = V3Error05ExecutionAction::Reselect;',
@@ -688,7 +688,7 @@ const cases = [
   },
   {
     name: 'Anthropic shared failure delegation is disconnected',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
     mutate: (source) => source.replaceAll(
       'handle_provider_failure_with_response_code_and_active_keys(\n',
       'bypass_provider_failure_with_response_code(\n',
@@ -697,7 +697,7 @@ const cases = [
   },
   {
     name: 'Shared typed action variants survive outside the required match',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'match result.decision.action {',
       'match bypassed_action {',
@@ -706,7 +706,7 @@ const cases = [
   },
   {
     name: 'Shared typed action match drops a required variant',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'V3Error05ExecutionAction::Reselect =>',
       'V3Error05ExecutionAction::Bypass =>',
@@ -715,7 +715,7 @@ const cases = [
   },
   {
     name: 'Shared typed action match hides a missing variant with a wildcard',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
       'V3Error05ExecutionAction::RejectNonProviderError =>',
       '_ =>',

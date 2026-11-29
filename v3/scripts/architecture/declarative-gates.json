@@ -182,9 +182,9 @@
       "id": "v3-runtime-tool-markup-harvest-split",
       "description": "tool_markup_harvest stays modularized",
       "mustExist": [
-        "v3/crates/routecodex-v3-runtime/src/tool_markup_harvest/mod.rs",
-        "v3/crates/routecodex-v3-runtime/src/tool_markup_harvest/harvest.rs",
-        "v3/crates/routecodex-v3-runtime/src/tool_markup_harvest/sse_rewrite.rs"
+        "v3/crates/routecodex-v3-runtime/src/tool_markup/mod.rs",
+        "v3/crates/routecodex-v3-runtime/src/tool_markup/harvest.rs",
+        "v3/crates/routecodex-v3-runtime/src/tool_markup/sse_rewrite.rs"
       ]
     },
     {

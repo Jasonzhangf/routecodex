@@ -121,13 +121,13 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
         policy: &Self::Policy,
         request_key_catalog: &V3DirectRequestKeyHookCatalog,
         _drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> crate::shared::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
         project_anthropic_direct_request(policy, request_key_catalog)
     }
 
     fn run_provider_transport(
         wire: V3Provider12ResponsesWirePayload,
-    ) -> crate::shared::V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
+    ) -> crate::shared_parts::V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
         crate::hub_v1::build_v3_provider_transport_request_for_protocol(
             crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
             wire,
@@ -196,7 +196,7 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
         };
         let tool_thinking_enabled = context.tool_thinking_enabled;
         Box::pin(async move {
-            crate::shared::project_provider_raw_to_client_payload_with_plan_and_projection(
+            crate::shared_parts::project_provider_raw_to_client_payload_with_plan_and_projection(
                 raw,
                 &plan,
                 tool_thinking_enabled,
@@ -213,7 +213,7 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
         _request_id: &str,
         _now_epoch_ms: u64,
         _trace: &mut Vec<&'static str>,
-    ) -> crate::shared::V3DirectSourceResult<bool> {
+    ) -> crate::shared_parts::V3DirectSourceResult<bool> {
         copy_anthropic_client_headers(control, standardized);
         Ok(standardized.tool_thinking_turn_context.enabled_flag())
     }
@@ -263,7 +263,7 @@ fn merge_anthropic_client_headers(
 fn project_anthropic_direct_request(
     policy: &V3AnthropicDirect11Policy,
     request_key_catalog: &V3DirectRequestKeyHookCatalog,
-) -> crate::shared::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let candidate = &policy.target.candidate;
     let request_body = crate::selected_provider_model_binding::bind_v3_selected_provider_model(
         policy.request_body.clone(),

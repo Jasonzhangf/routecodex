@@ -6,3 +6,5 @@ pub(crate) use protocol_helpers::*;
 #[cfg(test)]
 pub(crate) use sse_observation::*;
 pub(crate) use stream_idle_budget::*;
+#[cfg(test)]
+mod tests;

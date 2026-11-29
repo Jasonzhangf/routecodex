@@ -5,12 +5,12 @@ const SOURCE_DOCS = [
   'docs/architecture/v3-resource-operation-map.yml',
   'docs/architecture/v3-architecture-audit-locks.yml',
   'docs/architecture/wiki/v3-mainline-skeleton-sop.md',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_request.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/req_chat_process_04_governed.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/tool_thinking_hooks.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs',
 ];
 
 const REQUIRED_HTML_MARKERS = [

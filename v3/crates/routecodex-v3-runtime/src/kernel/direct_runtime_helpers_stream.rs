@@ -220,7 +220,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal(
     stream: V3SseAttemptStream,
     provider_protocol: V3HubProviderWireProtocol,
     attempt_budget: crate::nodes::V3AttemptBudget,
-) -> crate::shared::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     collect_direct_sse_attempt_after_terminal_with_memory(
         stream,
         provider_protocol,
@@ -238,7 +238,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_memory(
     attempt_budget: crate::nodes::V3AttemptBudget,
     manifest: Option<&V3Config05ManifestPublished>,
     request_id: Option<&str>,
-) -> crate::shared::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     collect_direct_sse_attempt_after_terminal_with_hooks(
         stream,
         provider_protocol,
@@ -260,11 +260,11 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         &crate::hooks::V3HookRegistry,
         &crate::direct_response_hooks::V3DirectDsmlContext,
     )>,
-) -> crate::shared::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     let mut stream = stream;
     let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(attempt_budget)
         .map_err(|error| {
-            crate::shared::direct_plain_error(
+            crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3ExecutionAttemptPayloadStore",
                 "direct_sse_attempt_store_rejected",
@@ -291,7 +291,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         };
         let disposition = frame.disposition;
         if terminal_seen && disposition == V3SseFrameDisposition::Continue {
-            return Err(crate::shared::direct_plain_error(
+            return Err(crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3ExecutionAttemptPayloadStore",
                 "direct_sse_frame_after_terminal",
@@ -305,7 +305,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             &mut business_decoder,
         )?;
         committed.push(frame).map_err(|error| {
-            crate::shared::direct_plain_error(
+            crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3ExecutionAttemptPayloadStore",
                 "direct_sse_attempt_store_rejected",
@@ -317,7 +317,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             V3SseFrameDisposition::SemanticTerminal | V3SseFrameDisposition::LegalCloseout
         ) {
             if disposition == V3SseFrameDisposition::LegalCloseout && !terminal_seen {
-                return Err(crate::shared::direct_plain_error(
+                return Err(crate::shared_parts::direct_plain_error(
                     V3ErrorSourceKind::ProviderFailure,
                     "V3ProviderResp14Raw",
                     "provider_response_sse_stream",
@@ -326,7 +326,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             }
             terminal_seen = true;
             committed.mark_last_frame_as_terminal().map_err(|error| {
-                crate::shared::direct_plain_error(
+                crate::shared_parts::direct_plain_error(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3ExecutionAttemptPayloadStore",
                     "direct_sse_terminal_seal_rejected",
@@ -351,7 +351,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
                 }
                 let sealed = committed.seal_after_validated_terminal();
                 let sealed = sealed.map_err(|error| {
-                    crate::shared::direct_plain_error(
+                    crate::shared_parts::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3ExecutionAttemptPayloadStore",
                         "direct_sse_terminal_seal_rejected",
@@ -373,7 +373,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             committed
                 .push(b"data: [DONE]\n\n".to_vec())
                 .map_err(|error| {
-                    crate::shared::direct_plain_error(
+                    crate::shared_parts::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3ExecutionAttemptPayloadStore",
                         "direct_sse_attempt_store_rejected",
@@ -397,7 +397,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         }
         let sealed = committed.seal_after_validated_terminal();
         let sealed = sealed.map_err(|error| {
-            crate::shared::direct_plain_error(
+            crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3ExecutionAttemptPayloadStore",
                 "direct_sse_terminal_seal_rejected",
@@ -406,7 +406,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         });
         return sealed;
     }
-    Err(crate::shared::direct_external_error(
+    Err(crate::shared_parts::direct_external_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         "provider_response_sse_stream",
@@ -430,7 +430,7 @@ fn apply_complete_response_hook(
         &crate::hooks::V3HookRegistry,
         &crate::direct_response_hooks::V3DirectDsmlContext,
     )>,
-) -> crate::shared::V3DirectSourceResult<()> {
+) -> crate::shared_parts::V3DirectSourceResult<()> {
     if let Some((registry, context)) = hook {
         registry
             .project_complete_direct_sse(committed, context)
@@ -468,7 +468,7 @@ fn direct_sse_frames_have_business_content(
 /// policy (reselect/cooldown), never a client error or an empty completion.
 pub(crate) fn direct_attempt_budget_error_source(
     error: crate::nodes::V3AttemptStoreError,
-) -> crate::shared::V3DirectSourceError {
+) -> crate::shared_parts::V3DirectSourceError {
     direct_attempt_store_error_source(
         error,
         "V3ExecutionAttemptBudget",
@@ -480,17 +480,17 @@ pub(crate) fn direct_attempt_store_error_source(
     error: crate::nodes::V3AttemptStoreError,
     stage: &'static str,
     code: &'static str,
-) -> crate::shared::V3DirectSourceError {
+) -> crate::shared_parts::V3DirectSourceError {
     match error {
         crate::nodes::V3AttemptStoreError::ResidenceDeadlineExceeded(message) => {
-            crate::shared::direct_plain_error(
+            crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::TargetPoolExhausted,
                 stage,
                 "request_residence_deadline_exceeded",
                 message,
             )
         }
-        error => crate::shared::direct_plain_error(
+        error => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             stage,
             code,
@@ -499,8 +499,8 @@ pub(crate) fn direct_attempt_store_error_source(
     }
 }
 
-fn direct_sse_empty_attempt_failure() -> crate::shared::V3DirectSourceError {
-    crate::shared::direct_plain_error(
+fn direct_sse_empty_attempt_failure() -> crate::shared_parts::V3DirectSourceError {
+    crate::shared_parts::direct_plain_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         "provider_response_empty",
@@ -515,7 +515,7 @@ fn direct_sse_chunk_has_business_content(
     provider_protocol: V3HubProviderWireProtocol,
     chunk: &[u8],
     decoder: &mut SseIncrementalDecoder,
-) -> crate::shared::V3DirectSourceResult<bool> {
+) -> crate::shared_parts::V3DirectSourceResult<bool> {
     let mut has_output = false;
     let frames = decoder
         .push(build_v3_sse_transport_in_01_raw_chunk(chunk))
@@ -1151,12 +1151,12 @@ pub(crate) async fn project_and_collect_direct_sse_attempt(
     hook_registry: &V3HookRegistry,
     _failure_session_scope: &V3ProviderFailureSessionScope,
     attempt_budget: V3AttemptBudget,
-) -> crate::shared::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     let projected = wrap_direct_sse_provider_event_json_observation_stream_with_compat(
         stream,
         stream_observation,
         runtime_timing,
-        crate::shared::v3_strip_client_response_id_enabled_for_server(manifest, server_id),
+        crate::shared_parts::v3_strip_client_response_id_enabled_for_server(manifest, server_id),
         retain_response_cipher,
         compat_plan.provider_protocol,
         compat_plan.has_block(V3DirectResponseCompatBlock::DeepseekConsoleGoResponseShape),
@@ -1197,7 +1197,7 @@ fn record_direct_sse_provider_event_json_chunk(
     stream_observation: &V3RuntimeStreamObservation,
     content_consumer: &mut V3DirectSseContentConsumer,
     semantic_state: &mut V3DirectSseSemanticState,
-) -> crate::shared::V3DirectSourceResult<Option<V3SseAttemptFrame>> {
+) -> crate::shared_parts::V3DirectSourceResult<Option<V3SseAttemptFrame>> {
     stream_observation
         .record_provider_raw_sse_chunk(chunk)
         .map_err(provider_sse_failure_source)?;
@@ -1275,7 +1275,7 @@ fn record_direct_sse_provider_event_json_chunk(
                 V3SseFrameDisposition::Continue
             }
             Some(V3ProviderResponsesJsonFrameOutcome::Failure { code, message }) => {
-                return Err(crate::shared::direct_plain_error(
+                return Err(crate::shared_parts::direct_plain_error(
                     V3ErrorSourceKind::ProviderFailure,
                     "V3ProviderResp14Raw",
                     code,
@@ -1341,7 +1341,7 @@ fn record_direct_sse_provider_event_json_frame(
     fields: &[SseField],
     stream_observation: &V3RuntimeStreamObservation,
     provider_protocol: V3HubProviderWireProtocol,
-) -> crate::shared::V3DirectSourceResult<()> {
+) -> crate::shared_parts::V3DirectSourceResult<()> {
     let data = collect_v3_provider_sse_json_data(fields);
     if is_v3_provider_sse_keepalive_text(&data) {
         return Ok(());
@@ -1390,7 +1390,7 @@ fn provider_sse_failure_source(
     message: impl Into<String>,
 ) -> Result<V3Error01SourceRaised, crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault>
 {
-    crate::shared::direct_source_error(
+    crate::shared_parts::direct_source_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         "provider_response_sse_stream",
@@ -1404,7 +1404,7 @@ pub(crate) fn runtime_source(
     error: impl std::fmt::Display,
 ) -> Result<V3Error01SourceRaised, crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault>
 {
-    crate::shared::raise_v3_runtime_failure_source(
+    crate::shared_parts::raise_v3_runtime_failure_source(
         stage,
         "v3_route_target_runtime_failure",
         error.to_string(),
@@ -1430,7 +1430,7 @@ pub(crate) fn sdk_fault_leaf_source(
 pub(crate) fn compat_source(
     stage: &'static str,
     error: &crate::hub_v1::V3ProviderCompatError,
-) -> crate::shared::V3DirectSourceError {
+) -> crate::shared_parts::V3DirectSourceError {
     use crate::hub_v1::V3ProviderCompatErrorClassification;
     match error.classification() {
         V3ProviderCompatErrorClassification::PayloadBoundaryViolation => {
@@ -1440,7 +1440,7 @@ pub(crate) fn compat_source(
             crate::hub_v1::provider_request_payload_source(stage, error)
         }
         V3ProviderCompatErrorClassification::Other => {
-            crate::shared::raise_v3_runtime_failure_source(
+            crate::shared_parts::raise_v3_runtime_failure_source(
                 stage,
                 "v3_route_target_runtime_failure",
                 error.to_string(),
@@ -1686,7 +1686,7 @@ pub(crate) fn policy_failure_output_with_observability(
 }
 
 pub(crate) fn target_exhausted_output_with_observability(
-    source: crate::shared::V3DirectSourceError,
+    source: crate::shared_parts::V3DirectSourceError,
     witness: Option<V3ExternalHttpWitness>,
     node_trace: Vec<&'static str>,
     hook_registry: &V3HookRegistry,

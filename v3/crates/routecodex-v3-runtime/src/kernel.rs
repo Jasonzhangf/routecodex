@@ -8,7 +8,7 @@ use crate::hub_v1::{
 use crate::nodes::*;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
-use crate::shared::V3ProviderAttemptBody;
+use crate::shared_parts::V3ProviderAttemptBody;
 use crate::sse_object_pipeline::process_sse_object_frame;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
@@ -422,7 +422,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         return direct_runtime_helpers_stream::target_exhausted_output_with_observability(
                             source.map_or_else(
                                 || {
-                                    crate::shared::direct_plain_error(
+                                    crate::shared_parts::direct_plain_error(
                                         V3ErrorSourceKind::TargetPoolExhausted,
                                         "V3Target10ConcreteProviderSelected",
                                         "selected_target_exhausted",
@@ -1329,7 +1329,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             if normalization.is_ok() {
                 crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
                     body,
-                    crate::shared::v3_strip_client_response_id_enabled_for_server(
+                    crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                         manifest,
                         &standardized.server_id,
                     ),
@@ -1338,7 +1338,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 );
             }
             if let Err(source) = normalization.and_then(|()| {
-                crate::shared::enforce_v3_provider_json_attempt_admission(
+                crate::shared_parts::enforce_v3_provider_json_attempt_admission(
                     response_projection.compat_plan.provider_protocol,
                     body,
                     &policy.target.candidate.provider_id,

@@ -186,7 +186,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                 ..
             }) => {
                 let mut failure = protocol_plan_source_failure(
-                    crate::shared::direct_plain_error(
+                    crate::shared_parts::direct_plain_error(
                         V3ErrorSourceKind::TargetPoolExhausted,
                         "V3Target10ConcreteProviderSelected",
                         "selected_target_exhausted",
@@ -239,7 +239,7 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
     entry_protocol: &str,
     allowed_modes: &[String],
     mode: V3Execution11ProtocolDecisionMode,
-) -> crate::shared::V3DirectSourceResult<BTreeSet<String>> {
+) -> crate::shared_parts::V3DirectSourceResult<BTreeSet<String>> {
     let mut candidate_keys = BTreeSet::new();
     for candidate in &expanded.candidates {
         let selected = routecodex_v3_target::V3Target10ConcreteProviderSelected {
@@ -269,7 +269,7 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
         }
     }
     if candidate_keys.is_empty() {
-        return Err(crate::shared::direct_plain_error(
+        return Err(crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3Execution11ProtocolDecision",
             "protocol_mode_candidate_set_empty",
@@ -292,7 +292,7 @@ fn protocol_plan_failure(
 }
 
 fn protocol_plan_source_failure(
-    source: crate::shared::V3DirectSourceError,
+    source: crate::shared_parts::V3DirectSourceError,
     node_trace: Vec<&'static str>,
 ) -> V3ResponsesProtocolExecutionPlanFailure {
     match source {

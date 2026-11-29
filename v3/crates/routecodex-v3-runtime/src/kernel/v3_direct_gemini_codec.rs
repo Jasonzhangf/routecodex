@@ -132,7 +132,7 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
         policy: &Self::Policy,
         request_key_catalog: &V3DirectRequestKeyHookCatalog,
         drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> crate::shared::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
         let candidate = &policy.target.candidate;
         let mut request_body = policy.request_body.clone();
         let mut projection_drops = Vec::new();
@@ -241,7 +241,7 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
 
     fn run_provider_transport(
         wire: V3Provider12ResponsesWirePayload,
-    ) -> crate::shared::V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
+    ) -> crate::shared_parts::V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
         crate::hub_v1::build_v3_provider_transport_request_for_protocol(
             crate::hub_v1::V3HubProviderWireProtocol::Gemini,
             wire,
@@ -302,7 +302,7 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
         _request_id: &str,
         _now_epoch_ms: u64,
         _trace: &mut Vec<&'static str>,
-    ) -> crate::shared::V3DirectSourceResult<bool> {
+    ) -> crate::shared_parts::V3DirectSourceResult<bool> {
         let enabled = crate::hub_v1::v3_tool_thinking_enabled_for_server(manifest, server_id);
         if standardized.tool_thinking_turn_context.enabled_flag() {
             return Ok(true);
@@ -337,7 +337,7 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
 fn apply_gemini_request_key_hook(
     body: Value,
     catalog: &V3DirectRequestKeyHookCatalog,
-) -> crate::shared::V3DirectSourceResult<Value> {
+) -> crate::shared_parts::V3DirectSourceResult<Value> {
     let mut catalog = *catalog;
     apply_v3_direct_request_key_hook(body, V3DirectRequestProtocol::Gemini, &mut catalog).map_err(
         |error| {

@@ -1,6 +1,6 @@
 fn v3_direct_retired_continuation_error(
     body: &Value,
-) -> Option<crate::shared::V3DirectSourceError> {
+) -> Option<crate::shared_parts::V3DirectSourceError> {
     body.get("previous_response_id")
         .is_some_and(|value| !value.is_null())
         .then(|| {
@@ -250,7 +250,7 @@ fn record_v3_direct_provider_failure_record(
     source: &V3Error01SourceRaised,
     status: u16,
     now_epoch_ms: u64,
-) -> crate::shared::V3DirectSourceResult<V3ProviderFailureRecord> {
+) -> crate::shared_parts::V3DirectSourceResult<V3ProviderFailureRecord> {
     provider_health
         .record_provider_failure_record_from_source_with_policy_for_interface(
             manifest,
@@ -274,7 +274,7 @@ fn record_v3_direct_provider_success(
     failure_session_scope: &V3ProviderFailureSessionScope,
     selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
     now_epoch_ms: u64,
-) -> crate::shared::V3DirectSourceResult<()> {
+) -> crate::shared_parts::V3DirectSourceResult<()> {
     provider_health
         .record_provider_success_with_business_recovery(
             request_control,

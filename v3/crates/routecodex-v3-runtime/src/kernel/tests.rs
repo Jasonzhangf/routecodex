@@ -21,7 +21,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
     let now = v3_direct_selection_now_ms(&health).unwrap();
     let plan = test_protocol_plan(&manifest, raw, health.clone(), now);
     let selected = plan.decision.target;
-    let source = crate::shared::direct_external_error(
+    let source = crate::shared_parts::direct_external_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         "rate_limit_error",
@@ -126,7 +126,7 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
     );
 
     let availability = health.session_bound_availability(&scope);
-    let source = crate::shared::direct_external_error(
+    let source = crate::shared_parts::direct_external_error(
         V3ErrorSourceKind::ProviderFailure,
         source_stage,
         code,

@@ -334,14 +334,14 @@ pub fn project_v3_openai_chat_relay_runtime_failure(
             V3ProviderCompatErrorClassification::RequestPayloadInvalid => {
                 super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", &error)
             }
-            V3ProviderCompatErrorClassification::Other => crate::shared::direct_plain_error(
+            V3ProviderCompatErrorClassification::Other => crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3HubRuntime",
                 "openai_chat_relay_runtime_error",
                 error.to_string(),
             ),
         },
-        error => crate::shared::direct_plain_error(
+        error => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "openai_chat_relay_runtime_error",
@@ -1613,4 +1613,4 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
     }
 }
 
-include!("../../tests/support/openai_chat_relay_runtime_unit.rs");
+include!("../../../../tests/support/openai_chat_relay_runtime_unit.rs");

@@ -37,7 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod responses_openai_chat_conversion;
 #[path = "responses_relay_dry_run.rs"]
 mod responses_relay_dry_run;
-#[path = "responses_relay_failures.rs"]
+#[path = "../../responses_relay_failures.rs"]
 mod responses_relay_failures;
 #[path = "responses_relay_json_hooks.rs"]
 mod responses_relay_json_hooks;
@@ -336,7 +336,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                 output.client_body = project_v3_responses_relay_client_body(
                     v3_responses_relay_transport_intent_from_stream_field(&input.payload),
                     finalized,
-                    crate::shared::v3_strip_client_response_id_enabled_for_server(
+                    crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                         manifest,
                         &input.server_id,
                     ),
@@ -683,7 +683,7 @@ fn project_v3_responses_relay_client_body(
 ) -> Result<V3ResponsesRelayClientBody, V3ResponsesRelayRuntimeError> {
     let mut finalized_response = finalized_response;
     if strip_client_response_id {
-        crate::shared::strip_v3_response_id_from_json_body(&mut finalized_response);
+        crate::shared_parts::strip_v3_response_id_from_json_body(&mut finalized_response);
     }
     match client_response_transport_intent {
         V3HubTransportIntent::Json => Ok(V3ResponsesRelayClientBody::Json(finalized_response)),
@@ -935,7 +935,9 @@ pub(super) fn build_v3_runtime_sse_json_frame(event: &str, payload: &Value) -> V
     format!("event: {event}\ndata: {data}\n\n").into_bytes()
 }
 
+#[path = "responses_relay_runtime/provider_stream_materialization.rs"]
 mod provider_stream_materialization;
+#[path = "responses_relay_runtime/responses_provider_event_codec.rs"]
 mod responses_provider_event_codec;
 
 pub(crate) use provider_stream_materialization::materialize_v3_provider_sse_as_canonical_response_with_observation;
