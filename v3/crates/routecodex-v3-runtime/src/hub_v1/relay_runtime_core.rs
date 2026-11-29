@@ -455,19 +455,18 @@ pub(crate) struct V3RelayRefillCarrier {
 /// `source_terminal_completed`：源终态标记。JSON 出口的源终态只是传输层标记，
 /// 并不等价于业务完成，因此完成判定优先读治理后 canonical 的 `status`；该标记只
 /// 作为补充信号，保证 SSE 物化路径同样能给出 completed 事实。
-pub(crate) fn publish_v3_relay_chat_process_round(
+pub(crate) fn build_v3_relay_chat_process_round(
     governed: &super::resp_chat_process_03_governed::V3HubRespChatProcess03Governed,
     has_source_summary: bool,
     source_terminal_completed: bool,
-    refill: &mut V3RelayRefillCarrier,
-) {
+) -> V3RelayChatProcessRound {
     let finalized_response = governed.finalized_payload().clone();
     let governed_completed = finalized_response
         .get("status")
         .and_then(Value::as_str)
         .map(str::trim)
         == Some("completed");
-    refill.round = Some(V3RelayChatProcessRound {
+    V3RelayChatProcessRound {
         facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
             tool_calls:
                 super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
@@ -477,8 +476,315 @@ pub(crate) fn publish_v3_relay_chat_process_round(
         },
         response_completed: governed_completed || source_terminal_completed,
         finalized_response,
-    });
+    }
 }
+
+pub(crate) fn publish_v3_relay_chat_process_round(
+    governed: &super::resp_chat_process_03_governed::V3HubRespChatProcess03Governed,
+    has_source_summary: bool,
+    source_terminal_completed: bool,
+    refill: &mut V3RelayRefillCarrier,
+) {
+    refill.round = Some(build_v3_relay_chat_process_round(
+        governed,
+        has_source_summary,
+        source_terminal_completed,
+    ));
+}
+
+pub(crate) struct V3RelayRequestOutboundGraphResult {
+    pub(crate) transport_request:
+        routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
+    pub(crate) opencode_zen_tcm_bridge:
+        Option<provider_compat_core::opencode_zen_tcm::OpencodeZenTcmBridgeBinding>,
+    pub(crate) custom_tool_function_binding:
+        Option<provider_compat_core::CustomToolFunctionBinding>,
+    pub(crate) namespace_registry:
+        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
+    pub(crate) upstream_requires_sse: bool,
+}
+
+pub(crate) enum V3RelayRequestGraphError {
+    Projection(super::V3ProviderCompatError),
+    Compat(super::V3ProviderCompatError),
+    Wire(super::V3ProviderReqOutbound08Error),
+    Transport(String),
+    Target(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_v3_relay_request_outbound_graph(
+    req06: super::V3HubReqTarget06Resolved,
+    manifest: &V3Config05ManifestPublished,
+    provider_wire_protocol: super::V3HubProviderWireProtocol,
+    transport_intent: super::V3HubTransportIntent,
+    request_id: &str,
+    drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
+    expected_provider_type: Option<&str>,
+    retain_response_cipher: bool,
+    header_overrides: Vec<V3ProviderRequestHeader>,
+    emit_req09_trace: bool,
+    trace: &mut Vec<&'static str>,
+) -> Result<V3RelayRequestOutboundGraphResult, V3RelayRequestGraphError> {
+    struct State {
+        req06: Option<super::V3HubReqTarget06Resolved>,
+        req07: Option<super::V3HubReqOutbound07ProviderSemantic>,
+        req_compat: Option<super::ProviderReqCompat06ProviderCompat>,
+        req08: Option<super::V3ProviderReqOutbound08WirePayload>,
+        req09: Option<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>,
+        target: Option<routecodex_v3_provider_responses::V3ResponsesProviderTarget>,
+        manifest: V3Config05ManifestPublished,
+        provider_wire_protocol: super::V3HubProviderWireProtocol,
+        transport_intent: super::V3HubTransportIntent,
+        request_id: String,
+        drop_context: crate::projection_drop_log::V3ProjectionDropContext,
+        expected_provider_type: Option<String>,
+        retain_response_cipher: bool,
+        header_overrides: Vec<V3ProviderRequestHeader>,
+        emit_req09_trace: bool,
+        opencode_zen_tcm_bridge:
+            Option<provider_compat_core::opencode_zen_tcm::OpencodeZenTcmBridgeBinding>,
+        custom_tool_function_binding: Option<provider_compat_core::CustomToolFunctionBinding>,
+        namespace_registry:
+            Option<provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry>,
+        upstream_requires_sse: bool,
+        trace: Vec<&'static str>,
+        typed_error: Option<V3RelayRequestGraphError>,
+    }
+
+    let initial_payload = req06.previous.previous.previous.payload().clone();
+    let state = Arc::new(Mutex::new(State {
+        req06: Some(req06),
+        req07: None,
+        req_compat: None,
+        req08: None,
+        req09: None,
+        target: None,
+        manifest: manifest.clone(),
+        provider_wire_protocol,
+        transport_intent,
+        request_id: request_id.to_string(),
+        drop_context: drop_context.clone(),
+        expected_provider_type: expected_provider_type.map(str::to_string),
+        retain_response_cipher,
+        header_overrides,
+        emit_req09_trace,
+        opencode_zen_tcm_bridge: None,
+        custom_tool_function_binding: None,
+        namespace_registry: None,
+        upstream_requires_sse: false,
+        trace: Vec::new(),
+        typed_error: None,
+    }));
+
+    let s6 = Arc::clone(&state);
+    let s7 = Arc::clone(&state);
+    let s8 = Arc::clone(&state);
+    let s9 = Arc::clone(&state);
+
+    let operators = vec![
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.capture_client_json",
+            Ok,
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.normalize_request_losslessly",
+            Ok,
+        ),
+        crate::operation_runner::closure_graph_op("routecodex.v3.operation.resolve_target", Ok),
+        crate::operation_runner::closure_graph_op("routecodex.v3.operation.plan_execution", Ok),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.govern_chat_request",
+            Ok,
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.project_standard_provider_request",
+            move |_| {
+                let mut g = s6
+                    .lock()
+                    .map_err(|_| "relay request state poisoned".to_string())?;
+                let req06 = g.req06.take().ok_or_else(|| "req06 missing".to_string())?;
+                let req07 = match super::build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(
+                    req06,
+                    g.provider_wire_protocol,
+                ) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        g.trace.push("V3HubReqOutbound07ProviderSemantic");
+                        g.typed_error = Some(V3RelayRequestGraphError::Projection(err));
+                        return Err(msg);
+                    }
+                };
+                g.trace.push("V3HubReqOutbound07ProviderSemantic");
+                let target = match super::relay_runtime_shared::provider_target(
+                    &g.manifest,
+                    req07.selected_target(),
+                    g.expected_provider_type.as_deref(),
+                ) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        g.typed_error = Some(V3RelayRequestGraphError::Target(err.clone()));
+                        return Err(err);
+                    }
+                };
+                g.upstream_requires_sse = super::v3_provider_profile_requires_upstream_sse(
+                    target.compatibility_profile.as_deref(),
+                );
+                g.target = Some(target);
+                let out = req07.previous.previous.previous.previous.payload().clone();
+                g.req07 = Some(req07);
+                Ok(out)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.adjust_provider_private_request",
+            move |_| {
+                let mut g = s7
+                    .lock()
+                    .map_err(|_| "relay request state poisoned".to_string())?;
+                let req07 = g.req07.take().ok_or_else(|| "req07 missing".to_string())?;
+                let req_compat =
+                    match super::build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07) {
+                        Ok(projected) => {
+                            super::provider_req_compat_06_drop::record_projected_drops(
+                                &g.drop_context,
+                                projected,
+                            )
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            g.trace.push("ProviderReqCompat06ProviderCompat");
+                            g.typed_error = Some(V3RelayRequestGraphError::Compat(err));
+                            return Err(msg);
+                        }
+                    };
+                g.trace.push("ProviderReqCompat06ProviderCompat");
+                g.opencode_zen_tcm_bridge = req_compat.opencode_zen_tcm_bridge.clone();
+                g.custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
+                g.namespace_registry = Some(req_compat.namespace_registry.clone());
+                let out = req_compat.payload.0.as_ref().clone();
+                g.req_compat = Some(req_compat);
+                Ok(out)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.encode_provider_wire",
+            move |_| {
+                let mut g = s8
+                    .lock()
+                    .map_err(|_| "relay request state poisoned".to_string())?;
+                let req_compat = g
+                    .req_compat
+                    .take()
+                    .ok_or_else(|| "req_compat missing".to_string())?;
+                let target = g
+                    .target
+                    .take()
+                    .ok_or_else(|| "target missing".to_string())?;
+                let stream_intent = (g.provider_wire_protocol
+                    == super::V3HubProviderWireProtocol::Gemini)
+                    .then_some(match g.transport_intent {
+                        super::V3HubTransportIntent::Json => {
+                            routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json
+                        }
+                        super::V3HubTransportIntent::Sse => {
+                            routecodex_v3_provider_responses::V3ResponsesStreamIntent::Sse
+                        }
+                    });
+                let (mut req08, _) =
+                    match super::build_v3_provider_req_outbound_08_wire_from_compat_06(
+                        req_compat,
+                        &g.request_id,
+                        target,
+                        stream_intent,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            let msg = err.to_string();
+                            g.trace.push("V3ProviderReqOutbound08WirePayload");
+                            g.typed_error = Some(V3RelayRequestGraphError::Wire(err));
+                            return Err(msg);
+                        }
+                    };
+                if g.retain_response_cipher {
+                    if let Some(wire) = req08.provider_wire_mut() {
+                        routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
+                            wire.body_mut(),
+                            true,
+                        );
+                    }
+                }
+                g.trace.push("V3ProviderReqOutbound08WirePayload");
+                let out = req08
+                    .provider_wire()
+                    .map(|w| w.body().clone())
+                    .unwrap_or_else(|| serde_json::json!({}));
+                g.req08 = Some(req08);
+                Ok(out)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.construct_transport_request",
+            move |payload| {
+                let mut g = s9
+                    .lock()
+                    .map_err(|_| "relay request state poisoned".to_string())?;
+                let req08 = g.req08.take().ok_or_else(|| "req08 missing".to_string())?;
+                let headers = std::mem::take(&mut g.header_overrides);
+                let transport_request =
+                    match super::build_v3_provider_req_outbound_09_transport_from_wire(
+                        req08, headers,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            g.trace.push("V3ProviderReqOutbound09TransportRequest");
+                            g.typed_error = Some(V3RelayRequestGraphError::Transport(err.clone()));
+                            return Err(err);
+                        }
+                    };
+                if g.emit_req09_trace {
+                    g.trace.push("V3ProviderReqOutbound09TransportRequest");
+                }
+                g.req09 = Some(transport_request);
+                Ok(payload)
+            },
+        ),
+    ];
+
+    let graph_result =
+        crate::operation_runner::run_precompiled_request_graph(initial_payload, operators);
+    let mut g = state.lock().map_err(|_| {
+        V3RelayRequestGraphError::Target("relay request state poisoned".to_string())
+    })?;
+    trace.extend(g.trace.iter().copied());
+    match graph_result {
+        Ok(_) => Ok(V3RelayRequestOutboundGraphResult {
+            transport_request: g.req09.take().ok_or_else(|| {
+                V3RelayRequestGraphError::Target("req09 missing after request graph".to_string())
+            })?,
+            opencode_zen_tcm_bridge: g.opencode_zen_tcm_bridge.take(),
+            custom_tool_function_binding: g.custom_tool_function_binding.take(),
+            namespace_registry: g.namespace_registry.take().ok_or_else(|| {
+                V3RelayRequestGraphError::Target("namespace_registry missing".to_string())
+            })?,
+            upstream_requires_sse: g.upstream_requires_sse,
+        }),
+        Err(err) => Err(g
+            .typed_error
+            .take()
+            .unwrap_or_else(|| V3RelayRequestGraphError::Target(err.to_string()))),
+    }
+}
+
+pub(crate) type V3RelayBufferedSseFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<(Value, V3RuntimeStreamObservation), V3RelayCoreError>,
+            > + Send
+            + 'a,
+    >,
+>;
 
 /// relay 协议 codec：协议差异的唯一收敛面。
 ///
@@ -615,14 +921,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _attempt_drop_context: &'a crate::projection_drop_log::V3ProjectionDropContext,
         _trace: &'a mut Vec<&'static str>,
         _refill: &'a mut V3RelayRefillCarrier,
-    ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<
-                    Output = Result<(Value, V3RuntimeStreamObservation), V3RelayCoreError>,
-                > + Send
-                + 'a,
-        >,
-    > {
+    ) -> V3RelayBufferedSseFuture<'a> {
         Box::pin(async {
             Err(V3RelayCoreError::Target(
                 "buffered SSE projection is not enabled for this codec".to_string(),
@@ -1059,8 +1358,6 @@ where
             selected.candidate.clone(),
         );
         trace.push("V3HubReqTarget06Resolved");
-        let req07 =
-            build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(req06, provider_wire_protocol);
         macro_rules! handle_provider_request_failure {
             ($stage:expr, $kind:expr, $error:expr) => {{
                 let terminal_failure = active_failure!(
@@ -1088,67 +1385,46 @@ where
                 continue;
             }};
         }
-        let req07 = match req07 {
-            Ok(req07) => req07,
-            Err(error) => handle_provider_request_failure!(
+        let outbound_graph = match run_v3_relay_request_outbound_graph(
+            req06,
+            manifest,
+            provider_wire_protocol,
+            transport_intent,
+            request_id,
+            &drop_ctx,
+            C::EXPECTED_PROVIDER_TYPE,
+            retain_response_cipher,
+            provider_header_overrides.clone(),
+            false,
+            &mut trace,
+        ) {
+            Ok(out) => out,
+            Err(V3RelayRequestGraphError::Projection(error)) => handle_provider_request_failure!(
                 "V3HubReqOutbound07ProviderSemantic",
                 "provider_request_projection_error",
                 error
             ),
-        };
-        trace.push("V3HubReqOutbound07ProviderSemantic");
-        let target = provider_target(manifest, req07.selected_target(), C::EXPECTED_PROVIDER_TYPE)
-            .map_err(V3RelayCoreError::Target)?;
-        let req_compat = match build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07) {
-            Ok(projected) => record_projected_drops(&drop_ctx, projected),
-            Err(error) => handle_provider_request_failure!(
+            Err(V3RelayRequestGraphError::Compat(error)) => handle_provider_request_failure!(
                 "ProviderReqCompat06ProviderCompat",
                 "provider_request_compat_error",
                 error
             ),
-        };
-        trace.push("ProviderReqCompat06ProviderCompat");
-        let stream_intent = (provider_wire_protocol == V3HubProviderWireProtocol::Gemini)
-            .then_some(match transport_intent {
-                V3HubTransportIntent::Json => {
-                    routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json
-                }
-                V3HubTransportIntent::Sse => {
-                    routecodex_v3_provider_responses::V3ResponsesStreamIntent::Sse
-                }
-            });
-        let namespace_registry = req_compat.namespace_registry.clone();
-        let (mut req08, _) = match build_v3_provider_req_outbound_08_wire_from_compat_06(
-            req_compat,
-            request_id,
-            target,
-            stream_intent,
-        ) {
-            Ok(encoded) => encoded,
-            Err(error) => handle_provider_request_failure!(
+            Err(V3RelayRequestGraphError::Wire(error)) => handle_provider_request_failure!(
                 "V3ProviderReqOutbound08WirePayload",
                 "provider_request_wire_error",
                 error
             ),
-        };
-        if let Some(wire) = req08.provider_wire_mut() {
-            routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-                wire.body_mut(),
-                retain_response_cipher,
-            );
-        }
-        trace.push("V3ProviderReqOutbound08WirePayload");
-        let transport_request = match build_v3_provider_req_outbound_09_transport_from_wire(
-            req08,
-            provider_header_overrides.clone(),
-        ) {
-            Ok(request) => request,
-            Err(error) => handle_provider_request_failure!(
+            Err(V3RelayRequestGraphError::Transport(error)) => handle_provider_request_failure!(
                 "V3ProviderReqOutbound09TransportRequest",
                 "provider_transport_request_error",
                 error
             ),
+            Err(V3RelayRequestGraphError::Target(error)) => {
+                return Err(V3RelayCoreError::Target(error));
+            }
         };
+        let namespace_registry = outbound_graph.namespace_registry;
+        let transport_request = outbound_graph.transport_request;
         let transport_request = match bind_v3_selected_business_auth_kind(
             manifest,
             &selected.candidate,
