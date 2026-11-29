@@ -992,7 +992,7 @@ targets = [
                 &BTreeSet::new(),
                 now_ms,
             ),
-            "when every candidate in a multi-candidate pool is only in automatic cooldown, untried cooled fallback must be admitted"
+            "when every candidate in a multi-candidate pool is only in automatic cooldown, untried cooled candidate must be admitted"
         );
 
         let mut failed = BTreeSet::new();
