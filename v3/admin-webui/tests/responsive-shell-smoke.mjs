@@ -199,7 +199,14 @@ function makeMockElement(tag = "div") {
       return node;
     },
     replaceChildren(...nodes) { this.children = [...nodes]; },
-    insertBefore(node) { return node; },
+    insertBefore(node, ref) {
+      const existingIdx = this.children.indexOf(node);
+      if (existingIdx >= 0) this.children.splice(existingIdx, 1);
+      const refIdx = ref ? this.children.indexOf(ref) : -1;
+      if (refIdx >= 0) this.children.splice(refIdx, 0, node);
+      else this.children.push(node);
+      return node;
+    },
     remove() {},
     querySelectorAll(selector) {
       const matched = [];
@@ -315,6 +322,33 @@ let activeKeysBody = {
     },
   ],
 };
+let overviewBody = {
+  runtime: {
+    managed_instance: { state: "running", instance_id: "test" },
+    ports: [{ server_id: "alpha", port: 4444, healthy: true, http_status: 200, endpoints: ["/v1/responses"] }],
+  },
+  providers: { total: 1, enabled: 1, disabled: 0 },
+  traffic: {
+    total_requests: 10,
+    daily_requests: 10,
+    persisted_provider_errors: 0,
+    persisted_error_count: 0,
+    cache_hit_rate_percent: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    route_targets: {},
+  },
+  revisions: [],
+  requests: {},
+};
+let environmentBody = {
+  config: { path: "/tmp/c.toml", server_count: 1, provider_count: 1, routes: [] },
+  binary: { path: "/usr/local/bin/rccv3", version: "0.90.4953", sha256: "a".repeat(64) },
+  instance: { state: "running", instance_id: "test", pid: 1, pid_alive: true, errors: [], listeners: [] },
+  listeners: [{ server_id: "alpha", port: 4444, reachable: true, healthy: true, build_version: "v1" }],
+  admin: { port: 8777 },
+};
 let cooldownPoolBody = { listeners: [] };
 let activeKeysResponseOverride = null;
 const fetchUrls = [];
@@ -350,8 +384,8 @@ globalThis.fetch = async (url) => {
   }
   let body = {};
   if (u.includes("/api/admin/session")) body = { token: "test" };
-  else if (u.includes("/api/overview")) body = { runtime: { managed_instance: { state: "running", instance_id: "test" }, ports: [] }, providers: { total: 1, enabled: 1, disabled: 0 }, traffic: { total_requests: 0, daily_requests: 0, persisted_provider_errors: 0, persisted_error_count: 0, cache_hit_rate_percent: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, route_targets: {} }, revisions: [], requests: {} };
-  else if (u.includes("/api/environment")) body = { config: { path: "/tmp/c.toml", server_count: 0, provider_count: 0, routes: [] }, binary: { path: "/usr/local/bin/rccv3", version: "0.90.4953", sha256: "a".repeat(64) }, instance: { state: "running", instance_id: "test", pid: 1, pid_alive: true, errors: [], listeners: [] }, listeners: [], admin: { port: 8777 } };
+  else if (u.includes("/api/overview")) body = overviewBody;
+  else if (u.includes("/api/environment")) body = environmentBody;
   else if (u.includes("/api/observability/cooldown-pool")) body = cooldownPoolBody;
   else if (u.includes("/api/observability/records")) {
     body = {
@@ -417,9 +451,18 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(initialLoadingText.includes("Loading active-key queue state"), `initial stalled dashboard must show loading state instead of empty: ${initialLoadingText}`);
     assert.ok(!initialLoadingText.includes("No active cooldowns or degraded active-key members reported."), "initial stalled dashboard must not falsely report empty");
 
-    // Two startAutoRefresh ticks must still fire and update overview + cooldown pool while /api/routes/active-keys stays pending.
+    // Two startAutoRefresh ticks must still fire and render fresh overview, environment, and cooldown pool while /api/routes/active-keys stays pending.
     assert.ok(registeredIntervals.length >= 1, "dashboard must register startAutoRefresh interval");
     const autoRefreshTick = registeredIntervals.at(-1);
+    const portsPanel = globalThis.document.getElementById("ports-panel");
+    overviewBody = {
+      ...overviewBody,
+      traffic: { ...overviewBody.traffic, total_requests: 42, daily_requests: 42 },
+    };
+    environmentBody = {
+      ...environmentBody,
+      listeners: [{ server_id: "alpha", port: 4444, reachable: true, healthy: true, build_version: "v2" }],
+    };
     cooldownPoolBody = {
       listeners: [{
         port: 4444,
@@ -430,19 +473,38 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     await autoRefreshTick();
     await new Promise((resolve) => setTimeout(resolve, 15));
     const tick1OverviewCount = fetchUrls.filter((u) => u.includes("/api/overview")).length;
+    const tick1EnvCount = fetchUrls.filter((u) => u.includes("/api/environment")).length;
     const tick1CooldownCount = fetchUrls.filter((u) => u.includes("/api/observability/cooldown-pool")).length;
     assert.ok(tick1OverviewCount >= 1, `tick 1 must fetch /api/overview while active-keys stalls: got ${tick1OverviewCount}`);
+    assert.equal(tick1EnvCount, 1, `tick 1 must fetch /api/environment while active-keys stalls: got ${tick1EnvCount}`);
     assert.ok(tick1CooldownCount >= 1, `tick 1 must fetch /api/observability/cooldown-pool while active-keys stalls: got ${tick1CooldownCount}`);
+    const tick1SummaryText = collectMockText(summaryCards).join("\n");
+    const tick1PortsText = collectMockText(portsPanel).join("\n");
     const tick1Text = collectMockText(cooldownPanel).join("\n");
+    assert.ok(tick1SummaryText.includes("42"), `tick 1 must render updated overview total=42: ${tick1SummaryText}`);
+    assert.ok(tick1PortsText.includes("build v2"), `tick 1 must render updated environment build v2: ${tick1PortsText}`);
     assert.ok(tick1Text.includes("cool-p / cool-k (cool-m)"), `tick 1 must render fresh cooldowns while active-keys stalls: ${tick1Text}`);
     assert.ok(tick1Text.includes("Loading active-key queue state"), `tick 1 must still keep active-keys loading notice: ${tick1Text}`);
 
+    overviewBody = {
+      ...overviewBody,
+      traffic: { ...overviewBody.traffic, total_requests: 99, daily_requests: 99 },
+    };
+    environmentBody = {
+      ...environmentBody,
+      listeners: [{ server_id: "alpha", port: 4444, reachable: true, healthy: true, build_version: "v3" }],
+    };
     fetchUrls.length = 0;
     await autoRefreshTick();
     await new Promise((resolve) => setTimeout(resolve, 15));
     assert.ok(fetchUrls.filter((u) => u.includes("/api/overview")).length >= 1, "tick 2 must continue fetching /api/overview while active-keys stalls");
+    assert.equal(fetchUrls.filter((u) => u.includes("/api/environment")).length, 1, "tick 2 must continue fetching /api/environment while active-keys stalls");
     assert.ok(fetchUrls.filter((u) => u.includes("/api/observability/cooldown-pool")).length >= 1, "tick 2 must continue fetching /api/observability/cooldown-pool while active-keys stalls");
     assert.equal(fetchUrls.filter((u) => u.includes("/api/routes/active-keys")).length, 0, "stalled in-flight active-keys must not duplicate on ticks");
+    const tick2SummaryText = collectMockText(summaryCards).join("\n");
+    const tick2PortsText = collectMockText(portsPanel).join("\n");
+    assert.ok(tick2SummaryText.includes("99"), `tick 2 must render updated overview total=99: ${tick2SummaryText}`);
+    assert.ok(tick2PortsText.includes("build v3"), `tick 2 must render updated environment build v3: ${tick2PortsText}`);
 
     cooldownPoolBody = { listeners: [] };
     activeKeysResponseOverride = null;

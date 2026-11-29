@@ -6047,7 +6047,9 @@ features:
   - aggregate_active_keys
   - collect_aggregate_listener_outcome
   - forward_selection_control
+  - project_selection_result
   - release_active_key
+  - resolve_selection_targets
   - send_selection_control
   - require_admin
   - AdminToken::load_or_create

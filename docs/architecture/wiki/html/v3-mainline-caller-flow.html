@@ -275,7 +275,7 @@
         <span>Canonical Markdown source: <code>docs/architecture/wiki/v3-mainline-caller-flow.md</code></span>
         <span>Edge source: <code>docs/architecture/v3-mainline-call-map.yml</code></span>
         <span>96 functional paths</span>
-        <span>578 caller edges</span>
+        <span>577 caller edges</span>
       </div>
     </header>
 
@@ -468,7 +468,7 @@ flowchart TD
 <tr><td>Missing caller/callee fields</td><td><strong>none</strong></td></tr>
 <tr><td>Binding-pending edges</td><td><strong>12</strong></td></tr>
 <tr><td>typed-test-only edges</td><td><strong>15</strong></td></tr>
-<tr><td>live-bound source edges</td><td><strong>473</strong></td></tr>
+<tr><td>live-bound source edges</td><td><strong>472</strong></td></tr>
 <tr><td>aggregate-only wrapper edges</td><td><strong>2</strong></td></tr>
 </tbody>
 </table>
@@ -557,7 +557,7 @@ flowchart TD
             <span class="chain-id">v 3.active_key_selection_control</span>
             <span>V3AdminSelectionControlRequested → V3ServerActiveKeyControlClosed</span>
             <span><code>v3.active_key_selection_control</code></span>
-            <span>14 edges · 1 resources · routecodex-v3-admin, v3-config, v3-lifecycle, v3-server</span>
+            <span>13 edges · 1 resources · routecodex-v3-admin, v3-config, v3-lifecycle, v3-server</span>
           </a>
 <a class="branch-card" href="#chain-v3_active_key_control_exec_handoff">
             <span class="chain-id">v 3.active_key_control_exec_handoff</span>
@@ -1177,7 +1177,7 @@ flowchart TD
       <summary>
         <span class="summary-main">v 3.active_key_selection_control</span>
         <span class="summary-sub">V3AdminSelectionControlRequested → V3ServerActiveKeyControlClosed</span>
-        <span class="summary-sub">14 edges · <code>v3.active_key_selection_control</code> · V3AdminSelectionControlRequested → V3ServerActiveKeyControlClosed</span>
+        <span class="summary-sub">13 edges · <code>v3.active_key_selection_control</code> · V3AdminSelectionControlRequested → V3ServerActiveKeyControlClosed</span>
       </summary>
       <div class="branch-body">
         <p class="chain-summary">Server-owned local endpoint discovery connects Admin selection controls to the selected listener; Target remains the sole queue-state owner.</p>
@@ -1193,29 +1193,27 @@ flowchart TD
 flowchart TD
   n_v3_active_key_selection_control_0[&quot;&lt;b&gt;Admin Selection Control Requested&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3AdminSelectionControlRequested&lt;/small&gt;&quot;]
   n_v3_active_key_selection_control_1[&quot;&lt;b&gt;Admin Selection Control Forwarded&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3AdminSelectionControlForwarded&lt;/small&gt;&quot;]
-  n_v3_active_key_selection_control_2[&quot;&lt;b&gt;Admin Selection Result Projected&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3AdminSelectionResultProjected&lt;/small&gt;&quot;]
-  n_v3_active_key_selection_control_3[&quot;&lt;b&gt;Server Active Keys Status&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeysStatus&lt;/small&gt;&quot;]
-  n_v3_active_key_selection_control_4[&quot;&lt;b&gt;Server Active Keys Release&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeysRelease&lt;/small&gt;&quot;]
-  n_v3_active_key_selection_control_5[&quot;&lt;b&gt;Server Active Key Control Bound&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeyControlBound&lt;/small&gt;&quot;]
-  n_v3_active_key_selection_control_6[&quot;&lt;b&gt;Server Active Key Control Published&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeyControlPublished&lt;/small&gt;&quot;]
-  n_v3_active_key_selection_control_7[&quot;&lt;b&gt;Server Active Key Control Closed&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeyControlClosed&lt;/small&gt;&quot;]
+  n_v3_active_key_selection_control_2[&quot;&lt;b&gt;Server Active Keys Status&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeysStatus&lt;/small&gt;&quot;]
+  n_v3_active_key_selection_control_3[&quot;&lt;b&gt;Server Active Keys Release&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeysRelease&lt;/small&gt;&quot;]
+  n_v3_active_key_selection_control_4[&quot;&lt;b&gt;Server Active Key Control Bound&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeyControlBound&lt;/small&gt;&quot;]
+  n_v3_active_key_selection_control_5[&quot;&lt;b&gt;Server Active Key Control Published&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeyControlPublished&lt;/small&gt;&quot;]
+  n_v3_active_key_selection_control_6[&quot;&lt;b&gt;Server Active Key Control Closed&lt;/b&gt;&lt;br/&gt;未写专用注释：按 contract 名称审计&lt;br/&gt;&lt;small&gt;V3ServerActiveKeyControlClosed&lt;/small&gt;&quot;]
   n_v3_active_key_selection_control_0 --&gt;|v3-active-control-release-dispatch&lt;br/&gt;routecodex-v3-admin → routecodex-v3-admin| n_v3_active_key_selection_control_1
   n_v3_active_key_selection_control_0 --&gt;|v3-active-control-scoped-forward&lt;br/&gt;routecodex-v3-admin → routecodex-v3-admin| n_v3_active_key_selection_control_1
   n_v3_active_key_selection_control_0 --&gt;|v3-active-control-aggregate-fanout&lt;br/&gt;routecodex-v3-admin → routecodex-v3-admin| n_v3_active_key_selection_control_1
-  n_v3_active_key_selection_control_1 --&gt;|v3-active-control-aggregate-join&lt;br/&gt;routecodex-v3-admin → routecodex-v3-admin| n_v3_active_key_selection_control_2
-  n_v3_active_key_selection_control_1 --&gt;|v3-active-control-status-http&lt;br/&gt;routecodex-v3-admin → v3-server| n_v3_active_key_selection_control_3
-  n_v3_active_key_selection_control_1 --&gt;|v3-active-control-release-http&lt;br/&gt;routecodex-v3-admin → v3-server| n_v3_active_key_selection_control_4
-  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-companion-publish&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_6
-  n_v3_active_key_selection_control_6 --&gt;|v3-active-control-owner-close&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_7
-  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-storage-publish&lt;br/&gt;v3-server → v3-config| n_v3_active_key_selection_control_6
-  n_v3_active_key_selection_control_6 --&gt;|v3-active-control-storage-remove&lt;br/&gt;v3-server → v3-config| n_v3_active_key_selection_control_7
-  n_v3_active_key_selection_control_6 --&gt;|v3-active-control-storage-read&lt;br/&gt;routecodex-v3-admin → v3-config| n_v3_active_key_selection_control_1
-  n_v3_active_key_selection_control_6 --&gt;|v3-active-control-partial-release&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_7
-  n_v3_active_key_selection_control_6 --&gt;|v3-active-control-managed-release&lt;br/&gt;v3-lifecycle → v3-server| n_v3_active_key_selection_control_7
-  n_v3_active_key_selection_control_6 --&gt;|v3-active-control-drop-try&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_7
+  n_v3_active_key_selection_control_1 --&gt;|v3-active-control-status-http&lt;br/&gt;routecodex-v3-admin → v3-server| n_v3_active_key_selection_control_2
+  n_v3_active_key_selection_control_1 --&gt;|v3-active-control-release-http&lt;br/&gt;routecodex-v3-admin → v3-server| n_v3_active_key_selection_control_3
+  n_v3_active_key_selection_control_4 --&gt;|v3-active-control-companion-publish&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_5
+  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-owner-close&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_6
+  n_v3_active_key_selection_control_4 --&gt;|v3-active-control-storage-publish&lt;br/&gt;v3-server → v3-config| n_v3_active_key_selection_control_5
+  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-storage-remove&lt;br/&gt;v3-server → v3-config| n_v3_active_key_selection_control_6
+  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-storage-read&lt;br/&gt;routecodex-v3-admin → v3-config| n_v3_active_key_selection_control_1
+  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-partial-release&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_6
+  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-managed-release&lt;br/&gt;v3-lifecycle → v3-server| n_v3_active_key_selection_control_6
+  n_v3_active_key_selection_control_5 --&gt;|v3-active-control-drop-try&lt;br/&gt;v3-server → v3-server| n_v3_active_key_selection_control_6
   classDef node fill:#f8fafc,stroke:#334155,stroke-width:1.5px,color:#0f172a;
   classDef pending fill:#fff7ed,stroke:#ea580c,stroke-width:2px,color:#7c2d12;
-  class n_v3_active_key_selection_control_0,n_v3_active_key_selection_control_1,n_v3_active_key_selection_control_2,n_v3_active_key_selection_control_3,n_v3_active_key_selection_control_4,n_v3_active_key_selection_control_5,n_v3_active_key_selection_control_6,n_v3_active_key_selection_control_7 node;</pre>
+  class n_v3_active_key_selection_control_0,n_v3_active_key_selection_control_1,n_v3_active_key_selection_control_2,n_v3_active_key_selection_control_3,n_v3_active_key_selection_control_4,n_v3_active_key_selection_control_5,n_v3_active_key_selection_control_6 node;</pre>
         </div>
         <table>
 <thead><tr><th>Step</th><th>Node edge</th><th>Status</th><th>Review class</th><th>Resources</th><th>Caller</th><th>Callee</th></tr></thead>
@@ -1223,7 +1221,6 @@ flowchart TD
 <tr><td><code>v3-active-control-release-dispatch</code></td><td><code>V3AdminSelectionControlRequested</code><br/>→ <code>V3AdminSelectionControlForwarded</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>release_active_key</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td><td><code>forward_selection_control</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td></tr>
 <tr><td><code>v3-active-control-scoped-forward</code></td><td><code>V3AdminSelectionControlRequested</code><br/>→ <code>V3AdminSelectionControlForwarded</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>forward_selection_control</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td><td><code>send_selection_control</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td></tr>
 <tr><td><code>v3-active-control-aggregate-fanout</code></td><td><code>V3AdminSelectionControlRequested</code><br/>→ <code>V3AdminSelectionControlForwarded</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>aggregate_active_keys</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td><td><code>send_selection_control</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td></tr>
-<tr><td><code>v3-active-control-aggregate-join</code></td><td><code>V3AdminSelectionControlForwarded</code><br/>→ <code>V3AdminSelectionResultProjected</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>aggregate_active_keys</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td><td><code>collect_aggregate_listener_outcome</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td></tr>
 <tr><td><code>v3-active-control-status-http</code></td><td><code>V3AdminSelectionControlForwarded</code><br/>→ <code>V3ServerActiveKeysStatus</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>send_selection_control</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td><td><code>active_keys_status</code><br/><small>routecodex-v3-server/src/lib.rs</small></td></tr>
 <tr><td><code>v3-active-control-release-http</code></td><td><code>V3AdminSelectionControlForwarded</code><br/>→ <code>V3ServerActiveKeysRelease</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>send_selection_control</code><br/><small>routecodex-v3-admin/src/api/routes.rs</small></td><td><code>active_keys_release</code><br/><small>routecodex-v3-server/src/lib.rs</small></td></tr>
 <tr><td><code>v3-active-control-companion-publish</code></td><td><code>V3ServerActiveKeyControlBound</code><br/>→ <code>V3ServerActiveKeyControlPublished</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>produces:</strong> <code>v3.server.active_key_control_endpoint_record</code></div><div class="resource-row"><strong>control writes:</strong> <code>v3.server.active_key_control_endpoint_record</code></div></td><td><code>start_active_key_control_companion</code><br/><small>routecodex-v3-server/src/lib.rs</small></td><td><code>publish_startup_record</code><br/><small>routecodex-v3-server/src/active_key_control.rs</small></td></tr>

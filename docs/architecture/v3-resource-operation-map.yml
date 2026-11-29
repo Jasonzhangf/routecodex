@@ -499,7 +499,7 @@ resources:
     identity: [routingGroupId, poolId, members, retries, onFailure, selectionStrategy]
     semantic_contract: Optional compiled active membership. It references declared provider aliases and never contains credentials or payload data. Absence preserves legacy selection.
     allowed_writers: [publish_v3_config_05_manifest_from_v3_config_04]
-    allowed_readers: [routecodex-v3-target, V3ActiveKeySelectionState::snapshot, V3ActiveKeySelectionState::release]
+    allowed_readers: [routecodex-v3-target, V3ActiveKeySelectionState, V3ActiveKeySelectionState::snapshot, V3ActiveKeySelectionState::release]
     forbidden_writers: [routecodex-v3-runtime, routecodex-v3-server, request.normal_payload, provider.wire_payload, response.client_payload]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -565,7 +565,7 @@ resources:
       no queue, health, credential or business truth. Foreign records and distinct
       listener scopes remain independent; publication or cleanup failure is explicit.
     allowed_writers: [routecodex-v3-server]
-    allowed_readers: [routecodex-v3-admin, routecodex-v3-server, routecodex-v3-lifecycle, active_keys, aggregate_active_keys, collect_aggregate_listener_outcome, forward_selection_control, release_active_key, send_selection_control, restart_managed_runtime_in_place, "V3ManagedLifecycle::run_managed_child_with_declaration"]
+    allowed_readers: [routecodex-v3-admin, routecodex-v3-server, routecodex-v3-lifecycle, active_keys, aggregate_active_keys, forward_selection_control, release_active_key, send_selection_control, restart_managed_runtime_in_place, "V3ManagedLifecycle::run_managed_child_with_declaration"]
     forbidden_writers: [routecodex-v3-target, routecodex-v3-runtime, MetadataCenter, request.normal_payload, provider.wire_payload, response.client_payload]
     may_enter_provider_body: false
     may_enter_client_body: false

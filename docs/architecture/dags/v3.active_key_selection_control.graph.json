@@ -5,51 +5,31 @@
   "output_contracts": [{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"}],
   "nodes": [
     {
-      "id":"Dispatch admin selection control",
-      "operator":"routecodex.v3.admin.active_keys",
+      "id":"Resolve selection targets",
+      "operator":"routecodex.v3.admin.resolve_selection_targets",
       "operator_version":"1",
       "inputs":["Admin control command"],
-      "output":{"id":"Dispatched control mode","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
+      "output":{"id":"Target listener plan","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":[],"writes":[]},
+      "notes":"active_keys (scoped/unscoped GET) and release_active_key (scoped POST) resolve 1 target listener for scoped controls or 0..N enabled listeners for unscoped GET."
     },
     {
-      "id":"Prepare listener target batch",
-      "operator":"routecodex.v3.admin.aggregate_active_keys",
-      "operator_version":"1",
-      "inputs":["Dispatched control mode"],
-      "output":{"id":"Target listener batch","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
-      "input_selector":{"include":[],"exclude":[],"predicate":null},
-      "output_selector":{"include":[],"exclude":[],"predicate":null},
-      "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
-    },
-    {
-      "id":"Resolve listener endpoint",
+      "id":"Read endpoint record and forward HTTP control",
       "operator":"routecodex.v3.admin.send_selection_control",
       "operator_version":"1",
-      "inputs":["Target listener batch"],
-      "output":{"id":"Resolved control command","schema":"Object","schema_ref":"v3.server.active_key_control_address"},
-      "input_selector":{"include":[],"exclude":[],"predicate":null},
-      "output_selector":{"include":[],"exclude":[],"predicate":null},
-      "iterator":"Whole",
-      "resources":{"reads":["v3.server.active_key_control_endpoint_record"],"writes":[]}
-    },
-    {
-      "id":"Forward scoped HTTP control",
-      "operator":"routecodex.v3.admin.send_selection_control",
-      "operator_version":"1",
-      "inputs":["Resolved control command"],
+      "inputs":["Target listener plan"],
       "output":{"id":"Local listener command","schema":"Object","schema_ref":"v3.server.active_key_local_control_command"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":["v3.server.active_key_control_endpoint_record"],"writes":[]},
+      "notes":"Reads Server-owned v3.server.active_key_control_endpoint_record under deadline-bounded shared lock before sending HTTP GET or POST."
     },
     {
-      "id":"Authorize and dispatch control",
+      "id":"Authorize peer and dispatch control",
       "operator":"routecodex.v3.server.active_keys_control_router",
       "operator_version":"1",
       "inputs":["Local listener command"],
@@ -57,62 +37,39 @@
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":[],"writes":[]},
+      "notes":"Loopback peer validation and listener/group/pool authorization dispatching GET to active_keys_status or POST to active_keys_release."
     },
     {
-      "id":"Read queue status",
-      "operator":"routecodex.v3.target.V3ActiveKeySelectionState::snapshot",
+      "id":"Execute Target selection mode",
+      "operator":"routecodex.v3.target.V3ActiveKeySelectionState",
       "operator_version":"1",
       "inputs":["Scoped selection action"],
-      "output":{"id":"Status or release scope","schema":"Object","schema_ref":"v3.target.active_key_state_snapshot"},
+      "output":{"id":"Listener control outcome","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":[]}
+      "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":["v3.target.active_key_state"]},
+      "notes":"Runs V3ActiveKeySelectionState::snapshot in GET mode or V3ActiveKeySelectionState::release in POST mode (mutating state only on POST) and encodes Server json_response."
     },
     {
-      "id":"Release and persist held set",
-      "operator":"routecodex.v3.target.V3ActiveKeySelectionState::release",
+      "id":"Project selection control result",
+      "operator":"routecodex.v3.admin.project_selection_result",
       "operator_version":"1",
-      "inputs":["Status or release scope"],
-      "output":{"id":"Selection control outcome","schema":"Object","schema_ref":"v3.target.active_key_state_updated"},
-      "input_selector":{"include":[],"exclude":[],"predicate":null},
-      "output_selector":{"include":[],"exclude":[],"predicate":null},
-      "iterator":"Whole",
-      "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":["v3.target.active_key_state"]}
-    },
-    {
-      "id":"Return control response",
-      "operator":"routecodex.v3.server.json_response",
-      "operator_version":"1",
-      "inputs":["Selection control outcome"],
-      "output":{"id":"Listener control outcomes","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
-      "input_selector":{"include":[],"exclude":[],"predicate":null},
-      "output_selector":{"include":[],"exclude":[],"predicate":null},
-      "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
-    },
-    {
-      "id":"Project selection result by mode",
-      "operator":"routecodex.v3.admin.collect_aggregate_listener_outcome",
-      "operator_version":"1",
-      "inputs":["Listener control outcomes"],
+      "inputs":["Listener control outcome"],
       "output":{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":[],"writes":[]},
+      "notes":"Scoped GET/POST validates/preserves raw listener status and bytes; unscoped GET joins 0..N listener outcomes via collect_aggregate_listener_outcome with no endpoint-record read."
     }
   ],
   "edges":[
-    {"from":"Dispatch admin selection control","to":"Prepare listener target batch","arc_id":"Dispatched control mode"},
-    {"from":"Prepare listener target batch","to":"Resolve listener endpoint","arc_id":"Target listener batch"},
-    {"from":"Resolve listener endpoint","to":"Forward scoped HTTP control","arc_id":"Resolved control command"},
-    {"from":"Forward scoped HTTP control","to":"Authorize and dispatch control","arc_id":"Local listener command"},
-    {"from":"Authorize and dispatch control","to":"Read queue status","arc_id":"Scoped selection action"},
-    {"from":"Read queue status","to":"Release and persist held set","arc_id":"Status or release scope"},
-    {"from":"Release and persist held set","to":"Return control response","arc_id":"Selection control outcome"},
-    {"from":"Return control response","to":"Project selection result by mode","arc_id":"Listener control outcomes"}
+    {"from":"Resolve selection targets","to":"Read endpoint record and forward HTTP control","arc_id":"Target listener plan"},
+    {"from":"Read endpoint record and forward HTTP control","to":"Authorize peer and dispatch control","arc_id":"Local listener command"},
+    {"from":"Authorize peer and dispatch control","to":"Execute Target selection mode","arc_id":"Scoped selection action"},
+    {"from":"Execute Target selection mode","to":"Project selection control result","arc_id":"Listener control outcome"}
   ],
   "outputs":["Selection control result"],
   "semantic_contract":{

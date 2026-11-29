@@ -109,34 +109,102 @@ async fn release_active_key(
     forward_selection_control(&state, &request.server_id, Some(body)).await
 }
 
-async fn aggregate_active_keys(state: &AppState) -> ControlResult {
+async fn resolve_selection_targets(
+    state: &AppState,
+    selected: Option<&str>,
+) -> Result<
+    Vec<(
+        String,
+        String,
+        u16,
+        routecodex_v3_config::V3ActiveKeyControlPaths,
+    )>,
+    (axum::http::StatusCode, String),
+> {
     use axum::http::StatusCode;
     let store = state.store.clone();
     let config_path = state.config_path.clone();
-    let targets = tokio::task::spawn_blocking(move || {
-        let selection = store
+    let selected = selected.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let mut selection = store
             .read_user_routing()
             .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let mut servers = Vec::new();
-        for (server_id, server) in selection.servers {
-            if !server.enabled {
-                continue;
+        match selected {
+            Some(server_id) => {
+                let server = selection
+                    .servers
+                    .remove(&server_id)
+                    .filter(|server| server.enabled)
+                    .ok_or_else(|| {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            format!("unknown or disabled server {server_id:?}"),
+                        )
+                    })?;
+                let record_path = control_record_path(&config_path, &server_id)
+                    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+                Ok(vec![(server_id, server.bind, server.port, record_path)])
             }
-            let record_path = control_record_path(&config_path, &server_id)
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-            servers.push((server_id, server, record_path));
+            None => {
+                let mut servers = Vec::new();
+                for (server_id, server) in selection.servers {
+                    if !server.enabled {
+                        continue;
+                    }
+                    let record_path = control_record_path(&config_path, &server_id)
+                        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+                    servers.push((server_id, server.bind, server.port, record_path));
+                }
+                Ok(servers)
+            }
         }
-        Ok::<_, (StatusCode, String)>(servers)
     })
     .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
+fn project_selection_result(raw: SelectionControlRawResponse, is_get: bool) -> ControlResult {
+    use axum::http::StatusCode;
+    if raw.status.is_success() {
+        let payload: serde_json::Value =
+            serde_json::from_slice(&raw.body_bytes).map_err(|error| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("invalid selection control JSON: {error}"),
+                )
+            })?;
+        if is_get {
+            let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) else {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "invalid selection control JSON: missing pools array".into(),
+                ));
+            };
+            if !items.iter().all(serde_json::Value::is_object) {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    "invalid selection control JSON: pool entry must be an object".into(),
+                ));
+            }
+        }
+    }
+    let mut builder = Response::builder().status(raw.status);
+    if let Some(content_type) = raw.content_type {
+        builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
+    }
+    builder
+        .body(Body::from(raw.body_bytes))
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+async fn aggregate_active_keys(state: &AppState) -> ControlResult {
+    use axum::http::StatusCode;
+    let targets = resolve_selection_targets(state, None).await?;
 
     use futures_util::stream::{self, StreamExt};
     let mut results = stream::iter(targets.into_iter().enumerate().map(
-        |(index, (server_id, server, record_path))| async move {
-            let outcome =
-                send_selection_control(&server_id, &server.bind, server.port, record_path, None)
-                    .await;
+        |(index, (server_id, bind, port, record_path))| async move {
+            let outcome = send_selection_control(&server_id, &bind, port, record_path, None).await;
             (index, server_id, outcome)
         },
     ))
@@ -270,63 +338,11 @@ async fn forward_selection_control(
     server_id: &str,
     body: Option<serde_json::Value>,
 ) -> ControlResult {
-    use axum::http::StatusCode;
-    let store = state.store.clone();
-    let config_path = state.config_path.clone();
-    let selected = server_id.to_owned();
     let is_get = body.is_none();
-    let (server, record_path) = tokio::task::spawn_blocking(move || {
-        let mut selection = store
-            .read_user_routing()
-            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        let server = selection
-            .servers
-            .remove(&selected)
-            .filter(|server| server.enabled)
-            .ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    format!("unknown or disabled server {selected:?}"),
-                )
-            })?;
-        let record_path = control_record_path(&config_path, &selected)
-            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        Ok::<_, (StatusCode, String)>((server, record_path))
-    })
-    .await
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
-    let raw =
-        send_selection_control(server_id, &server.bind, server.port, record_path, body).await?;
-    if raw.status.is_success() {
-        let payload: serde_json::Value =
-            serde_json::from_slice(&raw.body_bytes).map_err(|error| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    format!("invalid selection control JSON: {error}"),
-                )
-            })?;
-        if is_get {
-            let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) else {
-                return Err((
-                    StatusCode::BAD_GATEWAY,
-                    "invalid selection control JSON: missing pools array".into(),
-                ));
-            };
-            if !items.iter().all(serde_json::Value::is_object) {
-                return Err((
-                    StatusCode::BAD_GATEWAY,
-                    "invalid selection control JSON: pool entry must be an object".into(),
-                ));
-            }
-        }
-    }
-    let mut builder = Response::builder().status(raw.status);
-    if let Some(content_type) = raw.content_type {
-        builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
-    }
-    builder
-        .body(Body::from(raw.body_bytes))
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+    let mut targets = resolve_selection_targets(state, Some(server_id)).await?;
+    let (resolved_id, bind, port, record_path) = targets.remove(0);
+    let raw = send_selection_control(&resolved_id, &bind, port, record_path, body).await?;
+    project_selection_result(raw, is_get)
 }
 
 async fn send_selection_control(
@@ -796,7 +812,10 @@ mod selection_control_tests {
                     get(move || async move {
                         (
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            [(
+                                axum::http::header::CONTENT_TYPE,
+                                "application/json; charset=utf-8",
+                            )],
                             raw_json_503,
                         )
                     }),
@@ -871,7 +890,7 @@ mod selection_control_tests {
         assert_eq!(errors[3]["error"], "{\"error\":\"draining\"}\n");
         assert_eq!(errors[4]["server_id"], "zeta_json_503");
         assert_eq!(errors[4]["status"], 503);
-        assert_eq!(errors[4]["content_type"], "application/json");
+        assert_eq!(errors[4]["content_type"], "application/json; charset=utf-8");
         assert_eq!(errors[4]["error"], "draining");
         assert_eq!(errors[4]["body"]["retry_after_ms"], 1500);
         assert_eq!(errors[4]["raw_body_encoding"], "utf8");
