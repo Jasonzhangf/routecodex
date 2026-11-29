@@ -1407,11 +1407,21 @@ where
             result.map_err(std::io::Error::other)
         },
     };
+    let end_error = result
+        .as_ref()
+        .err()
+        .filter(|err| {
+            !(front_socket.closeout_state.is_peer_disconnected()
+                && err
+                    .to_string()
+                    .contains("connection closed before message completed"))
+        })
+        .map(ToString::to_string);
     observation.emit(
         "http_connection_end",
         &observation.current(),
         None,
-        result.as_ref().err().map(ToString::to_string),
+        end_error,
     );
     front_transport_broker.release_connection(connection_identity);
     result

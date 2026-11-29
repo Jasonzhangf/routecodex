@@ -241,32 +241,10 @@ impl V3VirtualRouter {
                 .trim_end_matches('/')
                 .ends_with("/responses/compact");
         let has_image = classified.facts.capabilities.contains("vision");
+        let mut classified = classified;
         if !is_compaction && !has_image && !has_unprojected_history_images {
-            if let Some(route_pool_id) = classified.route_policy_pool.as_deref() {
-                let group = manifest
-                    .route_groups
-                    .get(&classified.routing_group_id)
-                    .ok_or_else(|| {
-                        V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-                    })?;
-                let pool = group.pools.get(route_pool_id).ok_or_else(|| {
-                    V3VirtualRouterError::PoolMissing {
-                        group_id: classified.routing_group_id.clone(),
-                        pool_id: route_pool_id.to_string(),
-                    }
-                })?;
-                if pool.targets.is_empty() {
-                    return Err(V3VirtualRouterError::PoolEmpty {
-                        group_id: classified.routing_group_id.clone(),
-                        pool_id: route_pool_id.to_string(),
-                    });
-                }
-                return Ok(V3Router06RoutePoolResolved {
-                    server_id: classified.server_id,
-                    routing_group_id: classified.routing_group_id,
-                    facts: classified.facts,
-                    tiers: vec![build_plan_tier(pool)],
-                });
+            if let Some(route_pool_id) = classified.route_policy_pool.take() {
+                return resolve_single_pool_plan(manifest, classified, &route_pool_id);
             }
         }
         if is_compaction {
@@ -288,24 +266,7 @@ impl V3VirtualRouter {
                     group_id: classified.routing_group_id.clone(),
                     route_object: compact_route_object.to_string(),
                 })?;
-            let compact_pool = group.pools.get(compact_pool_id).ok_or_else(|| {
-                V3VirtualRouterError::PoolMissing {
-                    group_id: classified.routing_group_id.clone(),
-                    pool_id: compact_pool_id.to_string(),
-                }
-            })?;
-            if compact_pool.targets.is_empty() {
-                return Err(V3VirtualRouterError::PoolEmpty {
-                    group_id: classified.routing_group_id.clone(),
-                    pool_id: compact_pool_id.to_string(),
-                });
-            }
-            return Ok(V3Router06RoutePoolResolved {
-                server_id: classified.server_id,
-                routing_group_id: classified.routing_group_id,
-                facts: classified.facts,
-                tiers: vec![build_plan_tier(compact_pool)],
-            });
+            return resolve_single_pool_plan(manifest, classified, compact_pool_id);
         }
         if let Some(direct) = resolve_v3_direct_model_plan(manifest, &classified) {
             return direct;
@@ -464,6 +425,38 @@ impl V3VirtualRouter {
             hit_count: 1,
         })
     }
+}
+
+fn resolve_single_pool_plan(
+    manifest: &V3Config05ManifestPublished,
+    classified: V3Router05RequestClassified,
+    pool_id: &str,
+) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
+    let group = manifest
+        .route_groups
+        .get(&classified.routing_group_id)
+        .ok_or_else(|| {
+            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
+        })?;
+    let pool = group
+        .pools
+        .get(pool_id)
+        .ok_or_else(|| V3VirtualRouterError::PoolMissing {
+            group_id: classified.routing_group_id.clone(),
+            pool_id: pool_id.to_string(),
+        })?;
+    if pool.targets.is_empty() {
+        return Err(V3VirtualRouterError::PoolEmpty {
+            group_id: classified.routing_group_id.clone(),
+            pool_id: pool_id.to_string(),
+        });
+    }
+    Ok(V3Router06RoutePoolResolved {
+        server_id: classified.server_id,
+        routing_group_id: classified.routing_group_id,
+        facts: classified.facts,
+        tiers: vec![build_plan_tier(pool)],
+    })
 }
 
 fn build_plan_tier(pool: &V3RoutePoolManifest) -> V3Router06SelectionPlanTier {
