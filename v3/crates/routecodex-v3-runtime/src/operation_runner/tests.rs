@@ -2,6 +2,50 @@ use serde_json::json;
 use std::collections::HashMap;
 
 #[test]
+fn canonical_operation_graphs_precompile_all_declared_nodes_once() {
+    let request = crate::operation_runner::compiled_graph_node_ids(
+        crate::operation_runner::V3OperationGraph::Request,
+    )
+    .expect("request graph precompiles");
+    let response = crate::operation_runner::compiled_graph_node_ids(
+        crate::operation_runner::V3OperationGraph::Response,
+    )
+    .expect("response graph precompiles");
+    let error = crate::operation_runner::compiled_graph_node_ids(
+        crate::operation_runner::V3OperationGraph::Error,
+    )
+    .expect("error graph precompiles");
+
+    assert_eq!(request.len(), 9, "{request:?}");
+    assert_eq!(response.len(), 5, "{response:?}");
+    assert_eq!(error.len(), 6, "{error:?}");
+    assert_eq!(
+        crate::operation_runner::precompiled_node_ids(
+            crate::operation_runner::V3OperationGraph::Request
+        )
+        .unwrap()
+        .len(),
+        request.len()
+    );
+    assert_eq!(
+        crate::operation_runner::precompiled_node_ids(
+            crate::operation_runner::V3OperationGraph::Response
+        )
+        .unwrap()
+        .len(),
+        response.len()
+    );
+    assert_eq!(
+        crate::operation_runner::precompiled_node_ids(
+            crate::operation_runner::V3OperationGraph::Error
+        )
+        .unwrap()
+        .len(),
+        error.len()
+    );
+}
+
+#[test]
 fn capture_client_json_entry_preserves_exact_json_value() {
     let command = format!(
         "printf '%s' '{}{}'",
@@ -249,6 +293,30 @@ fn runtime_identity_uses_deterministic_derived_slice_identity() {
 }
 
 #[test]
+fn request_origin_kind_is_invocation_identity_not_payload_state() {
+    let entry = super::RuntimeRequestGraphEntry::compile().expect("capture entry compiles");
+    let payload = json!({"model": "client-model", "input": "opaque"});
+    let origin = super::V3RequestOrigin::new(
+        "request-origin-test",
+        "retry-invocation",
+        super::V3RequestOriginKind::Retry,
+    )
+    .unwrap();
+    let captured = entry
+        .capture_client_json_with_origin(payload.clone(), &origin)
+        .expect("retry entry uses the request capture graph");
+    assert_eq!(captured, payload);
+
+    let identity = super::request_graph_identity_with_origin(
+        &entry.graph,
+        origin.invocation_id.clone(),
+        origin.origin_kind,
+    );
+    assert_eq!(identity.attempt_id, "retry");
+    assert_eq!(identity.execution_id, "retry-invocation");
+}
+
+#[test]
 fn capture_slice_rejects_output_schema_that_mismatches_registry() {
     let mut graph: serde_json::Value = serde_json::from_str(super::REQUEST_GRAPH_JSON).unwrap();
     graph["nodes"][0]["output"]["schema"] = json!("String");
@@ -354,4 +422,204 @@ fn capture_slice_rejects_declared_resource_reads() {
 
     let error = capture_slice_from_graph(graph).expect_err("capture effects must be empty");
     assert!(error.message.contains("no resource reads"), "{error}");
+}
+
+struct WholeGraphTestOperator {
+    name: &'static str,
+    version: &'static str,
+    input_type: pipeline_runtime::ValueType,
+    output_type: pipeline_runtime::ValueType,
+    stage: &'static str,
+    trace: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl pipeline_runtime::Operator for WholeGraphTestOperator {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn version(&self) -> &'static str {
+        self.version
+    }
+
+    fn input_type(&self) -> pipeline_runtime::ValueType {
+        self.input_type.clone()
+    }
+
+    fn output_type(&self) -> pipeline_runtime::ValueType {
+        self.output_type.clone()
+    }
+
+    fn execute(
+        &self,
+        mut input: serde_json::Value,
+        _: &pipeline_runtime::OperatorContext,
+    ) -> Result<serde_json::Value, String> {
+        self.trace
+            .lock()
+            .map_err(|_| "trace poisoned".to_string())?
+            .push(self.stage);
+        if let Some(obj) = input.as_object_mut() {
+            obj.insert(self.stage.to_string(), json!(true));
+        }
+        Ok(input)
+    }
+}
+
+#[test]
+fn precompiled_request_graph_executes_all_nine_nodes_in_one_runtime_run() {
+    use pipeline_runtime::ValueType;
+    let trace = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.capture_client_json",
+            version: "1",
+            input_type: ValueType::Any,
+            output_type: ValueType::Any,
+            stage: "capture",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.normalize_request_losslessly",
+            version: "1",
+            input_type: ValueType::Any,
+            output_type: ValueType::Object,
+            stage: "normalize",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.resolve_target",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "resolve_target",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.plan_execution",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "plan_execution",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.govern_chat_request",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "govern_chat_request",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.project_standard_provider_request",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "project_standard",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.adjust_provider_private_request",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "adjust_private",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.encode_provider_wire",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "encode_wire",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.construct_transport_request",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "construct_transport",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+    ];
+    let output = super::run_precompiled_request_graph(json!({"model": "gpt-5.5"}), operators)
+        .expect("all 9 request nodes must run in one precompiled graph");
+    assert_eq!(
+        *trace.lock().unwrap(),
+        vec![
+            "capture",
+            "normalize",
+            "resolve_target",
+            "plan_execution",
+            "govern_chat_request",
+            "project_standard",
+            "adjust_private",
+            "encode_wire",
+            "construct_transport",
+        ]
+    );
+    assert_eq!(output["construct_transport"], json!(true));
+}
+
+#[test]
+fn precompiled_response_graph_executes_all_five_nodes_in_one_runtime_run() {
+    use pipeline_runtime::ValueType;
+    let trace = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.adjust_provider_private_response",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "adjust_private_response",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.normalize_provider_response",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "normalize_provider_response",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.govern_chat_response",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "govern_chat_response",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.inverse_project_client_response",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "inverse_project_client_response",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+        Box::new(WholeGraphTestOperator {
+            name: "routecodex.v3.operation.frame_committed_client_response",
+            version: "1",
+            input_type: ValueType::Object,
+            output_type: ValueType::Object,
+            stage: "frame_committed_client_response",
+            trace: std::sync::Arc::clone(&trace),
+        }),
+    ];
+    let output = super::run_precompiled_response_graph(json!({"id": "resp_1"}), operators)
+        .expect("all 5 response nodes must run in one precompiled graph");
+    assert_eq!(
+        *trace.lock().unwrap(),
+        vec![
+            "adjust_private_response",
+            "normalize_provider_response",
+            "govern_chat_response",
+            "inverse_project_client_response",
+            "frame_committed_client_response",
+        ]
+    );
+    assert_eq!(output["frame_committed_client_response"], json!(true));
 }

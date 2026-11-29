@@ -23,6 +23,8 @@ pub enum V3AnthropicRelayProtocolHookError {
     Normalization(String),
     #[error(transparent)]
     Codec(#[from] V3AnthropicCodecError),
+    #[error("operation runner failed: {0}")]
+    OperationRunner(String),
 }
 
 impl V3HubReqInbound02Normalized {
@@ -116,7 +118,7 @@ pub fn run_v3_anthropic_relay_client_projection_hook(
         transport_intent,
     )?;
     try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(governed, Ok)
-        .map_err(|error| V3AnthropicRelayProtocolHookError::Normalization(error.to_string()))
+        .map_err(|error| V3AnthropicRelayProtocolHookError::OperationRunner(error.to_string()))
 }
 
 fn assert_anthropic_relay_responses_axes(

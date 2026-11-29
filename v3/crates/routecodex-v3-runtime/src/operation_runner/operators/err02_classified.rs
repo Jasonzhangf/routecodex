@@ -21,7 +21,7 @@ pub(crate) struct Err02ClassifiedOperator {
 }
 
 impl Err02ClassifiedOperator {
-    fn new(
+    pub(crate) fn new(
         source: V3Error01SourceRaised,
         provider_global_policy: Option<(Option<u64>, String)>,
         side_output: Arc<Mutex<Option<Result<V3Error02Classified, String>>>>,
@@ -40,6 +40,13 @@ impl Err02ClassifiedOperator {
             .map_err(|_| "Err02 typed source holder is poisoned".to_string())?
             .take()
             .ok_or_else(|| "Err02 typed source was already consumed".to_string())?;
+        if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
+            && source.internal_error.is_some()
+        {
+            return Err(
+                "ProviderFailure cannot carry a RouteCodex internal error code".to_string(),
+            );
+        }
         Ok(match &self.provider_global_policy {
             Some((cooldown_ms, semantic_signature)) => {
                 build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy(

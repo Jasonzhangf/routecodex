@@ -150,7 +150,7 @@ where
         )),
     })?;
     trace.push("V3HubRespOutbound05ClientSemantic");
-    let resp06 = super::try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok)
+    let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok)
         .map_err(V3AnthropicRelayRuntimeError::ExecutionControlResponse)?;
     trace.push("V3ServerRespOutbound06ClientFrame");
     let client_response = resp06.into_client_payload();

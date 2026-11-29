@@ -513,9 +513,8 @@ fn project_json_response(
     trace.push("V3HubRespOutbound05ClientSemantic");
     let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok)
         .map_err(V3OpenAiChatRelayRuntimeError::Target)?;
-    let client = resp06.into_client_payload();
     trace.push("V3ServerRespOutbound06ClientFrame");
-    Ok(client)
+    Ok(resp06.into_client_payload())
 }
 
 struct V3OpenAiChatRelayTypedSemanticHook<'a> {
