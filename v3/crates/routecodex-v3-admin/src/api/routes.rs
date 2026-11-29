@@ -131,11 +131,24 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
 
+    use futures_util::stream::{self, StreamExt};
+    let mut results = stream::iter(targets.into_iter().enumerate().map(
+        |(index, (server_id, server, record_path))| async move {
+            let outcome =
+                send_selection_control(&server_id, &server.bind, server.port, record_path, None)
+                    .await;
+            (index, server_id, outcome)
+        },
+    ))
+    .buffer_unordered(8)
+    .collect::<Vec<_>>()
+    .await;
+    results.sort_by_key(|(index, _, _)| *index);
+
     let mut pools = Vec::new();
     let mut errors = Vec::new();
-    for (server_id, server, record_path) in targets {
-        match send_selection_control(&server_id, &server.bind, server.port, record_path, None).await
-        {
+    for (_, server_id, outcome) in results {
+        match outcome {
             Ok(raw) if raw.status.is_success() => {
                 match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
                     Ok(payload) => {
@@ -911,6 +924,108 @@ mod selection_control_tests {
         let _ = task_plain_json.await;
         let _ = task_non_utf8.await;
         let _ = task_json_503.await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_keys_aggregates_concurrently_without_serial_head_of_line_blocking() {
+        use axum::routing::get;
+        use std::sync::Arc;
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_a = listener_a.local_addr().unwrap().port();
+        let barrier_a = Arc::clone(&barrier);
+        let task_a = tokio::spawn(async move {
+            axum::serve(
+                listener_a,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(move || {
+                        let barrier = Arc::clone(&barrier_a);
+                        async move {
+                            barrier.wait().await;
+                            Json(serde_json::json!({"pools": [{"routing_group_id": "a", "pool_id": "default"}]}))
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = listener_b.local_addr().unwrap().port();
+        let barrier_b = Arc::clone(&barrier);
+        let task_b = tokio::spawn(async move {
+            axum::serve(
+                listener_b,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(move || {
+                        let barrier = Arc::clone(&barrier_b);
+                        async move {
+                            barrier.wait().await;
+                            Json(serde_json::json!({"pools": [{"routing_group_id": "b", "pool_id": "default"}]}))
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "rcc-active-ui-conc-{}-{port_a}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "version = 3\n\
+                 [servers.alpha]\nbind = \"127.0.0.1\"\nport = {port_a}\n[servers.alpha.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
+                 [servers.beta]\nbind = \"127.0.0.1\"\nport = {port_b}\n[servers.beta.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n"
+            ),
+        )
+        .unwrap();
+
+        let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin_port = admin_listener.local_addr().unwrap().port();
+        let app = routes().with_state(AppState::new(path));
+        let admin_task = tokio::spawn(async move {
+            axum::serve(admin_listener, app).await.unwrap();
+        });
+
+        let agg = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!(
+                    "http://127.0.0.1:{admin_port}/api/routes/active-keys"
+                ))
+                .send(),
+        )
+        .await
+        .expect("concurrent aggregation must satisfy shared listener barrier well within 2s")
+        .unwrap();
+        assert_eq!(agg.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = agg.json().await.unwrap();
+        let pools = body["pools"].as_array().unwrap();
+        assert_eq!(pools.len(), 2);
+        assert_eq!(pools[0]["server_id"], "alpha");
+        assert_eq!(pools[1]["server_id"], "beta");
+        assert_eq!(body["errors"].as_array().unwrap().len(), 0);
+
+        admin_task.abort();
+        task_a.abort();
+        task_b.abort();
+        let _ = admin_task.await;
+        let _ = task_a.await;
+        let _ = task_b.await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

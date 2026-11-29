@@ -474,6 +474,25 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     const raceText = collectMockText(cooldownPanel).join("\n");
     assert.ok(raceText.includes("fresh / rg / default"), `newer refresh pools must remain rendered: ${raceText}`);
     assert.ok(!raceText.includes("stale listener outage"), `older refresh 503 error must not leak into newer refresh: ${raceText}`);
+
+    // A stalled active-keys endpoint must not delay rendering overview summary cards.
+    let releaseStalledActiveKeys;
+    activeKeysResponseOverride = () => new Promise((resolve) => {
+      releaseStalledActiveKeys = () => resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({ pools: [], errors: [] }),
+      });
+    });
+    const summaryCards = globalThis.document.getElementById("summary-cards");
+    summaryCards.replaceChildren();
+    refreshBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(summaryCards.children.length > 0, "overview #summary-cards must render immediately even while /api/routes/active-keys stalls");
+    releaseStalledActiveKeys();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    activeKeysResponseOverride = null;
   }
   if (entry === "views/usage/index.js") {
     fetchUrls.length = 0;

@@ -6,6 +6,21 @@ chains:
   owner_feature_id: v3.virtual_router_target_interpreter
   summary: Server-owned local endpoint discovery connects Admin selection controls to the selected listener; Target remains the sole queue-state owner.
   edges:
+  - step_id: v3-active-control-release-dispatch
+    from_node: V3AdminSelectionControlRequested
+    to_node: V3AdminSelectionControlForwarded
+    caller_symbol: release_active_key
+    caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    callee_symbol: forward_selection_control
+    callee_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    owner_feature_id: v3.admin_observability_aggregation
+    status: anchored
+    notes: POST /api/routes/active-keys/release always forwards an explicit single-listener release command through forward_selection_control.
+    resource_flow:
+      consumes: [v3.server.active_key_control_endpoint_record]
+      produces: []
+      side_channel_reads: [v3.server.active_key_control_endpoint_record]
+      side_channel_writes: []
   - step_id: v3-active-control-scoped-forward
     from_node: V3AdminSelectionControlRequested
     to_node: V3AdminSelectionControlForwarded
@@ -30,7 +45,22 @@ chains:
     callee_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
     owner_feature_id: v3.admin_observability_aggregation
     status: anchored
-    notes: Unscoped GET /api/routes/active-keys fans out across enabled listeners via send_selection_control, stamps authoritative server_id on valid pools, and joins per-listener errors with raw_body losslessly.
+    notes: Unscoped GET /api/routes/active-keys fans out concurrently across zero or more enabled listeners via send_selection_control, including local resolution failures.
+    resource_flow:
+      consumes: [v3.server.active_key_control_endpoint_record]
+      produces: []
+      side_channel_reads: [v3.server.active_key_control_endpoint_record]
+      side_channel_writes: []
+  - step_id: v3-active-control-aggregate-join
+    from_node: V3AdminSelectionControlForwarded
+    to_node: V3AdminSelectionResultProjected
+    caller_symbol: aggregate_active_keys
+    caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    callee_symbol: active_keys
+    callee_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    owner_feature_id: v3.admin_observability_aggregation
+    status: anchored
+    notes: Aggregate result join collects per-listener outcomes deterministically, stamps authoritative server_id on valid pools, and preserves non-2xx raw_body + encoding in errors.
     resource_flow:
       consumes: [v3.server.active_key_control_endpoint_record]
       produces: []

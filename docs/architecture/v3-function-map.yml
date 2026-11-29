@@ -6046,6 +6046,7 @@ features:
   - active_keys
   - aggregate_active_keys
   - forward_selection_control
+  - release_active_key
   - send_selection_control
   - require_admin
   - AdminToken::load_or_create

@@ -26,9 +26,17 @@ const state = {
 };
 
 async function load() {
-  await Promise.all([loadOverview(), loadEnvironment(), loadCooldownAndKeys()]);
-  renderDashboard();
-  refreshGlobalPulse();
+  const overviewPromise = loadOverview().then(() => {
+    renderDashboard();
+    refreshGlobalPulse();
+  });
+  const environmentPromise = loadEnvironment().then(() => {
+    if (state.overview) renderDashboard();
+  });
+  const cooldownPromise = loadCooldownAndKeys().then(() => {
+    renderDashboardCooldowns();
+  });
+  await Promise.allSettled([overviewPromise, environmentPromise, cooldownPromise]);
 }
 
 async function loadOverview() {

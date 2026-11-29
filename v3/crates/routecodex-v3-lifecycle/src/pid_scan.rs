@@ -390,7 +390,6 @@ pub(crate) fn signal_explicit_pid(
     Err(V3LifecycleError::Io(error))
 }
 
-#[cfg(not(target_os = "windows"))]
 pub(crate) fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -400,26 +399,6 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn pid_is_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    unsafe {
-        let handle = win32_proc::OpenProcess(
-            win32_proc::PROCESS_QUERY_LIMITED_INFORMATION | win32_proc::SYNCHRONIZE,
-            0,
-            pid,
-        );
-        if handle.is_null() {
-            return win32_proc::GetLastError() == win32_proc::ERROR_ACCESS_DENIED;
-        }
-        let wait_status = win32_proc::WaitForSingleObject(handle, 0);
-        win32_proc::CloseHandle(handle);
-        wait_status == win32_proc::WAIT_TIMEOUT
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -485,90 +464,7 @@ pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3Lifecycl
     Ok(Some(format!("linux:{start_ticks}")))
 }
 
-#[cfg(target_os = "windows")]
-mod win32_proc {
-    #[repr(C)]
-    pub(super) struct FileTime {
-        pub(super) dw_low_date_time: u32,
-        pub(super) dw_high_date_time: u32,
-    }
-
-    pub(super) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    pub(super) const SYNCHRONIZE: u32 = 0x0010_0000;
-    pub(super) const WAIT_TIMEOUT: u32 = 0x0000_0102;
-    pub(super) const ERROR_ACCESS_DENIED: u32 = 5;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        pub(super) fn OpenProcess(
-            desired_access: u32,
-            inherit_handle: i32,
-            process_id: u32,
-        ) -> *mut core::ffi::c_void;
-        pub(super) fn WaitForSingleObject(handle: *mut core::ffi::c_void, milliseconds: u32)
-            -> u32;
-        pub(super) fn GetProcessTimes(
-            process: *mut core::ffi::c_void,
-            creation_time: *mut FileTime,
-            exit_time: *mut FileTime,
-            kernel_time: *mut FileTime,
-            user_time: *mut FileTime,
-        ) -> i32;
-        pub(super) fn CloseHandle(object: *mut core::ffi::c_void) -> i32;
-        pub(super) fn GetLastError() -> u32;
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3LifecycleError> {
-    if pid == 0 {
-        return Ok(None);
-    }
-    unsafe {
-        let handle = win32_proc::OpenProcess(
-            win32_proc::PROCESS_QUERY_LIMITED_INFORMATION | win32_proc::SYNCHRONIZE,
-            0,
-            pid,
-        );
-        if handle.is_null() {
-            return Ok(None);
-        }
-        let still_running = win32_proc::WaitForSingleObject(handle, 0) == win32_proc::WAIT_TIMEOUT;
-        let mut creation = win32_proc::FileTime {
-            dw_low_date_time: 0,
-            dw_high_date_time: 0,
-        };
-        let mut exit = win32_proc::FileTime {
-            dw_low_date_time: 0,
-            dw_high_date_time: 0,
-        };
-        let mut kernel = win32_proc::FileTime {
-            dw_low_date_time: 0,
-            dw_high_date_time: 0,
-        };
-        let mut user = win32_proc::FileTime {
-            dw_low_date_time: 0,
-            dw_high_date_time: 0,
-        };
-        let got_times = still_running
-            && win32_proc::GetProcessTimes(
-                handle,
-                &mut creation,
-                &mut exit,
-                &mut kernel,
-                &mut user,
-            ) != 0;
-        win32_proc::CloseHandle(handle);
-        if !got_times {
-            return Ok(None);
-        }
-        let ticks =
-            (u64::from(creation.dw_high_date_time) << 32) | u64::from(creation.dw_low_date_time);
-        Ok(Some(format!("windows:{ticks}")))
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3LifecycleError> {
     if pid == 0 {
         return Ok(None);
