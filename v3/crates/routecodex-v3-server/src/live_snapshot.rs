@@ -1124,6 +1124,52 @@ pub(crate) fn persist_v3_responses_relay_terminal_error_evidence(
     raw_request_payload: &Value,
     output: &V3ResponsesRelayRuntimeOutput,
 ) -> Option<Response<Body>> {
+    persist_v3_terminal_error_evidence_pair_with_fields(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        raw_request_payload,
+        output.status,
+        &output.node_trace,
+        &output.error_chain,
+        output.observability.as_ref(),
+    )
+}
+
+pub(crate) fn persist_v3_responses_direct_terminal_error_evidence(
+    state: &Arc<V3ListenerState>,
+    entry_protocol: &str,
+    endpoint: &str,
+    request_id: &str,
+    raw_request_payload: &Value,
+    terminal: &super::responses_direct_server_outcome::V3ResponsesDirectTerminalOutcome,
+) -> Option<Response<Body>> {
+    persist_v3_terminal_error_evidence_pair_with_fields(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        raw_request_payload,
+        terminal.status,
+        &terminal.node_trace,
+        &terminal.error_chain,
+        terminal.observability.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn persist_v3_terminal_error_evidence_pair_with_fields(
+    state: &Arc<V3ListenerState>,
+    entry_protocol: &str,
+    endpoint: &str,
+    request_id: &str,
+    raw_request_payload: &Value,
+    status: u16,
+    node_trace: &[&'static str],
+    error_chain: &Option<Vec<&'static str>>,
+    observability: Option<&V3RuntimeObservability>,
+) -> Option<Response<Body>> {
     persist_v3_terminal_error_evidence_pair(
         state,
         entry_protocol,
@@ -1133,14 +1179,14 @@ pub(crate) fn persist_v3_responses_relay_terminal_error_evidence(
         json!({
             "object": "routecodex.v3.error_evidence",
             "stage": "error",
-            "status": output.status,
+            "status": status,
             "request_id": request_id,
             "endpoint": endpoint,
-            "node_trace": output.node_trace.clone(),
-            "error_chain": output.error_chain.clone(),
-            "observability": output.observability.as_ref().map(project_v3_runtime_observability_debug),
+            "node_trace": node_trace,
+            "error_chain": error_chain,
+            "observability": observability.map(project_v3_runtime_observability_debug),
         }),
-        output.status,
+        status,
     )
 }
 
