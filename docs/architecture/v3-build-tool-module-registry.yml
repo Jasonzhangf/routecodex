@@ -54,6 +54,8 @@ modules:
       - v3/scripts/cargo-test-artifact-runner.mjs
       - v3/scripts/architecture/verify-v3-build-test-artifact-budget.mjs
       - v3/scripts/architecture/verify-v3-architecture-ci.mjs
+      - v3/scripts/architecture/run-declarative-gates.mjs
+      - v3/scripts/architecture/declarative-gates.json
       - v3/tests/scripts/v3-build-test-artifact-budget-red-fixtures.mjs
       - docs/goals/v3-build-test-artifact-budget-test-design.md
       - docs/architecture/manifests/v3.build_test_artifact_budget.mainline.yml

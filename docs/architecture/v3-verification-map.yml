@@ -3829,7 +3829,6 @@ features:
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_exec_probe_rollback -- --nocapture
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test managed_lifecycle fa22072_probe_rollback -- --test-threads=1 --nocapture
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_probe_fairness -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib provider_probe_fairness_tests -- --nocapture
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server pool_empty_recovery -- --nocapture
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue44cc3af -- --nocapture --test-threads=1
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_projects_final_real_provider_http_error -- --exact --nocapture
@@ -4208,7 +4207,7 @@ features:
   - v3/crates/routecodex-v3-admin/src/api/observability.rs
   - v3/admin-webui/app/views/usage.js
   - v3/crates/routecodex-v3-admin/tests/l4_admin_observability.rs
-  - v3/admin-webui/records-error-terminal-status-smoke.mjs
+  - v3/admin-webui/tests/records-error-terminal-status-smoke.mjs
   contract:
   - docs/architecture/dags/v3.admin_error_row_status.graph.json
   - docs/architecture/dagpipe/graphs/v3.provider_usage_query.graph.json

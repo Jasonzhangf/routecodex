@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-const markup = fs.readFileSync(new URL("./requests.html", import.meta.url), "utf8");
-const view = fs.readFileSync(new URL("./app/views/usage.js", import.meta.url), "utf8");
-const styles = fs.readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+const markup = fs.readFileSync(new URL("../requests.html", import.meta.url), "utf8");
+const view = fs.readFileSync(new URL("../app/views/usage.js", import.meta.url), "utf8");
+const styles = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
 
 assert.match(markup, /id="usage-requests" aria-labelledby="usage-nav-requests">/);
 assert.match(markup, /id="usage-statistics" aria-labelledby="usage-nav-statistics" hidden>/);

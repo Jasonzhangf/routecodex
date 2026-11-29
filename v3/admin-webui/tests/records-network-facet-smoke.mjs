@@ -10,7 +10,7 @@ if (!base) {
     "-p", "routecodex-v3-admin", "--test", "l4_admin_observability",
     "observability_records_accept_declared_network_facet_label_from_frontend",
     "--", "--exact", "--nocapture"], {
-    cwd: new URL("../../", import.meta.url), stdio: "inherit",
+    cwd: new URL("../../../", import.meta.url), stdio: "inherit",
     env: { ...process.env, CARGO_NET_OFFLINE: "true" },
   });
   if (result.error) throw result.error;

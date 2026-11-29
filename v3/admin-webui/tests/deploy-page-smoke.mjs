@@ -14,7 +14,7 @@ const MODULES = [
 ];
 
 function source(relativePath) {
-  return fs.readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  return fs.readFileSync(new URL(relativePath, new URL("../", import.meta.url)), "utf8");
 }
 
 function assertModuleParses(relativePath) {

@@ -5,8 +5,8 @@ import fs from "node:fs";
 // startup manifest until the runtime reloads. The routes view must therefore
 // own the reload step and must not announce an active configuration before
 // reload confirms it.
-const view = fs.readFileSync(new URL("./app/views/routes.js", import.meta.url), "utf8");
-const core = fs.readFileSync(new URL("./app/core.js", import.meta.url), "utf8");
+const view = fs.readFileSync(new URL("../app/views/routes.js", import.meta.url), "utf8");
+const core = fs.readFileSync(new URL("../app/core.js", import.meta.url), "utf8");
 
 assert.match(view, /await api\("\/api\/routes", \{ method: "PUT",/);
 assert.match(view, /await api\("\/api\/reload", \{ method: "POST" \}\)/);

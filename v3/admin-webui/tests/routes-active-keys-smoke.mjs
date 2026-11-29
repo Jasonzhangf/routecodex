@@ -25,7 +25,7 @@ const api = async (path, options) => {
 };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 const context = vm.createContext({ api, escapeHtml, initShell() {}, document: { getElementById: node }, window: { addEventListener() {} }, console, Map, Set });
-let source = fs.readFileSync(new URL("./app/views/routes.js", import.meta.url), "utf8");
+let source = fs.readFileSync(new URL("../app/views/routes.js", import.meta.url), "utf8");
 source = source.replace(/^import .*;\n/gm, "");
 vm.runInContext(source, context);
 await new Promise(resolve => setImmediate(resolve));

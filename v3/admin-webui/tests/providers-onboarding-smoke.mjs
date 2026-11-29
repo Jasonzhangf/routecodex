@@ -21,7 +21,7 @@ const MODULES = [
 ];
 
 function source(relativePath) {
-  return fs.readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  return fs.readFileSync(new URL(relativePath, new URL("../", import.meta.url)), "utf8");
 }
 
 function assertModuleParses(relativePath) {
@@ -239,8 +239,8 @@ assert.match(modelDialog, /state\.source = null;/);
 // ---------------------------------------------------------------------------
 
 // The split moved these helpers into their own modules; drive the real ones.
-const capabilitiesModule = await import(new URL("./app/views/provider-model-capabilities.js", import.meta.url));
-const apiModule = await import(new URL("./app/views/provider-model-api.js", import.meta.url));
+const capabilitiesModule = await import(new URL("../app/views/provider-model-capabilities.js", import.meta.url));
+const apiModule = await import(new URL("../app/views/provider-model-api.js", import.meta.url));
 
 // One row per CANONICAL capability: `thinking` and `web_search_direct` are aliases
 // the V2->V3 boundary folds into `reasoning` / `web_search`, so offering them as
