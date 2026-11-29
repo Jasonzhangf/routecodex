@@ -271,7 +271,7 @@ struct EligibleOccurrence<'a> {
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
     projection: V3ProviderSchedulingProjection,
-    bucket: (usize, i32, bool, i32),
+    bucket: (std::cmp::Reverse<u64>, usize, i32, bool, i32),
 }
 
 impl V3TargetInterpreter {
@@ -457,6 +457,7 @@ impl V3TargetInterpreter {
                     )
                     .is_some();
             let bucket = (
+                std::cmp::Reverse(0),
                 rank,
                 scheduled_priority,
                 !near_limit,
@@ -529,7 +530,18 @@ impl V3TargetInterpreter {
                             candidate,
                         )
                         .is_some();
+                let cooldown_until_ms = scheduling
+                    .scheduling_cooldown_until_ms_for_interface(
+                        routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                            &candidate.provider_id,
+                            &candidate.auth_alias,
+                            &candidate.model_id,
+                        ),
+                        &candidate.interface_id,
+                    )
+                    .unwrap_or(0);
                 let bucket = (
+                    std::cmp::Reverse(cooldown_until_ms),
                     rank,
                     scheduled_priority,
                     !near_limit,

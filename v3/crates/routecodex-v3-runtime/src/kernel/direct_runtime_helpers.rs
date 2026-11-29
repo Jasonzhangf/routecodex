@@ -1009,6 +1009,91 @@ targets = [
             "already-failed candidate in this request must remain excluded"
         );
     }
+
+    #[test]
+    fn cooled_pool_selects_fastest_recovering_candidate_first() {
+        let source = r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 1
+routing_group = "g"
+[providers.slow]
+type = "responses"
+base_url = "http://slow.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [{ alias = "k1", env = "KEY_SLOW" }] }
+[providers.slow.models.m]
+capabilities = ["text"]
+[providers.fast]
+type = "responses"
+base_url = "http://fast.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [{ alias = "k2", env = "KEY_FAST" }] }
+[providers.fast.models.m]
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "slow", model = "m", key = "k1", priority = 10 },
+  { kind = "provider_model", provider = "fast", model = "m", key = "k2", priority = 1 },
+]
+"#;
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(source).expect("authoring"),
+        )
+        .expect("manifest");
+        let expanded = expanded_candidates(&manifest);
+        struct CooledOrderReader;
+        impl routecodex_v3_provider_responses::V3ProviderSchedulingReader for CooledOrderReader {
+            fn scheduling_projection(
+                &self,
+                provider_id: &str,
+                auth_alias: &str,
+                model_id: &str,
+                priority: i32,
+                base_weight: u32,
+                _now_ms: u64,
+            ) -> routecodex_v3_provider_responses::V3ProviderSchedulingProjection {
+                let mut p = routecodex_v3_provider_responses::V3ProviderSchedulingProjection::new(
+                    provider_id,
+                    "default",
+                    auth_alias,
+                    model_id,
+                    priority,
+                    1_000,
+                    base_weight,
+                );
+                p.available = false;
+                p.blocked_scopes = vec!["provider_key_health_cooldown".to_string()];
+                p
+            }
+
+            fn scheduling_cooldown_until_ms_for_interface(
+                &self,
+                key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+                _interface_id: &str,
+            ) -> Option<u64> {
+                match key_ref.provider_id {
+                    "slow" => Some(10_000),
+                    "fast" => Some(2_000),
+                    _ => None,
+                }
+            }
+        }
+        let interpreter = routecodex_v3_target::V3TargetInterpreter::default();
+        let sticky = routecodex_v3_target::V3StickySelectionScope::new("s", "g", "sess-1");
+        let selected = interpreter
+            .select_available_with_health_sticky(
+                expanded,
+                &CooledOrderReader,
+                1_000,
+                0,
+                &sticky,
+            )
+            .expect("select fastest recovering cooled candidate");
+        assert_eq!(selected.candidate.provider_id, "fast");
+    }
 }
 
 pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<

@@ -189,6 +189,15 @@ pub trait V3ProviderSchedulingReader {
         base_weight: u32,
         now_ms: u64,
     ) -> V3ProviderSchedulingProjection;
+
+    fn scheduling_cooldown_until_ms_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        let _ = (key_ref, interface_id);
+        None
+    }
 }
 
 impl V3ProviderSchedulingProjection {

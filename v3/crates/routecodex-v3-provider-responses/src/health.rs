@@ -2195,6 +2195,35 @@ impl V3ProviderHealthStore {
         })
     }
 
+    pub fn cooldown_until_ms_for_key_with_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        let state = self.state.read().ok()?;
+        let key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            Some(key_ref.model_id),
+        );
+        let auth_key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            None,
+        );
+        let probe_until = state
+            .provider_cooldown_probes
+            .get(&key)
+            .and_then(|probe| probe.blocked_until_ms.or(probe.next_probe_at_ms));
+        let auth_until = state
+            .auth_key_cooldowns
+            .get(&auth_key)
+            .and_then(|cooldown| cooldown.until_ms);
+        [probe_until, auth_until].into_iter().flatten().max()
+    }
+
     pub fn scheduling_projection(
         &self,
         provider_id: &str,

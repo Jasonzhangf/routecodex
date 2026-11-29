@@ -877,6 +877,15 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
         projection
     }
 
+    fn scheduling_cooldown_until_ms_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        self.global
+            .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
+    }
+
     fn scheduling_projection(
         &self,
         provider_id: &str,
@@ -1071,6 +1080,15 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
             .blocked_scopes
             .extend(availability.blocked_scopes);
         projection
+    }
+
+    fn scheduling_cooldown_until_ms_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        self.store
+            .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
     }
 
     fn scheduling_projection(
