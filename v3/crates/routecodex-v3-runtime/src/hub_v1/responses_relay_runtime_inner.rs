@@ -152,8 +152,10 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             client_response_transport_intent,
         );
         trace.push("V3HubReqInbound01ClientRaw");
-        // stage-3 丢弃上下文：保留客户端原始 payload 的 Arc 句柄（ReqInbound02 会用
-        // canonical 覆盖 `payload`，该 Arc 仍指向客户端原始值）。
+        // stage-3 丢弃上下文与 Direct 回退共用客户端原始 `/v1/responses` payload
+        // 的 Arc 句柄（ReqInbound02 会用 Chat canonical 覆盖 `req01.payload`，
+        // 而 Direct 回退不得再经 Chat -> Responses 往返投影）。
+        let original_client_payload = std::sync::Arc::clone(&req01.payload.0);
         let projection_drop_context = crate::projection_drop_log::V3ProjectionDropContext::new(
             input.request_id.clone(),
             manifest
@@ -162,7 +164,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 .map(|server| server.port.to_string())
                 .unwrap_or_default(),
             manifest.debug.projection_drop_log_file.clone(),
-            std::sync::Arc::clone(&req01.payload.0),
+            std::sync::Arc::clone(&original_client_payload),
         );
         let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01)
             .map_err(V3ResponsesRelayRuntimeError::ClientInboundCanonical)?;
@@ -554,7 +556,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     finalized_response: None,
                     provider_snapshots: None,
                     protocol_direct_handoff: Some(V3ResponsesProtocolDirectHandoff {
-                        request_payload: req05.governed_payload().clone(),
+                        request_payload: (*original_client_payload).clone(),
                         plan: V3ResponsesProtocolExecutionPlan {
                             decision: protocol_decision,
                             node_trace: handoff_trace.clone(),
