@@ -213,6 +213,7 @@ impl V3RequestExecutionControl {
         observed.map(|generation| *self.compaction_generation.get_or_init(|| generation))
     }
 
+    #[cfg(test)]
     pub(crate) fn acquire_business_recovery_trial(
         &self,
         store: &V3ProviderHealthStore,

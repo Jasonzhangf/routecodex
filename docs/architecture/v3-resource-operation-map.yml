@@ -251,7 +251,7 @@ resources:
     owner_node: V3Config05ManifestPublished
     identity: [providerId, sseFirstFrameTimeoutMs]
     allowed_writers: [compile_providers]
-    allowed_readers: [guard_relay_sse_first_frame, build_v3_transport_13_responses_http_request_from_v3_provider_12, ProviderResponsesTransport::send_http, build_v3_anthropic_messages_transport_request_from_v3_provider_08_with_provider_headers, build_v3_openai_chat_transport_request_from_v3_provider_08, build_v3_gemini_transport_09]
+    allowed_readers: [guard_relay_sse_first_frame, build_v3_transport_13_responses_http_request_from_v3_provider_12, ProviderResponsesTransport::send_http, build_v3_openai_chat_transport_request_from_v3_provider_08, build_v3_gemini_transport_09]
     forbidden_writers: [routecodex-v3-server, routecodex-v3-runtime, routecodex-v3-provider-responses, routecodex-v3-error, routecodex-v3-debug]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -2011,7 +2011,7 @@ resources:
     owner_node: V3RuntimeObservability
     identity: [requestId, entryProtocol, executionMode, routingGroupId, providerId, modelId]
     allowed_readers: [emit_v3_request_complete_console_line, emit_direct_sse_complete_console_lines, merge_v3_runtime_stream_observation, enrich_v3_direct_observability_from_frame, build_v3_route_selection_event_sink, build_v3_provider_failure_event_sink, emit_v3_request_route_hit_console_line_for_observability, emit_v3_provider_failure_console_event, emit_v3_provider_observability_console_lines, persist_v3_chat_failure_evidence, execute_v3_openai_chat_direct_server_outcome, persist_v3_chat_failure_evidence_sources]
-    allowed_writers: [record_direct_responses_payload_observation, record_direct_responses_finish_reason, build_v3_relay_observability_from_selected, build_v3_direct_runtime_observability, record_timing, handle_v3_responses_relay_provider_failure, handle_v3_responses_direct_provider_failure, handle_provider_failure, execute_v3_relay_runtime_core, execute_v3_direct_runtime_kernel_core, execute_v3_responses_direct_runtime_kernel_core, build_v3_runtime_provider_failure_observation_from_policy_event, build_v3_runtime_provider_failed_attempt_evidence_from_error, build_v3_runtime_provider_failed_attempt_evidence_from_response, build_v3_runtime_provider_failed_attempt_evidence_no_response]
+    allowed_writers: [record_direct_responses_payload_observation, record_direct_responses_finish_reason, build_v3_relay_observability_from_selected, build_v3_direct_runtime_observability, record_timing, handle_v3_responses_relay_provider_failure, handle_v3_responses_direct_provider_failure, handle_provider_failure_with_response_code_and_active_keys, execute_v3_relay_runtime_core, execute_v3_direct_runtime_kernel_core, execute_v3_responses_direct_runtime_kernel_core, build_v3_runtime_provider_failure_observation_from_policy_event, build_v3_runtime_provider_failed_attempt_evidence_from_error, build_v3_runtime_provider_failed_attempt_evidence_from_response, build_v3_runtime_provider_failed_attempt_evidence_no_response]
     forbidden_writers: [ProviderReqOutbound06WirePayload, HubRespOutbound04ClientSemantic, response.client_payload, provider.wire_payload]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -2173,7 +2173,6 @@ resources:
       - generation
     allowed_writers:
       - V3ProviderFailureRuntimeHealth::defer_provider_health_action
-      - V3ProviderFailureRuntimeHealth::managed_precool_probe
       - V3ProviderActionGate::commit_terminal_admission
       - V3ProviderActionGate::record_failure_and_commit_terminal_projection
     allowed_readers:
@@ -2817,7 +2816,7 @@ resources:
     owner_crate: routecodex-v3-sse
     owner_node: SseObjectFrame
     identity: [requestId, providerId, frameSequence, outputMode]
-    allowed_writers: [SseObjectFrame::from_frame, SseObjectFrame::from_json, process_sse_object_frame, process_sse_object_json]
+    allowed_writers: [SseObjectFrame::from_frame, SseObjectFrame::from_json, process_sse_object_frame]
     allowed_readers: [SseObjectConsumer, project_sse_frame, project_sse_object]
     forbidden_writers: [routecodex-v3-server, MetadataCenter, request.normal_payload, response.client_payload, provider.wire_payload]
     may_enter_provider_body: false
@@ -2977,7 +2976,7 @@ resources:
     semantic_contract:
       responses_rewrite_owner: Resp03's scrub_v3_provider_model_identity_instructions_from_typed_sse is the single registered Responses rewrite owner; this catalog only stores and invokes it.
       preservation_rule: Ordinary response.instructions and the legal response.model field are preserved.
-    allowed_writers: [V3DirectSseTypedHookCatalog::new, V3DirectSseTypedHookCatalog::with_responses, V3DirectSseTypedHookCatalog::with_chat]
+    allowed_writers: [V3DirectSseTypedHookCatalog::new, V3DirectSseTypedHookCatalog::with_responses]
     allowed_readers: [V3DirectSseContentConsumer::consume, project_direct_typed_protocol_data]
     forbidden_writers: [routecodex-v3-sse, MetadataCenter, routing, retry, health, request.normal_payload, provider.wire_payload]
     may_enter_provider_body: false
@@ -2993,27 +2992,12 @@ resources:
     owner_node: V3AnthropicSseReducerState
     identity: [messageId, blockIndex, eventType]
     allowed_writers: [V3AnthropicSseProtocolMetadata::from_event, V3AnthropicSseReducerState::apply_event]
-    allowed_readers: [V3AnthropicSseHookInput, provider_stream_materialization]
+    allowed_readers: [provider_stream_materialization]
     forbidden_writers: [routecodex-v3-sse, MetadataCenter, routing, retry, health, request.normal_payload, response.client_payload, provider.wire_payload]
     may_enter_provider_body: false
     may_enter_client_body: false
     may_enter_metadata_center: false
     binding_status: active
-
-  - resource_id: v3.sse.anthropic.hook_effect
-    resource_kind: protocol_hook_effect
-    lifecycle: v3.anthropic_messages_sse.hook
-    owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
-    owner_crate: routecodex-v3-runtime
-    owner_node: V3AnthropicSseSemanticHook
-    identity: [messageId, blockIndex, contentKind]
-    allowed_writers: [V3AnthropicSseSemanticHook::rewrite]
-    allowed_readers: [V3AnthropicSseHookInput, provider_stream_materialization]
-    forbidden_writers: [routecodex-v3-sse, MetadataCenter, routing, retry, health, request.normal_payload]
-    may_enter_provider_body: false
-    may_enter_client_body: false
-    may_enter_metadata_center: false
-    binding_status: design
 
   - resource_id: v3.sse.direct.full_attempt_buffer
     resource_kind: direct_sse_attempt_buffer

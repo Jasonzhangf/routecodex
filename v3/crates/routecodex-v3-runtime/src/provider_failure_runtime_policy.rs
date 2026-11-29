@@ -35,8 +35,8 @@ use crate::operation_runner::{
     run_v3_error_06_terminal_projection_operator, V3Err01SourceInput,
 };
 use crate::provider_action_gate::{
-    V3ProviderActionAdmission, V3ProviderActionFailureRecorded, V3ProviderActionGate,
-    V3ProviderActionGateKey, V3ProviderActionProviderScope,
+    V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
+    V3ProviderActionProviderScope,
 };
 use crate::provider_error_policy_matching::provider_error_policy_matches_source_failure;
 pub use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
@@ -403,11 +403,13 @@ pub(crate) fn project_v3_client_disconnect(
     )
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct V3RelayProviderFailureRetryPolicy {
     pub(crate) same_candidate_retries: usize,
 }
 
+#[cfg(test)]
 impl V3RelayProviderFailureRetryPolicy {
     pub(crate) fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
         // Every provider failure changes the candidate. RetrySame is retained
@@ -458,17 +460,16 @@ pub(crate) struct V3RelayProviderFailurePolicyContext<'ctx> {
     pub(crate) failure_session_scope: V3ProviderFailureSessionScope,
     pub(crate) provider_health: &'ctx V3ProviderFailureRuntimeHealth,
     pub(crate) recovery_control: Option<&'ctx crate::execution_control::V3RequestExecutionControl>,
-    pub(crate) retry_policy: V3RelayProviderFailureRetryPolicy,
     pub(crate) deterministic_sample: u64,
 }
 
 pub(crate) struct V3RelayProviderFailurePolicyState<'state> {
     pub(crate) failed_candidates: &'state mut BTreeSet<String>,
-    pub(crate) same_candidate_retries: &'state mut BTreeMap<String, usize>,
     pub(crate) trace: &'state mut Vec<&'static str>,
     pub(crate) last_external_http: &'state mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
 }
 
+#[cfg(test)]
 pub(crate) struct V3RelayProviderTargetResolutionInput<'input> {
     pub(crate) manifest: &'input V3Config05ManifestPublished,
     pub(crate) server_id: &'input str,
@@ -484,7 +485,10 @@ pub(crate) struct V3RelayProviderTargetResolutionInput<'input> {
 
 pub(crate) enum V3RelayProviderTargetResolution {
     Selected(V3Target10ConcreteProviderSelected),
-    Exhausted { attempted_candidates: Vec<String> },
+    Exhausted {
+        #[cfg(test)]
+        attempted_candidates: Vec<String>,
+    },
     Failed(V3RelayProviderTargetResolutionFailure),
     OperatorFault(V3RelayErrorOperatorFault),
 }
@@ -991,7 +995,6 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
 pub struct V3ProviderFailureRuntimeHealth {
     store: V3ProviderHealthStore,
     action_gate: V3ProviderActionGate,
-    default_same_provider_retries: usize,
     probe_owner: std::sync::Arc<std::sync::Mutex<Option<V3ManagedProbeSender>>>,
     precool: std::sync::Arc<std::sync::Mutex<BTreeMap<V3PrecoolIdentity, V3DeferredHealthAction>>>,
     observation_clock: Option<Arc<dyn V3ProviderHealthObservationClock>>,
@@ -1239,7 +1242,6 @@ impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
             observation_clock: None,
             turn_limits: Default::default(),
             action_gate: V3ProviderActionGate::default(),
-            default_same_provider_retries: 0,
         }
     }
 }
@@ -1346,6 +1348,7 @@ async fn reselect_from_captured_target_plan(
         }
         return V3RelayProviderSuccessorObservation::Resolution(
             V3RelayProviderTargetResolution::Exhausted {
+                #[cfg(test)]
                 attempted_candidates: Vec::new(),
             },
         );
@@ -1367,8 +1370,9 @@ async fn reselect_from_captured_target_plan(
             None,
         ) {
             Ok(selected) => V3RelayProviderTargetResolution::Selected(selected),
-            Err(exhausted) => V3RelayProviderTargetResolution::Exhausted {
-                attempted_candidates: exhausted.attempted_candidates,
+            Err(_exhausted) => V3RelayProviderTargetResolution::Exhausted {
+                #[cfg(test)]
+                attempted_candidates: _exhausted.attempted_candidates,
             },
         },
     )
@@ -1380,6 +1384,7 @@ fn v3_relay_provider_policy_ordinary_error(
     Ok(error.into())
 }
 
+#[cfg(test)]
 pub(crate) async fn run_v3_relay_provider_failure_policy(
     context: &V3RelayProviderFailurePolicyContext<'_>,
     selected: V3Target10ConcreteProviderSelected,
@@ -1407,6 +1412,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source(
     context: &V3RelayProviderFailurePolicyContext<'_>,
     selected: V3Target10ConcreteProviderSelected,
@@ -1805,9 +1811,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 });
             }
         }
-        V3RelayProviderTargetResolution::Exhausted {
-            attempted_candidates: _,
-        } => true,
+        V3RelayProviderTargetResolution::Exhausted { .. } => true,
         V3RelayProviderTargetResolution::Failed(source) => {
             let resolution_message = source.source.message.clone();
             let V3RelayProviderTargetResolutionFailure {
@@ -2168,20 +2172,9 @@ fn build_v3_relay_provider_error_05_decision(
     })
 }
 
-pub(crate) fn expand_v3_relay_target_plan_for_selected(
-    manifest: &V3Config05ManifestPublished,
-    selected: &V3Target10ConcreteProviderSelected,
-    deterministic_sample: u64,
-) -> Result<V3Target09CandidateSetExpanded, String> {
-    let target = V3TargetInterpreter::default();
-    let kind = target.classify_kind(selected.route.clone());
-    target
-        .expand_candidates(manifest, kind, deterministic_sample)
-        .map_err(|error| error.to_string())
-}
-
 /// REQ03 Router owner: classify request facts and hit one opaque route target.
 /// Target expands/selects concrete candidates afterward; this helper never reads health.
+#[cfg(test)]
 pub(crate) fn resolve_v3_relay_opaque_target_once(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
@@ -2331,6 +2324,7 @@ fn expand_v3_relay_target_candidates_from_opaque_hit_with_projection(
         })
 }
 
+#[cfg(test)]
 fn build_v3_relay_target_candidates(
     input: &V3RelayProviderTargetResolutionInput<'_>,
 ) -> Result<V3Target09CandidateSetExpanded, Box<V3RelayProviderTargetResolution>> {
@@ -2363,6 +2357,7 @@ fn build_v3_relay_target_candidates(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_v3_relay_target_outcome(
     input: V3RelayProviderTargetResolutionInput<'_>,
 ) -> V3RelayProviderTargetResolution {

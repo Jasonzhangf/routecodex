@@ -174,7 +174,6 @@ pub(crate) struct DirectPolicyFailure {
 
 pub(crate) struct V3DirectProviderFailurePolicyState<'state> {
     failed_candidates: &'state mut BTreeSet<String>,
-    same_candidate_retries: &'state mut BTreeMap<String, usize>,
     trace: &'state mut Vec<&'static str>,
 }
 
@@ -195,6 +194,7 @@ fn direct_policy_failure(
     }
 }
 
+#[cfg(test)]
 fn run_v3_direct_policy_error_02_to_05_decision_from_projection(
     source_projection: serde_json::Value,
     original_source: &V3Error01SourceRaised,
@@ -1249,6 +1249,7 @@ fn v3_direct_selection_now_ms(
         .map(|now_ms| provider_health.observation_now_ms(now_ms))
 }
 
+#[cfg(test)]
 pub(crate) async fn run_v3_direct_provider_failure_policy<R: V3ProviderAvailabilityReader>(
     context: &V3DirectProviderFailurePolicyContext<'_, R>,
     selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,

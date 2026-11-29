@@ -2,11 +2,8 @@ use super::relay_runtime_shared::provider_response_governance_failure;
 use super::*;
 mod response_closeout;
 use crate::provider_failure_runtime_policy::{
-    project_v3_client_disconnect, provider_runtime_failure_stage,
-    v3_relay_provider_policy_now_epoch_ms, V3ProviderFailureRuntimeHealth,
-    V3RelayProviderFailureRetryPolicy,
+    project_v3_client_disconnect, provider_runtime_failure_stage, V3ProviderFailureRuntimeHealth,
 };
-use futures_util::StreamExt;
 use response_closeout::{closeout_anthropic_relay_response, closeout_anthropic_relay_sse_response};
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
@@ -142,7 +139,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
         client_headers,
         V3HubRelayResponseHookProfile::empty(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         true,
         Some(handoff),
         None,
@@ -192,7 +188,6 @@ pub async fn execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(
         &transport,
         client_headers,
         V3ProviderFailureRuntimeHealth::from_manifest(manifest),
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         false,
     )
     .await
@@ -280,7 +275,6 @@ pub async fn execute_v3_anthropic_relay_response_dry_run_runtime(
         &transport,
         Vec::new(),
         V3ProviderFailureRuntimeHealth::from_manifest(manifest),
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         false,
     )
     .await
@@ -390,7 +384,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_client_headers_provider_hea
         client_headers,
         V3HubRelayResponseHookProfile::empty(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         true,
         None,
         None,
@@ -412,7 +405,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_active_keys(
         client_headers,
         V3HubRelayResponseHookProfile::empty(),
         provider_health,
-        V3RelayProviderFailureRetryPolicy::from_manifest(manifest),
         true,
         None,
         active_keys,
@@ -434,11 +426,6 @@ fn map_anthropic_relay_core_error(error: V3RelayCoreError) -> V3AnthropicRelayRu
         V3RelayCoreError::ExecutionControlResponse(message) => {
             V3AnthropicRelayRuntimeError::ExecutionControlResponse(message)
         }
-        V3RelayCoreError::ProviderPoolExhausted {
-            attempted_candidates,
-        } => V3AnthropicRelayRuntimeError::ProviderPoolExhausted {
-            attempted_candidates,
-        },
     }
 }
 
@@ -834,7 +821,6 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
     transport: &T,
     client_headers: Vec<V3AnthropicRelayClientHeader>,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     allow_exhaustion_rescue_probe: bool,
 ) -> Result<V3AnthropicRelayRuntimeOutput, V3AnthropicRelayRuntimeError> {
     let request_execution_control =
@@ -862,7 +848,6 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
         input.payload,
         transport,
         provider_health,
-        retry_policy,
         provider_header_overrides,
         allow_exhaustion_rescue_probe,
         None,
@@ -881,7 +866,6 @@ async fn execute_v3_anthropic_relay_runtime_inner_with_refill<T: ResponsesTransp
     client_headers: Vec<V3AnthropicRelayClientHeader>,
     _response_hook_profile: V3HubRelayResponseHookProfile,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     allow_exhaustion_rescue_probe: bool,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
@@ -902,7 +886,6 @@ async fn execute_v3_anthropic_relay_runtime_inner_with_refill<T: ResponsesTransp
             input.payload,
             transport,
             provider_health,
-            retry_policy,
             provider_header_overrides,
             allow_exhaustion_rescue_probe,
             initial_handoff,
@@ -922,31 +905,6 @@ fn anthropic_relay_client_headers_as_provider_request_headers(
             build_v3_anthropic_provider_request_header(&header.name, header.value.trim())
         })
         .collect()
-}
-
-fn record_provider_success_after_response_governance(
-    receipt: &crate::nodes::V3AttemptSuccessReceipt,
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    request_execution_control: &crate::execution_control::V3RequestExecutionControl,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    provider_id: &str,
-    interface_id: &str,
-    auth_alias: &str,
-    model_id: &str,
-) -> Result<(), V3AnthropicRelayRuntimeError> {
-    provider_health
-        .record_provider_success_with_business_recovery(
-            request_execution_control,
-            receipt,
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            Some(auth_alias),
-            Some(model_id),
-            v3_relay_provider_policy_now_epoch_ms()
-                .map_err(V3AnthropicRelayRuntimeError::Target)?,
-        )
-        .map_err(|error| V3AnthropicRelayRuntimeError::Target(error.to_string()))
 }
 
 async fn anthropic_provider_stream_failure_from_closeout_error(

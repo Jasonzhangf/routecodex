@@ -45,15 +45,6 @@ pub(crate) fn declared_parameter_kinds(source: &Value) -> HashMap<String, ToolMa
 }
 
 impl V3DirectDsmlContext {
-    /// True when no tool markup declaration can match provider output. The
-    /// complete-attempt DSML rewrite still removes the standalone protocol
-    /// labels for such requests, so it is not the identity; the caller must
-    /// leave the early commit to the Direct content probe, which refuses to
-    /// certify a prefix that carries a label.
-    pub(crate) fn has_no_declared_tools(&self) -> bool {
-        self.declarations.is_empty()
-    }
-
     /// Resolve dispatch identities through the single declaration owner
     /// (`NamespaceToolIdentityRegistry`) and bind them to the exact attempt
     /// inverse (provider wire name -> client namespace + leaf). The registry
@@ -143,7 +134,11 @@ pub(crate) fn fresh_id(prefix: &str) -> String {
     )
 }
 
-pub(crate) fn dsml_function_call(identity: &DsmlToolIdentity, arguments: String, call_id: String) -> Value {
+pub(crate) fn dsml_function_call(
+    identity: &DsmlToolIdentity,
+    arguments: String,
+    call_id: String,
+) -> Value {
     let mut call = json!({"id":fresh_id("fc"),"type":"function_call","call_id":call_id,"name":identity.leaf.clone(),"arguments":arguments,"status":"completed"});
     if let Some(namespace) = &identity.namespace {
         call["namespace"] = namespace.clone().into();
@@ -151,7 +146,10 @@ pub(crate) fn dsml_function_call(identity: &DsmlToolIdentity, arguments: String,
     call
 }
 
-pub(crate) fn direct_function_call(call: ParsedToolCall<'_>, context: &V3DirectDsmlContext) -> Value {
+pub(crate) fn direct_function_call(
+    call: ParsedToolCall<'_>,
+    context: &V3DirectDsmlContext,
+) -> Value {
     let identity = context
         .tools
         .get(call.wire_name)

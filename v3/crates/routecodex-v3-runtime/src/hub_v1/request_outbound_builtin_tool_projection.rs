@@ -236,33 +236,6 @@ pub(super) fn project_openai_responses_custom_tools_to_function_schema(
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn project_openai_chat_provider_tools(payload: &mut Value) -> Result<(), String> {
-    project_openai_chat_provider_tools_for_web_search_mode(
-        payload,
-        None,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        true,
-    )
-}
-
-pub(super) fn project_openai_chat_provider_tools_for_web_search_mode(
-    payload: &mut Value,
-    model_id: Option<&str>,
-    web_search_execution_mode: V3WebSearchExecutionMode,
-    has_web_search_capability: bool,
-) -> Result<(), String> {
-    let mut drops = Vec::new();
-    project_openai_chat_provider_tools_for_web_search_mode_recording(
-        payload,
-        model_id,
-        web_search_execution_mode,
-        has_web_search_capability,
-        &V3ProjectionDropContext::disabled(),
-        &mut drops,
-    )
-}
-
 /// stage-3 openai_chat provider tools 投影：非数组 `tools` 不再 hard error，
 /// 而是 DROP（`root.remove` 已移除）+ RECORD + PRINT 后继续请求。
 #[allow(clippy::too_many_arguments)]

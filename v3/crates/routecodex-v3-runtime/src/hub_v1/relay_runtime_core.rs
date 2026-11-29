@@ -21,7 +21,7 @@ use crate::operation_runner::plan_execution::{
 use crate::provider_failure_runtime_policy::{
     v3_relay_provider_policy_now_epoch_ms, v3_relay_provider_target_selection_sample,
     V3ProviderFailureRuntimeHealth, V3RelayProviderFailurePolicyContext,
-    V3RelayProviderFailurePolicyState, V3RelayProviderFailureRetryPolicy,
+    V3RelayProviderFailurePolicyState,
 };
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -31,7 +31,7 @@ use routecodex_v3_provider_responses::{
     V3ProviderSseStream,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 enum V3RelayAttemptCollectFailure {
@@ -415,9 +415,11 @@ pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
     ))
 }
 
+#[cfg(test)]
+pub(crate) use super::relay_runtime_shared::v3_relay_transport_response_timeout;
 pub(crate) use super::relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, v3_provider_sse_idle_timeout,
-    v3_relay_transport_response_timeout, v3_relay_transport_send_timeout, V3RelayCoreError,
+    v3_relay_transport_send_timeout, V3RelayCoreError,
 };
 
 /// 单次执行完成后，codec 从治理后响应里发布的 Chat Process 事实与治理后
@@ -477,19 +479,6 @@ pub(crate) fn build_v3_relay_chat_process_round(
         response_completed: governed_completed || source_terminal_completed,
         finalized_response,
     }
-}
-
-pub(crate) fn publish_v3_relay_chat_process_round(
-    governed: &super::resp_chat_process_03_governed::V3HubRespChatProcess03Governed,
-    has_source_summary: bool,
-    source_terminal_completed: bool,
-    refill: &mut V3RelayRefillCarrier,
-) {
-    refill.round = Some(build_v3_relay_chat_process_round(
-        governed,
-        has_source_summary,
-        source_terminal_completed,
-    ));
 }
 
 pub(crate) struct V3RelayRequestOutboundGraphResult {
@@ -994,7 +983,6 @@ pub async fn execute_v3_relay_runtime_core<C, T>(
     payload: Value,
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     provider_header_overrides: Vec<V3ProviderRequestHeader>,
     allow_exhaustion_rescue_probe: bool,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
@@ -1183,7 +1171,6 @@ where
         planned_execution_mode,
     );
     trace.push("V3HubReqExecution05Planned");
-    let mut same_candidate_retries = BTreeMap::<String, usize>::new();
     let mut last_external_http = None;
     let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
     let mut active_attempt_dispatched;
@@ -1213,7 +1200,6 @@ where
         captured_target_09: Some(&retained_expanded),
         failure_session_scope: failure_session_scope.clone(),
         provider_health: &provider_health,
-        retry_policy,
         deterministic_sample,
     };
     loop {
@@ -1334,7 +1320,6 @@ where
                     ),
                     &mut V3RelayProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                         last_external_http: &mut last_external_http,
                     },
@@ -1367,7 +1352,6 @@ where
                     C::request_failure_builder($stage, $kind, $error),
                     &mut V3RelayProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                         last_external_http: &mut last_external_http,
                     },
@@ -1557,7 +1541,6 @@ where
                         failure,
                         &mut V3RelayProviderFailurePolicyState {
                             failed_candidates: &mut failed_candidates,
-                            same_candidate_retries: &mut same_candidate_retries,
                             trace: &mut trace,
                             last_external_http: &mut last_external_http,
                         },
@@ -1596,7 +1579,6 @@ where
                         failure,
                         &mut V3RelayProviderFailurePolicyState {
                             failed_candidates: &mut failed_candidates,
-                            same_candidate_retries: &mut same_candidate_retries,
                             trace: &mut trace,
                             last_external_http: &mut last_external_http,
                         },
@@ -1645,7 +1627,6 @@ where
                             failure.clone(),
                             &mut V3RelayProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                                 last_external_http: &mut last_external_http,
                             },
@@ -1732,7 +1713,6 @@ where
                             failure,
                             &mut V3RelayProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                                 last_external_http: &mut last_external_http,
                             },
@@ -1865,7 +1845,6 @@ where
                         failure.clone(),
                         &mut V3RelayProviderFailurePolicyState {
                             failed_candidates: &mut failed_candidates,
-                            same_candidate_retries: &mut same_candidate_retries,
                             trace: &mut trace,
                             last_external_http: &mut last_external_http,
                         },
@@ -1936,7 +1915,6 @@ where
                             failure,
                             &mut V3RelayProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                                 last_external_http: &mut last_external_http,
                             },
@@ -2080,7 +2058,6 @@ where
                             failure.clone(),
                             &mut V3RelayProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                                 last_external_http: &mut last_external_http,
                             },
@@ -2204,7 +2181,6 @@ where
                                 failure,
                                 &mut V3RelayProviderFailurePolicyState {
                                     failed_candidates: &mut failed_candidates,
-                                    same_candidate_retries: &mut same_candidate_retries,
                                     trace: &mut trace,
                                     last_external_http: &mut last_external_http,
                                 },
@@ -2309,7 +2285,6 @@ where
                             failure,
                             &mut V3RelayProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                                 last_external_http: &mut last_external_http,
                             },
@@ -2560,7 +2535,6 @@ where
                         failure.clone(),
                         &mut V3RelayProviderFailurePolicyState {
                             failed_candidates: &mut failed_candidates,
-                            same_candidate_retries: &mut same_candidate_retries,
                             trace: &mut trace,
                             last_external_http: &mut last_external_http,
                         },
@@ -2673,7 +2647,6 @@ pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill<C, T>(
     initial_payload: Value,
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 ) -> Result<
@@ -2694,7 +2667,6 @@ where
         initial_payload,
         transport,
         provider_health,
-        retry_policy,
         Vec::new(),
         true,
         initial_handoff,
@@ -2714,7 +2686,6 @@ pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_option
     initial_payload: Value,
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
-    retry_policy: V3RelayProviderFailureRetryPolicy,
     provider_header_overrides: Vec<V3ProviderRequestHeader>,
     allow_exhaustion_rescue_probe: bool,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
@@ -2766,7 +2737,6 @@ where
             payload.clone(),
             transport,
             provider_health.clone(),
-            retry_policy,
             provider_header_overrides.clone(),
             allow_exhaustion_rescue_probe,
             initial_handoff.take(),

@@ -4,6 +4,7 @@
 // are removed here together with their request-bound recovery waits. Recovery
 // probes only publish health; they never gate a request.
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct V3CooldownRescueProbeOutcome {
     pub(crate) completed_all: bool,
@@ -14,21 +15,8 @@ pub(crate) fn v3_provider_concurrency_key_parts(provider_id: &str, auth_alias: &
     format!("{provider_id}:{auth_alias}")
 }
 
+#[cfg(test)]
 impl V3ProviderFailureRuntimeHealth {
-    pub(crate) fn target_availability_generation(&self) -> u64 {
-        self.store.availability_generation()
-    }
-
-    pub(crate) async fn wait_for_target_availability_change(
-        &self,
-        observed_generation: u64,
-    ) -> Result<u64, String> {
-        self.store
-            .wait_for_availability_change(observed_generation)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     async fn run_cooldown_rescue_probes_for_candidates(
         &self,
         manifest: &V3Config05ManifestPublished,
@@ -159,46 +147,4 @@ impl V3ProviderFailureRuntimeHealth {
         self.run_cooldown_rescue_probes_for_candidates(manifest, &expanded.candidates, now_ms)
             .await
     }
-}
-
-pub(crate) fn v3_exhaustion_is_cooldown_only(
-    expanded: &V3Target09CandidateSetExpanded,
-    request_local_excluded_candidates: &BTreeSet<String>,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    now_ms: u64,
-) -> bool {
-    let availability = provider_health.session_bound_availability(failure_session_scope);
-    let mut nonfailed_candidates = expanded.candidates.iter().filter(|candidate| {
-        !request_local_excluded_candidates.contains(&v3_relay_provider_candidate_key(candidate))
-    });
-    let Some(first) = nonfailed_candidates.next() else {
-        return false;
-    };
-    std::iter::once(first)
-        .chain(nonfailed_candidates)
-        .all(|candidate| {
-            let projection = availability.availability_for_interface(
-                &candidate.provider_id,
-                &candidate.interface_id,
-                Some(&candidate.auth_alias),
-                Some(&candidate.model_id),
-                now_ms,
-            );
-            v3_availability_is_cooldown_recovery_only(&projection)
-        })
-}
-
-fn v3_availability_is_cooldown_recovery_only(
-    projection: &V3ProviderAvailabilityProjection,
-) -> bool {
-    !projection.available
-        && projection.blocked_scopes.iter().all(|scope| {
-            scope == "provider_cooldown_probe_pending"
-                || scope.starts_with(&format!("auth_key:{}:", projection.provider_id))
-        })
-        && projection
-            .blocked_scopes
-            .iter()
-            .any(|scope| scope == "provider_cooldown_probe_pending")
 }

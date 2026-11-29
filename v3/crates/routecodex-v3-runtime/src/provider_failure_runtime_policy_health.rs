@@ -19,26 +19,6 @@ fn classify_v3_provider_health_source_via_err02(
 }
 
 impl V3ProviderFailureRuntimeHealth {
-    pub(crate) fn acquire_business_recovery_trial(
-        &self,
-        request_control: &crate::execution_control::V3RequestExecutionControl,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-    ) -> Result<bool, String> {
-        self.acquire_business_recovery_trial_with_options(
-            request_control,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-            false,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn acquire_business_recovery_trial_with_options(
         &self,
@@ -140,10 +120,6 @@ impl V3ProviderFailureRuntimeHealth {
             precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
-            default_same_provider_retries: V3RelayProviderFailureRetryPolicy::from_manifest(
-                manifest,
-            )
-            .same_candidate_retries,
         }
     }
 
@@ -156,10 +132,6 @@ impl V3ProviderFailureRuntimeHealth {
             precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
-            default_same_provider_retries: V3RelayProviderFailureRetryPolicy::from_manifest(
-                manifest,
-            )
-            .same_candidate_retries,
         }
     }
 
@@ -181,10 +153,6 @@ impl V3ProviderFailureRuntimeHealth {
             precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
-            default_same_provider_retries: V3RelayProviderFailureRetryPolicy::from_manifest(
-                manifest,
-            )
-            .same_candidate_retries,
         }
     }
 
@@ -203,13 +171,10 @@ impl V3ProviderFailureRuntimeHealth {
             precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
-            default_same_provider_retries: V3RelayProviderFailureRetryPolicy::from_manifest(
-                manifest,
-            )
-            .same_candidate_retries,
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_key_failure_action(
         &self,
         provider_id: &str,
@@ -357,10 +322,7 @@ impl V3ProviderFailureRuntimeHealth {
         }
     }
 
-    pub(crate) fn default_same_provider_retries(&self) -> usize {
-        self.default_same_provider_retries
-    }
-
+    #[cfg(test)]
     pub(crate) fn record_provider_failure_record(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -381,6 +343,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_failure_record_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -406,6 +369,7 @@ impl V3ProviderFailureRuntimeHealth {
             .map_err(|error| error.to_string())
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_failure_record_from_source(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -546,28 +510,6 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
-    pub(crate) fn record_provider_failure_record_with_action(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        now_ms: u64,
-        action: &V3ProviderFailureAction,
-    ) -> Result<V3ProviderFailureRecord, String> {
-        self.record_provider_failure_record_with_action_for_interface(
-            failure_session_scope,
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            reason,
-            now_ms,
-            action,
-        )
-    }
-
     pub(crate) fn record_provider_failure_record_with_action_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -591,26 +533,6 @@ impl V3ProviderFailureRuntimeHealth {
             failure_session_scope,
             provider_id,
             interface_id,
-            auth_alias,
-            model_id,
-            reason,
-            now_ms,
-        )
-    }
-
-    pub(crate) fn record_provider_failure_in_session_without_health_cooldown(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, String> {
-        self.record_provider_failure_in_session_without_health_cooldown_for_interface(
-            failure_session_scope,
-            provider_id,
-            "default",
             auth_alias,
             model_id,
             reason,
@@ -652,6 +574,7 @@ impl V3ProviderFailureRuntimeHealth {
             .map_err(|error| error.to_string())
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_failure_record_with_policy(
         &self,
         matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
@@ -791,6 +714,7 @@ impl V3ProviderFailureRuntimeHealth {
         .map_err(Ok)
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_success_in_failure_scope(
         &self,
         _receipt: &crate::nodes::V3AttemptSuccessReceipt,
@@ -811,6 +735,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_success_in_failure_scope_for_interface(
         &self,
         _receipt: &crate::nodes::V3AttemptSuccessReceipt,
@@ -889,50 +814,7 @@ impl V3ProviderFailureRuntimeHealth {
         self.action_gate.record_provider_success(&provider_scope)
     }
 
-    /// 瞬态失败（SSE 流内/挂起）耗尽 3 次尝试后的 session 级短期绕行：
-    /// health-neutral（不触发 15 分钟 cooldown、不累计失败数），但同 session
-    /// 后续请求短时绕开该 provider，避免反复命中；超时自动恢复。
-    pub(crate) fn record_provider_transient_bypass_in_session(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, String> {
-        self.record_provider_transient_bypass_in_session_for_interface(
-            failure_session_scope,
-            routecodex_v3_provider_responses::V3ProviderIdentityRef::new(
-                provider_id,
-                auth_alias,
-                model_id,
-            ),
-            "default",
-            reason,
-            now_ms,
-        )
-    }
-
-    pub(crate) fn record_provider_transient_bypass_in_session_for_interface(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        identity: routecodex_v3_provider_responses::V3ProviderIdentityRef<'_>,
-        interface_id: &str,
-        reason: Option<&str>,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, String> {
-        self.store
-            .record_provider_transient_bypass_in_session_for_interface(
-                failure_session_scope,
-                identity,
-                interface_id,
-                reason,
-                now_ms,
-            )
-            .map_err(|error| error.to_string())
-    }
-
+    #[cfg(test)]
     pub(crate) fn record_provider_action_failure_in_scope(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -971,26 +853,6 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
-    pub(crate) fn record_provider_action_failure_in_scope_with_minimum_delay(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        error_family: &str,
-        minimum_delay_ms: u64,
-    ) -> Result<V3ProviderActionFailureRecorded, String> {
-        self.record_provider_action_failure_in_scope_with_minimum_delay_for_interface(
-            failure_session_scope,
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            error_family,
-            minimum_delay_ms,
-        )
-    }
-
     pub(crate) fn record_provider_action_failure_in_scope_with_minimum_delay_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -1016,46 +878,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
-    pub(crate) fn record_terminal_provider_projection_in_scope(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        error_family: &str,
-    ) -> Result<V3ProviderActionAdmission, String> {
-        self.record_terminal_provider_projection_in_scope_for_interface(
-            failure_session_scope,
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            error_family,
-        )
-    }
-
-    pub(crate) fn record_terminal_provider_projection_in_scope_for_interface(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        error_family: &str,
-    ) -> Result<V3ProviderActionAdmission, String> {
-        self.action_gate
-            .record_failure_and_commit_terminal_projection(V3ProviderActionGateKey::new(
-                failure_session_scope,
-                v3_relay_provider_candidate_key_parts(
-                    provider_id,
-                    Some(interface_id),
-                    auth_alias,
-                    model_id,
-                ),
-                error_family,
-            )?)
-    }
-
+    #[cfg(test)]
     pub(crate) fn record_post_commit_provider_stream_failure(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -1076,6 +899,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_post_commit_provider_stream_failure_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -1116,6 +940,7 @@ impl V3ProviderFailureRuntimeHealth {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn record_post_commit_provider_stream_failure_from_source(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,

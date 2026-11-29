@@ -457,6 +457,7 @@ impl V3OpenAiChatSseSemanticHook for V3OpenAiChatMaterializationHook<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     observation: &V3RuntimeStreamObservation,

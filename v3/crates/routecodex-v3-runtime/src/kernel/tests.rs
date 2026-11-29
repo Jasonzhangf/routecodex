@@ -64,7 +64,6 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
         429,
         &mut V3DirectProviderFailurePolicyState {
             failed_candidates: &mut BTreeSet::new(),
-            same_candidate_retries: &mut BTreeMap::new(),
             trace: &mut Vec::new(),
         },
         None,
@@ -146,7 +145,6 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
     )
     .expect("typed first-byte timeout source");
     let mut failed_candidates = BTreeSet::new();
-    let mut retries = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
@@ -163,7 +161,6 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
         502,
         &mut V3DirectProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut retries,
             trace: &mut trace,
         },
         None,
@@ -226,7 +223,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
     use crate::provider_failure_runtime_policy::{
         run_v3_relay_provider_failure_policy_with_response_source,
         V3RelayProviderFailurePolicyContext, V3RelayProviderFailurePolicyState,
-        V3RelayProviderFailureRetryPolicy,
     };
     let manifest =
         provider_concurrency_two_provider_manifest("relay_markup_a", "relay_markup_b", 50);
@@ -268,7 +264,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
         })
         .collect();
     let mut failed = BTreeSet::new();
-    let mut retries = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let mut last = None;
     let result = run_v3_relay_provider_failure_policy_with_response_source(
@@ -278,7 +273,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
             captured_target_09: Some(&plan.expanded),
             failure_session_scope: scope.clone(),
             provider_health: &health,
-            retry_policy: V3RelayProviderFailureRetryPolicy::default(),
             deterministic_sample: 0,
         },
         selected,
@@ -289,7 +283,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed,
-            same_candidate_retries: &mut retries,
             trace: &mut trace,
             last_external_http: &mut last,
         },
@@ -304,7 +297,7 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
         panic!("expected reselection")
     };
     assert_eq!(failed, BTreeSet::from([key]));
-    assert!(retries.is_empty());
+    assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     assert_eq!(
         result.event.diagnostic_source.source_kind,
         V3ErrorSourceKind::RuntimeFailure
@@ -382,7 +375,6 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     .expect("typed markup source");
     assert_eq!(source.source_kind, V3ErrorSourceKind::RuntimeFailure);
     let mut failed_candidates = BTreeSet::new();
-    let mut retries = std::collections::BTreeMap::new();
     let mut trace = vec![];
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
@@ -399,7 +391,6 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
         200,
         &mut V3DirectProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut retries,
             trace: &mut trace,
         },
         None,
@@ -416,7 +407,6 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
         failed_candidates,
         BTreeSet::from([candidate_key(&selected.candidate)])
     );
-    assert!(retries.is_empty());
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));
     let event = result.event.expect("typed failure observation");

@@ -682,16 +682,6 @@ impl V3AnthropicRelayClientHeader {
     }
 }
 
-async fn collect_v3_anthropic_relay_provider_sse_chunks(
-    mut stream: V3ProviderSseStream,
-) -> Result<Vec<Vec<u8>>, V3ProviderError> {
-    let mut chunks = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        chunks.push(chunk?);
-    }
-    Ok(chunks)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

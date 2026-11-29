@@ -45,9 +45,10 @@ pub(crate) use relay_runtime_shared::{
     V3RelayCommittedSseStream, V3RelayProjectedSseStream, V3RelayProviderFailure,
 };
 mod relay_runtime_core;
+#[cfg(test)]
+pub(crate) use relay_runtime_core::v3_relay_transport_response_timeout;
 pub(crate) use relay_runtime_core::{
-    v3_relay_transport_response_timeout, v3_relay_transport_send_timeout, V3RelayCoreError,
-    V3RelayProtocolCodec,
+    v3_relay_transport_send_timeout, V3RelayCoreError, V3RelayProtocolCodec,
 };
 mod responses_openai_codec;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_message_from_responses_output_item;

@@ -33,7 +33,6 @@ targets = [
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -46,7 +45,6 @@ targets = [
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let result = run_v3_relay_provider_failure_policy(
@@ -59,7 +57,6 @@ targets = [
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -69,7 +66,7 @@ targets = [
 
     assert_eq!(result.event.action, "terminal_route_and_default_exhausted");
     assert!(result.retry_selected.is_none());
-    assert!(same_candidate_retries.is_empty());
+    assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     let projection = result
         .terminal_projection
         .expect("unmatched transient exhaustion must be terminal");

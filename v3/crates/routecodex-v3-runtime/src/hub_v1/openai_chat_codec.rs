@@ -821,6 +821,7 @@ impl Default for V3OpenAiChatResponsesSseTransducer {
 }
 
 impl V3OpenAiChatResponsesSseTransducer {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self::default()
     }

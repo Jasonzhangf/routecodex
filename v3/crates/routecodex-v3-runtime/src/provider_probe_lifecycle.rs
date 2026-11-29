@@ -209,9 +209,10 @@ impl Drop for V3DiagnosticOwnership {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 enum V3ProbeInitiation {
-    Completed(V3ProbeCompletion),
+    Completed,
     Initiated,
     AlreadyOwned,
     CapacityUnavailable,
@@ -388,6 +389,7 @@ impl V3ProviderFailureRuntimeHealth {
         })
     }
 
+    #[cfg(test)]
     fn managed_probe(
         &self,
         manifest: &V3Config05ManifestPublished,
@@ -421,6 +423,7 @@ impl V3ProviderFailureRuntimeHealth {
         })
     }
 
+    #[cfg(test)]
     async fn initiate_cooldown_rescue_probe(
         &self,
         manifest: &V3Config05ManifestPublished,
@@ -474,7 +477,7 @@ impl V3ProviderFailureRuntimeHealth {
         })
         .await;
         if let Some(result) = completed {
-            return result.map(V3ProbeInitiation::Completed);
+            return result.map(|_| V3ProbeInitiation::Completed);
         }
         match owner.sender.try_send(work) {
             Ok(()) => Ok(V3ProbeInitiation::Initiated),

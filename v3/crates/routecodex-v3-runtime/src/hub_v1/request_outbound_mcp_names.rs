@@ -14,15 +14,6 @@ pub(super) fn rewrite_openai_chat_declared_namespace_history(
     Ok(())
 }
 
-pub(crate) fn responses_mcp_dispatch_identities(
-    request: &Value,
-) -> Result<HashMap<String, (String, String)>, String> {
-    Ok(
-        NamespaceToolIdentityRegistry::from_request(request, "openai-responses")?
-            .restore_identities(),
-    )
-}
-
 pub(super) fn normalize_openai_chat_namespace_history_names(
     payload: &mut Value,
 ) -> Result<(), String> {

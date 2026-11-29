@@ -64,27 +64,6 @@ pub(crate) fn anthropic_messages_url(base_url: &str) -> String {
     format!("{}/v1/messages?beta=true", base_url.trim_end_matches('/'))
 }
 
-pub(crate) fn build_v3_anthropic_messages_transport_request_from_v3_provider_08(
-    wire: V3Provider12ResponsesWirePayload,
-) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    build_v3_anthropic_messages_transport_request_from_v3_provider_08_with_provider_headers(
-        wire,
-        Vec::new(),
-    )
-}
-
-pub(crate) fn build_v3_anthropic_messages_transport_request_from_v3_provider_08_with_provider_headers(
-    wire: V3Provider12ResponsesWirePayload,
-    provider_headers: Vec<V3ProviderRequestHeader>,
-) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    build_v3_provider_transport_request_from_parts(
-        V3HubProviderWireProtocol::Anthropic,
-        V3ProviderWireTransportContext::from_wire(&wire),
-        wire.body().clone(),
-        provider_headers,
-    )
-}
-
 pub(crate) fn build_v3_provider_transport_request_for_protocol(
     provider_protocol: V3HubProviderWireProtocol,
     wire: V3Provider12ResponsesWirePayload,

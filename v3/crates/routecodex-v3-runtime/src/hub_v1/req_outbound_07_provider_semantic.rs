@@ -87,15 +87,6 @@ impl V3HubReqOutbound07ProviderSemantic {
     pub(crate) fn governed_payload(&self) -> &Value {
         self.previous.previous.governed_payload()
     }
-
-    pub(crate) fn transport_intent(&self) -> V3HubTransportIntent {
-        self.previous
-            .previous
-            .previous
-            .previous
-            .previous
-            .transport_intent
-    }
 }
 
 pub(crate) struct V3HubReqOutbound07StandardProjection {

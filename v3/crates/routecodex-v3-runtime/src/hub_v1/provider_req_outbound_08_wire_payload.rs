@@ -217,10 +217,6 @@ impl V3ProviderReqOutbound08WirePayload {
         self.previous.previous.provider_protocol
     }
 
-    pub(crate) fn into_provider_wire(self) -> Option<V3Provider12ResponsesWirePayload> {
-        self.wire
-    }
-
     #[cfg(test)]
     pub(super) fn from_test_parts(
         previous: ProviderReqCompat06ProviderCompat,

@@ -6,9 +6,6 @@ use crate::operation_runner::plan_execution::{
 };
 use serde_json::json;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot};
 
 fn set_provider_interface_base_url(
     manifest: &mut V3Config05ManifestPublished,
@@ -46,84 +43,6 @@ fn acquire_rescue_probe(
         .acquire_provider_cooldown_rescue_probe(provider_id, Some(auth_alias), Some(model_id))
         .expect("rescue probe acquisition")
         .expect("rescue probe must be acquired")
-}
-
-async fn serve_one_responses_probe(listener: TcpListener) {
-    let (mut socket, _) = listener
-        .accept()
-        .await
-        .expect("provider probe listener must accept one request");
-    let mut request = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    loop {
-        let read = tokio::time::timeout(Duration::from_secs(1), socket.read(&mut chunk))
-            .await
-            .expect("provider probe request headers must arrive")
-            .expect("provider probe request must be readable");
-        if read == 0 {
-            break;
-        }
-        request.extend_from_slice(&chunk[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let body = r#"{"status":"completed"}"#;
-    let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    socket
-        .write_all(response.as_bytes())
-        .await
-        .expect("provider probe response must be writable");
-}
-
-async fn serve_two_gated_responses_probes(
-    listener: TcpListener,
-    arrivals: mpsc::UnboundedSender<()>,
-    release: oneshot::Receiver<()>,
-) {
-    let mut sockets = Vec::with_capacity(2);
-    for _ in 0..2 {
-        let (mut socket, _) = listener
-            .accept()
-            .await
-            .expect("provider probe listener must accept both requests");
-        let mut request = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        loop {
-            let read = tokio::time::timeout(Duration::from_secs(1), socket.read(&mut chunk))
-                .await
-                .expect("provider probe request headers must arrive")
-                .expect("provider probe request must be readable");
-            if read == 0 {
-                break;
-            }
-            request.extend_from_slice(&chunk[..read]);
-            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                break;
-            }
-        }
-        arrivals
-            .send(())
-            .expect("probe test must observe both requests");
-        sockets.push(socket);
-    }
-    release
-        .await
-        .expect("test must release both provider probes");
-    let body = r#"{"status":"completed"}"#;
-    let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    for mut socket in sockets {
-        socket
-            .write_all(response.as_bytes())
-            .await
-            .expect("provider probe response must be writable");
-    }
 }
 
 #[test]

@@ -230,10 +230,6 @@ impl V3HookRegistry {
         )
     }
 
-    pub(crate) fn request_key_catalog(&self) -> &V3DirectRequestKeyHookCatalog {
-        &self.request_key_catalog
-    }
-
     pub(crate) fn direct_sse_typed_hooks(&self) -> V3DirectSseTypedHookCatalog {
         self.direct_sse_typed_hooks
     }
@@ -426,6 +422,7 @@ fn responses_direct_route_hook(
     build_v3_responses_direct_11_policy_from_v3_target_10(selected, standardized)
 }
 
+#[cfg(test)]
 pub(crate) fn responses_direct_request_projection_hook(
     policy: &V3ResponsesDirect11Policy,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
@@ -841,6 +838,7 @@ fn provider_error_source(
     move |error| build_v3_provider_error_source(stage, error)
 }
 
+#[cfg(test)]
 pub(crate) fn chat_direct_request_projection_hook(
     policy: &V3ChatDirect11Policy,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
@@ -848,6 +846,7 @@ pub(crate) fn chat_direct_request_projection_hook(
     chat_direct_request_projection_hook_with_key_catalog(policy, &catalog)
 }
 
+#[cfg(test)]
 pub(crate) fn chat_direct_request_projection_hook_with_key_catalog(
     policy: &V3ChatDirect11Policy,
     key_catalog: &V3DirectRequestKeyHookCatalog,

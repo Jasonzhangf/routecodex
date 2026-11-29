@@ -168,12 +168,13 @@ pub struct V3ProviderActionAdmission {
     pub released_by_success: bool,
     pub reevaluate_after_terminal: bool,
     pub refreshed_recovery_witness: Option<V3Error05RecoveryAdmissionWitness>,
-    permit: Option<V3ProviderActionPermit>,
+    _permit: Option<V3ProviderActionPermit>,
 }
 
+#[cfg(test)]
 impl V3ProviderActionAdmission {
     pub(crate) fn take_permit(&mut self) -> Option<V3ProviderActionPermit> {
-        self.permit.take()
+        self._permit.take()
     }
 }
 
@@ -284,28 +285,6 @@ impl Drop for V3ProviderActionPermit {
 }
 
 impl V3ProviderActionGate {
-    pub(crate) fn try_admit_observation(
-        &self,
-        key: &V3ProviderActionGateKey,
-    ) -> Result<Option<V3ProviderActionPermit>, String> {
-        let mut states = self.lock_states()?;
-        let Some(state) = states.get_mut(key) else {
-            return Ok(None);
-        };
-        let now = Instant::now();
-        if now < state.next_admission_at || state.admitted_generation.is_some() {
-            return Ok(None);
-        }
-        state.admitted_generation = Some(state.generation);
-        state.updated_at = now;
-        Ok(Some(V3ProviderActionPermit {
-            gate: self.clone(),
-            key: key.clone(),
-            generation: state.generation,
-            armed: true,
-        }))
-    }
-
     pub fn process_shared() -> Self {
         static SHARED: OnceLock<V3ProviderActionGate> = OnceLock::new();
         SHARED.get_or_init(Self::default).clone()
@@ -333,7 +312,7 @@ impl V3ProviderActionGate {
             released_by_success: false,
             reevaluate_after_terminal: false,
             refreshed_recovery_witness: None,
-            permit: None,
+            _permit: None,
         };
         if !Self::commit_terminal_generation_locked(
             &mut states,
@@ -794,7 +773,7 @@ impl V3ProviderActionWaiter {
                         released_by_success: true,
                         reevaluate_after_terminal: false,
                         refreshed_recovery_witness: None,
-                        permit: None,
+                        _permit: None,
                     };
                     unregister_waiter(state, self.ticket);
                     self.registered = false;
@@ -812,7 +791,7 @@ impl V3ProviderActionWaiter {
                         refreshed_recovery_witness: Some(
                             self.key.recovery_witness(state.generation)?,
                         ),
-                        permit: None,
+                        _permit: None,
                     };
                     unregister_waiter(state, self.ticket);
                     self.registered = false;
@@ -839,7 +818,7 @@ impl V3ProviderActionWaiter {
                         released_by_success: false,
                         reevaluate_after_terminal: false,
                         refreshed_recovery_witness: None,
-                        permit: self.admit_action.then(|| V3ProviderActionPermit {
+                        _permit: self.admit_action.then(|| V3ProviderActionPermit {
                             gate: self.gate.clone(),
                             key: self.key.clone(),
                             generation: admission_generation,

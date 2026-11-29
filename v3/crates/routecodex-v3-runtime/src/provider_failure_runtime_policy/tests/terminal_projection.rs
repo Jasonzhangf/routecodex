@@ -11,7 +11,6 @@ async fn transient_terminal_projection_releases_action_admission() {
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -24,7 +23,6 @@ async fn transient_terminal_projection_releases_action_admission() {
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -40,7 +38,6 @@ async fn transient_terminal_projection_releases_action_admission() {
             None,
             &mut V3RelayProviderFailurePolicyState {
                 failed_candidates: &mut failed_candidates,
-                same_candidate_retries: &mut same_candidate_retries,
                 trace: &mut trace,
                 last_external_http: &mut None,
             },
@@ -114,7 +111,6 @@ targets = [
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -123,7 +119,6 @@ targets = [
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
             .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let matched_policy = manifest
@@ -142,7 +137,6 @@ targets = [
         Some(matched_policy),
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -159,10 +153,6 @@ targets = [
         result.event.action
     );
     assert!(result.retry_selected.is_none());
-    assert!(
-        same_candidate_retries.values().all(|retries| *retries == 0),
-        "reselect exhaustion must not consume a same-candidate retry budget"
-    );
     assert!(!trace.contains(&"V3TargetLocalRetried"));
     assert!(!trace.contains(&"V3DefaultFloorBackoffWait"));
 }
@@ -215,7 +205,6 @@ targets = [
         _ => panic!("valid fixture must select the provider"),
     };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -224,9 +213,6 @@ targets = [
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
             .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy {
-            same_candidate_retries: 3,
-        },
         deterministic_sample: 0,
     };
     let matched_policy = manifest
@@ -251,7 +237,6 @@ targets = [
         Some(matched_policy),
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut last_external_http,
         },
@@ -264,10 +249,6 @@ targets = [
         "terminal_request_local_provider_compat_exhausted"
     );
     assert!(result.retry_selected.is_none());
-    assert!(
-        same_candidate_retries.values().all(|retries| *retries == 0),
-        "request-local compat must not consume a same-candidate retry budget"
-    );
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     // The request-local compat failure is the terminal, but the real upstream 429
     // head that arrived on an earlier attempt is still the provider terminal's
@@ -385,7 +366,6 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
     );
     let mut last_external_http = Some(upstream.clone());
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -394,7 +374,6 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-final")
             .expect("failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -408,7 +387,6 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut last_external_http,
         },
