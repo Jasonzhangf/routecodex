@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 const repo = resolve(import.meta.dirname, '../..', '..');
 const codecPath = resolve(
   repo,
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_sse_json_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs',
 );
 const source = readFileSync(codecPath, 'utf8');
 const failures = [];

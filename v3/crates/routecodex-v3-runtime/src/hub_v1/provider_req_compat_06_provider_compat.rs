@@ -322,25 +322,25 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
     Ok((result, custom_tool_function_binding, drops))
 }
 
-#[path = "provider_req_compat_06_output_cap.rs"]
+#[path = "operators/provider_compat/provider_req_compat_06_output_cap.rs"]
 mod provider_req_compat_06_output_cap;
 use provider_req_compat_06_output_cap::project_provider_declared_output_cap;
 
-#[path = "provider_req_compat_06_image_placeholder.rs"]
+#[path = "operators/provider_compat/provider_req_compat_06_image_placeholder.rs"]
 mod image_placeholder;
 pub(crate) use image_placeholder::project_image_part;
 
-#[path = "provider_req_compat_06_reasoning_effort.rs"]
+#[path = "operators/provider_compat/provider_req_compat_06_reasoning_effort.rs"]
 mod provider_req_compat_06_reasoning_effort;
 use provider_req_compat_06_reasoning_effort::project_reasoning_effort_for_selected_target_with_drops;
 
-#[path = "provider_req_compat_06_deepseek.rs"]
+#[path = "operators/provider_compat/provider_req_compat_06_deepseek.rs"]
 mod provider_req_compat_06_deepseek;
 use provider_req_compat_06_deepseek::{
     is_v3_deepseek_v4_compat_model, normalize_deepseek_tool_choice,
 };
 
-#[path = "provider_req_compat_06_glm.rs"]
+#[path = "operators/provider_compat/provider_req_compat_06_glm.rs"]
 mod provider_req_compat_06_glm;
 use provider_req_compat_06_glm::drop_glm_unsupported_chat_fields;
 
@@ -1905,6 +1905,7 @@ mod tests {
         );
     }
 
-    #[path = "provider_req_compat_06_extra_tests.rs"]
-    mod provider_req_compat_06_extra_tests;
+    mod provider_req_compat_06_extra_tests {
+        include!("operators/provider_compat/provider_req_compat_06_provider_compat/tests/provider_req_compat_06_extra_tests.rs");
+    }
 }

@@ -11,13 +11,13 @@ use routecodex_v3_error::V3ErrorSourceKind;
 
 pub(crate) async fn collapse_direct_client_sse_to_json(
     mut stream: crate::nodes::V3CommittedClientSseStream,
-) -> crate::shared::V3DirectSourceResult<serde_json::Value> {
+) -> crate::shared_parts::V3DirectSourceResult<serde_json::Value> {
     use futures_util::StreamExt;
     let mut reducer = crate::hub_v1::V3OpenAiChatSseReducerState::default();
     while let Some(frame) = stream.next().await {
         for value in parse_direct_sse_json_frames(&frame) {
             reducer.apply_chunk(&value).map_err(|error| {
-                crate::shared::direct_plain_error(
+                crate::shared_parts::direct_plain_error(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3HubRespChatProcess03Governed",
                     "direct_sse_non_stream_reduce_failed",
@@ -27,7 +27,7 @@ pub(crate) async fn collapse_direct_client_sse_to_json(
         }
     }
     reducer.materialize_completion().map_err(|error| {
-        crate::shared::direct_plain_error(
+        crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRespChatProcess03Governed",
             "direct_sse_non_stream_materialize_failed",

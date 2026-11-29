@@ -9,7 +9,7 @@ const verifier = resolve(
   repoRoot,
   'v3/scripts/architecture/verify-v3-anthropic-relay-protocol-hooks.mjs',
 );
-const source = 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_hooks.rs';
+const source = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_hooks.rs';
 const tests = 'v3/crates/routecodex-v3-runtime/tests/hub_anthropic_relay_protocol_hooks.rs';
 const fixtures = [
   [

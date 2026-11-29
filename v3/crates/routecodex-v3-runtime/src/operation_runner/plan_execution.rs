@@ -188,7 +188,7 @@ impl PlanExecutionOperator {
     fn decide_execution_mode(
         &self,
         selected: V3Target10ConcreteProviderSelected,
-    ) -> crate::shared::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision> {
+    ) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision> {
         let (entry_protocol, allowed_modes) = match &self.mode_policy {
             V3PlanExecutionModePolicy::RelayOnly { entry_protocol } => {
                 (*entry_protocol, vec!["relay".to_string()])
@@ -202,7 +202,7 @@ impl PlanExecutionOperator {
                     .iter()
                     .any(|mode| mode.eq_ignore_ascii_case("direct"))
                 {
-                    return Err(crate::shared::direct_plain_error(
+                    return Err(crate::shared_parts::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3Execution11ProtocolDecision",
                         "native_compact_direct_not_allowed",

@@ -34,7 +34,7 @@ edges:
     binding_kind: h1_typed_test
     owner_feature_id: v3.hub_pipeline_static_skeleton
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
     callee_symbol: build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_resp_compat_02_provider_compat.rs
     resource_flow:
@@ -53,7 +53,7 @@ edges:
     binding_kind: h1_typed_test
     owner_feature_id: v3.hub_pipeline_static_skeleton
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
     callee_symbol: build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs
     resource_flow:
@@ -72,7 +72,7 @@ edges:
     binding_kind: h1_typed_test
     owner_feature_id: v3.hub_pipeline_static_skeleton
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
     callee_symbol: build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
     resource_flow:
@@ -91,7 +91,7 @@ edges:
     binding_kind: h1_typed_test
     owner_feature_id: v3.hub_pipeline_static_skeleton
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
     callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     resource_flow:
@@ -110,7 +110,7 @@ edges:
     binding_kind: h1_typed_test
     owner_feature_id: v3.hub_pipeline_static_skeleton
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
     callee_symbol: try_build_v3_server_resp_outbound_06_with_framer
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
     resource_flow:

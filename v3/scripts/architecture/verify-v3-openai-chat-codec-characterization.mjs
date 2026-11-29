@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = process.cwd();
-const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_codec.rs';
+const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs';
 const source = readFileSync(resolve(root, sourcePath), 'utf8');
 const tests = readFileSync(resolve(root, 'v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs'), 'utf8');
 const failures = [];
@@ -42,7 +42,7 @@ requireAll(tests, 'focused OpenAI Chat codec tests', [
 for (const path of [
   ...filesBelow('v3/crates/routecodex-v3-server/src'),
   ...filesBelow('v3/crates/routecodex-v3-provider-responses/src'),
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/resource_hooks.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/resource_hooks.rs',
 ]) {
   const text = readFileSync(resolve(root, path), 'utf8');
   if (/V3OpenAiChatCodecStage|characterize_v3_openai_chat/.test(text)) fail(`${path}: characterization must not register runtime wiring`);

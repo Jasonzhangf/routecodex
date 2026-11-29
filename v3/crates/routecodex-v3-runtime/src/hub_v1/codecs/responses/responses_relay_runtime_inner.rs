@@ -6,6 +6,65 @@ use crate::operation_runner::plan_execution::{
 };
 use serde_json::{json, Value};
 
+fn map_responses_plan_stop_to_failure(
+    stop: V3PlanExecutionStop,
+    request_execution_control: &mut crate::execution_control::V3RequestExecutionControl,
+    client_response_transport_intent: V3HubTransportIntent,
+    attempts: usize,
+    last_external_http: Option<&routecodex_v3_error::V3ExternalHttpWitness>,
+    provider_failure_events: &[V3RuntimeProviderFailureObservation],
+) -> Result<V3ResponsesRelayProviderFailure, V3ResponsesRelayRuntimeError> {
+    match stop {
+        V3PlanExecutionStop::Failed(source) => Err(V3ResponsesRelayRuntimeError::Target(format!(
+            "{}: {}",
+            source.code, source.message
+        ))),
+        V3PlanExecutionStop::OperatorFault(fault) => Ok(
+            terminalize_v3_responses_relay_provider_failure(
+                V3ResponsesRelayProviderFailure::from(fault),
+                last_external_http.cloned(),
+            ),
+        ),
+        V3PlanExecutionStop::Exhausted {
+            exhaustion, source, ..
+        } => {
+            let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
+            let failure = V3ResponsesRelayProviderFailure {
+                attempt_source: None,
+                status: 502,
+                provider_status: None,
+                provider_body_read_failure: None,
+                policy_error_type: "selected_target_exhausted".to_string(),
+                policy_error_message: format!(
+                    "selected target exhausted after {:?}",
+                    exhaustion.attempted_candidates
+                ),
+                provider_id: "none".to_string(),
+                source_stage: "V3Target10ConcreteProviderSelected",
+                observability: Some(build_v3_responses_relay_exhaustion_observability(
+                    &exhaustion,
+                    client_response_transport_intent,
+                    attempts,
+                )),
+                terminal_projection: None,
+                terminal_disposition: None,
+                error_operator_fault: None,
+                failed_attempt_evidence: None,
+                matched_policy: None,
+                response_processing_code: None,
+            };
+            let terminal = super::responses_relay_failures::terminalize_v3_responses_relay_provider_failure_with_source(
+                failure, source, witness,
+            );
+            Ok(if provider_failure_events.is_empty() {
+                terminal
+            } else {
+                attach_v3_provider_failure_events_to_failure(terminal, provider_failure_events)
+            })
+        }
+    }
+}
+
 fn build_v3_responses_relay_exhaustion_observability(
     exhaustion: &routecodex_v3_target::V3TargetExhaustion,
     transport_intent: V3HubTransportIntent,
@@ -245,7 +304,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 }
             };
         }
-        let request_execution_control = match initial_relay_seeds.request_execution_control {
+        let mut request_execution_control = match initial_relay_seeds.request_execution_control {
             Some(control) => control,
             None => {
                 crate::nodes::V3RequestExecutionControl::from_manifest(manifest, &input.server_id)
@@ -302,54 +361,16 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             .await
             {
                 Ok(plan) => plan,
-                Err(V3PlanExecutionStop::Failed(source)) => {
-                    return Err(V3ResponsesRelayRuntimeError::Target(format!(
-                        "{}: {}",
-                        source.code, source.message
-                    )));
-                }
-                Err(V3PlanExecutionStop::OperatorFault(fault)) => {
-                    return Ok(provider_failure_output(
-                        V3ResponsesRelayProviderFailure::from(fault),
-                        trace,
-                        0,
-                    ));
-                }
-                Err(V3PlanExecutionStop::Exhausted {
-                    exhaustion, source, ..
-                }) => {
-                    let failure = V3ResponsesRelayProviderFailure {
-                        attempt_source: None,
-                        status: 502,
-                        provider_status: None,
-                        provider_body_read_failure: None,
-                        policy_error_type: "selected_target_exhausted".to_string(),
-                        policy_error_message: format!(
-                            "selected target exhausted after {:?}",
-                            exhaustion.attempted_candidates
-                        ),
-                        provider_id: "none".to_string(),
-                        source_stage: "V3Target10ConcreteProviderSelected",
-                        observability: Some(build_v3_responses_relay_exhaustion_observability(
-                            &exhaustion,
-                            client_response_transport_intent,
-                            observability_accumulator.attempts(),
-                        )),
-                        terminal_projection: None,
-                        terminal_disposition: None,
-                        error_operator_fault: None,
-                        failed_attempt_evidence: None,
-                        matched_policy: None,
-                        response_processing_code: None,
-                    };
-                    let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
-                    return Ok(provider_failure_output(
-                        super::responses_relay_failures::terminalize_v3_responses_relay_provider_failure_with_source(
-                            failure, source, witness,
-                        ),
-                        trace,
-                        0,
-                    ));
+                Err(stop) => {
+                    let failure = map_responses_plan_stop_to_failure(
+                        stop,
+                        &mut request_execution_control,
+                        client_response_transport_intent,
+                        observability_accumulator.attempts(),
+                        None,
+                        &[],
+                    )?;
+                    return Ok(provider_failure_output(failure, trace, 0));
                 }
             };
         let initial_execution_mode = initial_plan.execution_mode;
@@ -441,64 +462,16 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         request_local_busy_candidates = BTreeSet::new();
                         (plan.selected, plan.protocol_decision)
                     }
-                    Err(V3PlanExecutionStop::Failed(source)) => {
-                        return Err(V3ResponsesRelayRuntimeError::Target(format!(
-                            "{}: {}",
-                            source.code, source.message
-                        )));
-                    }
-                    Err(V3PlanExecutionStop::OperatorFault(fault)) => {
-                        return Ok(provider_failure_output(
-                            terminalize_v3_responses_relay_provider_failure(
-                                V3ResponsesRelayProviderFailure::from(fault),
-                                last_external_http.clone(),
-                            ),
-                            trace,
-                            0,
-                        ));
-                    }
-                    Err(V3PlanExecutionStop::Exhausted {
-                        exhaustion,
-                        source,
-                        ..
-                    }) => {
-                        let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
-                        let failure = V3ResponsesRelayProviderFailure {
-                            attempt_source: None,
-                            status: 502,
-                            provider_status: None,
-                            provider_body_read_failure: None,
-                            policy_error_type: "selected_target_exhausted".to_string(),
-                            policy_error_message: format!(
-                                "selected target exhausted after {:?}",
-                                exhaustion.attempted_candidates
-                            ),
-                            provider_id: "none".to_string(),
-                            source_stage: "V3Target10ConcreteProviderSelected",
-                            observability: Some(build_v3_responses_relay_exhaustion_observability(
-                                &exhaustion,
-                                client_response_transport_intent,
-                                attempt_budget.transport_attempts(),
-                            )),
-                            terminal_projection: None,
-                            terminal_disposition: None,
-                            error_operator_fault: None,
-                            failed_attempt_evidence: None,
-                            matched_policy: None,
-                            response_processing_code: None,
-                        };
-                        return Ok(provider_failure_output(
-                            attach_v3_provider_failure_events_to_failure(
-                                super::responses_relay_failures::terminalize_v3_responses_relay_provider_failure_with_source(
-                                    failure,
-                                    source,
-                                    witness,
-                                ),
-                                &provider_failure_events,
-                            ),
-                            trace,
-                            0,
-                        ));
+                    Err(stop) => {
+                        let failure = map_responses_plan_stop_to_failure(
+                            stop,
+                            &mut request_execution_control,
+                            client_response_transport_intent,
+                            attempt_budget.transport_attempts(),
+                            last_external_http.as_ref(),
+                            &provider_failure_events,
+                        )?;
+                        return Ok(provider_failure_output(failure, trace, 0));
                     }
                 }
             };
@@ -1176,7 +1149,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     let client_body = project_v3_responses_relay_client_body(
                         client_response_transport_intent,
                         finalized_provider_value,
-                        crate::shared::v3_strip_client_response_id_enabled_for_server(
+                        crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                             manifest,
                             &input.server_id,
                         ),
@@ -1493,7 +1466,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     let client_body = project_v3_responses_relay_client_body(
                         client_response_transport_intent,
                         finalized_provider_value,
-                        crate::shared::v3_strip_client_response_id_enabled_for_server(
+                        crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                             manifest,
                             &input.server_id,
                         ),

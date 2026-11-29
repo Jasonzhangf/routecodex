@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = process.cwd();
-const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_hooks.rs';
+const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_hooks.rs';
 const source = readFileSync(resolve(root, sourcePath), 'utf8');
 const hub = readFileSync(resolve(root, 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs'), 'utf8');
 const tests = readFileSync(

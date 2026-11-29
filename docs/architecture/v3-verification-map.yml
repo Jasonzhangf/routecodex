@@ -775,7 +775,7 @@ features:
   owner_scope: Relay request semantic source slice from V3HubReqInbound01ClientRaw through V3HubReqChatProcess04Governed only
   owner_modules:
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_request.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_relay_request_semantics.rs
   design:
   - docs/design/v3-hub-relay-fixed-pipeline-contract.md
@@ -852,7 +852,7 @@ features:
   owner_modules:
   - v3/crates/routecodex-v3-config/src/types.rs
   - v3/crates/routecodex-v3-config/src/validate.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/resource_hooks.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/resource_hooks.rs
   design:
   - docs/design/v3-hub-relay-fixed-pipeline-contract.md
   - docs/design/v3-hub-pipeline-static-skeleton-contract.md
@@ -930,7 +930,7 @@ features:
   owner_kind: rust_project_v3_protocol_codec_characterization
   owner_scope: Generic Anthropic protocol codec characterization across client input, Hub request semantic, provider wire, provider raw, Hub response semantic, and client projection
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
   - v3/scripts/architecture/verify-v3-anthropic-codec-characterization.mjs
   - v3/scripts/tests/v3-anthropic-codec-characterization-red-fixtures.mjs
@@ -985,7 +985,7 @@ features:
   owner_kind: rust_project_v3_protocol_codec_characterization
   owner_scope: Native OpenAI Chat protocol codec characterization only
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
   - scripts/architecture/verify-v3-openai-chat-codec-characterization.mjs
   - scripts/tests/v3-openai-chat-codec-characterization-red-fixtures.mjs
@@ -1022,7 +1022,7 @@ features:
   owner_kind: rust_project_v3_protocol_codec_characterization
   owner_scope: Native Gemini protocol codec characterization only
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
   - scripts/architecture/verify-v3-gemini-codec-characterization.mjs
   - scripts/tests/v3-gemini-codec-characterization-red-fixtures.mjs
@@ -1953,8 +1953,8 @@ features:
   owner_kind: rust_project_v3_controlled_runtime_integration
   owner_scope: Anthropic /v1/messages controlled Relay through the sole Hub v1 request/response lifecycle and generic Responses provider transport
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/anthropic_relay_anthropic_provider_wire_integration.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/src/bin/v3-anthropic-relay-driver.rs
@@ -2074,9 +2074,9 @@ features:
   owner_kind: rust_v3_openai_chat_relay_runtime
   owner_scope: Controlled /v1/chat/completions Relay through the sole Hub v1 Req01-Req09 and Resp01-Resp06 lifecycle
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_complete_chat_sse.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_complete_chat_sse.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server/issueff1e031_chat_markup.rs
   - v3/crates/routecodex-v3-server/src/executors.rs
   - v3/crates/routecodex-v3-server/src/frame_builders.rs
@@ -2157,7 +2157,7 @@ features:
   - provider event parsing stays in the selected provider codec selected before
     classification; event shape never selects a second protocol.
   - provider SSE data parsing and protocol-aware typed outcome are owned by
-    v3/crates/routecodex-v3-runtime/src/hub_v1/provider_sse_json_codec.rs.
+    v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs.
   - Responses, Anthropic, and OpenAI Chat lifecycle-only/empty terminal frames
     cannot authorize Direct client commit.
   - Direct Responses finish observation preserves exact explicit reasons across frames and infers only from actual completed text or client-executable calls; hosted/result/unfinished-only output cannot fabricate stop.
@@ -2382,20 +2382,20 @@ features:
   owner_modules:
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec/chat_extension_merge.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_codex_integer_values.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_codex_integer_values_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_json_hooks.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_extra_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_responses_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_terminal_semantics.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_extra_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_terminal_semantics.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed_inline_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/tool_thinking_hooks.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/signature_target_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/signature_target_projection_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_inline_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection_tests.rs
   - v3/crates/routecodex-v3-server/tests/namespace_cross_protocol_public.rs
   - v3/crates/routecodex-v3-server/tests/namespace_cross_protocol_public/anthropic_invalid.rs
   - v3/crates/routecodex-v3-server/tests/support/gemini_signature_filter_public.rs
@@ -2404,21 +2404,21 @@ features:
   - v3/crates/routecodex-v3-server/tests/namespace_signature_targets_public.rs
   - v3/crates/routecodex-v3-server/tests/namespace_native_discovery_public.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_responses_items.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_openai_chat_content_part.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_gemini.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_gemini_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_metadata.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_mcp_names.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_mcp_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_responses_items.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_openai_chat_content_part.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_gemini.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_gemini_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_metadata.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_mcp_names.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_mcp_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/reasoning_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_request_field_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
   - v3/crates/routecodex-v3-server/tests/issuefe23457_anthropic_tool_preservation_public.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_direct_tool_passthrough.rs
   - v3/crates/routecodex-v3-server/tests/openai_chat_namespace_names.rs
@@ -2647,7 +2647,7 @@ features:
   owner_kind: rust_v3_gemini_relay_runtime
   owner_scope: Controlled /v1beta/models/:model/generateContent Relay through the sole Hub v1 Req01-Req09 and Resp01-Resp06 lifecycle.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-config/src/validate.rs
   - v3/crates/routecodex-v3-virtual-router/src/lib.rs
@@ -2732,11 +2732,11 @@ features:
   owner_scope: Controlled Hub Relay Runtime closeout across JSON/SSE, Error01-06, side-channel isolation, one-response-exit, and Responses Relay
     source server entry.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/responses_provider_event_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/provider_stream_materialization.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_relay_runtime_closeout.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs
   - v3/crates/routecodex-v3-config
@@ -2974,11 +2974,11 @@ features:
   owner_scope: V3 protocol normalization maps protocols and validates shape only; tool identity pairing and uniqueness checks live in Chat Process govern nodes; provider compat nodes are typed runtime nodes
     that forbid tool governance and fallback repair.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_request.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/resource_hooks.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/resource_hooks.rs
   - v3/crates/routecodex-v3-config/src/types.rs
   - scripts/architecture/verify-v3-normalization-payload-logic-boundary.mjs
   - scripts/tests/v3-normalization-payload-logic-boundary-red-fixtures.mjs
@@ -3067,14 +3067,14 @@ features:
   owner_kind: rust_project_v3_structure_gate
   owner_scope: 'V3 module split ownership and affected consumer verification; source-count gates are retired.'
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime/response_closeout.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime/response_closeout.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_execution_control.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_timing.rs
   - docs/goals/v3-god-file-decomposition-plan.md
   - docs/architecture/wiki/v3-module-decomposition-sop.md
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/src/tests/mod.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/provider-compat-core
   - v3/crates/routecodex-v3-config
@@ -3181,7 +3181,7 @@ features:
   owner_kind: rust_v3_runtime_diagnostic_side_channel_and_server_console_projection
   owner_scope: Runtime publishes route/provider-failure observations at creation time; Server projects realtime human console lines and final deduped closeout.
   unit:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/src/console/impl_bulk.rs
@@ -3616,9 +3616,9 @@ features:
   owner_kind: rust_project_v3_runtime_skeleton
   owner_scope: Unified relay main-loop skeleton (VR retry / provider action recovery / error policy loop); per-protocol V3RelayProtocolCodec impls.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   required_gates:
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib
   - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_honors_configured_first_frame_timeout -- --nocapture
@@ -3639,7 +3639,7 @@ features:
   owner_kind: rust_project_v3_runtime_shared_helpers
   owner_scope: Shared relay failure strategy and helpers; anthropic keeps protocol-shaped local failure helpers (body shape differs), others converge.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs
   required_gates:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib
   - npm run verify:v3-architecture-ci
@@ -3670,8 +3670,8 @@ features:
   - v3/crates/routecodex-v3-runtime/src/image_history.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_image_placeholder.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_request.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_req_compat_06_image_placeholder.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   required_gates:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib hooks::tests::direct_responses_projection_preserves_current_image_for_selected_target
@@ -3721,9 +3721,9 @@ features:
   - v3/crates/routecodex-v3-provider-responses/src/provider_cooldown_probe.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
@@ -4042,8 +4042,8 @@ features:
   owner_modules:
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
   - v3/crates/routecodex-v3-runtime/src/execution_control.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime/provider_stream_materialization.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs
   - v3/crates/routecodex-v3-server/src/client_sse_transport.rs
   contract:
   - docs/goals/v3-responses-direct-precommit-sse-failure-test-design.md
@@ -4388,10 +4388,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_types.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime_helpers.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
   - v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
@@ -4611,9 +4611,9 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-server/src/endpoint_handlers.rs
   - v3/crates/routecodex-v3-server/src/websocket.rs
   - v3/crates/routecodex-v3-server/src/executors.rs
@@ -4742,7 +4742,7 @@ features:
   owner_scope: Public HTTP and unit verification preserves literal and unrecognized protocol-looking business text while governing declared control-marker leakage in Relay Chat Process.
   owner_modules:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_tests_extra.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server.rs
   - v3/crates/routecodex-v3-error/src/tests.rs
   mainline_bindings:

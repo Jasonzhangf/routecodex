@@ -58,7 +58,7 @@ const cases = [
   },
   {
     name: 'second selected-model writer appears',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs',
     mutate: (source) => source.replace('let mut responses_payload = Map::new();', 'let mut responses_payload = Map::new();\n    let wire_model = "illegal";\n    responses_payload.insert("model".to_string(), Value::String(wire_model.to_string()));'),
     diagnostic: /selected wire-model semantic write must have one owner/u,
   },

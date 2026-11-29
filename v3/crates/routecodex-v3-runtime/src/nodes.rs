@@ -18,7 +18,7 @@ pub(crate) use crate::execution_control::{
 };
 
 pub(crate) type V3SseAttemptStream =
-    Pin<Box<dyn Stream<Item = crate::shared::V3DirectSourceResult<V3SseAttemptFrame>> + Send>>;
+    Pin<Box<dyn Stream<Item = crate::shared_parts::V3DirectSourceResult<V3SseAttemptFrame>> + Send>>;
 pub use crate::execution_control::{
     V3AttemptSuccessReceipt, V3CommittedClientSseStream, V3CommittedSseTerminal,
     V3RequestExecutionControl,
@@ -230,7 +230,7 @@ pub struct V3Execution11ProtocolDecision {
 pub type V3ClientSseStream =
     Pin<Box<dyn Stream<Item = Result<Vec<u8>, V3Error01SourceRaised>> + Send>>;
 pub(crate) type V3ProviderAttemptSseInnerStream =
-    Pin<Box<dyn Stream<Item = crate::shared::V3DirectSourceResult<Vec<u8>>> + Send>>;
+    Pin<Box<dyn Stream<Item = crate::shared_parts::V3DirectSourceResult<Vec<u8>>> + Send>>;
 pub(crate) struct V3ProviderAttemptSseStream {
     inner: V3ProviderAttemptSseInnerStream,
 }
@@ -242,7 +242,7 @@ impl V3ProviderAttemptSseStream {
 }
 
 impl Stream for V3ProviderAttemptSseStream {
-    type Item = crate::shared::V3DirectSourceResult<Vec<u8>>;
+    type Item = crate::shared_parts::V3DirectSourceResult<Vec<u8>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.inner).poll_next(cx)
@@ -754,8 +754,8 @@ pub fn build_v3_responses_direct_11_policy_from_v3_target_10(
 
 pub(crate) fn raise_v3_execution_11_protocol_decision_failure(
     source: V3Error01SourceRaised,
-) -> crate::shared::V3DirectSourceError {
-    crate::shared::direct_plain_error(
+) -> crate::shared_parts::V3DirectSourceError {
+    crate::shared_parts::direct_plain_error(
         source.source_kind,
         source.source_stage,
         source.code,

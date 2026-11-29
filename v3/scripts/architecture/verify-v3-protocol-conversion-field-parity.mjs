@@ -26,10 +26,10 @@ const paths = {
   matrixReview: 'docs/architecture/reviews/v3-protocol-semantic-matrix-review.md',
   fieldMatrixHtml: 'docs/architecture/wiki/html/v3-protocol-semantic-field-matrix.html',
   gapCloseoutPlan: 'docs/goals/v3-protocol-semantic-field-gap-closeout-plan.md',
-  responsesOpenaiCodec: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs',
-  requestOutboundFormat: 'v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format.rs',
-  requestOutboundResponsesItems: 'v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_responses_items.rs',
-  anthropicCodec: 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs',
+  responsesOpenaiCodec: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs',
+  requestOutboundFormat: 'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs',
+  requestOutboundResponsesItems: 'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_responses_items.rs',
+  anthropicCodec: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs',
 };
 const readYaml = (file) => YAML.parse(readFileSync(resolve(repoRoot, file), 'utf8'));
 const fieldMatrix = readYaml(paths.fieldMatrix);
@@ -77,8 +77,8 @@ for (const [id, storage, projections] of [
 }
 const ownedPaths = (projectionModules?.modules ?? []).flatMap((module) => module.owned_paths ?? []);
 for (const file of [
-  'responses_openai_codec.rs', 'request_outbound_format.rs', 'anthropic_codec.rs',
-  'anthropic_codec/projection_context.rs', 'anthropic_request_field_projection.rs', 'gemini_codec.rs',
+  'codecs/responses/responses_openai_codec.rs', 'operators/outbound_format/request_outbound_format.rs', 'codecs/anthropic/anthropic_codec.rs',
+  'codecs/anthropic/anthropic_codec/projection_context.rs', 'codecs/anthropic/anthropic_request_field_projection.rs', 'codecs/gemini/gemini_codec.rs',
   'provider_req_compat_06_provider_compat.rs',
 ]) {
   const path = `v3/crates/routecodex-v3-runtime/src/hub_v1/${file}`;
@@ -213,7 +213,7 @@ if ([...(feature?.owner_files ?? []), ...(feature?.allowed_paths ?? [])].some((p
 if ((feature?.mainline_bindings ?? []).some((entry) => String(entry).includes('responses-chat-req-negative'))) failures.push(`${paths.functionMap}: projectable malformed arguments must not retain negative mainline bindings`);
 const chain = (mainlineMap?.chains ?? []).find((entry) => entry?.chain_id === parityId);
 const malformed = (chain?.edges ?? []).find((edge) => edge?.step_id === 'v3-protocol-field-parity-responses-chat-malformed-arguments-project-01');
-const codec = 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs';
+const codec = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs';
 for (const [key, expected] of Object.entries({
   from_node: 'ProviderReqCompat06ProviderCompat', to_node: 'V3ProviderReqOutbound08WirePayload',
   caller_symbol: 'build_v3_openai_chat_assistant_tool_call_message', caller_file: codec,
@@ -232,9 +232,9 @@ const compatError = (action?.edges ?? []).find((edge) => edge?.step_id === 'v3-p
 for (const [key, expected] of Object.entries({
   from_node: 'ProviderReqCompat06ProviderCompat', to_node: 'V3Error05ExecutionDecision',
   caller_symbol: 'execute_v3_responses_relay_runtime_inner_with_refill',
-  caller_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs',
+  caller_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
   callee_symbol: 'handle_v3_responses_relay_provider_failure',
-  callee_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs',
+  callee_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
 })) {
   if (compatError?.[key] !== expected) failures.push(`${paths.mainlineMap}: ProviderReqCompat06 typed failure edge ${key} must be ${expected}`);
 }

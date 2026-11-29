@@ -19,6 +19,8 @@ pub use provider_compat_error::{
 };
 pub(crate) use provider_req_compat_06_provider_compat::apply_v3_provider_req_compat_to_provider_payload_with_drops;
 
+#[path = "hub_v1/operators/provider_compat/provider_request_dry_run.rs"]
+
 mod provider_request_dry_run;
 pub(crate) use provider_request_dry_run::{
     captured_provider_response_for_dry_run, is_captured_provider_response_for_dry_run,
@@ -32,6 +34,7 @@ pub(crate) use provider_compat_shared::{
     provider_wire_protocol_for_selected_candidate, v3_provider_profile_requires_upstream_sse,
     V3ProviderWireTransportContext,
 };
+#[path = "hub_v1/skeleton/relay_runtime_shared.rs"]
 mod relay_runtime_shared;
 pub(crate) use relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, build_v3_relay_observability,
@@ -44,26 +47,37 @@ pub(crate) use relay_runtime_shared::{
     server_routing_group, terminalize_provider_failure, wrap_v3_relay_client_sse_usage_observation,
     V3RelayCommittedSseStream, V3RelayProjectedSseStream, V3RelayProviderFailure,
 };
+#[path = "hub_v1/skeleton/relay_runtime_core.rs"]
 mod relay_runtime_core;
 #[cfg(test)]
 pub(crate) use relay_runtime_core::v3_relay_transport_response_timeout;
 pub(crate) use relay_runtime_core::{
     v3_relay_transport_send_timeout, V3RelayCoreError, V3RelayProtocolCodec,
 };
+#[path = "hub_v1/codecs/responses/responses_openai_codec.rs"]
 mod responses_openai_codec;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_reasoning_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
+#[path = "hub_v1/sse_trees/responses_sse_tree.rs"]
 mod responses_sse_tree;
 pub use responses_sse_tree::*;
+#[path = "hub_v1/sse_trees/anthropic_sse_tree.rs"]
 mod anthropic_sse_tree;
+#[path = "hub_v1/sse_trees/openai_chat_sse_tree.rs"]
 mod openai_chat_sse_tree;
 pub use openai_chat_sse_tree::*;
+#[path = "hub_v1/operators/outbound_format/client_metadata_projection.rs"]
 mod client_metadata_projection;
+#[path = "hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs"]
 mod request_outbound_builtin_tool_projection;
+#[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
 mod request_outbound_format;
+#[path = "hub_v1/operators/outbound_format/request_outbound_mcp_names.rs"]
 mod request_outbound_mcp_names;
+#[path = "hub_v1/operators/outbound_format/request_outbound_metadata.rs"]
 mod request_outbound_metadata;
+#[path = "hub_v1/operators/outbound_format/request_outbound_tool_id.rs"]
 mod request_outbound_tool_id;
 pub(crate) use request_outbound_builtin_tool_projection::project_openai_responses_hosted_web_search_for_selected_target;
 pub(crate) use request_outbound_format::{
@@ -74,7 +88,9 @@ pub(crate) use request_outbound_format::{
     build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options,
     normalize_v3_openai_responses_provider_request_payload, project_gemini_store_to_wire,
 };
+#[path = "hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs"]
 mod anthropic_codec_tool_projection;
+#[path = "hub_v1/codecs/anthropic/anthropic_request_field_projection.rs"]
 mod anthropic_request_field_projection;
 
 mod req_inbound_01_client_raw;
@@ -90,6 +106,7 @@ mod req_target_06_resolved;
 pub use req_target_06_resolved::*;
 mod req_outbound_07_provider_semantic;
 pub use req_outbound_07_provider_semantic::*;
+#[path = "hub_v1/operators/provider_compat/provider_req_compat_06_drop.rs"]
 mod provider_req_compat_06_drop;
 mod provider_req_compat_06_provider_compat;
 pub use provider_req_compat_06_drop::*;
@@ -102,21 +119,26 @@ mod provider_resp_inbound_01_raw;
 pub use provider_resp_inbound_01_raw::*;
 mod provider_resp_compat_02_provider_compat;
 pub use provider_resp_compat_02_provider_compat::*;
+#[path = "hub_v1/sse_trees/provider_sse_json_codec.rs"]
 mod provider_sse_json_codec;
 pub use provider_sse_json_codec::v3_direct_responses_finish_reason;
 pub(crate) use provider_sse_json_codec::*;
+#[path = "hub_v1/operators/provider_compat/provider_attempt_business_content.rs"]
 mod provider_attempt_business_content;
 pub(crate) use provider_attempt_business_content::*;
+#[path = "hub_v1/operators/chat_process_resp/resp_chat_process_complete_chat_sse.rs"]
 mod resp_chat_process_complete_chat_sse;
 pub(crate) use resp_chat_process_complete_chat_sse::{
     projected_sse_has_business_content, V3RelayCompleteResponseError,
 };
 #[cfg(test)]
+#[path = "hub_v1/sse_trees/provider_sse_json_codec_mcp_namespace_tests.rs"]
 mod provider_sse_json_codec_mcp_namespace_tests;
 mod resp_inbound_02_normalized;
 pub use resp_inbound_02_normalized::*;
 mod resp_chat_process_03_governed;
 pub use resp_chat_process_03_governed::*;
+#[path = "hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs"]
 mod resp_chat_process_codex_integer_values;
 pub use responses_relay_runtime::execute_v3_responses_relay_runtime_with_default_transport_health;
 mod resp_outbound_05_client_semantic;
@@ -124,35 +146,53 @@ pub use resp_outbound_05_client_semantic::*;
 mod server_resp_outbound_06_client_frame;
 pub use server_resp_outbound_06_client_frame::*;
 
+#[path = "hub_v1/skeleton/relay_request.rs"]
+
 mod relay_request;
 pub use relay_request::*;
+#[path = "hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs"]
 mod tool_thinking_hooks;
 pub use tool_thinking_hooks::*;
+#[path = "hub_v1/codecs/anthropic/anthropic_codec.rs"]
 mod anthropic_codec;
 pub use anthropic_codec::*;
+#[path = "hub_v1/codecs/openai_chat/openai_chat_codec.rs"]
 mod openai_chat_codec;
 pub use openai_chat_codec::*;
+#[path = "hub_v1/codecs/gemini/gemini_codec.rs"]
 mod gemini_codec;
+#[path = "hub_v1/codecs/gemini/gemini_responses_codec.rs"]
 mod gemini_responses_codec;
+#[path = "hub_v1/codecs/gemini/gemini_terminal_semantics.rs"]
 mod gemini_terminal_semantics;
 pub use gemini_codec::*;
+#[path = "hub_v1/codecs/gemini/gemini_request_normalization.rs"]
 mod gemini_request_normalization;
 pub use gemini_request_normalization::*;
+#[path = "hub_v1/codecs/gemini/gemini_relay_runtime.rs"]
 mod gemini_relay_runtime;
 pub(crate) use gemini_relay_runtime::gemini_model_from_endpoint_path;
 pub use gemini_relay_runtime::*;
+#[path = "hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs"]
 mod openai_chat_relay_runtime;
 pub use openai_chat_relay_runtime::*;
+#[path = "hub_v1/codecs/responses/responses_relay_runtime.rs"]
 mod responses_relay_runtime;
 pub use responses_relay_runtime::*;
+#[path = "hub_v1/codecs/anthropic/anthropic_relay_hooks.rs"]
 mod anthropic_relay_hooks;
 pub use anthropic_relay_hooks::*;
+#[path = "hub_v1/codecs/anthropic/anthropic_relay_runtime.rs"]
 mod anthropic_relay_runtime;
 pub use anthropic_relay_runtime::*;
+#[path = "hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs"]
 mod anthropic_relay_runtime_codec;
 pub use anthropic_relay_runtime_codec::*;
+#[path = "hub_v1/skeleton/relay_sse_hooks.rs"]
 mod relay_sse_hooks;
+#[path = "hub_v1/skeleton/resource_hooks.rs"]
 mod resource_hooks;
+#[path = "hub_v1/operators/chat_process_resp/usage_normalization.rs"]
 pub mod usage_normalization;
 pub use resource_hooks::*;
 
@@ -162,4 +202,5 @@ pub use resource_hooks::*;
 pub(crate) use request_outbound_mcp_names::restore_v3_responses_namespace_in_value as restore_v3_responses_namespace_identities;
 
 #[cfg(test)]
+#[path = "hub_v1/skeleton/tests.rs"]
 mod tests;

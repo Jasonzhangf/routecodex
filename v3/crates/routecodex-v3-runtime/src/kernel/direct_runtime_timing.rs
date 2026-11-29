@@ -5,7 +5,7 @@ pub(super) fn finish_v3_direct_runtime_timing(
     live_client_sse: bool,
     stream_observation: Option<&V3RuntimeStreamObservation>,
     runtime_timing: &V3RuntimeTimingState,
-) -> crate::shared::V3DirectSourceResult<Option<crate::V3RuntimeTimingSummary>> {
+) -> crate::shared_parts::V3DirectSourceResult<Option<crate::V3RuntimeTimingSummary>> {
     let timing = if live_client_sse {
         None
     } else {

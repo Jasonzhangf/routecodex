@@ -973,6 +973,44 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
 ///
 /// 生命周期（VR 重试 loop / provider action recovery / 错误策略循环）只在本函数；
 /// 骨架上的逻辑（共享辅助、codec 方法）不持有生命周期。
+fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
+    stop: V3PlanExecutionStop,
+    request_execution_control: &mut crate::execution_control::V3RequestExecutionControl,
+    last_external_http: Option<&routecodex_v3_error::V3ExternalHttpWitness>,
+) -> Result<V3RelayProviderFailure, V3RelayCoreError> {
+    match stop {
+        V3PlanExecutionStop::Failed(source) => Err(V3RelayCoreError::Target(format!(
+            "{}: {}",
+            source.code, source.message
+        ))),
+        V3PlanExecutionStop::OperatorFault(fault) => Ok(match last_external_http {
+            Some(head) => terminalize_provider_failure(
+                super::relay_runtime_shared::provider_operator_fault_failure(fault),
+                Some(head.clone()),
+            ),
+            None => super::relay_runtime_shared::provider_operator_fault_failure(fault),
+        }),
+        V3PlanExecutionStop::Exhausted {
+            exhaustion, source, ..
+        } => {
+            let failure = C::request_failure_builder(
+                "V3Target10ConcreteProviderSelected",
+                "selected_target_exhausted",
+                format!(
+                    "selected target exhausted after {:?}",
+                    exhaustion.attempted_candidates
+                ),
+            );
+            let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
+            Ok(
+                super::relay_runtime_shared::terminalize_provider_failure_with_source(
+                    failure, source, witness,
+                ),
+            )
+        }
+    }
+}
+
 pub async fn execute_v3_relay_runtime_core<C, T>(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
@@ -1092,7 +1130,7 @@ where
         None => V3PlanExecutionTargetSource::OpaqueHit(resolved_target.opaque_hit),
     };
     // Reuse the incoming absolute deadline, including during initial planning.
-    let request_execution_control = refill.request_execution_control.clone();
+    let mut request_execution_control = refill.request_execution_control.clone();
     let (execution_planned_request, initial_plan) =
         match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
             request_execution_control
@@ -1120,35 +1158,14 @@ where
         .await
         {
             Ok(plan) => plan,
-            Err(V3PlanExecutionStop::Failed(source)) => {
-                return Err(V3RelayCoreError::Target(format!(
-                    "{}: {}",
-                    source.code, source.message
-                )));
-            }
-            Err(V3PlanExecutionStop::OperatorFault(fault)) => {
+            Err(stop) => {
+                let failure = map_relay_plan_stop_to_failure::<C>(
+                    stop,
+                    &mut request_execution_control,
+                    None,
+                )?;
                 return Ok(C::assemble_failure_output(
-                    super::relay_runtime_shared::provider_operator_fault_failure(fault),
-                    trace,
-                    std::mem::take(failure_events),
-                ));
-            }
-            Err(V3PlanExecutionStop::Exhausted {
-                exhaustion, source, ..
-            }) => {
-                let failure = C::request_failure_builder(
-                    "V3Target10ConcreteProviderSelected",
-                    "selected_target_exhausted",
-                    format!(
-                        "selected target exhausted after {:?}",
-                        exhaustion.attempted_candidates
-                    ),
-                );
-                let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
-                return Ok(C::assemble_failure_output(
-                    super::relay_runtime_shared::terminalize_provider_failure_with_source(
-                        failure, source, witness,
-                    ),
+                    failure,
                     trace,
                     std::mem::take(failure_events),
                 ));
@@ -1244,40 +1261,14 @@ where
                     request_local_busy_candidates = BTreeSet::new();
                     plan.selected
                 }
-                Err(V3PlanExecutionStop::Failed(source)) => {
-                    return Err(V3RelayCoreError::Target(format!(
-                        "{}: {}",
-                        source.code, source.message
-                    )));
-                }
-                Err(V3PlanExecutionStop::OperatorFault(fault)) => {
+                Err(stop) => {
+                    let failure = map_relay_plan_stop_to_failure::<C>(
+                        stop,
+                        &mut request_execution_control,
+                        last_external_http.as_ref(),
+                    )?;
                     return Ok(C::assemble_failure_output(
-                        terminalize_provider_failure(
-                            super::relay_runtime_shared::provider_operator_fault_failure(fault),
-                            last_external_http.clone(),
-                        ),
-                        trace,
-                        std::mem::take(failure_events),
-                    ));
-                }
-                Err(V3PlanExecutionStop::Exhausted {
-                    expanded: _exhausted_expanded,
-                    exhaustion,
-                    source,
-                    ..
-                }) => {
-                    let attempted_candidates = exhaustion.attempted_candidates;
-                    let failure = C::request_failure_builder(
-                        "V3Target10ConcreteProviderSelected",
-                        "selected_target_exhausted",
-                        format!("selected target exhausted after {attempted_candidates:?}"),
-                    );
-                    let (_, source, witness) =
-                        request_execution_control.take_failure_for_exhaustion(source);
-                    return Ok(C::assemble_failure_output(
-                        super::relay_runtime_shared::terminalize_provider_failure_with_source(
-                            failure, source, witness,
-                        ),
+                        failure,
                         trace,
                         std::mem::take(failure_events),
                     ));

@@ -14,7 +14,7 @@ use crate::nodes::{
 use crate::operation_runner::V3Err01SourceInput;
 use crate::projection_drop_log::V3ProjectionDropContext;
 use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
-use crate::shared::{
+use crate::shared_parts::{
     project_provider_raw_to_client_payload_for_complete_response_hooks,
     project_provider_raw_to_client_payload_with_plan_and_projection, V3DirectSourceError,
     V3DirectSourceResult, V3ProviderAttemptBody, V3ProviderResponseProjection,
@@ -139,7 +139,7 @@ pub(crate) fn direct_complete_response_error_source(
         V3DirectCompleteResponseError::Normalization(failure) => {
             direct_complete_response_hook_failure_source(failure)
         }
-        V3DirectCompleteResponseError::Store(error) => crate::shared::direct_plain_error(
+        V3DirectCompleteResponseError::Store(error) => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3DirectResp14ProviderProjectionPrepared",
             "direct_response_hook_store",
@@ -153,7 +153,7 @@ pub(crate) fn direct_complete_response_hook_failure_source(
 ) -> V3DirectSourceError {
     match failure {
         V3DirectResponseHookFailure::UnharvestableToolMarkup => {
-            crate::shared::direct_internal_error(
+            crate::shared_parts::direct_internal_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3DirectResp14ProviderProjectionPrepared",
                 "direct_tool_markup_unharvestable",
@@ -834,7 +834,7 @@ pub(crate) fn chat_direct_response_projection_hook(
 
 fn provider_error_source(
     stage: &'static str,
-) -> impl FnOnce(V3ProviderError) -> crate::shared::V3DirectSourceError {
+) -> impl FnOnce(V3ProviderError) -> crate::shared_parts::V3DirectSourceError {
     move |error| build_v3_provider_error_source(stage, error)
 }
 
@@ -1022,20 +1022,20 @@ pub(crate) fn chat_direct_provider_transport_hook(
 pub(crate) fn build_v3_provider_error_source(
     stage: &'static str,
     error: V3ProviderError,
-) -> crate::shared::V3DirectSourceError {
+) -> crate::shared_parts::V3DirectSourceError {
     let message = error.to_string();
     match error {
         V3ProviderError::InvalidWireBody { .. }
         | V3ProviderError::InvalidStreamIntent { .. }
         | V3ProviderError::InvalidDataImage { .. }
         | V3ProviderError::NamespaceToolFlattenFailed { .. }
-        | V3ProviderError::FunctionToolShapeFailed { .. } => crate::shared::direct_plain_error(
+        | V3ProviderError::FunctionToolShapeFailed { .. } => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::InvalidRequest,
             stage,
             "invalid_provider_request_payload",
             message,
         ),
-        V3ProviderError::ProviderModelBindingMismatch { .. } => crate::shared::direct_source_error(
+        V3ProviderError::ProviderModelBindingMismatch { .. } => crate::shared_parts::direct_source_error(
             V3ErrorSourceKind::RuntimeFailure,
             stage,
             "provider_model_binding_mismatch",
@@ -1047,7 +1047,7 @@ pub(crate) fn build_v3_provider_error_source(
         V3ProviderError::InvalidBaseUrl { .. }
         | V3ProviderError::MissingAuthSecret { .. }
         | V3ProviderError::AuthSecretRead { .. }
-        | V3ProviderError::OAuthCredential { .. } => crate::shared::direct_source_error(
+        | V3ProviderError::OAuthCredential { .. } => crate::shared_parts::direct_source_error(
             V3ErrorSourceKind::RuntimeFailure,
             stage,
             "provider_local_runtime_error",
@@ -1065,7 +1065,7 @@ pub(crate) fn build_v3_provider_error_source(
                     "V3ProviderResp14Raw"
                 }
             };
-            crate::shared::direct_source_error(
+            crate::shared_parts::direct_source_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 stage,
                 "provider_internal_transport_error",
@@ -1075,13 +1075,13 @@ pub(crate) fn build_v3_provider_error_source(
                 ),
             )
         }
-        V3ProviderError::ConcurrencyBusy { .. } => crate::shared::direct_plain_error(
+        V3ProviderError::ConcurrencyBusy { .. } => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::TargetPoolExhausted,
             stage,
             "provider_concurrency_busy",
             message,
         ),
-        V3ProviderError::ClientDisconnect { .. } => crate::shared::direct_plain_error(
+        V3ProviderError::ClientDisconnect { .. } => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::ClientDisconnect,
             stage,
             "client_disconnect",
@@ -1090,7 +1090,7 @@ pub(crate) fn build_v3_provider_error_source(
         error => {
             let external_error = external_link_for_provider_error(&error);
             let code = source_code_for_external_provider_error(&error);
-            crate::shared::direct_external_error(
+            crate::shared_parts::direct_external_error(
                 V3ErrorSourceKind::ProviderFailure,
                 stage,
                 code,
@@ -1162,7 +1162,7 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             code: Some(format!("HTTP_{}", response.status)),
             provider_id: Some(response.provider_id.clone()),
             upstream_request_id: upstream_request_id_from_headers(&response.headers),
-            message: Some(crate::shared::format_v3_provider_http_error_message(
+            message: Some(crate::shared_parts::format_v3_provider_http_error_message(
                 response.status,
                 &response.body,
             )),

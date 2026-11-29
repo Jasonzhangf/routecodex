@@ -980,7 +980,7 @@ chains:
     from_node: V3RuntimeTimingStart
     to_node: V3RuntimeTimingExternalAttempt
     caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     callee_symbol: start_external
     callee_file: v3/crates/routecodex-v3-runtime/src/runtime_timing.rs
     owner_feature_id: v3.runtime_timing_observability
@@ -999,7 +999,7 @@ chains:
     from_node: V3RuntimeTimingExternalAttempt
     to_node: V3RuntimeTimingExternalComplete
     caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     callee_symbol: finish_external
     callee_file: v3/crates/routecodex-v3-runtime/src/runtime_timing.rs
     owner_feature_id: v3.runtime_timing_observability
@@ -1020,7 +1020,7 @@ chains:
     from_node: V3RuntimeTimingExternalComplete
     to_node: V3RuntimeTimingExternalAttempt
     caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     callee_symbol: start_external
     callee_file: v3/crates/routecodex-v3-runtime/src/runtime_timing.rs
     owner_feature_id: v3.runtime_timing_observability
@@ -1040,7 +1040,7 @@ chains:
     from_node: V3RuntimeTimingExternalComplete
     to_node: V3RuntimeTimingTerminal
     caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     callee_symbol: finish_runtime
     callee_file: v3/crates/routecodex-v3-runtime/src/runtime_timing.rs
     owner_feature_id: v3.runtime_timing_observability
@@ -1060,9 +1060,9 @@ chains:
     from_node: V3RuntimeTimingTerminal
     to_node: V3RuntimeTimingStreamObservation
     caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     callee_symbol: record_timing
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     owner_feature_id: v3.runtime_timing_observability
     semantic_input: terminal Runtime timing summary for a Relay SSE response
     semantic_output: typed stream observation timing snapshot
@@ -1204,7 +1204,7 @@ chains:
     caller_symbol: finish_v3_direct_runtime_timing
     caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_timing.rs
     callee_symbol: record_timing
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_types.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs
     owner_feature_id: v3.runtime_timing_observability
     semantic_input: typed Direct SSE Runtime timing summary after successful complete
       attempt collection and sealing
@@ -1247,7 +1247,7 @@ chains:
     caller_symbol: execute_responses_direct_server_outcome
     caller_file: v3/crates/routecodex-v3-server/src/responses_direct_server_outcome.rs
     callee_symbol: execute_v3_responses_relay_runtime_with_default_transport_health_local_continuation_server_tool_input_and_initial_target
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
     owner_feature_id: v3.runtime_timing_observability
     semantic_input: opaque typed accumulator moved by Server across Direct or Relay
       protocol ownership

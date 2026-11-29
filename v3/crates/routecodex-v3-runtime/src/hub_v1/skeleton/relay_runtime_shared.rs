@@ -278,8 +278,8 @@ pub fn server_routing_group<'a>(
 pub(crate) fn provider_pool_exhausted_source(
     source_stage: &'static str,
     attempted_candidates: &[String],
-) -> crate::shared::V3DirectSourceError {
-    crate::shared::direct_plain_error(
+) -> crate::shared_parts::V3DirectSourceError {
+    crate::shared_parts::direct_plain_error(
         V3ErrorSourceKind::TargetPoolExhausted,
         source_stage,
         "selected_target_exhausted",
@@ -1190,7 +1190,7 @@ pub fn terminalize_provider_failure(
         return failure;
     }
     let (external_code, external_link_code) = failure_external_classification(&failure);
-    let source = crate::shared::direct_source_error(
+    let source = crate::shared_parts::direct_source_error(
         V3ErrorSourceKind::ProviderFailure,
         failure.source_stage,
         external_code.as_deref().unwrap_or("provider_error"),

@@ -454,7 +454,7 @@ const requiredV3Edges = [
     caller_symbol: 'apply_v3_typed_responses_event',
     caller_file: files.responsesCodec,
     callee_symbol: 'V3ResponsesSseReducerState::apply_event',
-    callee_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_sse_tree.rs',
+    callee_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/responses_sse_tree.rs',
     call_witness: /\breducer\.apply_event\s*\(/u,
     status: 'anchored',
     owner_feature_id: 'v3.provider_action_gate',

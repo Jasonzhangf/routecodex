@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = process.cwd();
-const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs';
+const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs';
 const source = [
   readFileSync(resolve(root, sourcePath), 'utf8'),
   ...filesBelow('v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec')
@@ -97,7 +97,7 @@ requireAll(tests, 'focused Anthropic codec tests', [
 for (const path of [
   ...filesBelow('v3/crates/routecodex-v3-server/src'),
   ...filesBelow('v3/crates/routecodex-v3-provider-responses/src'),
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/resource_hooks.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/resource_hooks.rs',
 ]) {
   const text = readFileSync(resolve(root, path), 'utf8');
   if (/V3AnthropicCodecStage|characterize_v3_anthropic|hub_anthropic_codec_characterization/.test(text)) {

@@ -2,7 +2,9 @@ use super::V3HubEntryProtocol;
 use crate::protocol_tables::{map_field as table_map_field, V3TableDirection};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
+#[path = "responses_openai_codec/chat_extension_merge.rs"]
 mod chat_extension_merge;
+#[path = "responses_openai_codec/tool_output.rs"]
 mod tool_output;
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";

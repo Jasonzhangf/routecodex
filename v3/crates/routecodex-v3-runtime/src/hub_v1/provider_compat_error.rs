@@ -70,8 +70,8 @@ pub(crate) fn classify_v3_provider_compat_error(
 pub(crate) fn provider_request_payload_source(
     source_stage: &'static str,
     error: &V3ProviderCompatError,
-) -> crate::shared::V3DirectSourceError {
-    crate::shared::direct_internal_error(
+) -> crate::shared_parts::V3DirectSourceError {
+    crate::shared_parts::direct_internal_error(
         routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
         source_stage,
         "provider_request_payload_invalid",
@@ -83,7 +83,7 @@ pub(crate) fn provider_request_payload_source(
 pub fn provider_compat_boundary_source(
     source_stage: &'static str,
     error: &V3ProviderCompatError,
-) -> crate::shared::V3DirectSourceError {
+) -> crate::shared_parts::V3DirectSourceError {
     let field = extract_v3_provider_compat_boundary_field(&error.reason)
         .unwrap_or("control_like_top_level_field");
     let raw = routecodex_v3_error::raise_v3_provider_compat_payload_boundary_violation(
@@ -91,7 +91,7 @@ pub fn provider_compat_boundary_source(
         field,
         error.reason.as_str(),
     );
-    crate::shared::direct_internal_error(
+    crate::shared_parts::direct_internal_error(
         raw.source_kind,
         source_stage,
         raw.code,

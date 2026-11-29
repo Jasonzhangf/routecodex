@@ -11,8 +11,8 @@ const repo = existsSync(resolve(cwd, 'v3/crates'))
     ? resolve(cwd, '..')
     : cwd;
 const verifier = resolve(repo, 'v3/scripts/architecture/verify-v3-gemini-relay-runtime-integration.mjs');
-const runtime = 'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs';
-const relayCore = 'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs';
+const runtime = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs';
+const relayCore = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
 const server = 'v3/crates/routecodex-v3-server/src/executors.rs';
 const entryBindingManifest = 'docs/architecture/manifests/v3.entry_protocol_endpoint_binding.mainline.yml';
 const virtualRouter = 'v3/crates/routecodex-v3-virtual-router/src/lib.rs';
@@ -29,8 +29,8 @@ const cases = [
 const copied = [
   runtime,
   relayCore,
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_shared.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1.rs',
   'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs',
   'docs/goals/v3-gemini-relay-runtime-integration-test-design.md',

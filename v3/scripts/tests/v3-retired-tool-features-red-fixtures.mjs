@@ -31,7 +31,7 @@ function buildSkeleton(root) {
   write(root, 'v3/crates/routecodex-v3-cli/src/main.rs', 'fn main() {}\n');
   write(
     root,
-    'v3/crates/routecodex-v3-runtime/src/hub_v1/tool_thinking_hooks.rs',
+    'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs',
     'pub(crate) fn inject_v3_tool_thinking_guidance_at_req04() {}\n',
   );
   write(
@@ -291,7 +291,7 @@ expectAccept(
   (root) => {
     write(
       root,
-      'v3/crates/routecodex-v3-runtime/src/hub_v1/tool_thinking_hooks.rs',
+      'v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs',
       'pub(crate) fn inject_v3_tool_thinking_guidance_at_req04() { let _ = "reason, goal_alignment_confidence, web_search, thinking, model_id"; }\n',
     );
   },

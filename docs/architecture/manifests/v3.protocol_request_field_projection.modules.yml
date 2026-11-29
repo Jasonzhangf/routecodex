@@ -9,7 +9,7 @@ modules:
   - module_id: v3.protocol_codec.shared_client_metadata
     owner: routecodex-v3-runtime::hub_v1::client_metadata_projection
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/client_metadata_projection.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/client_metadata_projection.rs
     allowed_operations:
       - classify registered Codex client metadata keys for explicit target projection rejection or exact user_id mapping
       - report unknown client metadata payload paths
@@ -31,9 +31,9 @@ modules:
   - module_id: v3.protocol_codec.responses_inbound
     owner: routecodex-v3-runtime::hub_v1::responses_openai_codec
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec_extra_tests.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec_tests.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_extra_tests.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_tests.rs
     allowed_operations:
       - decode Responses wire into Chat canonical and registered payload extensions
       - validate source protocol field types while preserving non-empty forward-compatible effort values
@@ -47,11 +47,11 @@ modules:
   - module_id: v3.protocol_codec.openai_outbound
     owner: routecodex-v3-runtime::hub_v1::request_outbound_format
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_metadata.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_builtin_tool_projection.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_tool_id.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/request_outbound_format_extra_tests.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_metadata.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_tool_id.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format_extra_tests.rs
     allowed_operations:
       - validate target field domain
       - project Chat semantics to OpenAI Chat or Responses wire
@@ -64,12 +64,12 @@ modules:
   - module_id: v3.protocol_codec.anthropic
     owner: routecodex-v3-runtime::hub_v1::anthropic_codec
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/response_projection.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec_tool_projection.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_request_field_projection.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec/projection_context.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec/response_projection.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec/responses_to_anthropic.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
     allowed_operations:
       - decode Anthropic wire into Chat semantics
       - project governed Chat semantics into Anthropic wire
@@ -87,7 +87,7 @@ modules:
     owner: routecodex-v3-runtime::hub_v1::resp_chat_process_03_governed
     owned_paths:
       - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed_tests.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_tests.rs
     allowed_operations:
       - validate canonical Responses completed, incomplete, and registered nonterminal status semantics after adjacent response codec projection
       - never fabricate a Responses tool-continuation status: a tool call is a completed response whose output carries the typed tool call
@@ -100,9 +100,9 @@ modules:
     owner: routecodex-v3-runtime::hub_v1::resp_chat_process_codex_integer_values
     owned_paths:
       - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_json_hooks.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_codex_integer_values.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_codex_integer_values_tests.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values_tests.rs
     allowed_operations:
       - restore integral float argument values to JSON integers for exact registered Codex built-in integer tool fields at Relay Resp03
     forbidden_operations:
@@ -123,7 +123,7 @@ modules:
   - module_id: v3.protocol_codec.gemini
     owner: routecodex-v3-runtime::hub_v1::gemini_codec
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs
+      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     allowed_operations:
       - decode Gemini wire into Chat semantics
       - project governed Chat semantics into Gemini wire

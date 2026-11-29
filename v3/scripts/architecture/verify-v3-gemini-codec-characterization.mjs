@@ -9,7 +9,7 @@ const root = existsSync(resolve(cwd, 'v3/crates'))
   : existsSync(resolve(cwd, 'crates'))
     ? resolve(cwd, '..')
     : resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_codec.rs';
+const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs';
 const source = readFileSync(resolve(root, sourcePath), 'utf8');
 const tests = readFileSync(resolve(root, 'v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs'), 'utf8');
 const failures = [];
@@ -194,7 +194,7 @@ requireAll(tests, 'focused Gemini codec tests', [
 for (const path of [
   ...filesBelow('v3/crates/routecodex-v3-server/src'),
   ...filesBelow('v3/crates/routecodex-v3-provider-responses/src'),
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/resource_hooks.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/resource_hooks.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel.rs',
 ]) {
   const text = readFileSync(resolve(root, path), 'utf8');

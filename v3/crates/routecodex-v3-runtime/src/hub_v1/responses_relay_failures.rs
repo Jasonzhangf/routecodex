@@ -441,7 +441,7 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure(
         .provider_status
         .map(|status| format!("HTTP_{status}"))
         .or_else(|| Some(failure.policy_error_type.clone()));
-    let source = crate::shared::direct_source_error(
+    let source = crate::shared_parts::direct_source_error(
         routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
         failure.source_stage,
         external_code.as_deref().unwrap_or("provider_error"),

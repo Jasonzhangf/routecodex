@@ -16,11 +16,17 @@ use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+#[path = "anthropic_codec/message_encoding.rs"]
 mod message_encoding;
+#[path = "anthropic_codec/namespace_tool_names.rs"]
 mod namespace_tool_names;
+#[path = "anthropic_codec/projection_context.rs"]
 mod projection_context;
+#[path = "anthropic_codec/reasoning_projection.rs"]
 mod reasoning_projection;
+#[path = "anthropic_codec/response_projection.rs"]
 mod response_projection;
+#[path = "anthropic_codec/responses_to_anthropic.rs"]
 mod responses_to_anthropic;
 use super::usage_normalization::project_v3_responses_usage_from_canonical;
 use message_encoding::non_empty_string;
@@ -40,7 +46,7 @@ use responses_to_anthropic::{
     responses_tools_for_anthropic_wire_with_drops,
 };
 
-const CLAUDE_CODE_SYSTEM_PROMPT_MD: &str = include_str!("assets/claude_code_system_prompt.md");
+const CLAUDE_CODE_SYSTEM_PROMPT_MD: &str = include_str!("../../assets/claude_code_system_prompt.md");
 const ANTHROPIC_REQUEST_EXTENSION: &str = "anthropic_request";
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
