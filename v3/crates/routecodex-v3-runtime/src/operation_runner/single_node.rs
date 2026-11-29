@@ -1,7 +1,58 @@
 use super::precompiled::{run_precompiled_node, V3OperationGraph};
 use super::OperationRunnerError;
-use pipeline_runtime::Operator;
-use serde_json::Value;
+use pipeline_runtime::{Graph, Operator};
+use serde_json::{json, Value};
+
+pub(super) struct SingleNodeSlice {
+    pub(super) graph: Graph,
+    pub(super) input_id: String,
+    pub(super) output_id: String,
+}
+
+pub(super) fn extract_single_node_slice(
+    source: &Value,
+    node_id: &str,
+) -> Result<SingleNodeSlice, OperationRunnerError> {
+    let nodes = source["nodes"]
+        .as_array()
+        .ok_or_else(|| OperationRunnerError::new("canonical graph has no nodes"))?;
+    let node = nodes
+        .iter()
+        .find(|node| node["id"].as_str() == Some(node_id))
+        .ok_or_else(|| OperationRunnerError::new(format!("unknown canonical node {node_id}")))?;
+    let input_id = node["inputs"]
+        .as_array()
+        .filter(|inputs| inputs.len() == 1)
+        .and_then(|inputs| inputs[0].as_str())
+        .ok_or_else(|| OperationRunnerError::new("single-node entry requires one data input"))?;
+    let input_contract = source["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(nodes.iter().map(|node| &node["output"]))
+        .find(|arc| arc["id"].as_str() == Some(input_id))
+        .ok_or_else(|| OperationRunnerError::new("canonical input ARC has no producer"))?;
+    let output_id = node["output"]["id"]
+        .as_str()
+        .ok_or_else(|| OperationRunnerError::new("canonical node has no output ARC"))?;
+    let graph_id = source["id"]
+        .as_str()
+        .ok_or_else(|| OperationRunnerError::new("canonical graph has no id"))?;
+    let slice = json!({
+        "id": format!("{graph_id}.{node_id}"),
+        "version": source["version"],
+        "inputs": [input_contract],
+        "nodes": [node],
+        "edges": [],
+        "outputs": [output_id],
+    });
+    let graph = pipeline_runtime::parse_graph_json(&slice.to_string())?;
+    Ok(SingleNodeSlice {
+        graph,
+        input_id: input_id.to_string(),
+        output_id: output_id.to_string(),
+    })
+}
 
 /// Runs one canonical node. Request/response edges carry business values;
 /// Error edges carry error-chain projections. Live typed control stays owned

@@ -1,9 +1,8 @@
 use routecodex_v3_runtime::{
-    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03,
     build_v3_provider_resp_inbound_01_raw,
-    build_v3_provider_resp_inbound_01_raw_with_compat_profile,
-    build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05,
-    compile_v3_hub_relay_response_hooks, V3HubEntryProtocol, V3HubExecutionMode,
+    build_v3_provider_resp_inbound_01_raw_with_compat_profile, compile_v3_hub_relay_response_hooks,
+    try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector,
+    try_build_v3_server_resp_outbound_06_with_framer, V3HubEntryProtocol, V3HubExecutionMode,
     V3HubInvocationSource, V3HubProviderWireProtocol, V3HubRelayResponseError,
     V3HubRelayResponseHookProfile, V3HubResponseNormalizedKind, V3HubResponseTerminality,
     V3HubTransportIntent, V3ProviderRespInbound01RawContext,
@@ -443,8 +442,12 @@ fn json_and_sse_use_the_same_single_response_exit() {
             .govern(resp02, &V3HubRelayResponseHookProfile::empty())
             .unwrap();
         let resp05 =
-            build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03(resp03.into_governed());
-        let resp06 = build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05(resp05);
+            try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
+                resp03.into_governed(),
+                Ok,
+            )
+            .unwrap();
+        let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok).unwrap();
         assert_eq!(
             resp06.response_exit_node(),
             "V3ServerRespOutbound06ClientFrame"

@@ -155,9 +155,8 @@ test('fe1ec4b fixtures bind public JSON/SSE evidence and typed countercases', ()
   const uniqueGpt = byId.get('fe1ec4b-responses-unique-gpt-cipher-relay-json');
   assert.ok(uniqueGpt);
   assert.equal(uniqueGpt.runtime_setup.candidate_ids.length, 1);
-  assert.equal(
-    uniqueGpt.expected_client.body_must['output.0.encrypted_content'],
-    'gpt-unique-retained-cipher',
+  assert.ok(
+    uniqueGpt.expected_client.body_must_not.includes('gpt-unique-retained-cipher'),
   );
 
   for (const caseId of [

@@ -25,7 +25,9 @@ nodes:
     owner: routecodex-v3-runtime
   - node_id: V3ProviderActionFailureObserved
     owner: routecodex-v3-runtime
-  - node_id: V3ProviderActionSuccessFinalize
+  - node_id: V3AnthropicRelayRuntime
+    owner: routecodex-v3-runtime
+  - node_id: V3RelayCore
     owner: routecodex-v3-runtime
   - node_id: V3ProviderActionSuccessRecorded
     owner: routecodex-v3-runtime
@@ -147,23 +149,14 @@ edges:
     callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
     callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
   - step_id: v3-provider-action-gate-46
-    from: V3ProviderRespInbound01Raw
-    to: V3ProviderActionSuccessFinalize
+    from: V3AnthropicRelayRuntime
+    to: V3RelayCore
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
+    caller_symbol: execute_v3_anthropic_relay_runtime_inner_with_refill
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: record_provider_success_after_response_governance
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-  - step_id: v3-provider-action-gate-47
-    from: V3ProviderActionSuccessFinalize
-    to: V3ProviderActionSuccessRecorded
-    status: anchored
-    owner_feature_id: v3.provider_action_gate
-    caller_symbol: record_provider_success_after_response_governance
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+    callee_symbol: execute_v3_relay_runtime_with_chat_process_refill_and_options
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
   - step_id: v3-provider-action-gate-48
     from: V3ProviderRespInbound01Raw
     to: V3ProviderResponsesEventCodec

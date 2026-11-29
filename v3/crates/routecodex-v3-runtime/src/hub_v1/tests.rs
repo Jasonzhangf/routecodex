@@ -259,7 +259,7 @@ fn all_adjacent_builders_form_the_fixed_typed_topology() {
         V3HubInvocationSource::Client,
         V3HubTransportIntent::Json,
     );
-    let req02 = build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(req01);
+    let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01).unwrap();
     let req04 = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(req02);
     let req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
         req04,
@@ -319,7 +319,10 @@ fn all_adjacent_builders_form_the_fixed_typed_topology() {
     )
     .expect("Node06 standard projection must succeed for test fixture");
     let req_compat = build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07).unwrap();
-    let req08 = build_v3_provider_req_outbound_08_from_provider_req_compat_06(req_compat.node);
+    let req08 = V3ProviderReqOutbound08WirePayload {
+        previous: req_compat.node,
+        wire: None,
+    };
     let _req09 = build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08(req08);
 
     let resp01 = build_v3_provider_resp_inbound_01_raw(
@@ -334,8 +337,11 @@ fn all_adjacent_builders_form_the_fixed_typed_topology() {
         build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01).unwrap();
     let resp02 = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(resp_compat).unwrap();
     let resp03 = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(resp02);
-    let resp05 = build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03(resp03);
-    let _resp06 = build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05(resp05);
+    let resp05 = try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
+        resp03, Ok,
+    )
+    .unwrap();
+    let _resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok).unwrap();
 }
 
 #[test]
@@ -346,7 +352,7 @@ fn direct_req_compat_projects_chat_to_selected_provider_protocol() {
         V3HubInvocationSource::Client,
         V3HubTransportIntent::Json,
     );
-    let req02 = build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(req01);
+    let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01).unwrap();
     let req04 = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(req02);
     let req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
         req04,
@@ -432,7 +438,7 @@ fn provider_req_compat_loads_selected_target_profile() {
         V3HubInvocationSource::Client,
         V3HubTransportIntent::Json,
     );
-    let req02 = build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(req01);
+    let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01).unwrap();
     let req04 = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(req02);
     let req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
         req04,
@@ -493,7 +499,10 @@ fn provider_req_compat_loads_selected_target_profile() {
     .expect("Node06 standard projection must succeed for test fixture");
     let req_compat = build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07).unwrap();
     assert_eq!(req_compat.profile().as_str(), "chat:minimax");
-    let req08 = build_v3_provider_req_outbound_08_from_provider_req_compat_06(req_compat.node);
+    let req08 = V3ProviderReqOutbound08WirePayload {
+        previous: req_compat.node,
+        wire: None,
+    };
     let req09 = build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08(req08);
     assert_eq!(req09.compat_profile_id(), "chat:minimax");
 }
@@ -960,7 +969,7 @@ fn project_v3_output_cap_wire(
         V3HubInvocationSource::Client,
         V3HubTransportIntent::Json,
     );
-    let req02 = build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(req01);
+    let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01).unwrap();
     let req04 = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(req02);
     let req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
         req04,

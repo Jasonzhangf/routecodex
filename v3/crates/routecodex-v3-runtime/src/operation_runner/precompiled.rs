@@ -668,9 +668,10 @@ pub(crate) fn closure_graph_op(
     name: &'static str,
     f: impl FnOnce(Value) -> Result<Value, String> + Send + 'static,
 ) -> Box<dyn Operator> {
+    type ClosureOpFn = Box<dyn FnOnce(Value) -> Result<Value, String> + Send>;
     struct ClosureOp {
         name: &'static str,
-        f: Mutex<Option<Box<dyn FnOnce(Value) -> Result<Value, String> + Send>>>,
+        f: Mutex<Option<ClosureOpFn>>,
     }
     impl Operator for ClosureOp {
         fn name(&self) -> &'static str {

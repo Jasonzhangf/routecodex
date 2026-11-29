@@ -65,13 +65,6 @@ pub(crate) fn v3_hub_inbound_history_field(
     }
 }
 
-pub fn build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(
-    input: V3HubReqInbound01ClientRaw,
-) -> V3HubReqInbound02Normalized {
-    build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(input)
-        .expect("V3 ReqInbound02 normalization failed")
-}
-
 pub fn build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(
     mut input: V3HubReqInbound01ClientRaw,
 ) -> Result<V3HubReqInbound02Normalized, String> {

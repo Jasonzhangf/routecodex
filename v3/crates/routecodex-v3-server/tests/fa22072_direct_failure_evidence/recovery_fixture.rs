@@ -65,7 +65,7 @@ pub(super) fn expected_direct_a() -> V3Error01SourceRaised {
             code: Some("HTTP_503".into()),
             provider_id: Some("alpha".into()),
             upstream_request_id: None,
-            message: Some("provider returned HTTP 503".into()),
+            message: Some("provider returned HTTP 503: OWNED_A_503_PRIVATE".into()),
         },
     )
 }

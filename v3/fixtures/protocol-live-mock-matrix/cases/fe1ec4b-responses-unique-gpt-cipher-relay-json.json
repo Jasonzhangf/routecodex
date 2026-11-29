@@ -66,11 +66,11 @@
       "status": "completed",
       "output.0.type": "reasoning",
       "output.0.summary.0.text": "unique GPT plan",
-      "output.0.encrypted_content": "gpt-unique-retained-cipher",
       "output.1.type": "message",
       "output.1.content.0.text": "unique GPT answer"
     },
     "body_must_not": [
+      "gpt-unique-retained-cipher",
       "provider_error",
       "internal_error",
       "routecodex_internal",
@@ -134,7 +134,7 @@
     "tests": [
       "v3/scripts/tests/v3-protocol-live-mock-matrix.mjs::--case fe1ec4b-responses-unique-gpt-cipher-relay-json"
     ],
-    "adaptation": "Positive control for the existing exception: one concrete GPT provider/model/key candidate retains the Responses encrypted_content field through Relay."
+    "adaptation": "Chat Process response drops Responses encrypted_content even for one concrete GPT provider/model/key candidate."
   },
   "contract_differences": []
 }

@@ -324,14 +324,14 @@ fn resp03_govern_runtime_path_strips_all_non_tool_cipher_without_typed_anthropic
     );
     assert!(payload.contains("signed thought"));
 
-    // retain=true（gpt 单 provider）：govern 运行时路径保留密文透传。
+    // Chat Process 响应阶段一律丢弃非工具 encrypted_content（即使 retain_response_cipher=true）。
     let resp02 = build_resp02(payload_with("rsn_GPT_CIPHER", "gpt thought"));
     let profile = V3HubRelayResponseHookProfile::empty().with_retain_response_cipher(true);
     let outcome = govern_v3_hub_relay_response(resp02, &profile).expect("govern must succeed");
     let governed = outcome.into_governed();
     assert!(
-        payload_str(&governed).contains("rsn_GPT_CIPHER"),
-        "gpt 单 provider 必须保留 encrypted_content 透传"
+        !payload_str(&governed).contains("rsn_GPT_CIPHER"),
+        "Chat Process 响应必须丢弃 encrypted_content"
     );
 
     // 未携带 typed Anthropic source witness 时，不能按密文文本形状猜测来源；

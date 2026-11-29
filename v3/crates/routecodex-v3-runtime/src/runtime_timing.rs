@@ -138,6 +138,40 @@ impl V3RuntimeTimingState {
         Ok(self.lock()?.finished)
     }
 
+    pub(crate) fn start_external_nonfatal(&self, request_id: &str, stage: &str) {
+        if let Err(error) = self.start_external() {
+            eprintln!("[runtime-timing] non-fatal warning req={request_id} stage={stage}: {error}");
+        }
+    }
+
+    pub(crate) fn finish_external_nonfatal(&self, request_id: &str, stage: &str) {
+        if let Err(error) = self.finish_external() {
+            eprintln!("[runtime-timing] non-fatal warning req={request_id} stage={stage}: {error}");
+        }
+    }
+
+    pub(crate) fn finish_external_if_active_nonfatal(&self, request_id: &str, stage: &str) {
+        if let Err(error) = self.finish_external_if_active() {
+            eprintln!("[runtime-timing] non-fatal warning req={request_id} stage={stage}: {error}");
+        }
+    }
+
+    pub(crate) fn finish_runtime_nonfatal(
+        &self,
+        request_id: &str,
+        stage: &str,
+    ) -> Option<V3RuntimeTimingSummary> {
+        match self.finish_runtime() {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                eprintln!(
+                    "[runtime-timing] non-fatal warning req={request_id} stage={stage}: {error}"
+                );
+                None
+            }
+        }
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, V3RuntimeTimingStateInner>, String> {
         self.inner
             .lock()
@@ -179,6 +213,26 @@ mod tests {
         timing.finish_runtime().unwrap();
         assert!(timing.finish_runtime().is_err());
         assert!(timing.start_external().is_err());
+    }
+
+    #[test]
+    fn runtime_timing_nonfatal_helpers_degrade_without_panicking_or_aborting() {
+        let timing = V3RuntimeTimingState::start();
+        timing.finish_external_nonfatal("req-1", "premature_finish");
+        timing.finish_external_if_active_nonfatal("req-1", "inactive_finish");
+        timing.start_external_nonfatal("req-1", "first_start");
+        timing.start_external_nonfatal("req-1", "duplicate_start");
+        assert!(timing
+            .finish_runtime_nonfatal("req-1", "still_external")
+            .is_none());
+        timing.finish_external_if_active_nonfatal("req-1", "active_finish");
+        let summary = timing
+            .finish_runtime_nonfatal("req-1", "clean_finish")
+            .expect("clean runtime closeout returns summary");
+        assert!(summary.runtime_total >= summary.external);
+        assert!(timing
+            .finish_runtime_nonfatal("req-1", "duplicate_finish")
+            .is_none());
     }
 
     #[test]

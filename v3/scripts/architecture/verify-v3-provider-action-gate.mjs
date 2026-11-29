@@ -364,60 +364,21 @@ function assertAnthropicPolicyBindingAndActionMatch(sharedBody) {
 }
 
 function assertAnthropicTypedError05Binding() {
-  const callerBody = findFunctionBody(
+  const refillBody = findFunctionBody(
     text.anthropic,
-    'execute_v3_anthropic_relay_runtime_inner',
+    'execute_v3_anthropic_relay_runtime_inner_with_refill',
     files.anthropic,
   );
-  const macroStart = callerBody.indexOf('macro_rules! active_failure');
-  const macroOpen = callerBody.indexOf('{', macroStart);
-  const macroClose = findMatchingDelimiter(callerBody, macroOpen);
-  const macroBody = macroStart < 0 || macroClose < 0 ? '' : callerBody.slice(macroOpen + 1, macroClose);
-  const expectedMacro = `
-    ($context:expr, $selected:expr, $failure:expr, $state:expr, $retry:expr, $events:expr $(,)?) => {
-      active_failure!($context, $selected, $failure, $state, $retry, $events, None)
-    };
-    ($context:expr, $selected:expr, $failure:expr, $state:expr, $retry:expr, $events:expr, $code:expr $(,)?) => {
-      super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
-        $context, $selected, $failure, $state, $retry, $events, $code,
-        active_keys.as_deref(), active_episode.as_mut(), active_attempt_dispatched,
-      )
-    };
-  `;
-  if (macroBody.replace(/\s+/gu, '') !== expectedMacro.replace(/\s+/gu, '')) {
-    failures.push(`${files.anthropic}: active_failure macro must delegate all arguments and typed code to the active-keys shared owner`);
+  if (!/execute_v3_relay_runtime_with_chat_process_refill_and_options\s*::\s*<\s*V3AnthropicRelayCodec\s*,/u.test(refillBody)) {
+    failures.push(`${files.anthropic}: execute_v3_anthropic_relay_runtime_inner_with_refill must delegate to execute_v3_relay_runtime_with_chat_process_refill_and_options::<V3AnthropicRelayCodec, _>`);
   }
-  const executionBody = callerBody.slice(macroClose + 1);
-  const allCalls = [...executionBody.matchAll(/\bactive_failure\s*!\s*\(/gu)];
-  const responseCodeCalls = allCalls.filter((call) => {
-    const open = call.index + call[0].lastIndexOf('(');
-    const close = findMatchingDelimiter(executionBody, open);
-    return callArguments(executionBody, open, close).length === 7;
-  });
-  if (allCalls.length !== 8) {
-    failures.push(`${files.anthropic}: expected eight live active_failure calls`);
-  }
-  if (responseCodeCalls.length !== 2) {
-    failures.push(`${files.anthropic}: expected two response-code calls in the execution body`);
-  }
-  for (const [index, call] of responseCodeCalls.entries()) {
-    const callOpen = call.index + call[0].lastIndexOf('(');
-    const callClose = findMatchingDelimiter(executionBody, callOpen);
-    if (callClose < 0) {
-      failures.push(`${files.anthropic}: cannot balance response-code call ${index + 1}`);
-      continue;
-    }
-    const suffix = executionBody.slice(callClose + 1);
-    if (!/^\s*\.\s*await\s*\?/u.test(suffix)) {
-      failures.push(`${files.anthropic}: response-code call ${index + 1} must be awaited with error propagation`);
-    }
-    if (!/\bif\s+let\s+Some\(failure\)\s*=\s*$/u.test(executionBody.slice(0, call.index))
-      || !/^\s*\.\s*await\s*\?\s*\{/u.test(suffix)) {
-      failures.push(`${files.anthropic}: response-code call ${index + 1} must directly drive the failure branch`);
-    }
-    if (callArguments(executionBody, callOpen, callClose)[6] !== 'response_processing_code') {
-      failures.push(`${files.anthropic}: response-code call ${index + 1} must forward response_processing_code as its final argument`);
-    }
+  const singleBody = findFunctionBody(
+    text.anthropic,
+    'execute_v3_anthropic_relay_single_attempt',
+    files.anthropic,
+  );
+  if (!/execute_v3_relay_runtime_core\s*::\s*<\s*V3AnthropicRelayCodec\s*,/u.test(singleBody)) {
+    failures.push(`${files.anthropic}: execute_v3_anthropic_relay_single_attempt must delegate to execute_v3_relay_runtime_core::<V3AnthropicRelayCodec, _>`);
   }
   assertCallerInvokesCallee({
     step_id: 'v3-provider-action-gate-anthropic-shared-delegation',
@@ -707,16 +668,7 @@ for (const forbidden of [
     failures.push(`${files.direct} + ${files.directSse}: forbidden removed Direct lifecycle symbol ${forbidden}`);
   }
 }
-for (const [name, source, rel] of [
-  ['Anthropic Relay', text.anthropic, files.anthropic],
-]) {
-  requireText(source, rel, 'provider_request_failure');
-  requireText(source, rel, 'handle_provider_request_failure');
-  if (/build_provider_req_compat_06_from_v3_hub_req_outbound_07\(req07\)\?/u.test(source)) {
-    failures.push(`${rel}: ${name} provider compat failure bypasses typed Error05`);
-  }
-}
-// openai_chat/gemini 已收敛到统一 relay 骨架：request 失败语义（provider_request_failure /
+// openai_chat/gemini/anthropic 已收敛到统一 relay 骨架：request 失败语义（provider_request_failure /
 // handle_provider_request_failure）在骨架内，由骨架统一持有。
 {
   const source = text.relayCore;
@@ -912,7 +864,8 @@ for (const [nodeId, owner] of [
   ['V3ProviderActionGateTerminalCommitted', 'routecodex-v3-runtime'],
   ['V3ProviderActionSuccessObserved', 'routecodex-v3-runtime'],
   ['V3ProviderActionFailureObserved', 'routecodex-v3-runtime'],
-  ['V3ProviderActionSuccessFinalize', 'routecodex-v3-runtime'],
+  ['V3AnthropicRelayRuntime', 'routecodex-v3-runtime'],
+  ['V3RelayCore', 'routecodex-v3-runtime'],
   ['V3ProviderActionSuccessRecorded', 'routecodex-v3-runtime'],
   ['V3ProviderActionFailureRecorded', 'routecodex-v3-runtime'],
   ['V3ProviderRespInbound01Raw', 'routecodex-v3-runtime'],
@@ -1059,8 +1012,7 @@ for (const [stepId, fromAlias, toAlias] of [
   ['v3-provider-action-gate-36', 'FailureObserved', 'FailureRecorded'],
   ['v3-provider-action-gate-37', 'ProviderRaw', 'SuccessObserved'],
   ['v3-provider-action-gate-38', 'SuccessObserved', 'SuccessRecorded'],
-  ['v3-provider-action-gate-46', 'ProviderRaw', 'SuccessFinalize'],
-  ['v3-provider-action-gate-47', 'SuccessFinalize', 'SuccessRecorded'],
+  ['v3-provider-action-gate-46', 'AnthropicRelay', 'RelayCore'],
   ['v3-provider-action-gate-48', 'ProviderRaw', 'ProviderCodec'],
   ['v3-provider-action-gate-49', 'ProviderCodec', 'ProviderOutcome'],
   ['v3-provider-action-gate-50', 'ProviderRaw', 'ProviderCodec'],

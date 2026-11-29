@@ -332,15 +332,8 @@ where
                     pool_id: Some(error.route.pool_id.clone()),
                     attempts: Some(total_attempts(&accumulator, send_attempts)),
                     provider_failure_events: provider_failure_events.clone(),
-                    timing: match runtime_timing.finish_runtime() {
-                        Ok(timing) => Some(timing),
-                        Err(error) => return direct_runtime_helpers_stream::source_failure_output(
-                            runtime_source("V3RuntimeTimingTerminal", error),
-                            last_external_http,
-                            trace,
-                            &crate::hooks::register_responses_direct_hooks(),
-                        ),
-                    },
+                    timing: runtime_timing
+                        .finish_runtime_nonfatal(C::request_id(&standardized), "direct_exhausted"),
                     provider_status: None,
                     response_status: Some("error".to_string()),
                     unavailable_candidates: error.attempted_candidates.clone(),
@@ -464,17 +457,170 @@ where
             manifest.debug.projection_drop_log_file.clone(),
             client_original_body.clone(),
         );
+        macro_rules! recover_post_selection_build_error {
+            ($source_res:expr, $stage:expr) => {{
+                let source = match $source_res {
+                    Ok(source) => source,
+                    Err(fault) => {
+                        return direct_runtime_helpers_stream::source_failure_output(
+                            Err(fault),
+                            last_external_http.clone(),
+                            trace,
+                            &crate::hooks::register_responses_direct_hooks(),
+                        );
+                    }
+                };
+                if source.code == "invalid_provider_request_payload"
+                    || !matches!(
+                        source.source_kind,
+                        V3ErrorSourceKind::RuntimeFailure | V3ErrorSourceKind::ProviderFailure
+                    )
+                {
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        Ok(source),
+                        last_external_http.clone(),
+                        trace,
+                        &crate::hooks::register_responses_direct_hooks(),
+                    );
+                }
+                let source = if matches!(source.source_kind, V3ErrorSourceKind::RuntimeFailure) {
+                    build_v3_error_01_source_raised_external(
+                        V3ErrorSourceKind::ProviderFailure,
+                        $stage,
+                        source.code.clone(),
+                        source.message.clone(),
+                        V3ExternalErrorLink {
+                            kind: V3ExternalErrorKind::Provider,
+                            status: None,
+                            code: Some(source.code),
+                            provider_id: Some(C::policy_target(&policy).candidate.provider_id.clone()),
+                            upstream_request_id: None,
+                            message: Some(source.message),
+                        },
+                    )
+                } else {
+                    source
+                };
+                if let Err(release_error) = C::release_after_error(
+                    &control,
+                    manifest,
+                    C::server_id(&standardized),
+                    &standardized,
+                    C::request_id(&standardized),
+                    &mut trace,
+                ) {
+                    return error_output(
+                        release_error,
+                        trace,
+                        &crate::hooks::register_responses_direct_hooks(),
+                    );
+                }
+                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
+                    &V3DirectProviderFailurePolicyContext {
+                        manifest: Some(manifest),
+                        failure_session_scope: &direct_failure_session_scope,
+                        provider_health: &provider_health,
+                        recovery_control: Some(&request_execution_control),
+                        availability: &availability,
+                        expanded: Some(&expanded),
+                        provider_pinned: false,
+                    },
+                    C::policy_target(&policy),
+                    source,
+                    502,
+                    &mut V3DirectProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        same_candidate_retries: &mut same_candidate_retries,
+                        trace: &mut trace,
+                    },
+                    active_keys.as_deref(),
+                    active_episode.as_mut(),
+                    last_external_http.as_ref(),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(failure) => {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                };
+                if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
+                    provider_failure_events.push(diagnostic);
+                }
+                if let Some(event) = policy_result.event.clone() {
+                    provider_failure_events.push(event.clone());
+                    publish_v3_direct_provider_failure_event(
+                        provider_failure_event_sink,
+                        C::policy_target(&policy),
+                        C::ENTRY_PROTOCOL,
+                        "json",
+                        event.external_error_status,
+                        &provider_failure_events,
+                        &event,
+                        total_attempts(&accumulator, send_attempts),
+                    );
+                }
+                match &policy_result.decision.action {
+                    V3Error05ExecutionAction::ReevaluateTarget => {
+                        retry_selected = None;
+                        continue;
+                    }
+                    V3Error05ExecutionAction::Reselect
+                    | V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
+                        retry_selected = policy_result.retry_selected.map(|selected| *selected);
+                        continue;
+                    }
+                    V3Error05ExecutionAction::ProjectTerminal => {
+                        let mut observability = build_v3_direct_runtime_observability(
+                            C::policy_target(&policy),
+                            C::ENTRY_PROTOCOL,
+                            "json",
+                            policy_result.event.as_ref().map(|event| event.status),
+                            "failed",
+                            provider_failure_events.clone(),
+                        );
+                        observability.attempts = Some(total_attempts(&accumulator, send_attempts));
+                        return direct_runtime_helpers_stream::provider_terminal_output(
+                            policy_result.decision,
+                            last_external_http,
+                            trace,
+                            Some(observability),
+                            None,
+                            None,
+                        );
+                    }
+                    V3Error05ExecutionAction::ClientDisconnected => {
+                        return direct_runtime_helpers_stream::client_disconnect_terminal_output(
+                            policy_result.decision,
+                            trace,
+                            None,
+                        );
+                    }
+                    V3Error05ExecutionAction::RejectNonProviderError => {
+                        return direct_runtime_helpers_stream::source_failure_output(
+                            runtime_source(
+                                $stage,
+                                "post-selection request build failure entered non-provider Error05 lane",
+                            ),
+                            last_external_http.clone(),
+                            trace,
+                            &crate::hooks::register_responses_direct_hooks(),
+                        );
+                    }
+                }
+            }};
+        }
         let mut wire =
             match C::run_request_projection(&policy, request_key_catalog, &projection_drop_context)
             {
                 Ok(value) => value,
                 Err(source) => {
-                    return direct_runtime_helpers_stream::source_failure_output(
-                        source,
-                        last_external_http.clone(),
-                        trace,
-                        &crate::hooks::register_responses_direct_hooks(),
-                    )
+                    recover_post_selection_build_error!(source, "V3RequestProjection")
                 }
             };
         let retain_request_cipher = crate::hub_v1::is_v3_retain_response_cipher(
@@ -503,12 +649,7 @@ where
         let transport_request = match C::run_provider_transport(wire) {
             Ok(value) => value,
             Err(source) => {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    source,
-                    last_external_http.clone(),
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
-                )
+                recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")
             }
         };
         let provider_protocol =
@@ -516,11 +657,9 @@ where
             {
                 Ok(protocol) => protocol,
                 Err(error) => {
-                    return direct_runtime_helpers_stream::source_failure_output(
+                    recover_post_selection_build_error!(
                         runtime_source("V3Transport13ResponsesHttpRequest", error),
-                        last_external_http.clone(),
-                        trace,
-                        &crate::hooks::register_responses_direct_hooks(),
+                        "V3Transport13ResponsesHttpRequest"
                     )
                 }
             };
@@ -532,33 +671,27 @@ where
         ) {
             Ok(request) => request,
             Err(error) => {
-                return direct_runtime_helpers_stream::source_failure_output(
+                recover_post_selection_build_error!(
                     runtime_source("V3Transport13ResponsesHttpRequest", error),
-                    last_external_http.clone(),
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
+                    "V3Transport13ResponsesHttpRequest"
                 )
             }
         };
         let handoff_scope = match C::provider_transport_handoff_scope(&standardized) {
             Ok(scope) => scope,
             Err(error) => {
-                return direct_runtime_helpers_stream::source_failure_output(
+                recover_post_selection_build_error!(
                     runtime_source("V3Transport13ResponsesHttpRequest", error),
-                    last_external_http.clone(),
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
+                    "V3Transport13ResponsesHttpRequest"
                 )
             }
         };
         let transport_request = match transport_request.with_handoff_scope(handoff_scope) {
             Ok(request) => request,
             Err(error) => {
-                return direct_runtime_helpers_stream::source_failure_output(
+                recover_post_selection_build_error!(
                     runtime_source("V3Transport13ResponsesHttpRequest", error),
-                    last_external_http.clone(),
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
+                    "V3Transport13ResponsesHttpRequest"
                 )
             }
         };
@@ -608,14 +741,7 @@ where
                     );
                 }
             };
-        if let Err(error) = runtime_timing.start_external() {
-            return direct_runtime_helpers_stream::source_failure_output(
-                runtime_source("V3RuntimeTimingExternal", error),
-                last_external_http.clone(),
-                trace,
-                &crate::hooks::register_responses_direct_hooks(),
-            );
-        }
+        runtime_timing.start_external_nonfatal(C::request_id(&standardized), "direct_send");
         last_external_http = None;
         request_execution_control.begin_actual_send();
         let provider_raw = match transport.send(transport_request).await {
@@ -633,14 +759,10 @@ where
                 {
                     last_external_http = Some(witness);
                 }
-                if let Err(timing_error) = runtime_timing.finish_external() {
-                    return direct_runtime_helpers_stream::source_failure_output(
-                        runtime_source("V3RuntimeTimingExternal", timing_error),
-                        last_external_http.clone(),
-                        trace,
-                        &crate::hooks::register_responses_direct_hooks(),
-                    );
-                }
+                runtime_timing.finish_external_nonfatal(
+                    C::request_id(&standardized),
+                    "direct_transport_error",
+                );
                 let source = match build_v3_provider_error_source(
                     "V3Transport13ResponsesHttpRequest",
                     error,
@@ -869,14 +991,10 @@ where
                         })
                 })
                 .or(body_read_failure);
-            if let Err(timing_error) = runtime_timing.finish_external() {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3RuntimeTimingExternal", timing_error),
-                    last_external_http.clone(),
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
-                );
-            }
+            runtime_timing.finish_external_nonfatal(
+                C::request_id(&standardized),
+                "direct_provider_http_error",
+            );
             let source = build_v3_error_01_source_raised_external(
                 V3ErrorSourceKind::ProviderFailure,
                 "V3ProviderResp14Raw",
@@ -1057,17 +1175,10 @@ where
                 );
             }
             Err(Ok(source)) => {
-                if let Err(error) = runtime_timing.finish_external() {
-                    return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
-                        runtime_source("V3RuntimeTimingExternal", error),
-                        last_external_http.clone(),
-                        trace,
-                        &crate::hooks::register_responses_direct_hooks(),
-                        None,
-                        provider_request_snapshot,
-                        provider_response_snapshot,
-                    );
-                }
+                runtime_timing.finish_external_nonfatal(
+                    C::request_id(&standardized),
+                    "direct_projection_error",
+                );
                 if !matches!(
                     source.source_kind,
                     routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
@@ -1242,14 +1353,10 @@ where
                 {
                     Ok(committed) => committed,
                     Err(Err(fault)) => {
-                        if let Err(error) = runtime_timing.finish_external_if_active() {
-                            return direct_runtime_helpers_stream::source_failure_output(
-                                runtime_source("V3RuntimeTimingExternal", error),
-                                last_external_http.clone(),
-                                trace,
-                                &crate::hooks::register_responses_direct_hooks(),
-                            );
-                        }
+                        runtime_timing.finish_external_if_active_nonfatal(
+                            C::request_id(&standardized),
+                            "direct_stream_fault",
+                        );
                         return direct_runtime_helpers_stream::source_failure_output(
                             Err(fault),
                             last_external_http.clone(),
@@ -1261,14 +1368,10 @@ where
                         if source.source_kind != V3ErrorSourceKind::ProviderFailure
                             && !routecodex_v3_error::is_v3_recoverable_response_processing_source(&source) =>
                     {
-                        if let Err(error) = runtime_timing.finish_external_if_active() {
-                            return direct_runtime_helpers_stream::source_failure_output(
-                                runtime_source("V3RuntimeTimingExternal", error),
-                                last_external_http.clone(),
-                                trace,
-                                &crate::hooks::register_responses_direct_hooks(),
-                            );
-                        }
+                        runtime_timing.finish_external_if_active_nonfatal(
+                            C::request_id(&standardized),
+                            "direct_stream_unrecoverable",
+                        );
                         return direct_runtime_helpers_stream::source_failure_output(
                             Ok(source),
                             last_external_http.clone(),
@@ -1277,14 +1380,10 @@ where
                         );
                     }
                     Err(Ok(source)) => {
-                        if let Err(error) = runtime_timing.finish_external_if_active() {
-                            return direct_runtime_helpers_stream::source_failure_output(
-                                runtime_source("V3RuntimeTimingExternal", error),
-                                last_external_http.clone(),
-                                trace,
-                                &crate::hooks::register_responses_direct_hooks(),
-                            );
-                        }
+                        runtime_timing.finish_external_if_active_nonfatal(
+                            C::request_id(&standardized),
+                            "direct_stream_recoverable",
+                        );
                         let mut policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
                             &V3DirectProviderFailurePolicyContext {
                                 manifest: Some(manifest),
@@ -1602,11 +1701,9 @@ where
             .map(|pending| pending.commit::<String>())
             .transpose()
         {
-            return direct_runtime_helpers_stream::source_failure_output(
-                runtime_source("V3Router06RoutePoolResolved", error),
-                last_external_http.clone(),
-                trace,
-                &crate::hooks::register_responses_direct_hooks(),
+            eprintln!(
+                "[route-policy] non-fatal commit warning req={}: {error}",
+                C::request_id(&standardized)
             );
         }
         if provider_status < 400 {
@@ -1650,21 +1747,22 @@ where
                 Some(observation) => match observation.snapshot() {
                     Ok(snapshot) => snapshot.timing,
                     Err(error) => {
-                        return direct_runtime_helpers_stream::source_failure_output(
-                            runtime_source("V3RuntimeTimingObservation", error),
-                            last_external_http.clone(),
-                            trace,
-                            &crate::hooks::register_responses_direct_hooks(),
-                        )
+                        eprintln!(
+                            "[runtime-timing] non-fatal observation snapshot warning req={}: {error}",
+                            C::request_id(&standardized)
+                        );
+                        None
                     }
                 },
                 None => None,
             };
         } else {
-            let _ = runtime_timing.finish_external();
-            if let Ok(summary) = runtime_timing.finish_runtime() {
-                observability.timing = Some(summary);
-            }
+            runtime_timing.finish_external_nonfatal(
+                C::request_id(&standardized),
+                "direct_complete",
+            );
+            observability.timing = runtime_timing
+                .finish_runtime_nonfatal(C::request_id(&standardized), "direct_complete");
         }
         if let Some(generation) = compaction_turn_limit_generation.filter(|_| {
             (200..300).contains(&provider_status)

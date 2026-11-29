@@ -138,7 +138,7 @@ mod tests {
         build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02,
         build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04,
         build_v3_hub_req_inbound_01_client_raw,
-        build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01,
+        build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01,
         build_v3_hub_req_outbound_07_from_v3_hub_req_target_06,
         build_v3_hub_req_target_06_from_v3_hub_req_execution_05,
         build_v3_provider_req_outbound_08_wire_from_compat_06, V3HubEntryProtocol,
@@ -237,7 +237,7 @@ mod tests {
             V3HubInvocationSource::Client,
             V3HubTransportIntent::Json,
         );
-        let req02 = build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(req01);
+        let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01).unwrap();
         let req04 = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(req02);
         let req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
             req04,
@@ -415,10 +415,11 @@ mod tests {
             selected,
             V3HubProviderWireProtocol::Responses,
         );
-        let legacy = super::super::build_v3_provider_req_outbound_08_from_provider_req_compat_06(
-            req08.previous,
-        );
-        let error = build_v3_provider_req_outbound_09_transport_from_wire(legacy, Vec::new())
+        let missing_wire = super::super::V3ProviderReqOutbound08WirePayload {
+            previous: req08.previous,
+            wire: None,
+        };
+        let error = build_v3_provider_req_outbound_09_transport_from_wire(missing_wire, Vec::new())
             .expect_err("transport creation must not invent a wire body");
         assert!(error.contains("typed Provider12 wire output"), "{error}");
     }
