@@ -3,8 +3,10 @@ import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { openPanel } from "../../drawer.js";
 import { renderDonut } from "../../charts.js";
 import { confirmDialog } from "../../form.js";
+import { PROBE_STAGES, createProbeTerminal } from "../../probe.js";
 import { describeApiError, renderModelsSection } from "../provider-models.js";
-import { apiRaw, handlers, state } from "./context.js";
+import { actionButton, apiRaw, handlers, state } from "./context.js";
+import { loadRoutes } from "./wizard.js";
 
 // ---------------------------------------------------------------------------
 // inventory
@@ -114,7 +116,7 @@ function renderList(providers) {
     const actionCell = el("td");
     actionCell.appendChild(actionButton("Detail", () => openDetail(provider.id)));
     actionCell.appendChild(actionButton("Probe", () => handlers.openProbeFor?.(provider.id)));
-    actionCell.appendChild(actionButton("Patrol", () => selectPatrolProvider(provider.id)));
+    actionCell.appendChild(actionButton("Patrol", () => handlers.selectPatrolProvider?.(provider.id)));
     actionCell.appendChild(actionButton("Delete", () => deleteProvider(provider.id)));
     row.appendChild(actionCell);
     body.appendChild(row);
@@ -368,15 +370,6 @@ async function bindProvidersToRoute(ids, target) {
   }
 }
 
-function actionButton(label, handler) {
-  const button = el("button", "btn", label);
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    handler();
-  });
-  return button;
-}
-
 // ---------------------------------------------------------------------------
 // detail drawer
 // ---------------------------------------------------------------------------
@@ -469,7 +462,7 @@ async function openDetail(id) {
       openPanel();
     }));
     actions.appendChild(actionButton("Patrol plan", () => {
-      selectPatrolProvider(id);
+      handlers.selectPatrolProvider?.(id);
       openPanel();
     }));
     body.appendChild(actions);

@@ -5,80 +5,71 @@
   "output_contracts": [{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"}],
   "nodes": [
     {
-      "id":"Resolve listener endpoint",
-      "operator":"routecodex.v3.admin.forward_selection_control",
+      "id":"Resolve selection targets",
+      "operator":"routecodex.v3.admin.resolve_selection_targets",
       "operator_version":"1",
       "inputs":["Admin control command"],
-      "output":{"id":"Resolved control command","schema":"Object","schema_ref":"v3.server.active_key_control_address"},
+      "output":{"id":"Target resolution envelope","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":["v3.server.active_key_control_endpoint_record"],"writes":[]}
+      "resources":{"reads":[],"writes":[]},
+      "notes":"active_keys (scoped/unscoped GET) and release_active_key (scoped POST) emit a typed carrier envelope: 1 target for scoped control, 0..N enabled targets for unscoped GET, or a pre-settled resolver error (e.g. unknown/disabled server 400)."
     },
     {
-      "id":"Forward scoped HTTP control",
-      "operator":"routecodex.v3.admin.forward_selection_control",
+      "id":"Read endpoint record and forward HTTP control",
+      "operator":"routecodex.v3.admin.send_selection_control",
       "operator_version":"1",
-      "inputs":["Resolved control command"],
-      "output":{"id":"Local listener command","schema":"Object","schema_ref":"v3.server.active_key_local_control_command"},
+      "inputs":["Target resolution envelope"],
+      "output":{"id":"Forwarded control envelope","schema":"Object","schema_ref":"v3.server.active_key_local_control_command"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":["v3.server.active_key_control_endpoint_record"],"writes":[]},
+      "notes":"For each enabled target listener, reads v3.server.active_key_control_endpoint_record under deadline-bounded shared lock and forwards HTTP GET/POST or records a pre-HTTP error; 0-target or resolver-error envelopes propagate untouched along the carrier arc."
     },
     {
-      "id":"Authorize and dispatch control",
-      "operator":"routecodex.v3.server.active_keys_control_router",
+      "id":"Authorize peer and dispatch control",
+      "operator":"routecodex.v3.server.authorize_active_key_control_peer",
       "operator_version":"1",
-      "inputs":["Local listener command"],
-      "output":{"id":"Scoped selection action","schema":"Object","schema_ref":"v3.target.active_key_scope_validated"},
+      "inputs":["Forwarded control envelope"],
+      "output":{"id":"Authorized listener envelope","schema":"Object","schema_ref":"v3.target.active_key_scope_validated"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":[],"writes":[]},
+      "notes":"Direct handlers (GET active_keys_status and POST active_keys_release) enforce loopback peer check, revocation, scope, and optional active_keys configuration (GET returns 200 {\"pools\":[]} and POST returns 404 immediately when active_keys is None); pre-HTTP/empty/error Admin envelopes propagate untouched."
     },
     {
-      "id":"Read queue status",
-      "operator":"routecodex.v3.target.V3ActiveKeySelectionState::snapshot",
+      "id":"Execute Target selection mode",
+      "operator":"routecodex.v3.target.V3ActiveKeySelectionState",
       "operator_version":"1",
-      "inputs":["Scoped selection action"],
-      "output":{"id":"Status result","schema":"Object","schema_ref":"v3.target.active_key_state_snapshot"},
+      "inputs":["Authorized listener envelope"],
+      "output":{"id":"Listener control outcome","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":[]}
+      "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":["v3.target.active_key_state"]},
+      "notes":"When Server dispatches into Target, runs V3ActiveKeySelectionState::snapshot (GET) or V3ActiveKeySelectionState::release (POST, mutating state only on POST, including UnknownScope/UnknownMember 404); already-settled Server outcomes (403/410/400/unconfigured-404 or 200 {\"pools\":[]}) and pre-HTTP/0-listener Admin envelopes pass through unchanged."
     },
     {
-      "id":"Release and persist held set",
-      "operator":"routecodex.v3.target.V3ActiveKeySelectionState::release",
+      "id":"Project selection control result",
+      "operator":"routecodex.v3.admin.project_selection_result",
       "operator_version":"1",
-      "inputs":["Scoped selection action"],
-      "output":{"id":"Release result","schema":"Object","schema_ref":"v3.target.active_key_state_updated"},
-      "input_selector":{"include":[],"exclude":[],"predicate":null},
-      "output_selector":{"include":[],"exclude":[],"predicate":null},
-      "iterator":"Whole",
-      "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":["v3.target.active_key_state"]}
-    },
-    {
-      "id":"Return control response",
-      "operator":"routecodex.v3.server.json_response",
-      "operator_version":"1",
-      "inputs":["Scoped selection action","Status result","Release result"],
+      "inputs":["Listener control outcome"],
       "output":{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
-      "resources":{"reads":[],"writes":[]}
+      "resources":{"reads":[],"writes":[]},
+      "notes":"Sole HTTP exit consuming the single carrier arc for every control mode and outcome: 0-listener aggregate 200, unconfigured-listener 200, resolver errors, pre-HTTP lock/transport errors, raw listener error bytes, or validated 2xx status/release results."
     }
   ],
   "edges":[
-    {"from":"Resolve listener endpoint","to":"Forward scoped HTTP control","arc_id":"Resolved control command"},
-    {"from":"Forward scoped HTTP control","to":"Authorize and dispatch control","arc_id":"Local listener command"},
-    {"from":"Authorize and dispatch control","to":"Read queue status","arc_id":"Scoped selection action"},
-    {"from":"Authorize and dispatch control","to":"Release and persist held set","arc_id":"Scoped selection action"},
-    {"from":"Authorize and dispatch control","to":"Return control response","arc_id":"Scoped selection action"},
-    {"from":"Read queue status","to":"Return control response","arc_id":"Status result"},
-    {"from":"Release and persist held set","to":"Return control response","arc_id":"Release result"}
+    {"from":"Resolve selection targets","to":"Read endpoint record and forward HTTP control","arc_id":"Target resolution envelope"},
+    {"from":"Read endpoint record and forward HTTP control","to":"Authorize peer and dispatch control","arc_id":"Forwarded control envelope"},
+    {"from":"Authorize peer and dispatch control","to":"Execute Target selection mode","arc_id":"Authorized listener envelope"},
+    {"from":"Execute Target selection mode","to":"Project selection control result","arc_id":"Listener control outcome"}
   ],
   "outputs":["Selection control result"],
   "semantic_contract":{

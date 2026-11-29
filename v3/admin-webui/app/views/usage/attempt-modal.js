@@ -1,7 +1,7 @@
 // Request detail modal, Attempt reselection waterfall, error chain, and ~/.rcc/codex-samples copy.
 import { api, badge, copyText, el, fmtCompact, fmtMs, kv, showStatus, timeText } from "../../core.js";
 import {
-  comboOf, endpointLabel, hitRateText, state, statusText, usageText,
+  comboOf, endpointLabel, handlers, hitRateText, state, statusText, usageText,
 } from "./context.js";
 
 export function detailGrid(row) {
@@ -61,7 +61,7 @@ export function openRequestDetail(row) {
   document.getElementById("error-detail-body").replaceChildren(el("div", "loading", "loading detail…"));
   openDetailModal();
   loadRequestDetail(row);
-  loadCooldown();
+  handlers.loadCooldown?.();
 }
 
 export async function loadRequestDetail(row) {

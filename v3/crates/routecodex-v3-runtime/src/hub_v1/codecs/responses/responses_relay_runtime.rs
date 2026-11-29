@@ -75,14 +75,34 @@ impl V3ResponsesRelayProviderHealthHandle {
         &self,
         identity: &routecodex_v3_target::V3ActiveKeyIdentity,
         now_ms: u64,
-    ) -> (bool, Option<String>) {
+    ) -> (bool, Option<String>, Option<u32>) {
+        let store = self.runtime_health.store();
         let projection = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
-            &self.runtime_health.store(), &identity.provider_id, &identity.interface_id,
-            Some(&identity.auth_alias), Some(&identity.model_id), now_ms,
+            &store,
+            &identity.provider_id,
+            &identity.interface_id,
+            Some(&identity.auth_alias),
+            Some(&identity.model_id),
+            now_ms,
         );
+        let score_milli = store
+            .scheduling_projection_for_key_with_interface(
+                routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                    &identity.provider_id,
+                    &identity.auth_alias,
+                    &identity.model_id,
+                ),
+                &identity.interface_id,
+                0,
+                100,
+                now_ms,
+            )
+            .ok()
+            .map(|scheduling| scheduling.score_milli);
         (
             projection.available,
             projection.blocked_scopes.first().cloned(),
+            score_milli,
         )
     }
 

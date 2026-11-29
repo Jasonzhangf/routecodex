@@ -1,6 +1,7 @@
 // Providers patrol plan editor and result history.
 import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { confirmDialog, createField, createForm, validators } from "../../form.js";
+import { PROBE_STAGES } from "../../probe.js";
 import { describeApiError } from "../provider-models.js";
 import { state } from "./context.js";
 
@@ -209,7 +210,7 @@ export async function loadPatrol() {
   }
 }
 
-function resultRow(label, value) {
+export function resultRow(label, value) {
   const row = el("div", "row");
   row.appendChild(el("span", "name", label));
   row.appendChild(el("span", "meta mono", value));

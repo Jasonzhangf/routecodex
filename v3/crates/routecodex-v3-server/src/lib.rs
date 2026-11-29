@@ -1684,12 +1684,19 @@ async fn resolve_active_key_control_paths(
     .map_err(io::Error::other)?
 }
 
+fn authorize_active_key_control_peer(remote: SocketAddr) -> Option<Response<Body>> {
+    if !remote.ip().is_loopback() {
+        return Some(json_response(403, json!({"error":"loopback_only"})));
+    }
+    None
+}
+
 async fn active_keys_status(
     State(state): State<Arc<V3ListenerState>>,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
 ) -> Response<Body> {
-    if !remote.ip().is_loopback() {
-        return json_response(403, json!({"error":"loopback_only"}));
+    if let Some(response) = authorize_active_key_control_peer(remote) {
+        return response;
     }
     let access = state.active_key_control_revoked.read().unwrap();
     if *access {
@@ -1734,8 +1741,8 @@ async fn active_keys_status(
             .map(|member| json!({"provider":member.provider,"alias":member.alias}))
             .collect::<Vec<_>>();
         let health = snapshot.order.iter().map(|identity| {
-            let (eligible, reason) = state.provider_health.active_key_health_status(identity, current_epoch_ms());
-            json!({"provider_id":identity.provider_id,"interface_id":identity.interface_id,"model_id":identity.model_id,"auth_alias":identity.auth_alias,"eligible":eligible,"reason":reason})
+            let (eligible, reason, score_milli) = state.provider_health.active_key_health_status(identity, current_epoch_ms());
+            json!({"provider_id":identity.provider_id,"interface_id":identity.interface_id,"model_id":identity.model_id,"auth_alias":identity.auth_alias,"eligible":eligible,"reason":reason,"score_milli":score_milli})
         }).collect::<Vec<_>>();
         pools.push(json!({"routing_group_id":scope.routing_group_id,"pool_id":scope.pool_id,"strategy":snapshot.strategy,"configured_members":configured_members,"order":order,"held":held,"health":health,"persistence_error":snapshot.persistence_error}));
     }
@@ -1757,8 +1764,8 @@ async fn active_keys_release(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response<Body> {
-    if !remote.ip().is_loopback() {
-        return json_response(403, json!({"error":"loopback_only"}));
+    if let Some(response) = authorize_active_key_control_peer(remote) {
+        return response;
     }
     let Some(active_keys) = &state.active_keys else {
         return json_response(404, json!({"error":"active keys are not configured"}));
