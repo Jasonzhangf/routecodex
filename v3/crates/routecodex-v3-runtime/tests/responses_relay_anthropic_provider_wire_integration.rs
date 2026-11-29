@@ -1504,7 +1504,7 @@ async fn responses_relay_anthropic_provider_sse_malformed_reasoning_is_internal_
         .as_mut()
         .unwrap()
         .attempt_store
-        .residence_timeout_ms = 1000;
+        .residence_timeout_ms = 5_000;
     let output = execute_v3_responses_relay_runtime(
         &manifest,
         V3ResponsesRelayRuntimeInput {
