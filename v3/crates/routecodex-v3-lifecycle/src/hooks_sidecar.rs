@@ -698,6 +698,7 @@ fn write_hooks_running_status(
     write_running_status_if_current(instance_dir, instance_id, detail)
 }
 
+#[cfg(test)]
 pub(crate) async fn start_configured_hooks_sidecar(
     instance_dir: &Path,
 ) -> Result<Option<V3HooksSidecarProcess>, V3LifecycleError> {
@@ -737,6 +738,7 @@ fn hooks_runtime_mode(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn start_configured_hooks_sidecar_with_timeout(
     instance_dir: &Path,
     start_timeout: Duration,
@@ -1322,6 +1324,7 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
     }))
 }
 
+#[cfg(test)]
 pub(crate) async fn start_managed_hooks_sidecar(
     instance_dir: &Path,
 ) -> Result<(Option<V3HooksSidecarProcess>, Option<String>), V3LifecycleError> {

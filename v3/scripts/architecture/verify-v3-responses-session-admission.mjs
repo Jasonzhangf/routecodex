@@ -41,9 +41,12 @@ function yamlListEntry(source, marker) {
 }
 
 const server = readRequired("v3/crates/routecodex-v3-server/src/lib.rs");
-const serverFrameBuilders = readRequired(
+const serverFrameBuilders = [
   "v3/crates/routecodex-v3-server/src/frame_builders.rs",
-);
+  "v3/crates/routecodex-v3-server/src/frames/sse_frames.rs",
+  "v3/crates/routecodex-v3-server/src/frames/http_json.rs",
+  "v3/crates/routecodex-v3-server/src/frames/ws_frames.rs",
+].map(readRequired).join("\n");
 const serverAll = server + "\n" + serverFrameBuilders;
 const admission = readRequired(
   "v3/crates/routecodex-v3-server/src/session_admission.rs",

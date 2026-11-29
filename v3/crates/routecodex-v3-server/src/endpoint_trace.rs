@@ -16,7 +16,7 @@ pub(crate) fn is_provider_request_dry_run(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value.trim().eq_ignore_ascii_case("provider-request"))
 }
 
-pub(super) fn resolve_v3_dry_run_target_label(state: &V3ListenerState) -> String {
+pub(crate) fn resolve_v3_dry_run_target_label(state: &V3ListenerState) -> String {
     state
         .manifest
         .providers

@@ -1083,19 +1083,6 @@ impl V3SseConsoleFinalizer {
             result,
         );
     }
-
-    pub(crate) fn emit_relay_sse_failure_console_line(
-        self,
-        status: u16,
-        source: V3Error01SourceRaised,
-    ) {
-        emit_v3_post_commit_sse_source_console_line_for_context(
-            &self.context,
-            &self.observability,
-            status,
-            &source,
-        );
-    }
 }
 
 impl V3DirectSseConsoleFinalizer {
@@ -1346,6 +1333,7 @@ fn is_v3_legal_business_incomplete_terminal(response_status: Option<&str>) -> bo
     )
 }
 
+#[allow(dead_code)] // Anchored by verify-v3-provider-action-gate
 pub(crate) fn emit_v3_post_commit_sse_source_console_line_for_context(
     context: &V3ConsoleEmissionContext,
     observability: &V3RuntimeObservability,
@@ -1662,10 +1650,12 @@ pub(crate) fn fit_v3_console_display_width(value: &str, width: usize) -> String 
     console::fit_display_width(value, width)
 }
 
+#[cfg(test)]
 pub(crate) fn v3_console_display_width(value: &str) -> usize {
     console::display_width(value)
 }
 
+#[cfg(test)]
 pub(crate) fn v3_console_char_display_width(character: char) -> usize {
     console::char_display_width(character)
 }

@@ -26,7 +26,7 @@ use persistence::{
 };
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderDispositionStepManifest};
 use routecodex_v3_error::{
-    V3ErrorActionScope, V3ProviderErrorFingerprint, V3ProviderFailureAction,
+    V3ProviderErrorFingerprint, V3ProviderFailureAction,
     V3ProviderFailureSessionScope, V3ProviderHealthScope, V3ProviderRecoveryKind,
     V3_PROVIDER_HEALTH_COOLDOWN_MS, V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
 };
@@ -2220,45 +2220,6 @@ impl V3ProviderHealthStore {
         )
     }
 
-    pub(crate) fn update_quota_state(
-        &self,
-        scope: &V3ErrorActionScope,
-        remaining: u64,
-        reset_at_ms: Option<u64>,
-    ) -> Result<V3ProviderQuotaState, V3ProviderHealthError> {
-        let quota = V3ProviderQuotaState {
-            scope_label: scope_label(scope),
-            remaining,
-            reset_at_ms,
-        };
-        self.state
-            .write()
-            .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?
-            .quotas
-            .insert(quota.scope_label.clone(), quota.clone());
-        Ok(quota)
-    }
-
-    pub(crate) fn update_concurrency_state(
-        &self,
-        provider_id: impl Into<String>,
-        in_flight: u32,
-        limit: u32,
-    ) -> Result<V3ProviderConcurrencyState, V3ProviderHealthError> {
-        let provider_id = provider_id.into();
-        let concurrency = V3ProviderConcurrencyState {
-            provider_id: provider_id.clone(),
-            in_flight,
-            limit,
-        };
-        self.state
-            .write()
-            .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?
-            .concurrency
-            .insert(provider_id, concurrency.clone());
-        Ok(concurrency)
-    }
-
     pub fn availability_for_session(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -2645,46 +2606,6 @@ impl V3ProviderAvailabilityReader for V3ProviderHealthStore {
             .expect("provider health lock should not be poisoned in projection");
         global_availability_projection(&state, provider_id, "default", auth_alias, model_id, now_ms)
     }
-}
-
-pub(crate) fn explain_provider_health_reasons(
-    store: &V3ProviderHealthStore,
-    provider_id: &str,
-    auth_alias: Option<&str>,
-    model_id: Option<&str>,
-    now_ms: u64,
-) -> Vec<String> {
-    let keys = availability_scope_keys(provider_id, "default", auth_alias, model_id);
-    let state = store
-        .state
-        .read()
-        .expect("provider health lock should not be poisoned in diagnostic projection");
-    state
-        .quotas
-        .values()
-        .filter(|quota| {
-            keys.contains(&quota.scope_label)
-                && quota.remaining == 0
-                && quota
-                    .reset_at_ms
-                    .is_none_or(|reset_at_ms| reset_at_ms > now_ms)
-        })
-        .map(|quota| format!("quota:{}:exhausted", quota.scope_label))
-        .chain(
-            state
-                .concurrency
-                .get(provider_id)
-                .filter(|concurrency| {
-                    concurrency.limit > 0 && concurrency.in_flight >= concurrency.limit
-                })
-                .map(|concurrency| {
-                    format!(
-                        "concurrency:provider_instance:{}:{}/{}",
-                        provider_id, concurrency.in_flight, concurrency.limit
-                    )
-                }),
-        )
-        .collect()
 }
 
 fn global_availability_projection(

@@ -577,16 +577,6 @@ pub(crate) fn colorize_v3_single_error_console_line(human_prefix: &str, headline
     }
 }
 
-/// 行内局部错误着色：只把错误段（provider 名 + 错误详情）染红，
-/// 行的其余部分（req/selected/reason 等）保持正常色，避免整行一片红。
-pub(crate) fn colorize_v3_console_error_segment(segment: &str) -> String {
-    if is_v3_console_color_enabled() {
-        format!("{ANSI_ERROR_RED}{segment}{ANSI_RESET}")
-    } else {
-        segment.to_string()
-    }
-}
-
 pub(crate) fn colorize_v3_layered_console_line(
     block: V3ConsoleLayeredBlock<'_>,
     headline_color: &str,

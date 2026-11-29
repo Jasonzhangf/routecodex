@@ -53,6 +53,7 @@ impl ChatPorts {
 
 #[derive(Debug, Clone)]
 struct ProviderCapture {
+    #[allow(dead_code)]
     authorization: Option<String>,
     body: Value,
     observed_at: Instant,
