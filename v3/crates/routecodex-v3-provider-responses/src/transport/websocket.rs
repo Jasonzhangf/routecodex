@@ -416,7 +416,7 @@ pub(super) fn websocket_sse_stream(
                     return Some((Err(error), state));
                 }
             };
-            if event_type == "response.completed" {
+            if matches!(event_type, "response.completed" | "response.incomplete") {
                 state.emit_done = true;
             }
             return Some((Ok(frame), state));
@@ -469,7 +469,7 @@ pub(super) fn websocket_server_event_error(
                 .to_string(),
         });
     }
-    if matches!(event_type, "response.failed" | "response.incomplete") {
+    if event_type == "response.failed" {
         let response_error = server_event.pointer("/response/error");
         return Some(V3ProviderError::WebSocketProviderEvent {
             request_id: request_id.to_string(),
@@ -537,5 +537,28 @@ pub(super) fn websocket_protocol_error(
         request_id: request_id.to_string(),
         provider_id: provider_id.to_string(),
         reason: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn websocket_incomplete_terminal_is_not_treated_as_provider_error() {
+        let event = json!({
+            "type": "response.incomplete",
+            "response": {
+                "id": "resp_ws_inc",
+                "status": "incomplete",
+                "incomplete_details": {"reason": "content_filter"}
+            }
+        });
+        assert!(
+            websocket_server_event_error("response.incomplete", &event, "req-1", "prov-1")
+                .is_none(),
+            "response.incomplete must be forwarded as a legal terminal rather than rejected as WebSocketProviderEvent"
+        );
     }
 }
