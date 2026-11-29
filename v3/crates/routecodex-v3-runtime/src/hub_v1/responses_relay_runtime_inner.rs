@@ -6,42 +6,6 @@ use crate::operation_runner::plan_execution::{
 };
 use serde_json::{json, Value};
 
-fn construct_responses_relay_transport_request(
-    req_compat: ProviderReqCompat06ProviderCompat,
-    request_id: &str,
-    target: routecodex_v3_provider_responses::V3ResponsesProviderTarget,
-    provider_protocol: V3HubProviderWireProtocol,
-    transport_intent: V3HubTransportIntent,
-) -> Result<
-    routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
-    V3ResponsesRelayRuntimeError,
-> {
-    let stream_intent = (provider_protocol == V3HubProviderWireProtocol::Gemini).then_some(
-        match transport_intent {
-            V3HubTransportIntent::Json => {
-                routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json
-            }
-            V3HubTransportIntent::Sse => {
-                routecodex_v3_provider_responses::V3ResponsesStreamIntent::Sse
-            }
-        },
-    );
-    let (req08, _) = build_v3_provider_req_outbound_08_wire_from_compat_06(
-        req_compat,
-        request_id,
-        target,
-        stream_intent,
-    )
-    .map_err(|error| match error {
-        V3ProviderReqOutbound08Error::Provider(error) => {
-            V3ResponsesRelayRuntimeError::Provider(error)
-        }
-        error => V3ResponsesRelayRuntimeError::Target(error.to_string()),
-    })?;
-    build_v3_provider_req_outbound_09_transport_from_wire(req08, Vec::new())
-        .map_err(V3ResponsesRelayRuntimeError::Target)
-}
-
 fn build_v3_responses_relay_exhaustion_observability(
     exhaustion: &routecodex_v3_target::V3TargetExhaustion,
     transport_intent: V3HubTransportIntent,
@@ -623,10 +587,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 V3HubTargetResolution::Routed,
                 selected.candidate.clone(),
             );
-            let req07 = build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(
-                req06,
-                provider_wire_protocol,
-            );
             let mut selected_observability = build_v3_relay_observability_from_selected(
                 &selected,
                 client_response_transport_intent,
@@ -676,48 +636,51 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     continue;
                 }};
             }
-            let req07 = match req07 {
-                Ok(req07) => req07,
-                Err(error) => {
-                    handle_provider_request_failure!(V3ResponsesRelayRuntimeError::ProviderCompat(
-                        error
-                    ));
-                }
-            };
-            let target =
-                handle_error_before_resp03!(provider_target(manifest, req07.selected_target()));
-            // 声明必须走上游 SSE 的 provider 契约（如 OpenCode Zen 免费层）会强制
-            // provider transport intent 为 SSE，客户端响应格式仍按客户端 intent 投影。
-            let upstream_requires_sse = crate::hub_v1::v3_provider_profile_requires_upstream_sse(
-                target.compatibility_profile.as_deref(),
-            );
-            let req_compat = match build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07) {
-                Ok(projected) => record_projected_drops(&projection_drop_context, projected),
-                Err(error) => {
-                    handle_provider_request_failure!(V3ResponsesRelayRuntimeError::ProviderCompat(
-                        error
-                    ));
-                }
-            };
-            let opencode_zen_tcm_bridge = req_compat.opencode_zen_tcm_bridge.clone();
-            let custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
-            let namespace_registry = req_compat.namespace_registry.clone();
             trace.push("V3HubReqTarget06Resolved");
-            trace.push("V3HubReqOutbound07ProviderSemantic");
-            trace.push("ProviderReqCompat06ProviderCompat");
-            let transport_request = match construct_responses_relay_transport_request(
-                req_compat,
-                &input.request_id,
-                target,
-                provider_wire_protocol,
-                provider_request_transport_intent,
-            ) {
-                Ok(request) => request,
-                Err(error) => {
-                    handle_provider_request_failure!(error);
-                }
-            };
-            trace.push("V3ProviderReqOutbound08WirePayload");
+            let outbound_graph =
+                match super::relay_runtime_core::run_v3_relay_request_outbound_graph(
+                    req06,
+                    manifest,
+                    provider_wire_protocol,
+                    provider_request_transport_intent,
+                    &input.request_id,
+                    &projection_drop_context,
+                    None,
+                    false,
+                    Vec::new(),
+                    false,
+                    &mut trace,
+                ) {
+                    Ok(out) => out,
+                    Err(super::relay_runtime_core::V3RelayRequestGraphError::Projection(error))
+                    | Err(super::relay_runtime_core::V3RelayRequestGraphError::Compat(error)) => {
+                        handle_provider_request_failure!(
+                            V3ResponsesRelayRuntimeError::ProviderCompat(error)
+                        );
+                    }
+                    Err(super::relay_runtime_core::V3RelayRequestGraphError::Wire(error)) => {
+                        let mapped = match error {
+                            V3ProviderReqOutbound08Error::Provider(provider) => {
+                                V3ResponsesRelayRuntimeError::Provider(provider)
+                            }
+                            other => V3ResponsesRelayRuntimeError::Target(other.to_string()),
+                        };
+                        handle_provider_request_failure!(mapped);
+                    }
+                    Err(super::relay_runtime_core::V3RelayRequestGraphError::Transport(error)) => {
+                        handle_provider_request_failure!(V3ResponsesRelayRuntimeError::Target(
+                            error
+                        ));
+                    }
+                    Err(super::relay_runtime_core::V3RelayRequestGraphError::Target(error)) => {
+                        return Err(V3ResponsesRelayRuntimeError::Target(error));
+                    }
+                };
+            let upstream_requires_sse = outbound_graph.upstream_requires_sse;
+            let opencode_zen_tcm_bridge = outbound_graph.opencode_zen_tcm_bridge;
+            let custom_tool_function_binding = outbound_graph.custom_tool_function_binding;
+            let namespace_registry = outbound_graph.namespace_registry;
+            let transport_request = outbound_graph.transport_request;
             let transport_request = match bind_v3_selected_business_auth_kind(
                 manifest,
                 &selected.candidate,

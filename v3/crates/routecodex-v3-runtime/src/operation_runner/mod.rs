@@ -35,7 +35,7 @@ pub(crate) use operators::{
     run_v3_err01_source_raised_operator, run_v3_err02_classified_operator,
     run_v3_error_04_target_exhaustion_operator, V3Err01SourceInput,
 };
-pub(crate) use precompiled::run_precompiled_error_02_to_05;
+pub(crate) use precompiled::{closure_graph_op, run_precompiled_error_02_to_05};
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
