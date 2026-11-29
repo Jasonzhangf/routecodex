@@ -5,7 +5,7 @@ import { renderDonut } from "../../charts.js";
 import { confirmDialog } from "../../form.js";
 import { PROBE_STAGES, createProbeTerminal } from "../../probe.js";
 import { describeApiError, renderModelsSection } from "../provider-models.js";
-import { apiRaw, handlers, state } from "./context.js";
+import { actionButton, apiRaw, handlers, state } from "./context.js";
 import { loadRoutes } from "./wizard.js";
 
 // ---------------------------------------------------------------------------
@@ -368,15 +368,6 @@ async function bindProvidersToRoute(ids, target) {
     showStatus("err", `route bind failed: ${describeApiError(error)}`);
     loadRoutes();
   }
-}
-
-function actionButton(label, handler) {
-  const button = el("button", "btn", label);
-  button.addEventListener("click", (event) => {
-    event.stopPropagation();
-    handler();
-  });
-  return button;
 }
 
 // ---------------------------------------------------------------------------

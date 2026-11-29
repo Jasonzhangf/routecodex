@@ -144,6 +144,7 @@ for (const file of jsFiles) {
 }
 
 function makeMockElement(tag = "div") {
+  const listeners = new Map();
   return {
     tagName: tag.toUpperCase(),
     className: "",
@@ -165,8 +166,14 @@ function makeMockElement(tag = "div") {
     setAttribute(k, v) { this.attributes.set(k, String(v)); },
     getAttribute(k) { return this.attributes.get(k) ?? null; },
     removeAttribute(k) { this.attributes.delete(k); },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type);
+      if (list) listeners.set(type, list.filter((item) => item !== fn));
+    },
     append(...nodes) { this.children.push(...nodes); },
     appendChild(node) { this.children.push(node); return node; },
     replaceChildren(...nodes) { this.children = [...nodes]; },
@@ -179,7 +186,11 @@ function makeMockElement(tag = "div") {
     showModal() { this.open = true; },
     close() { this.open = false; },
     focus() {},
-    click() {},
+    click() {
+      for (const fn of listeners.get("click") || []) {
+        fn({ preventDefault() {}, stopPropagation() {}, currentTarget: this, target: this });
+      }
+    },
     cloneNode() { return makeMockElement(tag); },
   };
 }
@@ -241,6 +252,15 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
   mockById.clear();
   await import(new URL(`../app/${entry}`, import.meta.url).href);
   await new Promise((resolve) => setTimeout(resolve, 25));
+  if (entry === "views/providers/index.js") {
+    const wizardPanel = globalThis.document.getElementById("wizard-panel");
+    wizardPanel.hidden = true;
+    globalThis.document.getElementById("add-provider-btn").click();
+    assert.equal(wizardPanel.hidden, false, "clicking Add Provider must open the onboarding wizard");
+    assert.ok(globalThis.document.getElementById("wizard-actions").children.length > 0, "first wizard step must render action buttons");
+    assert.ok(globalThis.document.getElementById("wizard-body").children.length > 0, "first wizard step must render body");
+    assert.ok(globalThis.document.getElementById("wizard-body").children[0].children.length > 0, "first wizard step must render step fields");
+  }
 }
 Object.assign(globalThis, prevGlobals);
 

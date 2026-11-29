@@ -1,4 +1,5 @@
 // Shared state and helpers for Providers view submodules.
+import { el } from "../../core.js";
 import { requireAdminSession } from "../../shell.js";
 
 export const WIZARD_STEPS = [
@@ -57,4 +58,13 @@ export async function apiRaw(path, options = {}) {
     body = text;
   }
   return { ok: response.ok, status: response.status, body };
+}
+
+export function actionButton(label, handler) {
+  const button = el("button", "btn", label);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    handler();
+  });
+  return button;
 }

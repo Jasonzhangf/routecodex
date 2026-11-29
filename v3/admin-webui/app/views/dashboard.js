@@ -19,7 +19,9 @@ const state = {
   environment: null,
   environmentError: null,
   cooldownPool: null,
+  cooldownPoolError: null,
   activeKeys: null,
+  activeKeysError: null,
   sparkHistory: [],
 };
 
@@ -50,9 +52,17 @@ async function loadEnvironment() {
 }
 
 async function loadCooldownAndKeys() {
+  state.cooldownPoolError = null;
+  state.activeKeysError = null;
   const [cd, ak] = await Promise.all([
-    api("/api/observability/cooldown-pool").catch(() => null),
-    api("/api/routes/active-keys").catch(() => null),
+    api("/api/observability/cooldown-pool").catch((error) => {
+      state.cooldownPoolError = error?.message || "cooldown pool unavailable";
+      return null;
+    }),
+    api("/api/routes/active-keys").catch((error) => {
+      state.activeKeysError = error?.message || "active-key queue state unavailable";
+      return null;
+    }),
   ]);
   state.cooldownPool = cd;
   state.activeKeys = ak;
@@ -318,8 +328,21 @@ function renderDashboardCooldowns() {
       }
     }
   }
-  if (!cooldownEntries.length && !healthItems.length) {
+  const queueErrors = Array.isArray(state.activeKeys?.errors) ? state.activeKeys.errors : [];
+  const unavailableMessages = [];
+  if (state.cooldownPoolError) unavailableMessages.push(`Cooldown pool unavailable: ${state.cooldownPoolError}`);
+  if (state.activeKeysError) unavailableMessages.push(`Active-key queue state unavailable: ${state.activeKeysError}`);
+  for (const err of queueErrors) {
+    unavailableMessages.push(`Listener ${err.server_id || "unknown"} queue unavailable (${err.status || "error"}): ${err.error || "control error"}`);
+  }
+  if (!cooldownEntries.length && !healthItems.length && !unavailableMessages.length) {
     panel.replaceChildren(el("div", "muted", "All providers and keys are healthy (0 active cooldowns, score_milli 100/150)."));
+    return;
+  }
+  if (!cooldownEntries.length && !healthItems.length) {
+    const host = el("div", "stack");
+    for (const msg of unavailableMessages) host.appendChild(el("div", "muted", msg));
+    panel.replaceChildren(host);
     return;
   }
   const table = el("table", "request-table responsive-table");
@@ -365,6 +388,13 @@ function renderDashboardCooldowns() {
     tbody.appendChild(tr);
   }
   table.append(thead, tbody);
+  if (unavailableMessages.length) {
+    const wrap = el("div", "stack");
+    for (const msg of unavailableMessages) wrap.appendChild(el("div", "muted", msg));
+    wrap.appendChild(table);
+    panel.replaceChildren(wrap);
+    return;
+  }
   panel.replaceChildren(table);
 }
 

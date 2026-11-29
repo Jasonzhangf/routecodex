@@ -584,8 +584,8 @@ fn read_instance_records() -> Vec<ManagedInstanceRecord> {
     records
 }
 
-/// Prefer the active / most recently updated instance whose published declaration
-/// points at the served config; otherwise fall back to the newest record overall
+/// Prefer the live / active / most recently updated instance whose published declaration
+/// points at the served config; otherwise fall back to the most recently written instance
 /// and report `config_match: false`.
 fn select_instance<'a>(
     records: &'a [ManagedInstanceRecord],
@@ -604,21 +604,32 @@ fn select_instance<'a>(
                     .as_deref()
                     == Some(served)
             })
-            .max_by_key(|record| instance_rank(record))
+            .max_by_key(|record| instance_liveness_rank(record))
         {
             return Some(record);
         }
     }
-    records.iter().max_by_key(|record| instance_rank(record))
+    records
+        .iter()
+        .max_by_key(|record| instance_updated_at(record))
 }
 
-fn instance_rank(record: &ManagedInstanceRecord) -> (bool, bool, u64) {
+fn instance_liveness_rank(record: &ManagedInstanceRecord) -> (bool, bool, bool, u64) {
     let is_running = record
         .status
         .as_ref()
         .is_ok_and(|status| status.state == "running");
+    let pid_alive = record
+        .pid_cache
+        .as_ref()
+        .is_ok_and(|cache| cache.pid > 0 && pid_is_alive(cache.pid));
     let has_pid = record.pid_cache.is_ok();
-    (is_running, has_pid, instance_updated_at(record))
+    (
+        is_running && pid_alive,
+        is_running,
+        has_pid,
+        instance_updated_at(record),
+    )
 }
 
 fn instance_updated_at(record: &ManagedInstanceRecord) -> u64 {
@@ -1425,7 +1436,7 @@ mod instance_selection_tests {
         config_path: &Path,
         state: &str,
         updated_at_epoch_ms: u64,
-        with_pid: bool,
+        pid: Option<u32>,
     ) -> ManagedInstanceRecord {
         ManagedInstanceRecord {
             instance_id: instance_id.to_string(),
@@ -1442,30 +1453,77 @@ mod instance_selection_tests {
                 updated_at_epoch_ms,
                 detail: None,
             }),
-            pid_cache: if with_pid {
-                Ok(ManagedPidCache {
-                    pid: 12345,
+            pid_cache: match pid {
+                Some(pid) => Ok(ManagedPidCache {
+                    pid,
                     start_nonce: "nonce".to_string(),
                     started_at_epoch_ms: updated_at_epoch_ms,
-                })
-            } else {
-                Err("missing pid.cache".to_string())
+                }),
+                None => Err("missing pid.cache".to_string()),
             },
         }
     }
 
     #[test]
-    fn select_instance_prefers_running_instance_over_alphabetically_earlier_stopped() {
+    fn select_instance_prefers_live_pid_over_stale_running_and_preserves_nomatch_timestamp_fallback(
+    ) {
         let dir = std::env::temp_dir().join(format!("rcc-select-inst-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("config.toml");
+        let other_path = dir.join("other.toml");
         std::fs::write(&config_path, "version = 3\n").unwrap();
+        std::fs::write(&other_path, "version = 3\n").unwrap();
+        let mut child = Command::new("/usr/bin/true")
+            .spawn()
+            .or_else(|_| Command::new("true").spawn())
+            .expect("spawn exited helper");
+        let dead_pid = child.id();
+        let _ = child.wait();
+        let live_pid = std::process::id();
+
         let records = vec![
-            instance_record(&dir, "v3-0222", &config_path, "stopped", 1000, false),
-            instance_record(&dir, "v3-c6c3", &config_path, "running", 2000, true),
+            instance_record(&dir, "v3-0222", &config_path, "stopped", 1000, None),
+            instance_record(
+                &dir,
+                "v3-c6c3",
+                &config_path,
+                "running",
+                2000,
+                Some(live_pid),
+            ),
+            instance_record(
+                &dir,
+                "v3-dead",
+                &config_path,
+                "running",
+                9000,
+                Some(dead_pid),
+            ),
         ];
         let selected = select_instance(&records, &config_path).expect("selected instance");
         assert_eq!(selected.instance_id, "v3-c6c3");
+
+        let nomatch_records = vec![
+            instance_record(
+                &dir,
+                "v3-old-running",
+                &other_path,
+                "running",
+                1000,
+                Some(live_pid),
+            ),
+            instance_record(
+                &dir,
+                "v3-newest-stopped",
+                &other_path,
+                "stopped",
+                5000,
+                None,
+            ),
+        ];
+        let fallback = select_instance(&nomatch_records, &config_path).expect("fallback instance");
+        assert_eq!(fallback.instance_id, "v3-newest-stopped");
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
