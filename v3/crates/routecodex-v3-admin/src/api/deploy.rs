@@ -2477,7 +2477,7 @@ mod instance_selection_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     #[test]
     fn macos_exit_esrch_between_reads_returns_dead() {
         let dir = std::env::temp_dir().join(format!("rcc-macos-esrch-{}", std::process::id()));
@@ -2530,7 +2530,6 @@ mod instance_selection_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn windows_exit_between_reads_returns_dead() {
         let dir = std::env::temp_dir().join(format!("rcc-win-exit-{}", std::process::id()));
@@ -2539,15 +2538,7 @@ mod instance_selection_tests {
         std::fs::write(&config_path, "version = 3\n").unwrap();
 
         let liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
-            pid_ownership_liveness_with(
-                pid,
-                token,
-                // Simulate initial WaitForSingleObject/pid_is_alive seeing true right before exit.
-                |_| true,
-                |_| ProcTokenProbe::Unverified,
-                |_| ProcTokenProbe::Unverified,
-                |_| ProcTokenProbe::Dead,
-            )
+            pid_ownership_liveness_windows(pid, token, |_| ProcTokenProbe::Dead)
         };
         assert_eq!(
             liveness(4242, Some("windows:133700000000000000")),
