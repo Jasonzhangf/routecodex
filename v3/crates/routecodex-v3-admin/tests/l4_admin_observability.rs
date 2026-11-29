@@ -898,7 +898,7 @@ async fn observability_records_accept_declared_network_facet_label_from_frontend
     assert_eq!(initial["facets"]["error_status_codes"]["429"], 1);
 
     let harness = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../admin-webui/records-network-facet-smoke.mjs");
+        .join("../../admin-webui/tests/records-network-facet-smoke.mjs");
     let output = tokio::process::Command::new("node")
         .arg(&harness)
         .arg(&base)
@@ -3053,7 +3053,7 @@ async fn observability_local_conversion_and_upstream_400_remain_distinct() {
     write_observability_rows(&home, &[local, upstream, success]);
 
     let harness = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../admin-webui/records-status-origin-smoke.mjs");
+        .join("../../admin-webui/tests/records-status-origin-smoke.mjs");
     let output = tokio::process::Command::new("node")
         .arg(&harness)
         .arg(&base)
@@ -3290,7 +3290,7 @@ async fn observability_error_row_terminal_status_never_uses_success_carrier() {
     let before = std::fs::read(&store_path).expect("store before GET");
 
     let harness = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../admin-webui/records-error-terminal-status-smoke.mjs");
+        .join("../../admin-webui/tests/records-error-terminal-status-smoke.mjs");
     let output = tokio::process::Command::new("node")
         .arg(&harness)
         .arg(&base)

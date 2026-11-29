@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "gates": [
+    {
+      "id": "v2-root-ablation",
+      "description": "Root V2 TypeScript/ESLint zombie configs and empty probe test file remain absent",
+      "mustNotExist": [
+        "tsconfig.json",
+        "eslint.config.js",
+        "v3/crates/routecodex-v3-runtime/src/provider_probe_fairness_tests.rs"
+      ]
+    },
+    {
+      "id": "install-scripts-default-config",
+      "description": "Install scripts default to ~/.rcc/config.toml instead of config.v3.toml",
+      "assertions": [
+        {
+          "file": "scripts/install-global.sh",
+          "mustContain": ["$HOME/.rcc/config.toml"],
+          "mustNotContain": ["config.v3.toml"]
+        },
+        {
+          "file": "scripts/install-release.sh",
+          "mustContain": ["$HOME/.rcc/config.toml"],
+          "mustNotContain": ["config.v3.toml"]
+        }
+      ]
+    },
+    {
+      "id": "webui-smoke-tests-relocated",
+      "description": "Admin WebUI smoke tests live under v3/admin-webui/tests/",
+      "mustExist": [
+        "v3/admin-webui/tests/requests-filter-smoke.mjs",
+        "v3/admin-webui/tests/requests-usage-layout-smoke.mjs",
+        "v3/admin-webui/tests/routes-reload-smoke.mjs",
+        "v3/admin-webui/tests/routes-active-keys-smoke.mjs",
+        "v3/admin-webui/tests/providers-onboarding-smoke.mjs",
+        "v3/admin-webui/tests/providers-patrol-draft-smoke.mjs",
+        "v3/admin-webui/tests/deploy-page-smoke.mjs",
+        "v3/admin-webui/tests/records-network-facet-smoke.mjs",
+        "v3/admin-webui/tests/records-status-origin-smoke.mjs",
+        "v3/admin-webui/tests/records-error-terminal-status-smoke.mjs"
+      ]
+    }
+  ]
+}

@@ -10,7 +10,7 @@ if (!base) {
   const result = spawnSync("cargo", ["test", "--manifest-path", "v3/Cargo.toml",
     "-p", "routecodex-v3-admin", "--test", "l4_admin_observability", TEST_NAME,
     "--", "--exact", "--nocapture"], {
-    cwd: new URL("../../", import.meta.url), stdio: "inherit",
+    cwd: new URL("../../../", import.meta.url), stdio: "inherit",
     env: { ...process.env, CARGO_NET_OFFLINE: "true" },
   });
   if (result.error) throw result.error;

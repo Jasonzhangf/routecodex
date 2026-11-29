@@ -6,8 +6,8 @@ import vm from "node:vm";
 
 // Filter rail + facet selects live in the view module; the markup shell keeps
 // the hidden compatibility select and the panel host.
-const markup = fs.readFileSync(new URL("./requests.html", import.meta.url), "utf8");
-const view = fs.readFileSync(new URL("./app/views/usage.js", import.meta.url), "utf8");
+const markup = fs.readFileSync(new URL("../requests.html", import.meta.url), "utf8");
+const view = fs.readFileSync(new URL("../app/views/usage.js", import.meta.url), "utf8");
 
 function makeSelect() {
   const options = [];

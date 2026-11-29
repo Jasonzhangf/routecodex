@@ -1,10 +1,6 @@
 type V3ManagedProbe =
     std::pin::Pin<Box<dyn Future<Output = Result<V3ProbeCompletion, String>> + Send>>;
 
-#[cfg(test)]
-#[path = "provider_probe_fairness_tests.rs"]
-mod provider_probe_fairness_tests;
-
 #[derive(Debug)]
 enum V3ProbeCompletion {
     Superseded,
