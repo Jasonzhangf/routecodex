@@ -51,21 +51,27 @@ async function loadEnvironment() {
   }
 }
 
+let cooldownAndKeysSeq = 0;
+
 async function loadCooldownAndKeys() {
-  state.cooldownPoolError = null;
-  state.activeKeysError = null;
+  const seq = ++cooldownAndKeysSeq;
+  let cooldownPoolError = null;
+  let activeKeysError = null;
   const [cd, ak] = await Promise.all([
     api("/api/observability/cooldown-pool").catch((error) => {
-      state.cooldownPoolError = error?.message || "cooldown pool unavailable";
+      cooldownPoolError = error?.message || "cooldown pool unavailable";
       return null;
     }),
     api("/api/routes/active-keys").catch((error) => {
-      state.activeKeysError = error?.message || "active-key queue state unavailable";
+      activeKeysError = error?.message || "active-key queue state unavailable";
       return null;
     }),
   ]);
+  if (seq !== cooldownAndKeysSeq) return;
   state.cooldownPool = cd;
+  state.cooldownPoolError = cooldownPoolError;
   state.activeKeys = ak;
+  state.activeKeysError = activeKeysError;
 }
 
 function renderDashboard() {

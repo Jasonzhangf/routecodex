@@ -593,6 +593,14 @@ fn select_instance<'a>(
     records: &'a [ManagedInstanceRecord],
     served_config_path: &Path,
 ) -> Option<&'a ManagedInstanceRecord> {
+    select_instance_with(records, served_config_path, &pid_ownership_liveness)
+}
+
+fn select_instance_with<'a>(
+    records: &'a [ManagedInstanceRecord],
+    served_config_path: &Path,
+    liveness_for: &dyn Fn(u32, Option<&str>) -> PidOwnershipLiveness,
+) -> Option<&'a ManagedInstanceRecord> {
     let served = std::fs::canonicalize(served_config_path).ok();
     if let Some(served) = served.as_deref() {
         if let Some(record) = records
@@ -606,7 +614,7 @@ fn select_instance<'a>(
                     .as_deref()
                     == Some(served)
             })
-            .max_by_key(|record| instance_liveness_rank(record))
+            .max_by_key(|record| instance_liveness_rank_with(record, liveness_for))
         {
             return Some(record);
         }
@@ -616,8 +624,9 @@ fn select_instance<'a>(
         .max_by_key(|record| instance_updated_at(record))
 }
 
-fn instance_liveness_rank(
+fn instance_liveness_rank_with(
     record: &ManagedInstanceRecord,
+    liveness_for: &dyn Fn(u32, Option<&str>) -> PidOwnershipLiveness,
 ) -> (bool, bool, bool, bool, bool, bool, u64) {
     let state = record.status.as_ref().map(|status| status.state.as_str());
     let is_running = matches!(state, Ok("running"));
@@ -627,7 +636,7 @@ fn instance_liveness_rank(
         .as_ref()
         .ok()
         .filter(|cache| cache.pid > 0)
-        .map(|cache| pid_ownership_liveness(cache.pid, cache.process_start_token.as_deref()))
+        .map(|cache| liveness_for(cache.pid, cache.process_start_token.as_deref()))
         .unwrap_or(PidOwnershipLiveness::Dead);
     let has_pid = record.pid_cache.is_ok();
     (
@@ -820,15 +829,25 @@ fn pid_is_alive(pid: u32) -> bool {
     }
 }
 
-/// Explicit-PID liveness check (never a pattern kill). Falls back to absolute paths so the
-/// projection does not depend on the caller's PATH.
+#[cfg(not(target_os = "windows"))]
+fn parse_ps_stat_is_live(stat_out: &str) -> bool {
+    let trimmed = stat_out.trim();
+    !trimmed.is_empty() && !matches!(trimmed.chars().next(), Some('Z' | 'z' | 'X' | 'x'))
+}
+
+/// Explicit-PID liveness check (never a pattern kill). Rejects zombie (`Z`) / dead (`X`) states
+/// so unreaped exited processes cannot pass as live on Linux or macOS.
 #[cfg(not(target_os = "windows"))]
 fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return linux_proc_stat_start_ticks_if_live(&stat).is_some();
+    }
     let pid_text = pid.to_string();
-    run_ps(&["-p", &pid_text, "-o", "pid="]).is_some_and(|out| !out.is_empty())
+    run_ps(&["-p", &pid_text, "-o", "stat="]).is_some_and(|out| parse_ps_stat_is_live(&out))
 }
 
 #[cfg(target_os = "windows")]
@@ -912,10 +931,20 @@ fn macos_process_start_token(_pid: u32) -> Option<String> {
     None
 }
 
+fn linux_proc_stat_start_ticks_if_live(stat: &str) -> Option<u64> {
+    let (_, fields) = stat.rsplit_once(") ")?;
+    let mut parts = fields.split_whitespace();
+    let state = parts.next()?;
+    if matches!(state, "Z" | "z" | "X" | "x") {
+        return None;
+    }
+    // `state` is field #3; field #22 (`starttime`) is 18 fields further along.
+    parts.nth(18)?.parse::<u64>().ok()
+}
+
 fn linux_proc_start_ticks(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (_, fields) = stat.rsplit_once(") ")?;
-    fields.split_whitespace().nth(19)?.parse::<u64>().ok()
+    linux_proc_stat_start_ticks_if_live(&stat)
 }
 
 fn verify_start_token(
@@ -1708,25 +1737,40 @@ mod instance_selection_tests {
         let other_path = dir.join("other.toml");
         std::fs::write(&config_path, "version = 3\n").unwrap();
         std::fs::write(&other_path, "version = 3\n").unwrap();
-        let mut child = Command::new("/usr/bin/true")
+        let mut child = Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", "__nonexistent_liveness_probe__"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
-            .or_else(|_| Command::new("true").spawn())
             .expect("spawn exited helper");
         let dead_pid = child.id();
         let _ = child.wait();
         let live_pid = std::process::id();
         let live_token = macos_process_start_token(live_pid)
-            .or_else(|| linux_proc_start_ticks(live_pid).map(|ticks| format!("linux:{ticks}")));
-        let stale_recycled_token = match live_token.as_deref() {
-            Some(token) if token.starts_with("macos:") => {
+            .or_else(|| linux_proc_start_ticks(live_pid).map(|ticks| format!("linux:{ticks}")))
+            .or_else(|| {
+                windows_process_start_ticks(live_pid).map(|ticks| format!("windows:{ticks}"))
+            })
+            .expect("host start token must resolve for current process");
+        assert_eq!(
+            pid_ownership_liveness(live_pid, Some(&live_token)),
+            PidOwnershipLiveness::AliveVerified
+        );
+        let stale_recycled_token = match live_token.as_str() {
+            token if token.starts_with("macos:") => {
                 let mut parts = token.split(':');
                 let _ = parts.next();
                 let sec = parts.next().unwrap_or("1");
                 let usec: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 format!("macos:{sec}:{}", usec.wrapping_add(1))
             }
+            token if token.starts_with("windows:") => "windows:1".to_string(),
             _ => "linux:1".to_string(),
         };
+        assert_eq!(
+            pid_ownership_liveness(live_pid, Some(&stale_recycled_token)),
+            PidOwnershipLiveness::Dead
+        );
 
         let records = vec![
             instance_record(&dir, "v3-0222", &config_path, "stopped", 1000, None, None),
@@ -1737,7 +1781,7 @@ mod instance_selection_tests {
                 "running",
                 2000,
                 Some(live_pid),
-                live_token.as_deref(),
+                Some(&live_token),
             ),
             instance_record(
                 &dir,
@@ -1771,7 +1815,7 @@ mod instance_selection_tests {
                 "running",
                 1000,
                 Some(live_pid),
-                live_token.as_deref(),
+                Some(&live_token),
             ),
             instance_record(
                 &dir,
@@ -1803,12 +1847,76 @@ mod instance_selection_tests {
                 "starting",
                 2000,
                 Some(live_pid),
-                live_token.as_deref(),
+                Some(&live_token),
             ),
         ];
         let transition_selected =
             select_instance(&transition_records, &config_path).expect("transition instance");
         assert_eq!(transition_selected.instance_id, "v3-live-starting");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deterministic_ranking_rejects_zombie_running_in_favor_of_verified_starting() {
+        let dir = std::env::temp_dir().join(format!("rcc-select-zombie-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, "version = 3\n").unwrap();
+
+        // Linux zombie (`Z`) and `ps` `Z+` states must fail liveness before token comparison.
+        let zombie_stat = "101 (rccv3) Z 1 101 101 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987654 0 0";
+        assert_eq!(linux_proc_stat_start_ticks_if_live(zombie_stat), None);
+        assert_eq!(
+            linux_proc_stat_start_ticks_if_live(
+                "102 (rccv3) S 1 102 102 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987655 0 0"
+            ),
+            Some(987655)
+        );
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(!parse_ps_stat_is_live("Z+"));
+            assert!(!parse_ps_stat_is_live("Z"));
+            assert!(!parse_ps_stat_is_live("X"));
+            assert!(parse_ps_stat_is_live("Ss"));
+        }
+
+        let records = vec![
+            instance_record(
+                &dir,
+                "v3-zombie-running",
+                &config_path,
+                "running",
+                9500,
+                Some(101),
+                Some("linux:987654"),
+            ),
+            instance_record(
+                &dir,
+                "v3-live-starting",
+                &config_path,
+                "starting",
+                2000,
+                Some(102),
+                Some("linux:987655"),
+            ),
+        ];
+        let liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
+            match (pid, token) {
+                (101, Some("linux:987654")) => {
+                    if linux_proc_stat_start_ticks_if_live(zombie_stat).is_none() {
+                        PidOwnershipLiveness::Dead
+                    } else {
+                        PidOwnershipLiveness::AliveVerified
+                    }
+                }
+                (102, Some("linux:987655")) => PidOwnershipLiveness::AliveVerified,
+                _ => PidOwnershipLiveness::Dead,
+            }
+        };
+        let selected =
+            select_instance_with(&records, &config_path, &liveness).expect("selected instance");
+        assert_eq!(selected.instance_id, "v3-live-starting");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

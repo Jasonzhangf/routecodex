@@ -311,10 +311,14 @@ let activeKeysBody = {
     },
   ],
 };
+let activeKeysResponseOverride = null;
 const fetchUrls = [];
 globalThis.fetch = async (url) => {
   const u = String(url);
   fetchUrls.push(u);
+  if (activeKeysResponseOverride && u.includes("/api/routes/active-keys")) {
+    return activeKeysResponseOverride(u);
+  }
   if (u.includes("/api/providers/probe")) {
     const encoder = new TextEncoder();
     const chunks = [
@@ -428,6 +432,48 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     const emptyText = collectMockText(cooldownPanel).join("\n");
     assert.ok(emptyText.includes("No active cooldowns or degraded active-key members reported."), `empty dashboard must not fabricate scores: ${emptyText}`);
     assert.ok(!emptyText.includes("100/150"), `empty dashboard must not fabricate score_milli 100/150: ${emptyText}`);
+
+    // Stale 503 active-keys response from an earlier refresh must not overwrite a newer 200 refresh.
+    let releaseStaleError;
+    let callCount = 0;
+    activeKeysResponseOverride = () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          releaseStaleError = () => resolve({
+            ok: false,
+            status: 503,
+            statusText: "Service Unavailable",
+            headers: { get: () => "text/plain" },
+            text: async () => "stale listener outage",
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify({
+          pools: [{
+            server_id: "fresh",
+            routing_group_id: "rg",
+            pool_id: "default",
+            health: [{ provider_id: "p_fresh", auth_alias: "k1", model_id: "m1", eligible: true, score_milli: 80 }],
+          }],
+        }),
+      });
+    };
+    const refreshBtn = globalThis.document.getElementById("refresh-btn");
+    refreshBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    refreshBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    releaseStaleError();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    activeKeysResponseOverride = null;
+    const raceText = collectMockText(cooldownPanel).join("\n");
+    assert.ok(raceText.includes("fresh / rg / default"), `newer refresh pools must remain rendered: ${raceText}`);
+    assert.ok(!raceText.includes("stale listener outage"), `older refresh 503 error must not leak into newer refresh: ${raceText}`);
   }
   if (entry === "views/usage/index.js") {
     fetchUrls.length = 0;
