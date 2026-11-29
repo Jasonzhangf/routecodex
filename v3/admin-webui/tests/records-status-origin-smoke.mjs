@@ -17,7 +17,10 @@ if (!base) {
   process.exit(result.status ?? 1);
 }
 
-const view = await (await fetch(`${base}/app/views/usage.js`)).text();
+const USAGE_SUBMODULES = ["context.js", "state-filter.js", "cooldown-view.js", "stats-view.js", "attempt-modal.js", "requests-view.js", "index.js"];
+const view = (await Promise.all(
+  USAGE_SUBMODULES.map(async (file) => (await fetch(`${base}/app/views/usage/${file}`)).text()),
+)).join("\n").replace(/^import\s+[\s\S]*?;\n/gm, "").replace(/\bexport /g, "").replace(/\bhandlers\./g, "");
 const core = await (await fetch(`${base}/app/core.js`)).text();
 function region(source, from, to) {
   const start = source.indexOf(from);

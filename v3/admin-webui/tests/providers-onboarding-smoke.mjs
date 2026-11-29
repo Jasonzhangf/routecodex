@@ -13,6 +13,12 @@ const MODULES = [
   "./app/form.js",
   "./app/probe.js",
   "./app/views/providers.js",
+  "./app/views/providers/index.js",
+  "./app/views/providers/context.js",
+  "./app/views/providers/inventory.js",
+  "./app/views/providers/wizard.js",
+  "./app/views/providers/patrol.js",
+  "./app/views/providers/bulk-import.js",
   "./app/views/provider-models.js",
   "./app/views/provider-model-api.js",
   "./app/views/provider-model-capabilities.js",
@@ -135,15 +141,22 @@ assert.match(probe, /terminal-line/);
 // providers view: wizard + probe + patrol + import entry points
 // ---------------------------------------------------------------------------
 
-const view = source("./app/views/providers.js");
+const view = [
+  "./app/views/providers/context.js",
+  "./app/views/providers/inventory.js",
+  "./app/views/providers/wizard.js",
+  "./app/views/providers/patrol.js",
+  "./app/views/providers/bulk-import.js",
+  "./app/views/providers/index.js",
+].map((p) => source(p)).join("\n");
 assert.match(view, /initShell\("providers",/);
 assert.match(view, /requireAdminSession\(\)/);
 assert.match(
   view,
-  /import \{ confirmDialog, createDirtyGuard, createField, createForm, validators \} from "\.\.\/form\.js";/,
+  /import \{ [^}]*createDirtyGuard, createField, createForm, validators \} from "\.\.\/\.\.\/form\.js";/,
   "the wizard must consume app/form.js primitives",
 );
-assert.match(view, /import \{ PROBE_STAGES, createProbeTerminal, probeStageLabel \} from "\.\.\/probe\.js";/);
+assert.match(view, /import \{ PROBE_STAGES, createProbeTerminal, probeStageLabel \} from "\.\.\/\.\.\/probe\.js";/);
 assert.doesNotMatch(
   view,
   /function createField\(/,
@@ -185,7 +198,7 @@ assert.match(view, /runImport\(false\)/);
 
 assert.match(
   view,
-  /import \{ describeApiError, renderModelsSection \} from "\.\/provider-models\.js";/,
+  /import \{ describeApiError, renderModelsSection \} from "\.\.\/provider-models\.js";/,
   "providers.js must delegate model authoring to app/views/provider-models.js",
 );
 assert.match(view, /renderModelsSection\(modelsPanel, \{/);

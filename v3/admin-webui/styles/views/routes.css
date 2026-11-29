@@ -1,0 +1,213 @@
+/* ---------- routes page ---------- */
+
+.routes-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.routes-toolbar label { flex: none; }
+
+.routes-toolbar input { flex: 1 1 260px; max-width: 420px; }
+
+.routes-toolbar select { min-width: 220px; }
+
+/* Nesting reads as containment, not as three same-colour plates: the pool is a
+   raised card, the tier is a recessed row inside it, the member is a chip on
+   that row. */
+.route-pool-card { margin-bottom: 14px; border-radius: var(--radius); padding: 16px 18px; }
+
+.route-pool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pool-toggle, .tier-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  color: var(--label);
+  font: inherit;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.pool-toggle h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  color: var(--label);
+}
+
+.pool-toggle .caret, .tier-toggle .caret {
+  /* The text caret glyph (▾) is rendered as a bullet on the headless
+     font stack, so draw a CSS chevron instead. */
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  color: var(--muted);
+  font-size: 0;
+  line-height: 0;
+  flex: none;
+  transform: rotate(45deg);
+  transition: transform 120ms var(--ease-state);
+  margin-right: 2px;
+}
+
+.pool-toggle[aria-expanded="false"] .caret,
+.tier-toggle[aria-expanded="false"] .caret { transform: rotate(-45deg); }
+
+.route-pool.collapsed .route-tier-list { display: none; }
+
+.route-tier {
+  margin: 10px 0 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  padding: 10px 12px;
+}
+
+/* Tier 1 is the primary route; the rail states that without extra copy. */
+.route-tier-list > .route-tier:first-child {
+  border-left: 3px solid var(--accent-rail);
+}
+
+.route-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tier-toggle h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.tier-toggle .role { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+
+.route-tier-actions { display: flex; gap: 4px; }
+
+.route-tier.collapsed .route-members, .route-tier.collapsed .route-add-member { display: none; }
+
+.route-members {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.route-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  padding: 7px 10px 7px 12px;
+}
+
+.route-member-name strong { font-weight: 600; }
+.route-member-name span { color: var(--muted); margin-left: 6px; font-size: 12px; font-family: var(--mono); }
+
+.route-weight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.route-weight input { width: 64px; padding: 4px 8px; }
+
+.route-add-member {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.route-add-member:hover { text-decoration: underline; }
+
+.route-empty { padding: 48px 0; text-align: center; color: var(--muted); }
+.route-empty.error h2 { color: var(--danger); }
+
+.route-picker {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 0;
+  color: var(--label);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-3);
+}
+
+.route-picker::backdrop {
+  background: color-mix(in srgb, #02040a 68%, transparent);
+}
+
+.route-picker-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(520px, 90vw);
+  max-height: 80vh;
+  padding: 18px 20px;
+}
+
+.route-picker-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.route-picker-head h2 { margin: 0; color: var(--label); font-size: 16px; }
+
+.route-picker-search { font-size: 13px; color: var(--muted); }
+
+.route-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 120px;
+}
+
+.route-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.route-picker-option:hover { background: color-mix(in srgb, #ffffff 6%, transparent); }
+
+.route-picker-state { color: var(--muted); padding: 16px 0; }
+.route-picker-state.error { color: var(--danger); }
+
+.route-save-state { font-size: 13px; color: var(--muted); }
+.route-save-state.dirty { color: var(--warn); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}

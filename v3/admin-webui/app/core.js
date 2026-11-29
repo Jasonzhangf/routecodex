@@ -209,3 +209,34 @@ export function kv(label, value, options = {}) {
   row.appendChild(val);
   return row;
 }
+
+/**
+ * Keyed DOM list reconciliation: preserves existing element identity across
+ * auto-refresh cycles so focus, scroll position and text selection stay intact.
+ */
+export function reconcileKeyedList(container, items, keyFn, createFn, updateFn) {
+  if (!container) return;
+  const existing = new Map();
+  for (const child of Array.from(container.children)) {
+    const key = child.dataset?.key;
+    if (key) existing.set(key, child);
+  }
+  const nextNodes = [];
+  for (const item of items) {
+    const key = String(keyFn(item));
+    let node = existing.get(key);
+    if (node) {
+      existing.delete(key);
+      if (updateFn) updateFn(node, item);
+    } else {
+      node = createFn(item);
+      if (node && node.dataset) node.dataset.key = key;
+    }
+    if (node) nextNodes.push(node);
+  }
+  for (const stale of existing.values()) stale.remove();
+  nextNodes.forEach((node, idx) => {
+    const current = container.children[idx];
+    if (current !== node) container.insertBefore(node, current || null);
+  });
+}

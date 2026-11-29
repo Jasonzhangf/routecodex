@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 const markup = fs.readFileSync(new URL("../requests.html", import.meta.url), "utf8");
-const view = fs.readFileSync(new URL("../app/views/usage.js", import.meta.url), "utf8");
+const usageFiles = ["context.js", "state-filter.js", "cooldown-view.js", "stats-view.js", "attempt-modal.js", "requests-view.js", "index.js"];
+const view = usageFiles.map((f) => fs.readFileSync(new URL(`../app/views/usage/${f}`, import.meta.url), "utf8")).join("\n").replace(/\bexport /g, "");
 const styles = fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+const usageCss = fs.readFileSync(new URL("../styles/views/usage.css", import.meta.url), "utf8");
 
 assert.match(markup, /id="usage-requests" aria-labelledby="usage-nav-requests">/);
 assert.match(markup, /id="usage-statistics" aria-labelledby="usage-nav-statistics" hidden>/);
@@ -32,11 +34,11 @@ assert.match(view, /usageNumberCell\(item\.reported_total_tokens\)/);
 assert.match(view, /el\("td", "num", item\.cache_hit_rate_percent == null \? "—" :/);
 assert.match(view, /Provider: \$\{providers\.join\(", "\)\}/);
 assert.match(view, /request details from \$\{detailStart\}/);
-assert.match(markup, /\.selection-link:hover,/);
-assert.match(markup, /#provider-usage-table \{/);
+assert.match(usageCss, /\.selection-link:hover,/);
+assert.match(usageCss, /#provider-usage-table \{/);
 assert.match(view, /document\.querySelectorAll\("\.filter-clear\[data-clear\]"\)\.forEach/);
 assert.doesNotMatch(view, /document\.querySelectorAll\("\.filter-clear"\)\.forEach/);
-assert.match(markup, /@media \(max-width: 860px\) \{\n    \.chart-controls \{ flex-wrap: wrap; \}\n    \.provider-usage-table-wrap \{\n      max-width: 100%;\n    \}\n  \}/);
+assert.match(usageCss, /@media \(max-width: 860px\) \{\n    \.chart-controls \{ flex-wrap: wrap; \}\n    \.provider-usage-table-wrap \{\n      max-width: 100%;\n    \}\n  \}/);
 assert.doesNotMatch(view, /created=\$\{fmtCompact\(created\)\} · \$\{hit\}/);
 
 console.log("requests usage/hit layout smoke passed");

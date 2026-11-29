@@ -1,0 +1,208 @@
+/* ---------- narrow viewports ----------
+   The shell is a fixed sidebar plus a content column. Below the width where a
+   232px rail leaves a usable content column, the rail becomes a horizontal
+   top bar instead of squeezing the page. */
+
+@media (max-width: 860px) {
+  :root { --content-pad: 16px; }
+
+  body.ambient { flex-direction: column; }
+
+  .sidebar {
+    position: static;
+    flex: none;
+    width: 100%;
+    height: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 14px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .sidebar .brand { padding: 0; }
+
+  .sidebar nav { flex-direction: row; gap: 2px; }
+
+  .sidebar nav a { white-space: nowrap; padding: 7px 10px; }
+
+  .sidebar nav a[href="/providers.html"] { margin-top: 0; margin-left: 10px; }
+
+  .sidebar-foot { display: none; }
+
+  .page-header { position: static; }
+
+  .page-header-inner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 16px var(--content-pad) 14px;
+  }
+
+  .page-actions { flex-wrap: wrap; padding-bottom: 0; }
+
+  main { padding-top: 16px; padding-bottom: 56px; }
+
+  .section { margin-top: 22px; }
+
+  .filter-rail { position: static; max-height: none; }
+
+  .routes-toolbar { flex-wrap: wrap; }
+  .routes-toolbar input, .routes-toolbar select { max-width: none; flex: 1 1 100%; }
+  .routes-toolbar .spacer { display: none; }
+}
+
+/* ---------- reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* ---------- Responsive mobile shell, bottom tabs, bottom sheet & card stack (<=768px) ---------- */
+@media (max-width: 768px) {
+  html,
+  body,
+  .shell,
+  main {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .sidebar {
+    display: none;
+  }
+
+  .shell {
+    margin-left: 0;
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .global-pulse {
+    padding: 8px 14px;
+  }
+
+  .page-header {
+    padding: 12px 14px;
+  }
+
+  main {
+    padding: 14px;
+  }
+
+  /* 44px touch targets & 16px inputs to prevent iOS Safari zoom */
+  .btn,
+  button.btn,
+  .icon-btn,
+  .mobile-tab {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  /* Fixed bottom 5-tab bar */
+  .mobile-tab-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface-header);
+    border-top: 1px solid var(--line-strong);
+    backdrop-filter: blur(10px);
+  }
+
+  .mobile-tab {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 6px 4px;
+    border-radius: var(--radius-xs);
+    text-decoration: none;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mobile-tab.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  /* Drawer turns into Bottom Sheet on mobile */
+  .drawer {
+    inset: auto 0 0 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: 85dvh;
+    border-left: 0;
+    border-top: 1px solid var(--line-strong);
+    border-radius: 16px 16px 0 0;
+    transform: translateY(100%);
+  }
+
+  .drawer.is-open {
+    transform: translateY(0);
+  }
+
+  /* Automatic card-stack degradation for tables tagged with .responsive-table */
+  table.responsive-table thead {
+    display: none;
+  }
+
+  table.responsive-table,
+  table.responsive-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  table.responsive-table tr {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+
+  table.responsive-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    padding: 4px 0;
+    border: 0;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  table.responsive-table td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    text-align: left;
+    flex: 0 0 auto;
+  }
+}

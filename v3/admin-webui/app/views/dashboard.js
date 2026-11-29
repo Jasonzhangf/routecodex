@@ -1,10 +1,10 @@
 // RCC V3 Admin WebUI — Dashboard view.
 // feature_id: v3.admin_observability_aggregation (v3/admin-webui/app/views/dashboard.js)
 
-import { api, el, badge, showStatus, startAutoRefresh, timeText } from "../core.js";
+import { api, el, badge, reconcileKeyedList, showStatus, startAutoRefresh, timeText } from "../core.js";
 import { openPanel, wireDrawer } from "../drawer.js";
-import { renderDonut } from "../charts.js";
-import { initShell } from "../shell.js";
+import { renderDonut, renderSparkline } from "../charts.js";
+import { initShell, refreshGlobalPulse } from "../shell.js";
 
 wireDrawer();
 initShell("dashboard", {
@@ -14,16 +14,26 @@ initShell("dashboard", {
 
 // `/api/overview` is the traffic/port summary; `/api/environment` carries the
 // per-listener /health projection including build_version.
-const state = { overview: null, environment: null, environmentError: null };
+const state = {
+  overview: null,
+  environment: null,
+  environmentError: null,
+  cooldownPool: null,
+  activeKeys: null,
+  sparkHistory: [],
+};
 
 async function load() {
-  await Promise.all([loadOverview(), loadEnvironment()]);
+  await Promise.all([loadOverview(), loadEnvironment(), loadCooldownAndKeys()]);
   renderDashboard();
+  refreshGlobalPulse();
 }
 
 async function loadOverview() {
   try {
     state.overview = await api("/api/overview");
+    const total = Number(state.overview?.traffic?.total_requests || 0);
+    state.sparkHistory = [...state.sparkHistory.slice(-11), total];
   } catch (error) {
     showStatus("err", `overview failed: ${error.message}`);
   }
@@ -39,11 +49,21 @@ async function loadEnvironment() {
   }
 }
 
+async function loadCooldownAndKeys() {
+  const [cd, ak] = await Promise.all([
+    api("/api/observability/cooldown-pool").catch(() => null),
+    api("/api/routes/active-keys").catch(() => null),
+  ]);
+  state.cooldownPool = cd;
+  state.activeKeys = ak;
+}
+
 function renderDashboard() {
   const data = state.overview;
   if (!data) return;
   renderSummary(data);
   renderPorts(data);
+  renderDashboardCooldowns();
   renderTraffic(data);
   renderRevisions(data);
 }
@@ -98,7 +118,12 @@ function renderSummary(data) {
     const card = el("button", "card");
     card.setAttribute("aria-haspopup", "dialog");
     card.setAttribute("aria-label", `${label} details`);
-    card.appendChild(el("div", "label", label));
+    const headRow = el("div", "card-head-row");
+    headRow.appendChild(el("div", "label", label));
+    if (label === "Requests (total)") {
+      headRow.appendChild(renderSparkline(state.sparkHistory, { label: "requests trend" }));
+    }
+    card.appendChild(headRow);
     card.appendChild(el("div", kind ? `value ${kind}` : "value", value));
     if (hint) card.appendChild(el("div", "hint", hint));
     card.addEventListener("click", () => openDashboardDetail(label, data));
@@ -227,25 +252,120 @@ function renderProviderErrorRows(host, response) {
   );
 }
 
+function buildPortRow(port) {
+  const row = el("div", "row");
+  updatePortRow(row, port);
+  return row;
+}
+
+function updatePortRow(row, port) {
+  row.replaceChildren();
+  const name = el("div", "name", `${port.server_id}`);
+  name.appendChild(el("div", "meta", `127.0.0.1:${port.port} · ${port.endpoints.join(", ")}`));
+  name.appendChild(el("div", "meta mono", `build ${buildVersionText(port.port)}`));
+  row.appendChild(name);
+  row.appendChild(badge(port.healthy ? "healthy" : "down"));
+  const drift = buildDrift(port.port);
+  row.appendChild(el("span", `badge ${drift.kind}`, drift.label));
+  if (!port.healthy) row.appendChild(el("span", "meta", `http ${port.http_status || "unreachable"}`));
+}
+
 function renderPorts(data) {
   const panel = document.getElementById("ports-panel");
-  panel.innerHTML = "";
   if (!data.runtime.ports.length) {
-    panel.appendChild(el("div", "loading", "no ports configured"));
+    panel.replaceChildren(el("div", "loading", "no ports configured"));
     return;
   }
-  for (const port of data.runtime.ports) {
-    const row = el("div", "row");
-    const name = el("div", "name", `${port.server_id}`);
-    name.appendChild(el("div", "meta", `127.0.0.1:${port.port} · ${port.endpoints.join(", ")}`));
-    name.appendChild(el("div", "meta mono", `build ${buildVersionText(port.port)}`));
-    row.appendChild(name);
-    row.appendChild(badge(port.healthy ? "healthy" : "down"));
-    const drift = buildDrift(port.port);
-    row.appendChild(el("span", `badge ${drift.kind}`, drift.label));
-    if (!port.healthy) row.appendChild(el("span", "meta", `http ${port.http_status || "unreachable"}`));
-    panel.appendChild(row);
+  const loading = panel.querySelector(".loading");
+  if (loading) loading.remove();
+  reconcileKeyedList(
+    panel,
+    data.runtime.ports,
+    (port) => `${port.server_id}:${port.port}`,
+    buildPortRow,
+    updatePortRow,
+  );
+}
+
+function renderScoreBar(scoreMilli) {
+  const score = Number.isFinite(Number(scoreMilli)) ? Math.max(10, Math.min(150, Number(scoreMilli))) : 100;
+  const wrap = el("span", "score-cell");
+  const track = el("span", "score-bar-track");
+  const fill = el("span", `score-bar-fill ${score < 50 ? "bad" : score < 85 ? "warn" : ""}`);
+  fill.style.width = `${Math.round(((score - 10) / 140) * 100)}%`;
+  track.appendChild(fill);
+  wrap.append(track, el("span", "mono", `${score}`));
+  return wrap;
+}
+
+function renderDashboardCooldowns() {
+  const panel = document.getElementById("dashboard-cooldowns-panel");
+  if (!panel) return;
+  const listeners = Array.isArray(state.cooldownPool?.listeners) ? state.cooldownPool.listeners : [];
+  const cooldownEntries = [];
+  for (const listener of listeners) {
+    for (const entry of listener.entries || []) {
+      cooldownEntries.push({ port: listener.port ?? listener.listener_port ?? "—", ...entry });
+    }
   }
+  const pools = Array.isArray(state.activeKeys?.pools) ? state.activeKeys.pools : [];
+  const healthItems = [];
+  for (const pool of pools) {
+    for (const item of pool.health || []) {
+      const score = Number(item.score_milli ?? 100);
+      if (item.eligible === false || score < 100) {
+        healthItems.push({ pool_id: pool.pool_id, ...item });
+      }
+    }
+  }
+  if (!cooldownEntries.length && !healthItems.length) {
+    panel.replaceChildren(el("div", "muted", "All providers and keys are healthy (0 active cooldowns, score_milli 100/150)."));
+    return;
+  }
+  const table = el("table", "request-table responsive-table");
+  const thead = document.createElement("thead");
+  const headRow = el("tr");
+  for (const h of ["Identity", "Port / Pool", "Status", "score_milli", "Remaining / Reason"]) {
+    headRow.appendChild(el("th", null, h));
+  }
+  thead.appendChild(headRow);
+  const tbody = document.createElement("tbody");
+  for (const entry of cooldownEntries) {
+    const tr = el("tr");
+    const idTd = el("td", "mono", `${entry.provider_id || "—"} / ${entry.auth_alias || "—"} (${entry.model_id || "—"})`);
+    idTd.dataset.label = "Identity";
+    const portTd = el("td", "mono", `:${entry.port}`);
+    portTd.dataset.label = "Port / Pool";
+    const statusTd = el("td");
+    statusTd.dataset.label = "Status";
+    statusTd.appendChild(badge("warn"));
+    const scoreTd = el("td");
+    scoreTd.dataset.label = "score_milli";
+    scoreTd.appendChild(renderScoreBar(entry.score_milli));
+    const reasonTd = el("td", "muted", `${entry.kind || "cooldown"} · ${entry.remaining_ms ? `${Math.ceil(entry.remaining_ms / 1000)}s` : entry.reason || "active"}`);
+    reasonTd.dataset.label = "Remaining / Reason";
+    tr.append(idTd, portTd, statusTd, scoreTd, reasonTd);
+    tbody.appendChild(tr);
+  }
+  for (const item of healthItems) {
+    const tr = el("tr");
+    const idTd = el("td", "mono", `${item.provider_id || "—"} / ${item.auth_alias || "—"} (${item.model_id || "—"})`);
+    idTd.dataset.label = "Identity";
+    const poolTd = el("td", "mono", item.pool_id || "—");
+    poolTd.dataset.label = "Port / Pool";
+    const statusTd = el("td");
+    statusTd.dataset.label = "Status";
+    statusTd.appendChild(badge(item.eligible === false ? "warn" : "ok"));
+    const scoreTd = el("td");
+    scoreTd.dataset.label = "score_milli";
+    scoreTd.appendChild(renderScoreBar(item.score_milli));
+    const reasonTd = el("td", "muted", item.reason || "degraded weight");
+    reasonTd.dataset.label = "Remaining / Reason";
+    tr.append(idTd, poolTd, statusTd, scoreTd, reasonTd);
+    tbody.appendChild(tr);
+  }
+  table.append(thead, tbody);
+  panel.replaceChildren(table);
 }
 
 function renderTraffic(data) {

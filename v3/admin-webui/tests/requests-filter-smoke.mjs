@@ -7,7 +7,13 @@ import vm from "node:vm";
 // Filter rail + facet selects live in the view module; the markup shell keeps
 // the hidden compatibility select and the panel host.
 const markup = fs.readFileSync(new URL("../requests.html", import.meta.url), "utf8");
-const view = fs.readFileSync(new URL("../app/views/usage.js", import.meta.url), "utf8");
+const USAGE_SUBMODULES = ["context.js", "state-filter.js", "cooldown-view.js", "stats-view.js", "attempt-modal.js", "requests-view.js", "index.js"];
+const view = USAGE_SUBMODULES
+  .map((file) => fs.readFileSync(new URL(`../app/views/usage/${file}`, import.meta.url), "utf8"))
+  .join("\n")
+  .replace(/^import\s+[\s\S]*?;\n/gm, "")
+  .replace(/\bexport /g, "")
+  .replace(/\bhandlers\./g, "");
 
 function makeSelect() {
   const options = [];
@@ -83,7 +89,9 @@ assert.doesNotMatch(view, /function mergeStats\(/);
 
 const base = process.argv[2];
 if (base) {
-  const servedView = await (await fetch(`${base}/app/views/usage.js`)).text();
+  const servedView = (await Promise.all(
+    USAGE_SUBMODULES.map(async (file) => (await fetch(`${base}/app/views/usage/${file}`)).text()),
+  )).join("\n").replace(/^import\s+[\s\S]*?;\n/gm, "").replace(/\bexport /g, "").replace(/\bhandlers\./g, "");
   const core = await (await fetch(`${base}/app/core.js`)).text();
   function region(source, from, to) {
     const start = source.indexOf(from);
