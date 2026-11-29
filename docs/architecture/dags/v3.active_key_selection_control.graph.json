@@ -5,10 +5,43 @@
   "output_contracts": [{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"}],
   "nodes": [
     {
-      "id":"Resolve listener endpoint",
-      "operator":"routecodex.v3.admin.forward_selection_control",
+      "id":"Dispatch admin selection control",
+      "operator":"routecodex.v3.admin.active_keys",
       "operator_version":"1",
       "inputs":["Admin control command"],
+      "output":{"id":"Dispatched admin control","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
+      "input_selector":{"include":[],"exclude":[],"predicate":null},
+      "output_selector":{"include":[],"exclude":[],"predicate":null},
+      "iterator":"Whole",
+      "resources":{"reads":[],"writes":[]}
+    },
+    {
+      "id":"Route scoped listener control",
+      "operator":"routecodex.v3.admin.forward_selection_control",
+      "operator_version":"1",
+      "inputs":["Dispatched admin control"],
+      "output":{"id":"Scoped listener target","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
+      "input_selector":{"include":[],"exclude":[],"predicate":null},
+      "output_selector":{"include":[],"exclude":[],"predicate":null},
+      "iterator":"Whole",
+      "resources":{"reads":[],"writes":[]}
+    },
+    {
+      "id":"Fan-out enabled listener controls",
+      "operator":"routecodex.v3.admin.aggregate_active_keys",
+      "operator_version":"1",
+      "inputs":["Dispatched admin control"],
+      "output":{"id":"Aggregate listener targets","schema":"Object","schema_ref":"v3.admin.active_key_control_command"},
+      "input_selector":{"include":[],"exclude":[],"predicate":null},
+      "output_selector":{"include":[],"exclude":[],"predicate":null},
+      "iterator":"Whole",
+      "resources":{"reads":[],"writes":[]}
+    },
+    {
+      "id":"Resolve listener endpoint",
+      "operator":"routecodex.v3.admin.send_selection_control",
+      "operator_version":"1",
+      "inputs":["Scoped listener target","Aggregate listener targets"],
       "output":{"id":"Resolved control command","schema":"Object","schema_ref":"v3.server.active_key_control_address"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
@@ -17,7 +50,7 @@
     },
     {
       "id":"Forward scoped HTTP control",
-      "operator":"routecodex.v3.admin.forward_selection_control",
+      "operator":"routecodex.v3.admin.send_selection_control",
       "operator_version":"1",
       "inputs":["Resolved control command"],
       "output":{"id":"Local listener command","schema":"Object","schema_ref":"v3.server.active_key_local_control_command"},
@@ -64,6 +97,39 @@
       "operator":"routecodex.v3.server.json_response",
       "operator_version":"1",
       "inputs":["Scoped selection action","Status result","Release result"],
+      "output":{"id":"Raw control response","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
+      "input_selector":{"include":[],"exclude":[],"predicate":null},
+      "output_selector":{"include":[],"exclude":[],"predicate":null},
+      "iterator":"Whole",
+      "resources":{"reads":[],"writes":[]}
+    },
+    {
+      "id":"Project scoped control response",
+      "operator":"routecodex.v3.admin.forward_selection_control",
+      "operator_version":"1",
+      "inputs":["Raw control response"],
+      "output":{"id":"Scoped control response","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
+      "input_selector":{"include":[],"exclude":[],"predicate":null},
+      "output_selector":{"include":[],"exclude":[],"predicate":null},
+      "iterator":"Whole",
+      "resources":{"reads":[],"writes":[]}
+    },
+    {
+      "id":"Join aggregate pools and errors",
+      "operator":"routecodex.v3.admin.aggregate_active_keys",
+      "operator_version":"1",
+      "inputs":["Raw control response"],
+      "output":{"id":"Aggregate control response","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
+      "input_selector":{"include":[],"exclude":[],"predicate":null},
+      "output_selector":{"include":[],"exclude":[],"predicate":null},
+      "iterator":"Whole",
+      "resources":{"reads":[],"writes":[]}
+    },
+    {
+      "id":"Deliver admin selection result",
+      "operator":"routecodex.v3.admin.active_keys",
+      "operator_version":"1",
+      "inputs":["Scoped control response","Aggregate control response"],
       "output":{"id":"Selection control result","schema":"Object","schema_ref":"v3.target.active_key_control_result"},
       "input_selector":{"include":[],"exclude":[],"predicate":null},
       "output_selector":{"include":[],"exclude":[],"predicate":null},
@@ -72,13 +138,21 @@
     }
   ],
   "edges":[
+    {"from":"Dispatch admin selection control","to":"Route scoped listener control","arc_id":"Dispatched admin control"},
+    {"from":"Dispatch admin selection control","to":"Fan-out enabled listener controls","arc_id":"Dispatched admin control"},
+    {"from":"Route scoped listener control","to":"Resolve listener endpoint","arc_id":"Scoped listener target"},
+    {"from":"Fan-out enabled listener controls","to":"Resolve listener endpoint","arc_id":"Aggregate listener targets"},
     {"from":"Resolve listener endpoint","to":"Forward scoped HTTP control","arc_id":"Resolved control command"},
     {"from":"Forward scoped HTTP control","to":"Authorize and dispatch control","arc_id":"Local listener command"},
     {"from":"Authorize and dispatch control","to":"Read queue status","arc_id":"Scoped selection action"},
     {"from":"Authorize and dispatch control","to":"Release and persist held set","arc_id":"Scoped selection action"},
     {"from":"Authorize and dispatch control","to":"Return control response","arc_id":"Scoped selection action"},
     {"from":"Read queue status","to":"Return control response","arc_id":"Status result"},
-    {"from":"Release and persist held set","to":"Return control response","arc_id":"Release result"}
+    {"from":"Release and persist held set","to":"Return control response","arc_id":"Release result"},
+    {"from":"Return control response","to":"Project scoped control response","arc_id":"Raw control response"},
+    {"from":"Return control response","to":"Join aggregate pools and errors","arc_id":"Raw control response"},
+    {"from":"Project scoped control response","to":"Deliver admin selection result","arc_id":"Scoped control response"},
+    {"from":"Join aggregate pools and errors","to":"Deliver admin selection result","arc_id":"Aggregate control response"}
   ],
   "outputs":["Selection control result"],
   "semantic_contract":{

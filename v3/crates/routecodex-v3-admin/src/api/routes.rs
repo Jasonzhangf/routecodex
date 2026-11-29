@@ -185,6 +185,17 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
                     .as_ref()
                     .and_then(|value| value.to_str().ok())
                     .map(str::to_string);
+                let (raw_body, raw_body_encoding) = match std::str::from_utf8(&raw.body_bytes) {
+                    Ok(text) => (text.to_string(), "utf8"),
+                    Err(_) => {
+                        use std::fmt::Write;
+                        let mut hex = String::with_capacity(raw.body_bytes.len() * 2);
+                        for byte in &raw.body_bytes {
+                            let _ = write!(&mut hex, "{byte:02x}");
+                        }
+                        (hex, "hex")
+                    }
+                };
                 let (error, body) = if raw.is_json {
                     match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
                         Ok(payload) => {
@@ -211,6 +222,11 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
                     entry.insert("content_type".to_string(), serde_json::json!(content_type));
                 }
                 entry.insert("body".to_string(), body);
+                entry.insert("raw_body".to_string(), serde_json::json!(raw_body));
+                entry.insert(
+                    "raw_body_encoding".to_string(),
+                    serde_json::json!(raw_body_encoding),
+                );
                 entry.insert("error".to_string(), serde_json::json!(error));
                 errors.push(serde_json::Value::Object(entry));
             }
@@ -747,15 +763,18 @@ mod selection_control_tests {
 
         let listener_json_503 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_json_503 = listener_json_503.local_addr().unwrap().port();
+        let raw_json_503 =
+            "{\"error\":\"draining\",\"retry_after_ms\":1500,\"large\":9007199254740993.0}\n";
         let task_json_503 = tokio::spawn(async move {
             axum::serve(
                 listener_json_503,
                 Router::new().route(
                     "/_routecodex/selection/active-keys",
-                    get(|| async {
+                    get(move || async move {
                         (
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            Json(serde_json::json!({"error": "draining", "retry_after_ms": 1500})),
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            raw_json_503,
                         )
                     }),
                 ),
@@ -820,6 +839,8 @@ mod selection_control_tests {
             errors[2]["error"],
             "non-utf8 response (3 bytes): hex:fffe58"
         );
+        assert_eq!(errors[2]["raw_body_encoding"], "hex");
+        assert_eq!(errors[2]["raw_body"], "fffe58");
         assert_eq!(errors[3]["server_id"], "gamma_draining");
         assert_eq!(errors[3]["status"], 503);
         assert_eq!(errors[3]["error"], "{\"error\":\"draining\"}\n");
@@ -828,6 +849,8 @@ mod selection_control_tests {
         assert_eq!(errors[4]["content_type"], "application/json");
         assert_eq!(errors[4]["error"], "draining");
         assert_eq!(errors[4]["body"]["retry_after_ms"], 1500);
+        assert_eq!(errors[4]["raw_body_encoding"], "utf8");
+        assert_eq!(errors[4]["raw_body"], raw_json_503);
 
         let direct_malformed = client
             .get(format!(

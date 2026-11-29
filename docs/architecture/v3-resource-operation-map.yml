@@ -565,7 +565,7 @@ resources:
       no queue, health, credential or business truth. Foreign records and distinct
       listener scopes remain independent; publication or cleanup failure is explicit.
     allowed_writers: [routecodex-v3-server]
-    allowed_readers: [routecodex-v3-admin, routecodex-v3-server, routecodex-v3-lifecycle, forward_selection_control, restart_managed_runtime_in_place, "V3ManagedLifecycle::run_managed_child_with_declaration"]
+    allowed_readers: [routecodex-v3-admin, routecodex-v3-server, routecodex-v3-lifecycle, active_keys, aggregate_active_keys, forward_selection_control, send_selection_control, restart_managed_runtime_in_place, "V3ManagedLifecycle::run_managed_child_with_declaration"]
     forbidden_writers: [routecodex-v3-target, routecodex-v3-runtime, MetadataCenter, request.normal_payload, provider.wire_payload, response.client_payload]
     may_enter_provider_body: false
     may_enter_client_body: false

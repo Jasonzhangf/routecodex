@@ -6,10 +6,40 @@ chains:
   owner_feature_id: v3.virtual_router_target_interpreter
   summary: Server-owned local endpoint discovery connects Admin selection controls to the selected listener; Target remains the sole queue-state owner.
   edges:
+  - step_id: v3-active-control-scoped-forward
+    from_node: V3AdminSelectionControlRequested
+    to_node: V3AdminSelectionControlForwarded
+    caller_symbol: forward_selection_control
+    caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    callee_symbol: send_selection_control
+    callee_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    owner_feature_id: v3.admin_observability_aggregation
+    status: anchored
+    notes: Single-listener active-key GET/POST control resolves the target listener and delegates transport to send_selection_control, preserving upstream error bytes or rejecting malformed pools with 502.
+    resource_flow:
+      consumes: [v3.server.active_key_control_endpoint_record]
+      produces: []
+      side_channel_reads: [v3.server.active_key_control_endpoint_record]
+      side_channel_writes: []
+  - step_id: v3-active-control-aggregate-fanout
+    from_node: V3AdminSelectionControlRequested
+    to_node: V3AdminSelectionControlForwarded
+    caller_symbol: aggregate_active_keys
+    caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    callee_symbol: send_selection_control
+    callee_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
+    owner_feature_id: v3.admin_observability_aggregation
+    status: anchored
+    notes: Unscoped GET /api/routes/active-keys fans out across enabled listeners via send_selection_control, stamps authoritative server_id on valid pools, and joins per-listener errors with raw_body losslessly.
+    resource_flow:
+      consumes: [v3.server.active_key_control_endpoint_record]
+      produces: []
+      side_channel_reads: [v3.server.active_key_control_endpoint_record]
+      side_channel_writes: []
   - step_id: v3-active-control-status-http
     from_node: V3AdminSelectionControlForwarded
     to_node: V3ServerActiveKeysStatus
-    caller_symbol: forward_selection_control
+    caller_symbol: send_selection_control
     caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
     callee_symbol: active_keys_status
     callee_file: v3/crates/routecodex-v3-server/src/lib.rs
@@ -24,7 +54,7 @@ chains:
   - step_id: v3-active-control-release-http
     from_node: V3AdminSelectionControlForwarded
     to_node: V3ServerActiveKeysRelease
-    caller_symbol: forward_selection_control
+    caller_symbol: send_selection_control
     caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
     callee_symbol: active_keys_release
     callee_file: v3/crates/routecodex-v3-server/src/lib.rs
@@ -97,7 +127,7 @@ chains:
   - step_id: v3-active-control-storage-read
     from_node: V3ServerActiveKeyControlPublished
     to_node: V3AdminSelectionControlForwarded
-    caller_symbol: forward_selection_control
+    caller_symbol: send_selection_control
     caller_file: v3/crates/routecodex-v3-admin/src/api/routes.rs
     callee_symbol: V3ActiveKeyControlPaths::read_until
     callee_file: v3/crates/routecodex-v3-config/src/active_key_control_storage.rs

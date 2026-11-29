@@ -1023,6 +1023,35 @@ fn verify_start_token(
     PidOwnershipLiveness::AliveUnverified
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn pid_ownership_liveness_linux(
+    pid: u32,
+    expected_token: Option<&str>,
+    is_alive: impl FnOnce(u32) -> bool,
+    linux_lookup: impl FnOnce(u32) -> ProcTokenProbe<u64>,
+) -> PidOwnershipLiveness {
+    if pid == 0 {
+        return PidOwnershipLiveness::Dead;
+    }
+    match linux_lookup(pid) {
+        ProcTokenProbe::Dead => PidOwnershipLiveness::Dead,
+        ProcTokenProbe::Live(ticks) => verify_start_token(
+            pid,
+            expected_token,
+            |_| None,
+            |_| ProcTokenProbe::Live(ticks),
+            |_| None,
+        ),
+        ProcTokenProbe::Unverified => {
+            if is_alive(pid) {
+                PidOwnershipLiveness::AliveUnverified
+            } else {
+                PidOwnershipLiveness::Dead
+            }
+        }
+    }
+}
+
 fn pid_ownership_liveness_with(
     pid: u32,
     expected_token: Option<&str>,
@@ -1033,32 +1062,8 @@ fn pid_ownership_liveness_with(
 ) -> PidOwnershipLiveness {
     #[cfg(target_os = "linux")]
     {
-        if pid == 0 {
-            return PidOwnershipLiveness::Dead;
-        }
-        let snapshot = linux_lookup(pid);
-        return match snapshot {
-            ProcTokenProbe::Dead => PidOwnershipLiveness::Dead,
-            ProcTokenProbe::Live(ticks) => verify_start_token(
-                pid,
-                expected_token,
-                macos_lookup,
-                |_| ProcTokenProbe::Live(ticks),
-                windows_lookup,
-            ),
-            ProcTokenProbe::Unverified => {
-                if !is_alive(pid) {
-                    return PidOwnershipLiveness::Dead;
-                }
-                verify_start_token(
-                    pid,
-                    expected_token,
-                    macos_lookup,
-                    |_| ProcTokenProbe::Unverified,
-                    windows_lookup,
-                )
-            }
-        };
+        let _ = (&macos_lookup, &windows_lookup);
+        return pid_ownership_liveness_linux(pid, expected_token, is_alive, linux_lookup);
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -2068,33 +2073,42 @@ mod instance_selection_tests {
     #[test]
     fn linux_unverified_probe_performs_single_stat_read_and_preserves_unverified() {
         let stat_reads = std::cell::Cell::new(0usize);
-        let result = pid_ownership_liveness_with(
+        let result = pid_ownership_liveness_linux(
             4242,
             Some("linux:12345"),
             |_| true,
-            |_| None,
             |_| {
                 stat_reads.set(stat_reads.get() + 1);
                 ProcTokenProbe::Unverified
             },
-            |_| None,
         );
         assert_eq!(result, PidOwnershipLiveness::AliveUnverified);
         assert_eq!(stat_reads.get(), 1);
 
+        let malformed_token_reads = std::cell::Cell::new(0usize);
+        let malformed_result = pid_ownership_liveness_linux(
+            4242,
+            Some("linux:not-a-number"),
+            |_| true,
+            |_| {
+                malformed_token_reads.set(malformed_token_reads.get() + 1);
+                ProcTokenProbe::Unverified
+            },
+        );
+        assert_eq!(malformed_result, PidOwnershipLiveness::AliveUnverified);
+        assert_eq!(malformed_token_reads.get(), 1);
+
         let dead_reads = std::cell::Cell::new(0usize);
-        let dead_result = pid_ownership_liveness_with(
+        let dead_result = pid_ownership_liveness_linux(
             4242,
             Some("linux:12345"),
             |_| false,
-            |_| None,
             |_| {
                 dead_reads.set(dead_reads.get() + 1);
                 ProcTokenProbe::Unverified
             },
-            |_| None,
         );
         assert_eq!(dead_result, PidOwnershipLiveness::Dead);
-        assert!(dead_reads.get() <= 1);
+        assert_eq!(dead_reads.get(), 1);
     }
 }

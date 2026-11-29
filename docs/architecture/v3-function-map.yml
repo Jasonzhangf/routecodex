@@ -6043,7 +6043,10 @@ features:
   - v3.admin.provider_patrol_plan
   - v3.server.active_key_control_endpoint_record
   entry_symbols:
+  - active_keys
+  - aggregate_active_keys
   - forward_selection_control
+  - send_selection_control
   - require_admin
   - AdminToken::load_or_create
   - admin_session
