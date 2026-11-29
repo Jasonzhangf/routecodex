@@ -281,6 +281,22 @@ globalThis.document = {
   addEventListener() {},
   removeEventListener() {},
 };
+let activeKeysBody = {
+  pools: [
+    {
+      server_id: "alpha",
+      routing_group_id: "shared",
+      pool_id: "default",
+      health: [{ provider_id: "p1", auth_alias: "k1", model_id: "m1", eligible: true, score_milli: 75 }],
+    },
+    {
+      server_id: "beta",
+      routing_group_id: "shared",
+      pool_id: "default",
+      health: [{ provider_id: "p2", auth_alias: "k2", model_id: "m2", eligible: true, score_milli: null }],
+    },
+  ],
+};
 globalThis.fetch = async (url) => {
   const u = String(url);
   if (u.includes("/api/providers/probe")) {
@@ -314,24 +330,7 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/observability/cooldown-pool")) body = { listeners: [] };
   else if (u.includes("/api/observability/records")) body = { records: [], total: 0, page: 1, page_size: 50, listener_ports: [], stats: { by_port: {} }, facets: {}, timeseries: [] };
   else if (u.includes("/api/observability/provider-usage")) body = { rows: [], summary: {}, range: {}, coverage: {} };
-  else if (u.includes("/api/routes/active-keys")) {
-    body = {
-      pools: [
-        {
-          server_id: "alpha",
-          routing_group_id: "shared",
-          pool_id: "default",
-          health: [{ provider_id: "p1", auth_alias: "k1", model_id: "m1", eligible: true, score_milli: 75 }],
-        },
-        {
-          server_id: "beta",
-          routing_group_id: "shared",
-          pool_id: "default",
-          health: [{ provider_id: "p2", auth_alias: "k2", model_id: "m2", eligible: true, score_milli: null }],
-        },
-      ],
-    };
-  }
+  else if (u.includes("/api/routes/active-keys")) body = activeKeysBody;
   else if (u.includes("/api/routes")) body = { servers: [] };
   else if (u.includes("/api/providers/validate")) body = { ok: true, normalized_type: "openai_chat", base_url: "https://example.com/v1", default_model: "m", models: ["m"], errors: [] };
   else if (u.includes("/api/providers/discover")) body = { entries: [{ id: "m" }], models: ["m"] };
@@ -357,6 +356,13 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(panelText.includes("score n/a"), `dashboard must render 'score n/a' when score_milli is null: ${panelText}`);
     assert.ok(panelText.includes("Score unavailable for 1 active-key member(s)."), `dashboard must surface unavailable notice: ${panelText}`);
     assert.ok(!panelText.includes("All providers and keys are healthy"), "dashboard must not claim healthy when score_milli is unavailable");
+
+    activeKeysBody = { pools: [], errors: [] };
+    globalThis.document.getElementById("refresh-btn").click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const emptyText = collectMockText(cooldownPanel).join("\n");
+    assert.ok(emptyText.includes("No active cooldowns or degraded active-key members reported."), `empty dashboard must not fabricate scores: ${emptyText}`);
+    assert.ok(!emptyText.includes("100/150"), `empty dashboard must not fabricate score_milli 100/150: ${emptyText}`);
   }
   if (entry === "views/providers/index.js") {
     const wizardPanel = globalThis.document.getElementById("wizard-panel");

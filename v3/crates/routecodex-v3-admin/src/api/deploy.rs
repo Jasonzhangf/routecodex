@@ -749,6 +749,7 @@ enum PidOwnershipLiveness {
     AliveVerified,
 }
 
+#[cfg(not(target_os = "windows"))]
 fn run_ps(args: &[&str]) -> Option<String> {
     for program in ["ps", "/bin/ps", "/usr/bin/ps"] {
         match Command::new(program).args(args).output() {
@@ -762,14 +763,117 @@ fn run_ps(args: &[&str]) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "windows")]
+mod win32_proc {
+    #[repr(C)]
+    pub(super) struct FileTime {
+        pub(super) dw_low_date_time: u32,
+        pub(super) dw_high_date_time: u32,
+    }
+
+    pub(super) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    pub(super) const STILL_ACTIVE: u32 = 259;
+    pub(super) const ERROR_ACCESS_DENIED: u32 = 5;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub(super) fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut core::ffi::c_void;
+        pub(super) fn GetExitCodeProcess(
+            process: *mut core::ffi::c_void,
+            exit_code: *mut u32,
+        ) -> i32;
+        pub(super) fn GetProcessTimes(
+            process: *mut core::ffi::c_void,
+            creation_time: *mut FileTime,
+            exit_time: *mut FileTime,
+            kernel_time: *mut FileTime,
+            user_time: *mut FileTime,
+        ) -> i32;
+        pub(super) fn CloseHandle(object: *mut core::ffi::c_void) -> i32;
+        pub(super) fn GetLastError() -> u32;
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let handle = win32_proc::OpenProcess(win32_proc::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return win32_proc::GetLastError() == win32_proc::ERROR_ACCESS_DENIED;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = win32_proc::GetExitCodeProcess(handle, &mut exit_code);
+        win32_proc::CloseHandle(handle);
+        ok != 0 && exit_code == win32_proc::STILL_ACTIVE
+    }
+}
+
 /// Explicit-PID liveness check (never a pattern kill). Falls back to absolute paths so the
 /// projection does not depend on the caller's PATH.
+#[cfg(not(target_os = "windows"))]
 fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
     let pid_text = pid.to_string();
     run_ps(&["-p", &pid_text, "-o", "pid="]).is_some_and(|out| !out.is_empty())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_process_start_ticks(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = win32_proc::OpenProcess(win32_proc::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut exit_code: u32 = 0;
+        let still_running = win32_proc::GetExitCodeProcess(handle, &mut exit_code) != 0
+            && exit_code == win32_proc::STILL_ACTIVE;
+        let mut creation = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let mut exit = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let mut kernel = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let mut user = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let got_times = still_running
+            && win32_proc::GetProcessTimes(
+                handle,
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            ) != 0;
+        win32_proc::CloseHandle(handle);
+        if !got_times {
+            return None;
+        }
+        Some((u64::from(creation.dw_high_date_time) << 32) | u64::from(creation.dw_low_date_time))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_process_start_ticks(_pid: u32) -> Option<u64> {
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -807,10 +911,13 @@ fn linux_proc_start_ticks(pid: u32) -> Option<u64> {
     fields.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
-fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershipLiveness {
-    if !pid_is_alive(pid) {
-        return PidOwnershipLiveness::Dead;
-    }
+fn verify_start_token(
+    pid: u32,
+    expected_token: Option<&str>,
+    macos_lookup: impl FnOnce(u32) -> Option<String>,
+    linux_lookup: impl FnOnce(u32) -> Option<u64>,
+    windows_lookup: impl FnOnce(u32) -> Option<u64>,
+) -> PidOwnershipLiveness {
     let Some(token) = expected_token.map(str::trim).filter(|t| !t.is_empty()) else {
         return PidOwnershipLiveness::AliveUnverified;
     };
@@ -827,17 +934,29 @@ fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershi
             return PidOwnershipLiveness::Dead;
         };
         let normalized = format!("macos:{}:{}", parts.0, parts.1);
-        return match macos_process_start_token(pid) {
+        return match macos_lookup(pid) {
             Some(actual) if actual == normalized => PidOwnershipLiveness::AliveVerified,
             Some(_) => PidOwnershipLiveness::Dead,
             None => PidOwnershipLiveness::AliveUnverified,
         };
     }
-    if let Some(expected_ticks) = token
-        .strip_prefix("linux:")
-        .and_then(|s| s.parse::<u64>().ok())
-    {
-        return match linux_proc_start_ticks(pid) {
+    if let Some(rest) = token.strip_prefix("linux:") {
+        let Ok(expected_ticks) = rest.parse::<u64>() else {
+            return PidOwnershipLiveness::Dead;
+        };
+        return match linux_lookup(pid) {
+            Some(actual_ticks) if actual_ticks == expected_ticks => {
+                PidOwnershipLiveness::AliveVerified
+            }
+            Some(_) => PidOwnershipLiveness::Dead,
+            None => PidOwnershipLiveness::AliveUnverified,
+        };
+    }
+    if let Some(rest) = token.strip_prefix("windows:") {
+        let Ok(expected_ticks) = rest.parse::<u64>() else {
+            return PidOwnershipLiveness::Dead;
+        };
+        return match windows_lookup(pid) {
             Some(actual_ticks) if actual_ticks == expected_ticks => {
                 PidOwnershipLiveness::AliveVerified
             }
@@ -846,6 +965,19 @@ fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershi
         };
     }
     PidOwnershipLiveness::AliveUnverified
+}
+
+fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershipLiveness {
+    if !pid_is_alive(pid) {
+        return PidOwnershipLiveness::Dead;
+    }
+    verify_start_token(
+        pid,
+        expected_token,
+        macos_process_start_token,
+        linux_proc_start_ticks,
+        windows_process_start_ticks,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1648,5 +1780,49 @@ mod instance_selection_tests {
         assert_eq!(fallback.instance_id, "v3-newest-stopped");
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_start_token_matching_and_recycled_pid_cases() {
+        assert_eq!(
+            verify_start_token(
+                4242,
+                Some("windows:133700000000000000"),
+                |_| None,
+                |_| None,
+                |_| Some(133700000000000000)
+            ),
+            PidOwnershipLiveness::AliveVerified
+        );
+        assert_eq!(
+            verify_start_token(
+                4242,
+                Some("windows:133700000000000001"),
+                |_| None,
+                |_| None,
+                |_| Some(133700000000000000)
+            ),
+            PidOwnershipLiveness::Dead
+        );
+        assert_eq!(
+            verify_start_token(
+                4242,
+                Some("windows:bad"),
+                |_| None,
+                |_| None,
+                |_| Some(133700000000000000)
+            ),
+            PidOwnershipLiveness::Dead
+        );
+        assert_eq!(
+            verify_start_token(
+                4242,
+                Some("windows:133700000000000000"),
+                |_| None,
+                |_| None,
+                |_| None
+            ),
+            PidOwnershipLiveness::AliveUnverified
+        );
     }
 }

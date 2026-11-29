@@ -103,13 +103,22 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
         {
             Ok((status, Json(payload))) if status.is_success() => {
                 if let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) {
+                    let mut malformed = false;
                     for item in items {
-                        let mut pool = item.clone();
-                        if let Some(obj) = pool.as_object_mut() {
-                            obj.entry("server_id")
-                                .or_insert_with(|| serde_json::json!(server_id));
+                        if let Some(obj) = item.as_object() {
+                            let mut pool = obj.clone();
+                            pool.insert("server_id".to_string(), serde_json::json!(server_id));
+                            pools.push(serde_json::Value::Object(pool));
+                        } else {
+                            malformed = true;
                         }
-                        pools.push(pool);
+                    }
+                    if malformed {
+                        errors.push(serde_json::json!({
+                            "server_id": server_id,
+                            "status": StatusCode::BAD_GATEWAY.as_u16(),
+                            "error": "invalid selection control JSON: pool entry must be an object",
+                        }));
                     }
                 } else {
                     errors.push(serde_json::json!({
@@ -270,14 +279,36 @@ async fn send_selection_control(
         )
     })?;
     let status = response.status();
-    let payload: serde_json::Value = response.json().await.map_err(|error| {
+    let body_bytes = response.bytes().await.map_err(|error| {
+        (
+            StatusCode::BAD_GATEWAY,
+            format!("failed reading selection control response: {error}"),
+        )
+    })?;
+    if !status.is_success() {
+        return match serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+            Ok(payload) => Ok((status, Json(payload))),
+            Err(_) => {
+                let text = String::from_utf8_lossy(&body_bytes).trim().to_string();
+                let msg = if text.is_empty() {
+                    status
+                        .canonical_reason()
+                        .unwrap_or("selection control error")
+                        .to_string()
+                } else {
+                    text
+                };
+                Err((status, msg))
+            }
+        };
+    }
+    let payload: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|error| {
         (
             StatusCode::BAD_GATEWAY,
             format!("invalid selection control JSON: {error}"),
         )
     })?;
     if is_get
-        && status.is_success()
         && payload
             .get("pools")
             .and_then(serde_json::Value::as_array)
@@ -521,6 +552,112 @@ mod selection_control_tests {
         let _ = admin_task.await;
         let _ = task_ok.await;
         let _ = task_bad.await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_keys_stamps_authoritative_server_id_rejects_non_object_pools_and_preserves_plain_text_status(
+    ) {
+        use axum::routing::get;
+        let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_ok = listener_ok.local_addr().unwrap().port();
+        let task_ok = tokio::spawn(async move {
+            axum::serve(
+                listener_ok,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(|| async {
+                        Json(serde_json::json!({
+                            "pools": [
+                                {"server_id": null, "routing_group_id": "ok", "pool_id": "default"},
+                                null
+                            ]
+                        }))
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        let listener_503 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_503 = listener_503.local_addr().unwrap().port();
+        let task_503 = tokio::spawn(async move {
+            axum::serve(
+                listener_503,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining") }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "rcc-active-ui-edge-{}-{port_ok}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "version = 3\n\
+                 [servers.alpha]\nbind = \"127.0.0.1\"\nport = {port_ok}\n[servers.alpha.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
+                 [servers.gamma_draining]\nbind = \"127.0.0.1\"\nport = {port_503}\n[servers.gamma_draining.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n"
+            ),
+        )
+        .unwrap();
+
+        let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin_port = admin_listener.local_addr().unwrap().port();
+        let app = routes().with_state(AppState::new(path));
+        let admin_task = tokio::spawn(async move {
+            axum::serve(admin_listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let agg = client
+            .get(format!(
+                "http://127.0.0.1:{admin_port}/api/routes/active-keys"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(agg.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = agg.json().await.unwrap();
+        let pools = body["pools"].as_array().unwrap();
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0]["server_id"], "alpha");
+        let errors = body["errors"].as_array().unwrap();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0]["server_id"], "alpha");
+        assert_eq!(errors[0]["status"], 502);
+        assert!(errors[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("pool entry must be an object"));
+        assert_eq!(errors[1]["server_id"], "gamma_draining");
+        assert_eq!(errors[1]["status"], 503);
+        assert_eq!(errors[1]["error"], "draining");
+
+        let direct = client
+            .get(format!(
+                "http://127.0.0.1:{admin_port}/api/routes/active-keys?server_id=gamma_draining"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(direct.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(direct.text().await.unwrap(), "draining");
+
+        admin_task.abort();
+        task_ok.abort();
+        task_503.abort();
+        let _ = admin_task.await;
+        let _ = task_ok.await;
+        let _ = task_503.await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

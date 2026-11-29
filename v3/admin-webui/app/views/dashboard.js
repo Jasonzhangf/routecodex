@@ -325,7 +325,9 @@ function renderDashboardCooldowns() {
   const healthItems = [];
   let missingScoreCount = 0;
   for (const pool of pools) {
-    for (const item of pool.health || []) {
+    if (!pool || typeof pool !== "object") continue;
+    for (const item of Array.isArray(pool.health) ? pool.health : []) {
+      if (!item || typeof item !== "object") continue;
       const hasScore = item.score_milli != null && Number.isFinite(Number(item.score_milli));
       if (!hasScore) missingScoreCount += 1;
       const score = hasScore ? Number(item.score_milli) : null;
@@ -348,7 +350,7 @@ function renderDashboardCooldowns() {
     unavailableMessages.push(`Listener ${err.server_id || "unknown"} queue unavailable (${err.status || "error"}): ${err.error || "control error"}`);
   }
   if (!cooldownEntries.length && !healthItems.length && !unavailableMessages.length) {
-    panel.replaceChildren(el("div", "muted", "All providers and keys are healthy (0 active cooldowns, score_milli 100/150)."));
+    panel.replaceChildren(el("div", "muted", "No active cooldowns or degraded active-key members reported."));
     return;
   }
   if (!cooldownEntries.length && !healthItems.length) {

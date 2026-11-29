@@ -464,7 +464,87 @@ pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3Lifecycl
     Ok(Some(format!("linux:{start_ticks}")))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+mod win32_proc {
+    #[repr(C)]
+    pub(super) struct FileTime {
+        pub(super) dw_low_date_time: u32,
+        pub(super) dw_high_date_time: u32,
+    }
+
+    pub(super) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    pub(super) const STILL_ACTIVE: u32 = 259;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub(super) fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut core::ffi::c_void;
+        pub(super) fn GetExitCodeProcess(
+            process: *mut core::ffi::c_void,
+            exit_code: *mut u32,
+        ) -> i32;
+        pub(super) fn GetProcessTimes(
+            process: *mut core::ffi::c_void,
+            creation_time: *mut FileTime,
+            exit_time: *mut FileTime,
+            kernel_time: *mut FileTime,
+            user_time: *mut FileTime,
+        ) -> i32;
+        pub(super) fn CloseHandle(object: *mut core::ffi::c_void) -> i32;
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3LifecycleError> {
+    if pid == 0 {
+        return Ok(None);
+    }
+    unsafe {
+        let handle = win32_proc::OpenProcess(win32_proc::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return Ok(None);
+        }
+        let mut exit_code: u32 = 0;
+        let still_running = win32_proc::GetExitCodeProcess(handle, &mut exit_code) != 0
+            && exit_code == win32_proc::STILL_ACTIVE;
+        let mut creation = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let mut exit = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let mut kernel = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let mut user = win32_proc::FileTime {
+            dw_low_date_time: 0,
+            dw_high_date_time: 0,
+        };
+        let got_times = still_running
+            && win32_proc::GetProcessTimes(
+                handle,
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            ) != 0;
+        win32_proc::CloseHandle(handle);
+        if !got_times {
+            return Ok(None);
+        }
+        let ticks =
+            (u64::from(creation.dw_high_date_time) << 32) | u64::from(creation.dw_low_date_time);
+        Ok(Some(format!("windows:{ticks}")))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3LifecycleError> {
     if pid == 0 {
         return Ok(None);
