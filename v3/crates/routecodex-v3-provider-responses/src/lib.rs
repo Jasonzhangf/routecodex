@@ -1,4 +1,4 @@
-pub mod adaptive_concurrency;
+pub mod in_flight_tracker;
 mod error;
 pub mod global_cooldown;
 mod health;
@@ -13,7 +13,6 @@ pub use provider_cooldown_probe::V3ProviderCooldownProbeKey;
 pub mod raw_response;
 mod shared;
 pub mod transport;
-mod transport_admission;
 pub mod transport_handoff;
 pub mod wire;
 

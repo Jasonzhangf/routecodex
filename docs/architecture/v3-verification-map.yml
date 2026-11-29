@@ -1416,7 +1416,6 @@ features:
   - npm run test:v3-opencode-zen-provider-headers
   - npm run test:v3-opencode-zen-tcm-bridge-blackbox
   - npm run test:v3-provider-responses
-  - npm run test:v3-provider-adaptive-concurrency
   - npm run test:v3-responses-direct-blackbox
   - npm run test:v3-anthropic-relay-runtime-integration
   - npm run test:v3-provider-health-contract

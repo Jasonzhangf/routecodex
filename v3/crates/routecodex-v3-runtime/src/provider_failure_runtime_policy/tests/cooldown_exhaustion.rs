@@ -439,14 +439,10 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
         )
         .expect("first provider cooldown");
 
-    let controller = V3AdaptiveConcurrencyController::process_shared();
     let first_key = format!("{first_provider}:key1");
-    controller
-        .ensure_initial_budget(&first_key, 1)
-        .expect("first provider concurrency budget");
-    let active_business_lease = controller
-        .try_acquire_business(&first_key)
-        .expect("first provider busy lease");
+    let _active_in_flight =
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .enter(&first_key);
 
     let selection = tokio::time::timeout(
         Duration::from_millis(500),
@@ -481,7 +477,4 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
             .available,
         "skipping a capacity-blocked probe must preserve provider cooldown"
     );
-    controller
-        .release(active_business_lease.into_permit())
-        .expect("release first provider busy lease");
 }
