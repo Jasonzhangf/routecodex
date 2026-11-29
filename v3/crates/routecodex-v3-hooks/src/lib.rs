@@ -410,7 +410,7 @@ struct HookHandlerEntry {
     // `None` means the control plane registered the hook kind but no runtime
     // handler has been mounted yet. Dispatch must fail closed in that state
     // rather than silently treating it as a no-op.
-    handler: Option<Box<dyn HookHandler + Send>>,
+    handler: Option<std::sync::Arc<dyn HookHandler + Send + Sync>>,
 }
 
 impl HookRegistry {
@@ -428,15 +428,27 @@ impl HookRegistry {
         &mut self,
         handler_id: &str,
         hook_kind: &str,
-        handler: impl HookHandler + Send + 'static,
+        handler: impl HookHandler + Send + Sync + 'static,
     ) {
         self.handlers.insert(
             hook_kind.to_string(),
             HookHandlerEntry {
                 handler_id: handler_id.to_string(),
-                handler: Some(Box::new(handler)),
+                handler: Some(std::sync::Arc::new(handler)),
             },
         );
+    }
+
+    pub fn get_handler(
+        &self,
+        hook_kind: &str,
+    ) -> Result<std::sync::Arc<dyn HookHandler + Send + Sync>, HookRegistryError> {
+        self.handlers
+            .get(hook_kind)
+            .ok_or_else(|| HookRegistryError::NoHandler(hook_kind.to_string()))?
+            .handler
+            .clone()
+            .ok_or_else(|| HookRegistryError::NoHandler(hook_kind.to_string()))
     }
 
     pub fn dispatch(
@@ -760,7 +772,7 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         &mut self,
         handler_id: &str,
         hook_kind: &str,
-        handler: impl HookHandler + Send + 'static,
+        handler: impl HookHandler + Send + Sync + 'static,
     ) {
         self.registry.mount_handler(handler_id, hook_kind, handler);
     }
@@ -824,6 +836,25 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         self.schedules.remove(schedule_id).is_some()
     }
 
+    pub fn prepare_hook_dispatch(
+        &self,
+        hook_kind: &str,
+    ) -> Result<std::sync::Arc<dyn HookHandler + Send + Sync>, SidecarDispatchError> {
+        self.registry
+            .get_handler(hook_kind)
+            .map_err(SidecarDispatchError::Hook)
+    }
+
+    pub fn apply_hook_decision(
+        &mut self,
+        decision: HookDecision,
+    ) -> Result<DispatchOutcome, SidecarDispatchError> {
+        match decision {
+            HookDecision::NoOp => Ok(DispatchOutcome::NoOp),
+            HookDecision::SendMessage(intent) => self.send_to_target(*intent),
+        }
+    }
+
     pub fn dispatch_hook_event(
         &mut self,
         event: &HookEvent,
@@ -833,10 +864,7 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
             .registry
             .dispatch(event, state)
             .map_err(SidecarDispatchError::Hook)?;
-        match decision {
-            HookDecision::NoOp => Ok(DispatchOutcome::NoOp),
-            HookDecision::SendMessage(intent) => self.send_to_target(*intent),
-        }
+        self.apply_hook_decision(decision)
     }
 
     pub fn forward(

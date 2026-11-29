@@ -557,9 +557,32 @@ fn serve_connection<T: AppServerTransport>(
                 continue;
             }
         };
-        let response = {
-            let mut core = core.lock().expect("hooks sidecar core mutex poisoned");
-            handle_control_request(&mut core, request.clone())
+        let response = match request.clone() {
+            ControlRequest::DispatchHookEvent { event, state } => {
+                let prepared = {
+                    let core = core.lock().expect("hooks sidecar core mutex poisoned");
+                    core.prepare_hook_dispatch(&event.hook_kind)
+                };
+                match prepared {
+                    Ok(handler) => match handler.handle(&event, &state) {
+                        Ok(decision) => {
+                            let mut core = core.lock().expect("hooks sidecar core mutex poisoned");
+                            match core.apply_hook_decision(decision) {
+                                Ok(outcome) => ControlResponse::ok(json!({ "decision": outcome })),
+                                Err(error) => ControlResponse::err(error.to_string()),
+                            }
+                        }
+                        Err(error) => ControlResponse::err(
+                            crate::SidecarDispatchError::Hook(error).to_string(),
+                        ),
+                    },
+                    Err(error) => ControlResponse::err(error.to_string()),
+                }
+            }
+            other => {
+                let mut core = core.lock().expect("hooks sidecar core mutex poisoned");
+                handle_control_request(&mut core, other)
+            }
         };
         write_control_response(stream, response)?;
         if matches!(request, ControlRequest::Shutdown) {

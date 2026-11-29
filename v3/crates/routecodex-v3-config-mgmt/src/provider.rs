@@ -99,14 +99,7 @@ pub fn write_provider_file_with_backup(
     };
     let raw = generate_v2_provider_config_file(config)
         .map_err(|error| format!("generate provider config failed: {error}"))?;
-    let temp_path = path.with_extension(format!("toml.tmp-{}", std::process::id()));
-    std::fs::write(&temp_path, raw).map_err(|error| {
-        format!(
-            "write provider temp {} failed: {error}",
-            temp_path.display()
-        )
-    })?;
-    std::fs::rename(&temp_path, &path)
+    write_atomic_with_sync(&path, "toml", raw.as_bytes())
         .map_err(|error| format!("atomic replace provider {} failed: {error}", path.display()))?;
     Ok((path, backup))
 }
@@ -147,7 +140,7 @@ pub fn backup_provider_file_for_delete(
         .map_err(|error| format!("create {} failed: {error}", directory.display()))?;
     let backup = directory.join(format!(
         "{provider_id}-{V2_PROVIDER_CONFIG_FILE_NAME}.bak-{}-provider-delete",
-        timestamp_compact()
+        timestamp_compact_ms_seq()
     ));
     std::fs::write(&backup, raw)
         .map_err(|error| format!("write backup {} failed: {error}", backup.display()))?;
@@ -527,11 +520,55 @@ fn classify_provider_compile_error(message: &str) -> &'static str {
 pub fn backup_file(path: &Path, reason: &str) -> Result<PathBuf, String> {
     let raw = std::fs::read(path)
         .map_err(|error| format!("read for backup {} failed: {error}", path.display()))?;
-    let ts = timestamp_compact();
+    let ts = timestamp_compact_ms_seq();
     let backup = PathBuf::from(format!("{}.bak-{}-{}", path.display(), ts, reason));
     std::fs::write(&backup, raw)
         .map_err(|error| format!("write backup {} failed: {error}", backup.display()))?;
     Ok(backup)
+}
+
+static TEMP_AND_BACKUP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn unique_temp_path(target: &Path, ext: &str) -> PathBuf {
+    let seq = TEMP_AND_BACKUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos())
+        .unwrap_or(0);
+    target.with_extension(format!(
+        "{ext}.tmp-{}-{seq}-{nanos}",
+        std::process::id()
+    ))
+}
+
+pub(crate) fn write_atomic_with_sync(
+    target: &Path,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let temp_path = unique_temp_path(target, ext);
+    let mut file = std::fs::File::create(&temp_path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temp_path, target)
+}
+
+pub(crate) fn timestamp_compact_ms_seq() -> String {
+    let seq = TEMP_AND_BACKUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let duration = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let now = duration.as_secs() as i64;
+    let millis = duration.subsec_millis();
+    let days = now.div_euclid(86_400);
+    let seconds_of_day = now.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = seconds_of_day / 3600;
+    let minute = (seconds_of_day % 3600) / 60;
+    let second = seconds_of_day % 60;
+    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}{millis:03}-s{seq}")
 }
 
 /// UTC 时间戳（紧凑格式 YYYYMMDDTHHMMSS），与手工备份命名习惯一致。
