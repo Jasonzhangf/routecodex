@@ -9446,7 +9446,7 @@ chains:
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-        - construct_responses_relay_transport_request in v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
+        - run_v3_relay_request_outbound_graph in v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
         - execute_v3_anthropic_relay_runtime_inner in v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
         output: provider-wire Value plus typed Provider12 wire side output
       - node: construct_transport_request
@@ -9455,7 +9455,7 @@ chains:
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
-        - construct_responses_relay_transport_request in v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
+        - run_v3_relay_request_outbound_graph in v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
         - execute_v3_anthropic_relay_runtime_inner in v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
         output: transport-request Value plus typed transport side output
         responses_guard: synchronous construction locals stay outside the large async poll frame; default-stack public replay passes
@@ -9653,8 +9653,8 @@ chains:
   - step_id: v3-op-runner-req-07
     from_node: V3OperationRunnerCompatRequest
     to_node: V3OperationRunnerEncodeWire
-    caller_symbol: construct_responses_relay_transport_request
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     status: runtime_bound
@@ -9667,8 +9667,8 @@ chains:
   - step_id: v3-op-runner-req-08
     from_node: V3OperationRunnerEncodeWire
     to_node: V3OperationRunnerConstructTransport
-    caller_symbol: construct_responses_relay_transport_request
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_provider_req_outbound_09_transport_from_wire
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     status: runtime_bound

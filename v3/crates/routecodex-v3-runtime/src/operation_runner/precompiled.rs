@@ -664,6 +664,37 @@ pub fn run_precompiled_response_graph(
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Response, input, operators)
 }
 
+pub(crate) fn closure_graph_op(
+    name: &'static str,
+    f: impl FnOnce(Value) -> Result<Value, String> + Send + 'static,
+) -> Box<dyn Operator> {
+    struct ClosureOp {
+        name: &'static str,
+        f: Mutex<Option<Box<dyn FnOnce(Value) -> Result<Value, String> + Send>>>,
+    }
+    impl Operator for ClosureOp {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn version(&self) -> &'static str {
+            "1"
+        }
+        fn execute(&self, payload: Value, _: &OperatorContext) -> Result<Value, String> {
+            let f = self
+                .f
+                .lock()
+                .map_err(|_| format!("{} operator lock poisoned", self.name))?
+                .take()
+                .ok_or_else(|| format!("{} operator already consumed", self.name))?;
+            f(payload)
+        }
+    }
+    Box::new(ClosureOp {
+        name,
+        f: Mutex::new(Some(Box::new(f))),
+    })
+}
+
 pub fn initialize() -> Result<(), OperationRunnerError> {
     precompiled_runner()?;
     Ok(())

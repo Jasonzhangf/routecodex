@@ -15,7 +15,6 @@ use futures_util::StreamExt;
 use response_closeout::{closeout_anthropic_relay_response, closeout_anthropic_relay_sse_response};
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
-use routecodex_v3_provider_responses::V3ResponsesStreamIntent;
 use routecodex_v3_provider_responses::{
     build_v3_anthropic_provider_request_header, is_v3_anthropic_provider_request_header_name,
     ResponsesTransport, V3ProviderError, V3ProviderResponseBody, V3ProviderSseStream,
@@ -930,62 +929,46 @@ async fn execute_v3_anthropic_relay_runtime_inner<T: ResponsesTransport>(
                 error
             ),
         };
-        let req07 =
-            build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(req06, provider_wire_protocol);
-        let req07 = match req07 {
-            Ok(req07) => req07,
-            Err(error) => {
-                trace.push("V3HubReqOutbound07ProviderSemantic");
-                return Ok(project_v3_anthropic_relay_runtime_failure_with_trace(
-                    V3AnthropicRelayRuntimeError::ProviderCompat(error),
-                    trace,
-                ));
-            }
-        };
-        trace.push("V3HubReqOutbound07ProviderSemantic");
-        let target = provider_target(manifest, req07.selected_target(), None)?;
-        let req_compat = match build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07) {
-            Ok(projected) => record_projected_drops(&projection_drop_context, projected),
-            Err(error) => {
-                trace.push("ProviderReqCompat06ProviderCompat");
-                return Ok(project_v3_anthropic_relay_runtime_failure_with_trace(
-                    V3AnthropicRelayRuntimeError::ProviderCompat(error),
-                    trace,
-                ));
-            }
-        };
-        trace.push("ProviderReqCompat06ProviderCompat");
-        let stream_intent = (provider_wire_protocol == V3HubProviderWireProtocol::Gemini)
-            .then_some(match transport_intent {
-                V3HubTransportIntent::Json => V3ResponsesStreamIntent::Json,
-                V3HubTransportIntent::Sse => V3ResponsesStreamIntent::Sse,
-            });
-        let (req08, _) = match build_v3_provider_req_outbound_08_wire_from_compat_06(
-            req_compat,
+        let outbound_graph = match super::relay_runtime_core::run_v3_relay_request_outbound_graph(
+            req06,
+            manifest,
+            provider_wire_protocol,
+            transport_intent,
             &input.request_id,
-            target,
-            stream_intent,
-        ) {
-            Ok(encoded) => encoded,
-            Err(error) => handle_provider_request_failure!(
-                "V3ProviderReqOutbound08WirePayload",
-                "provider_request_wire_error",
-                error
-            ),
-        };
-        trace.push("V3ProviderReqOutbound08WirePayload");
-        let transport_request = match build_v3_provider_req_outbound_09_transport_from_wire(
-            req08,
+            &projection_drop_context,
+            None,
+            false,
             provider_header_overrides.clone(),
+            true,
+            &mut trace,
         ) {
-            Ok(request) => request,
-            Err(error) => handle_provider_request_failure!(
-                "V3ProviderReqOutbound09TransportRequest",
-                "provider_transport_request_error",
-                error
-            ),
+            Ok(out) => out,
+            Err(super::relay_runtime_core::V3RelayRequestGraphError::Projection(error))
+            | Err(super::relay_runtime_core::V3RelayRequestGraphError::Compat(error)) => {
+                return Ok(project_v3_anthropic_relay_runtime_failure_with_trace(
+                    V3AnthropicRelayRuntimeError::ProviderCompat(error),
+                    trace,
+                ));
+            }
+            Err(super::relay_runtime_core::V3RelayRequestGraphError::Wire(error)) => {
+                handle_provider_request_failure!(
+                    "V3ProviderReqOutbound08WirePayload",
+                    "provider_request_wire_error",
+                    error
+                );
+            }
+            Err(super::relay_runtime_core::V3RelayRequestGraphError::Transport(error)) => {
+                handle_provider_request_failure!(
+                    "V3ProviderReqOutbound09TransportRequest",
+                    "provider_transport_request_error",
+                    error
+                );
+            }
+            Err(super::relay_runtime_core::V3RelayRequestGraphError::Target(error)) => {
+                return Err(V3AnthropicRelayRuntimeError::Target(error));
+            }
         };
-        trace.push("V3ProviderReqOutbound09TransportRequest");
+        let transport_request = outbound_graph.transport_request;
         let transport_request =
             match super::relay_runtime_shared::bind_v3_selected_business_auth_kind(
                 manifest,

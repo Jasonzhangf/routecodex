@@ -439,8 +439,6 @@ fn project_json_response(
         .with_compatibility_profile(compatibility_profile),
     );
     trace.push("V3ProviderRespInbound01Raw");
-    let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01)?;
-    trace.push("ProviderRespCompat02ProviderCompat");
     if provider_protocol == V3HubProviderWireProtocol::Gemini {
         request_id.ok_or_else(|| {
             V3OpenAiChatRelayRuntimeError::Target(
@@ -448,72 +446,247 @@ fn project_json_response(
             )
         })?;
     }
-    let resp02 =
-        build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
-            compat,
-            Some(chat_request),
-            request_id,
-        )
-        .map_err(V3OpenAiChatRelayRuntimeError::Target)?;
-    trace.push("V3HubRespInbound02Normalized");
-    let hooks = compile_v3_hub_relay_response_hooks();
+
+    struct State {
+        chat_request: Value,
+        request_id: Option<String>,
+        response_profile: V3HubRelayResponseHookProfile,
+        hooks: crate::hub_v1::resp_chat_process_03_governed::V3HubRelayResponseHookRegistry,
+        resp01: Option<V3ProviderRespInbound01Raw>,
+        compat: Option<ProviderRespCompat02ProviderCompat>,
+        resp02: Option<V3HubRespInbound02Normalized>,
+        resp03: Option<V3HubRespChatProcess03Governed>,
+        resp05: Option<V3HubRespOutbound05ClientSemantic>,
+        has_refill: bool,
+        accumulated_items: Option<Vec<Value>>,
+        accumulated_usage: Option<crate::V3RuntimeUsageSummary>,
+        refill_round: Option<super::relay_runtime_core::V3RelayChatProcessRound>,
+        has_source_summary: bool,
+        source_terminal_reason: Option<String>,
+        source_terminal_completed: bool,
+        trace: Vec<&'static str>,
+        typed_error: Option<V3OpenAiChatRelayRuntimeError>,
+    }
+
+    let initial_payload = resp01.payload.0.as_ref().clone();
+    let (accumulated_items, accumulated_usage) = match refill.as_ref() {
+        Some(r) => (
+            Some(r.accumulated_items.clone()),
+            r.accumulated_usage.clone(),
+        ),
+        None => (None, None),
+    };
     let response_profile = V3HubRelayResponseHookProfile::empty()
         .with_complete_provider_attempt(complete_provider_attempt)
         .with_serialized_tool_context(serialized_tool_context.clone())
         .with_retain_response_cipher(retain_response_cipher)
         .with_tool_thinking_enabled(tool_thinking_enabled);
-    let has_source_summary =
-        super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
-            resp02.provider_payload(),
-        );
-    let resp03 = hooks.govern(resp02, &response_profile)?;
-    trace.push("V3HubRespChatProcess03Governed");
-    let resp03 = resp03.into_governed();
-    let source_terminal_reason = resp03.previous.source_terminal_reason.clone();
-    let source_terminal_completed = resp03.previous.source_terminal_completed;
-    let (accumulated_items, accumulated_usage) = match refill {
-        Some(refill) => {
-            super::relay_runtime_core::publish_v3_relay_chat_process_round(
-                &resp03,
-                has_source_summary,
-                source_terminal_completed,
-                refill,
-            );
-            (
-                Some(refill.accumulated_items.clone()),
-                refill.accumulated_usage.clone(),
-            )
-        }
-        None => (None, None),
-    };
-    let resp05 = try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-        resp03,
-        move |mut payload| {
-            if let Some(accumulated_items) = accumulated_items.as_deref() {
-                super::resp_chat_process_03_governed::
-                    apply_v3_chat_process_refill_accumulation(
+    let state = std::sync::Arc::new(std::sync::Mutex::new(State {
+        chat_request: chat_request.clone(),
+        request_id: request_id.map(str::to_string),
+        response_profile,
+        hooks: compile_v3_hub_relay_response_hooks(),
+        resp01: Some(resp01),
+        compat: None,
+        resp02: None,
+        resp03: None,
+        resp05: None,
+        has_refill: refill.is_some(),
+        accumulated_items,
+        accumulated_usage,
+        refill_round: None,
+        has_source_summary: false,
+        source_terminal_reason: None,
+        source_terminal_completed: false,
+        trace: Vec::new(),
+        typed_error: None,
+    }));
+
+    let s1 = std::sync::Arc::clone(&state);
+    let s2 = std::sync::Arc::clone(&state);
+    let s3 = std::sync::Arc::clone(&state);
+    let s4 = std::sync::Arc::clone(&state);
+    let s5 = std::sync::Arc::clone(&state);
+
+    let operators = vec![
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.adjust_provider_private_response",
+            move |_| {
+                let mut g = s1
+                    .lock()
+                    .map_err(|_| "openai_chat response state poisoned".to_string())?;
+                let mut resp01 = g
+                    .resp01
+                    .take()
+                    .ok_or_else(|| "resp01 missing".to_string())?;
+                let profile = resp01.compatibility_profile.clone();
+                let compat_payload =
+                    match super::provider_resp_compat_02_provider_compat::apply_v3_provider_resp_compat(
+                        &resp01,
+                        &profile,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            let typed = V3OpenAiChatRelayRuntimeError::from(err);
+                            let msg = typed.to_string();
+                            g.typed_error = Some(typed);
+                            return Err(msg);
+                        }
+                    };
+                resp01.payload =
+                    super::V3HubResponsePayload(std::sync::Arc::new(compat_payload.clone()));
+                g.compat = Some(ProviderRespCompat02ProviderCompat {
+                    previous: resp01,
+                    profile,
+                });
+                g.trace.push("ProviderRespCompat02ProviderCompat");
+                Ok(compat_payload)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.normalize_provider_response",
+            move |_| {
+                let mut g = s2
+                    .lock()
+                    .map_err(|_| "openai_chat response state poisoned".to_string())?;
+                let compat = g
+                    .compat
+                    .take()
+                    .ok_or_else(|| "compat missing".to_string())?;
+                let chat_req = g.chat_request.clone();
+                let req_id = g.request_id.clone();
+                let resp02 = match build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
+                    compat,
+                    Some(&chat_req),
+                    req_id.as_deref(),
+                ) {
+                    Ok(r2) => r2,
+                    Err(err) => {
+                        g.typed_error = Some(V3OpenAiChatRelayRuntimeError::Target(err.clone()));
+                        return Err(err);
+                    }
+                };
+                g.has_source_summary =
+                    super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
+                        resp02.provider_payload(),
+                    );
+                let out = resp02.provider_payload().as_ref().clone();
+                g.resp02 = Some(resp02);
+                g.trace.push("V3HubRespInbound02Normalized");
+                Ok(out)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.govern_chat_response",
+            move |_| {
+                let mut g = s3
+                    .lock()
+                    .map_err(|_| "openai_chat response state poisoned".to_string())?;
+                let resp02 = g
+                    .resp02
+                    .take()
+                    .ok_or_else(|| "resp02 missing".to_string())?;
+                let resp03 = match g.hooks.govern(resp02, &g.response_profile) {
+                    Ok(r3) => r3,
+                    Err(err) => {
+                        let typed = V3OpenAiChatRelayRuntimeError::from(err);
+                        let msg = typed.to_string();
+                        g.typed_error = Some(typed);
+                        return Err(msg);
+                    }
+                };
+                g.trace.push("V3HubRespChatProcess03Governed");
+                let resp03 = resp03.into_governed();
+                g.source_terminal_reason = resp03.previous.source_terminal_reason.clone();
+                g.source_terminal_completed = resp03.previous.source_terminal_completed;
+                if g.has_refill {
+                    g.refill_round = Some(
+                        super::relay_runtime_core::build_v3_relay_chat_process_round(
+                            &resp03,
+                            g.has_source_summary,
+                            g.source_terminal_completed,
+                        ),
+                    );
+                }
+                let out = resp03.provider_payload().clone();
+                g.resp03 = Some(resp03);
+                Ok(out)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.inverse_project_client_response",
+            move |mut payload| {
+                let mut g = s4
+                    .lock()
+                    .map_err(|_| "openai_chat response state poisoned".to_string())?;
+                let resp03 = g
+                    .resp03
+                    .take()
+                    .ok_or_else(|| "resp03 missing".to_string())?;
+                if let Some(accumulated_items) = g.accumulated_items.as_deref() {
+                    super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
                         &mut payload,
                         accumulated_items,
-                        accumulated_usage.as_ref(),
+                        g.accumulated_usage.as_ref(),
                     );
-            }
-            if payload.get("output").and_then(Value::as_array).is_some() {
-                super::openai_chat_codec::project_v3_openai_chat_client_response_with_source_terminal(
-                    &payload,
-                    source_terminal_reason.as_deref(),
-                    source_terminal_completed,
-                )
-            } else {
+                }
+                let projected = if payload.get("output").and_then(Value::as_array).is_some() {
+                    match super::openai_chat_codec::project_v3_openai_chat_client_response_with_source_terminal(
+                        &payload,
+                        g.source_terminal_reason.as_deref(),
+                        g.source_terminal_completed,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            g.typed_error = Some(V3OpenAiChatRelayRuntimeError::Target(err.clone()));
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    payload
+                };
+                g.resp05 = Some(
+                    super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
+                        resp03,
+                        projected.clone(),
+                    ),
+                );
+                g.trace.push("V3HubRespOutbound05ClientSemantic");
+                Ok(projected)
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.frame_committed_client_response",
+            move |payload| {
+                let mut g = s5
+                    .lock()
+                    .map_err(|_| "openai_chat response state poisoned".to_string())?;
+                let _resp05 = g
+                    .resp05
+                    .take()
+                    .ok_or_else(|| "resp05 missing".to_string())?;
+                g.trace.push("V3ServerRespOutbound06ClientFrame");
                 Ok(payload)
-            }
-        },
-    )
-    .map_err(|error| V3OpenAiChatRelayRuntimeError::Target(error.to_string()))?;
-    trace.push("V3HubRespOutbound05ClientSemantic");
-    let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok)
-        .map_err(V3OpenAiChatRelayRuntimeError::Target)?;
-    trace.push("V3ServerRespOutbound06ClientFrame");
-    Ok(resp06.into_client_payload())
+            },
+        ),
+    ];
+
+    let graph_result =
+        crate::operation_runner::run_precompiled_response_graph(initial_payload, operators);
+    let mut g = state.lock().map_err(|_| {
+        V3OpenAiChatRelayRuntimeError::Target("openai_chat response state poisoned".to_string())
+    })?;
+    trace.extend(g.trace.iter().copied());
+    if let (Some(refill), Some(round)) = (refill, g.refill_round.take()) {
+        refill.round = Some(round);
+    }
+    match graph_result {
+        Ok(client_payload) => Ok(client_payload),
+        Err(err) => Err(g
+            .typed_error
+            .take()
+            .unwrap_or_else(|| V3OpenAiChatRelayRuntimeError::Target(err.to_string()))),
+    }
 }
 
 struct V3OpenAiChatRelayTypedSemanticHook<'a> {
