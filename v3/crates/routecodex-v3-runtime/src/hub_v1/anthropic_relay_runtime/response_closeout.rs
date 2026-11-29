@@ -210,9 +210,11 @@ where
                         .compat
                         .take()
                         .ok_or_else(|| "compat missing".to_string())?;
-                    let r2 = match crate::hub_v1::resp_inbound_02_normalized::normalize_provider_response_with_context(
+                    let req_id = g.request_id.clone();
+                    let r2 = match build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
                         compat,
                         None,
+                        Some(&req_id),
                     ) {
                         Ok(r2) => r2,
                         Err(err) => {
