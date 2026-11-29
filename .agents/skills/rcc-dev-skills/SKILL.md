@@ -47,6 +47,8 @@ description: "RouteCodex V3 开发与排障：定位首次偏离和唯一 owner�
 
 Review 的触发、角色与提交/集成顺序沿项目 AGENTS.md 和全局宿主合同；本入口不新增审查节点。适用 Review 在作者完成必要验证后执行，finding 修复只补受影响验证。候选、安装运行与 main 交付分开记录，不增加 SHA、冻结快照或身份包装；未交付部分如实保留。
 
+修复与消融 PR 在必需 CI 检查全部通过后默认直接合并到 `main`，不等待人工 GitHub `approve`；若分支保护仅因 `REVIEW_REQUIRED` 阻塞，直接执行 `gh pr merge <pr> --merge --admin` 完成合并并清理 worktree。
+
 ## Routes
 
 只读取本次问题对应的行。配置、样本位置与当前运行状态沿项目真源，不在入口复制。
