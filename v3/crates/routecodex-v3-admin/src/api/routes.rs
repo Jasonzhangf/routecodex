@@ -1,7 +1,9 @@
 // feature_id: v3.admin_routes
 // Routes API：分层树（Port -> Pool -> Tier -> Member）读取、校验与提交。
 use crate::AppState;
+use axum::body::Body;
 use axum::extract::{Query, State};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config_mgmt::{
@@ -33,8 +35,41 @@ struct ReleaseRequest {
     auth_alias: String,
 }
 
-type ControlResult =
-    Result<(axum::http::StatusCode, Json<serde_json::Value>), (axum::http::StatusCode, String)>;
+type ControlResult = Result<Response, (axum::http::StatusCode, String)>;
+
+struct SelectionControlRawResponse {
+    status: axum::http::StatusCode,
+    content_type: Option<axum::http::HeaderValue>,
+    is_json: bool,
+    body_bytes: Vec<u8>,
+}
+
+fn is_json_content_type(content_type: Option<&axum::http::HeaderValue>) -> bool {
+    let Some(media_type) = content_type
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(|value| value.trim().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    media_type == "application/json"
+        || ((media_type.starts_with("application/") || media_type.starts_with("text/"))
+            && media_type.ends_with("+json"))
+}
+
+fn lossless_error_body(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            use std::fmt::Write;
+            let mut hex = String::with_capacity(bytes.len() * 2);
+            for byte in bytes {
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+            format!("non-utf8 response ({} bytes): hex:{hex}", bytes.len())
+        }
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct ActiveKeyControlEndpointRecord {
@@ -101,42 +136,66 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
     for (server_id, server, record_path) in targets {
         match send_selection_control(&server_id, &server.bind, server.port, record_path, None).await
         {
-            Ok((status, Json(payload))) if status.is_success() => {
-                if let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) {
-                    let mut malformed = false;
-                    for item in items {
-                        if let Some(obj) = item.as_object() {
-                            let mut pool = obj.clone();
-                            pool.insert("server_id".to_string(), serde_json::json!(server_id));
-                            pools.push(serde_json::Value::Object(pool));
+            Ok(raw) if raw.status.is_success() => {
+                match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
+                    Ok(payload) => {
+                        if let Some(items) =
+                            payload.get("pools").and_then(serde_json::Value::as_array)
+                        {
+                            let mut malformed = false;
+                            for item in items {
+                                if let Some(obj) = item.as_object() {
+                                    let mut pool = obj.clone();
+                                    pool.insert(
+                                        "server_id".to_string(),
+                                        serde_json::json!(server_id),
+                                    );
+                                    pools.push(serde_json::Value::Object(pool));
+                                } else {
+                                    malformed = true;
+                                }
+                            }
+                            if malformed {
+                                errors.push(serde_json::json!({
+                                    "server_id": server_id,
+                                    "status": StatusCode::BAD_GATEWAY.as_u16(),
+                                    "error": "invalid selection control JSON: pool entry must be an object",
+                                }));
+                            }
                         } else {
-                            malformed = true;
+                            errors.push(serde_json::json!({
+                                "server_id": server_id,
+                                "status": StatusCode::BAD_GATEWAY.as_u16(),
+                                "error": "invalid selection control JSON: missing pools array",
+                            }));
                         }
                     }
-                    if malformed {
+                    Err(error) => {
                         errors.push(serde_json::json!({
                             "server_id": server_id,
                             "status": StatusCode::BAD_GATEWAY.as_u16(),
-                            "error": "invalid selection control JSON: pool entry must be an object",
+                            "error": format!("invalid selection control JSON: {error}"),
                         }));
                     }
-                } else {
-                    errors.push(serde_json::json!({
-                        "server_id": server_id,
-                        "status": StatusCode::BAD_GATEWAY.as_u16(),
-                        "error": "invalid selection control JSON: missing pools array",
-                    }));
                 }
             }
-            Ok((status, Json(payload))) => {
+            Ok(raw) => {
+                let error = if raw.is_json {
+                    match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
+                        Ok(payload) => payload
+                            .get("error")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| payload.to_string()),
+                        Err(_) => lossless_error_body(&raw.body_bytes),
+                    }
+                } else {
+                    lossless_error_body(&raw.body_bytes)
+                };
                 errors.push(serde_json::json!({
                     "server_id": server_id,
-                    "status": status.as_u16(),
-                    "error": payload
-                        .get("error")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| payload.to_string()),
+                    "status": raw.status.as_u16(),
+                    "error": error,
                 }));
             }
             Err((status, error)) => {
@@ -151,7 +210,8 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({ "pools": pools, "errors": errors })),
-    ))
+    )
+        .into_response())
 }
 
 async fn forward_selection_control(
@@ -163,6 +223,7 @@ async fn forward_selection_control(
     let store = state.store.clone();
     let config_path = state.config_path.clone();
     let selected = server_id.to_owned();
+    let is_get = body.is_none();
     let (server, record_path) = tokio::task::spawn_blocking(move || {
         let mut selection = store
             .read_user_routing()
@@ -183,7 +244,35 @@ async fn forward_selection_control(
     })
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
-    send_selection_control(server_id, &server.bind, server.port, record_path, body).await
+    let raw =
+        send_selection_control(server_id, &server.bind, server.port, record_path, body).await?;
+    if raw.status.is_success() {
+        let payload: serde_json::Value =
+            serde_json::from_slice(&raw.body_bytes).map_err(|error| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("invalid selection control JSON: {error}"),
+                )
+            })?;
+        if is_get
+            && payload
+                .get("pools")
+                .and_then(serde_json::Value::as_array)
+                .is_none()
+        {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "invalid selection control JSON: missing pools array".into(),
+            ));
+        }
+    }
+    let mut builder = Response::builder().status(raw.status);
+    if let Some(content_type) = raw.content_type {
+        builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
+    }
+    builder
+        .body(Body::from(raw.body_bytes))
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 async fn send_selection_control(
@@ -192,7 +281,7 @@ async fn send_selection_control(
     port: u16,
     record_path: routecodex_v3_config::V3ActiveKeyControlPaths,
     body: Option<serde_json::Value>,
-) -> ControlResult {
+) -> Result<SelectionControlRawResponse, (axum::http::StatusCode, String)> {
     use axum::http::StatusCode;
     let business_addr = format!("{bind}:{port}")
         .parse::<std::net::SocketAddr>()
@@ -267,7 +356,6 @@ async fn send_selection_control(
         .timeout(std::time::Duration::from_secs(5))
         .build()
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    let is_get = body.is_none();
     let request = match body {
         Some(body) => client.post(url).json(&body),
         None => client.get(url),
@@ -279,52 +367,40 @@ async fn send_selection_control(
         )
     })?;
     let status = response.status();
-    let is_json = response
+    let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(|value| {
-            let lower = value.to_ascii_lowercase();
-            lower.contains("application/json") || lower.contains("+json")
-        })
-        .unwrap_or(false);
-    let body_bytes = response.bytes().await.map_err(|error| {
-        (
-            StatusCode::BAD_GATEWAY,
-            format!("failed reading selection control response: {error}"),
-        )
-    })?;
-    if !status.is_success() {
-        if is_json {
-            if let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-                return Ok((status, Json(payload)));
-            }
-        }
-        return Err((status, String::from_utf8_lossy(&body_bytes).into_owned()));
-    }
-    let payload: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|error| {
-        (
-            StatusCode::BAD_GATEWAY,
-            format!("invalid selection control JSON: {error}"),
-        )
-    })?;
-    if is_get
-        && payload
-            .get("pools")
-            .and_then(serde_json::Value::as_array)
-            .is_none()
-    {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            "invalid selection control JSON: missing pools array".into(),
-        ));
-    }
-    Ok((status, Json(payload)))
+        .and_then(|value| axum::http::HeaderValue::from_bytes(value.as_bytes()).ok());
+    let is_json = is_json_content_type(content_type.as_ref());
+    let body_bytes = response
+        .bytes()
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("failed reading selection control response: {error}"),
+            )
+        })?
+        .to_vec();
+    Ok(SelectionControlRawResponse {
+        status,
+        content_type,
+        is_json,
+        body_bytes,
+    })
 }
 
 #[cfg(test)]
 mod selection_control_tests {
     use super::*;
+
+    async fn response_json(response: Response) -> (axum::http::StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
 
     /// Controlled endpoint verifies admin forwarding only; it is not Runtime acceptance.
     #[tokio::test]
@@ -366,16 +442,22 @@ mod selection_control_tests {
         let path = dir.join("config.toml");
         std::fs::write(&path, format!("version = 3\n[servers.test]\nbind = \"127.0.0.1\"\nport = {port}\n[servers.test.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n")).unwrap();
         let state = AppState::new(path);
-        let (status, Json(body)) = forward_selection_control(&state, "test", None)
-            .await
-            .unwrap();
+        let (status, body) = response_json(
+            forward_selection_control(&state, "test", None)
+                .await
+                .unwrap(),
+        )
+        .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         assert_eq!(body, serde_json::json!({"pools": []}));
         assert_eq!(receiver.recv().await.unwrap()["method"], "GET");
         let release = serde_json::json!({"routing_group_id":"test", "pool_id":"default", "provider_id":"p", "interface_id":"responses", "model_id":"m", "auth_alias":"key"});
-        let (status, Json(body)) = forward_selection_control(&state, "test", Some(release.clone()))
-            .await
-            .unwrap();
+        let (status, body) = response_json(
+            forward_selection_control(&state, "test", Some(release.clone()))
+                .await
+                .unwrap(),
+        )
+        .await;
         assert_eq!(status, axum::http::StatusCode::CONFLICT);
         assert_eq!(body["error"], "not held");
         assert_eq!(receiver.recv().await.unwrap(), release);
@@ -441,10 +523,12 @@ mod selection_control_tests {
         )
         .unwrap();
         let state = AppState::new(path);
-        let (status, Json(body)) =
+        let (status, body) = response_json(
             active_keys(State(state), Query(ListenerQuery { server_id: None }))
                 .await
-                .unwrap();
+                .unwrap(),
+        )
+        .await;
         assert_eq!(status, axum::http::StatusCode::OK);
         let pools = body["pools"].as_array().unwrap();
         assert_eq!(pools.len(), 2);
@@ -587,7 +671,16 @@ mod selection_control_tests {
                 listener_503,
                 Router::new().route(
                     "/_routecodex/selection/active-keys",
-                    get(|| async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "draining\n") }),
+                    get(|| async {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(
+                                axum::http::header::CONTENT_TYPE,
+                                "text/plain; profile=\"application/json\"",
+                            )],
+                            "{\"error\":\"draining\"}\n",
+                        )
+                    }),
                 ),
             )
             .await
@@ -613,6 +706,26 @@ mod selection_control_tests {
             .unwrap();
         });
 
+        let listener_non_utf8 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_non_utf8 = listener_non_utf8.local_addr().unwrap().port();
+        let task_non_utf8 = tokio::spawn(async move {
+            axum::serve(
+                listener_non_utf8,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(|| async {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+                            vec![0xffu8, 0xfe, b'X'],
+                        )
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
         let dir = std::env::temp_dir().join(format!(
             "rcc-active-ui-edge-{}-{port_ok}",
             std::process::id()
@@ -625,6 +738,7 @@ mod selection_control_tests {
                 "version = 3\n\
                  [servers.alpha]\nbind = \"127.0.0.1\"\nport = {port_ok}\n[servers.alpha.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
                  [servers.delta_plain_json]\nbind = \"127.0.0.1\"\nport = {port_plain_json}\n[servers.delta_plain_json.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
+                 [servers.epsilon_non_utf8]\nbind = \"127.0.0.1\"\nport = {port_non_utf8}\n[servers.epsilon_non_utf8.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
                  [servers.gamma_draining]\nbind = \"127.0.0.1\"\nport = {port_503}\n[servers.gamma_draining.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n"
             ),
         )
@@ -651,7 +765,7 @@ mod selection_control_tests {
         assert_eq!(pools.len(), 1);
         assert_eq!(pools[0]["server_id"], "alpha");
         let errors = body["errors"].as_array().unwrap();
-        assert_eq!(errors.len(), 3);
+        assert_eq!(errors.len(), 4);
         assert_eq!(errors[0]["server_id"], "alpha");
         assert_eq!(errors[0]["status"], 502);
         assert!(errors[0]["error"]
@@ -661,9 +775,15 @@ mod selection_control_tests {
         assert_eq!(errors[1]["server_id"], "delta_plain_json");
         assert_eq!(errors[1]["status"], 503);
         assert_eq!(errors[1]["error"], "{\"fake\":true}\n");
-        assert_eq!(errors[2]["server_id"], "gamma_draining");
+        assert_eq!(errors[2]["server_id"], "epsilon_non_utf8");
         assert_eq!(errors[2]["status"], 503);
-        assert_eq!(errors[2]["error"], "draining\n");
+        assert_eq!(
+            errors[2]["error"],
+            "non-utf8 response (3 bytes): hex:fffe58"
+        );
+        assert_eq!(errors[3]["server_id"], "gamma_draining");
+        assert_eq!(errors[3]["status"], 503);
+        assert_eq!(errors[3]["error"], "{\"error\":\"draining\"}\n");
 
         let direct = client
             .get(format!(
@@ -673,16 +793,41 @@ mod selection_control_tests {
             .await
             .unwrap();
         assert_eq!(direct.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(direct.text().await.unwrap(), "draining\n");
+        assert_eq!(
+            direct
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/plain; profile=\"application/json\"")
+        );
+        assert_eq!(direct.text().await.unwrap(), "{\"error\":\"draining\"}\n");
+
+        let direct_bin = client
+            .get(format!(
+                "http://127.0.0.1:{admin_port}/api/routes/active-keys?server_id=epsilon_non_utf8"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            direct_bin.status(),
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            direct_bin.bytes().await.unwrap().as_ref(),
+            &[0xffu8, 0xfe, b'X']
+        );
 
         admin_task.abort();
         task_ok.abort();
         task_503.abort();
         task_plain_json.abort();
+        task_non_utf8.abort();
         let _ = admin_task.await;
         let _ = task_ok.await;
         let _ = task_503.await;
         let _ = task_plain_json.await;
+        let _ = task_non_utf8.await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

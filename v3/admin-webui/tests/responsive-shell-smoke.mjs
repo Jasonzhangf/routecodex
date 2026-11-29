@@ -173,7 +173,7 @@ function makeMockElement(tag = "div") {
     open: false,
     options: [],
     selectedIndex: 0,
-    style: {},
+    style: { setProperty() {} },
     dataset: {},
     children: [],
     childNodes: [],
@@ -221,9 +221,14 @@ function makeMockElement(tag = "div") {
     close() { this.open = false; },
     focus() {},
     click() {
-      for (const fn of listeners.get("click") || []) {
-        fn({ preventDefault() {}, stopPropagation() {}, currentTarget: this, target: this });
+      this.dispatchEvent({ type: "click" });
+    },
+    dispatchEvent(event = {}) {
+      const type = String(event.type || "");
+      for (const fn of listeners.get(type) || []) {
+        fn({ preventDefault() {}, stopPropagation() {}, currentTarget: this, target: this, ...event });
       }
+      return true;
     },
     cloneNode() { return makeMockElement(tag); },
   };
@@ -287,7 +292,16 @@ let activeKeysBody = {
       server_id: "alpha",
       routing_group_id: "shared",
       pool_id: "default",
-      health: [{ provider_id: "p1", auth_alias: "k1", model_id: "m1", eligible: true, score_milli: 75 }],
+      health: [{
+        server_id: "wrong-server",
+        routing_group_id: "wrong-group",
+        pool_id: "wrong-pool",
+        provider_id: "p1",
+        auth_alias: "k1",
+        model_id: "m1",
+        eligible: true,
+        score_milli: 75,
+      }],
     },
     {
       server_id: "beta",
@@ -297,8 +311,10 @@ let activeKeysBody = {
     },
   ],
 };
+const fetchUrls = [];
 globalThis.fetch = async (url) => {
   const u = String(url);
+  fetchUrls.push(u);
   if (u.includes("/api/providers/probe")) {
     const encoder = new TextEncoder();
     const chunks = [
@@ -328,7 +344,31 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/overview")) body = { runtime: { managed_instance: { state: "running", instance_id: "test" }, ports: [] }, providers: { total: 1, enabled: 1, disabled: 0 }, traffic: { total_requests: 0, daily_requests: 0, persisted_provider_errors: 0, persisted_error_count: 0, cache_hit_rate_percent: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, route_targets: {} }, revisions: [], requests: {} };
   else if (u.includes("/api/environment")) body = { config: { path: "/tmp/c.toml", server_count: 0, provider_count: 0, routes: [] }, binary: { path: "/usr/local/bin/rccv3", version: "0.90.4953", sha256: "a".repeat(64) }, instance: { state: "running", instance_id: "test", pid: 1, pid_alive: true, errors: [], listeners: [] }, listeners: [], admin: { port: 8777 } };
   else if (u.includes("/api/observability/cooldown-pool")) body = { listeners: [] };
-  else if (u.includes("/api/observability/records")) body = { records: [], total: 0, page: 1, page_size: 50, listener_ports: [], stats: { by_port: {} }, facets: {}, timeseries: [] };
+  else if (u.includes("/api/observability/records")) {
+    body = {
+      records: [],
+      total: 0,
+      page: 1,
+      page_size: 50,
+      listener_ports: [],
+      stats: { by_port: {} },
+      facets: {},
+      provider_usage: {
+        by_provider: [],
+        summary: { total_requests: 3 },
+        timeseries: [
+          {
+            date: "2026-11-29T05:00",
+            request_count: 3,
+            reported_total_tokens: 120,
+            effective_input_tokens: 80,
+            cache_read_tokens: 20,
+          },
+        ],
+      },
+      timeseries: [],
+    };
+  }
   else if (u.includes("/api/observability/provider-usage")) body = { rows: [], summary: {}, range: {}, coverage: {} };
   else if (u.includes("/api/routes/active-keys")) body = activeKeysBody;
   else if (u.includes("/api/routes")) body = { servers: [] };
@@ -336,21 +376,23 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/providers/discover")) body = { entries: [{ id: "m" }], models: ["m"] };
   else if (u.includes("/api/providers/routes/bind")) body = { use_ref: "p/m", already_bound: false, written: true };
   else if (u.includes("/api/providers/smoke-provider")) body = { provider_id: "smoke-provider", created: false, normalized_type: "openai_chat", path: "/tmp/provider.toml", backup: "/tmp/provider.bak", source_sha256: "abc", revision_seq: 2 };
-  else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 0, enabled_count: 0, next_tick_ms: 0, results_path: "" };
+  else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 1, enabled_count: 1, next_tick_ms: 0, results_path: "" };
   else if (u.includes("/patrol/results")) body = { results: [] };
-  else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: [] } };
-  else if (u.includes("/api/providers")) body = [];
+  else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: ["auth"] } };
+  else if (u.includes("/api/providers")) body = [{ id: "patrol-provider", provider_type: "openai_chat", base_url: "https://example.com/v1", models_count: 1, health: { ok: true, latency_ms: 12 } }];
   const raw = JSON.stringify(body);
   return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body, text: async () => raw };
 };
 for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/providers/index.js", "views/routes.js", "views/deploy.js"]) {
   mockById.clear();
+  fetchUrls.length = 0;
   await import(new URL(`../app/${entry}`, import.meta.url).href);
   await new Promise((resolve) => setTimeout(resolve, 25));
   if (entry === "views/dashboard.js") {
     const cooldownPanel = globalThis.document.getElementById("dashboard-cooldowns-panel");
     const panelText = collectMockText(cooldownPanel).join("\n");
     assert.ok(panelText.includes("alpha / shared / default"), `dashboard must qualify alpha listener/pool: ${panelText}`);
+    assert.ok(!panelText.includes("wrong-server") && !panelText.includes("wrong-group") && !panelText.includes("wrong-pool"), `item-level IDs must not overwrite authoritative pool IDs: ${panelText}`);
     assert.ok(panelText.includes("beta / shared / default"), `dashboard must qualify beta listener/pool: ${panelText}`);
     assert.ok(panelText.includes("75"), `dashboard must render score_milli=75: ${panelText}`);
     assert.ok(panelText.includes("score n/a"), `dashboard must render 'score n/a' when score_milli is null: ${panelText}`);
@@ -387,7 +429,35 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(emptyText.includes("No active cooldowns or degraded active-key members reported."), `empty dashboard must not fabricate scores: ${emptyText}`);
     assert.ok(!emptyText.includes("100/150"), `empty dashboard must not fabricate score_milli 100/150: ${emptyText}`);
   }
+  if (entry === "views/usage/index.js") {
+    fetchUrls.length = 0;
+    const grainEl = globalThis.document.getElementById("chart-grain");
+    grainEl.value = "day";
+    grainEl.dispatchEvent({ type: "change" });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(
+      fetchUrls.some((u) => u.includes("/api/observability/records") && u.includes("grain=day")),
+      `#chart-grain change must trigger loadStatistics (/api/observability/records?...&grain=day): ${JSON.stringify(fetchUrls)}`,
+    );
+    const usageChart = globalThis.document.getElementById("usage-chart");
+    usageChart.replaceChildren();
+    const metricEl = globalThis.document.getElementById("chart-metric");
+    metricEl.value = "total_tokens";
+    metricEl.dispatchEvent({ type: "change" });
+    assert.ok(usageChart.children.length > 0, "#chart-metric change must invoke renderTimeseries and render #usage-chart");
+  }
   if (entry === "views/providers/index.js") {
+    const providersPanel = globalThis.document.getElementById("providers-panel");
+    const patrolActionBtn = providersPanel.querySelectorAll("button").find((b) => b.textContent === "Patrol");
+    assert.ok(patrolActionBtn, "providers inventory row must render Patrol action button");
+    const patrolPanel = globalThis.document.getElementById("patrol-panel");
+    patrolPanel.hidden = true;
+    patrolActionBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(patrolPanel.hidden, false, "clicking inventory Patrol button must open #patrol-panel via handlers.selectPatrolProvider");
+    const patrolPlanText = collectMockText(globalThis.document.getElementById("patrol-plan")).join(" ");
+    assert.ok(patrolPlanText.includes("patrol-provider"), `patrol panel must load selected provider plan: ${patrolPlanText}`);
+
     const wizardPanel = globalThis.document.getElementById("wizard-panel");
     wizardPanel.hidden = true;
     globalThis.document.getElementById("add-provider-btn").click();

@@ -616,11 +616,12 @@ fn select_instance<'a>(
         .max_by_key(|record| instance_updated_at(record))
 }
 
-fn instance_liveness_rank(record: &ManagedInstanceRecord) -> (bool, bool, bool, bool, u64) {
-    let is_running = record
-        .status
-        .as_ref()
-        .is_ok_and(|status| status.state == "running");
+fn instance_liveness_rank(
+    record: &ManagedInstanceRecord,
+) -> (bool, bool, bool, bool, bool, bool, u64) {
+    let state = record.status.as_ref().map(|status| status.state.as_str());
+    let is_running = matches!(state, Ok("running"));
+    let is_active = matches!(state, Ok("running" | "starting" | "stopping"));
     let liveness = record
         .pid_cache
         .as_ref()
@@ -630,9 +631,11 @@ fn instance_liveness_rank(record: &ManagedInstanceRecord) -> (bool, bool, bool, 
         .unwrap_or(PidOwnershipLiveness::Dead);
     let has_pid = record.pid_cache.is_ok();
     (
-        is_running && liveness == PidOwnershipLiveness::AliveVerified,
-        is_running && liveness != PidOwnershipLiveness::Dead,
+        liveness == PidOwnershipLiveness::AliveVerified && is_active,
+        liveness == PidOwnershipLiveness::AliveVerified,
+        liveness != PidOwnershipLiveness::Dead && is_active,
         is_running,
+        liveness != PidOwnershipLiveness::Dead,
         has_pid,
         instance_updated_at(record),
     )
@@ -1782,6 +1785,30 @@ mod instance_selection_tests {
         ];
         let fallback = select_instance(&nomatch_records, &config_path).expect("fallback instance");
         assert_eq!(fallback.instance_id, "v3-newest-stopped");
+
+        let transition_records = vec![
+            instance_record(
+                &dir,
+                "v3-stale-running",
+                &config_path,
+                "running",
+                9500,
+                Some(dead_pid),
+                None,
+            ),
+            instance_record(
+                &dir,
+                "v3-live-starting",
+                &config_path,
+                "starting",
+                2000,
+                Some(live_pid),
+                live_token.as_deref(),
+            ),
+        ];
+        let transition_selected =
+            select_instance(&transition_records, &config_path).expect("transition instance");
+        assert_eq!(transition_selected.instance_id, "v3-live-starting");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
