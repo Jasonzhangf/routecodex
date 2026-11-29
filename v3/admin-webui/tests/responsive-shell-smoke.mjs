@@ -201,10 +201,27 @@ const prevGlobals = {
   fetch: globalThis.fetch,
   setInterval: globalThis.setInterval,
   clearInterval: globalThis.clearInterval,
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
 };
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+const pendingTimers = new Set();
 const mockById = new Map();
 globalThis.setInterval = () => 0;
 globalThis.clearInterval = () => {};
+globalThis.setTimeout = (fn, ms, ...args) => {
+  const id = realSetTimeout(() => {
+    pendingTimers.delete(id);
+    fn(...args);
+  }, ms);
+  pendingTimers.add(id);
+  return id;
+};
+globalThis.clearTimeout = (id) => {
+  pendingTimers.delete(id);
+  realClearTimeout(id);
+};
 globalThis.window = {
   location: { pathname: "/", hash: "", search: "", href: "http://127.0.0.1:8777/" },
   addEventListener() {},
@@ -241,6 +258,9 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/observability/provider-usage")) body = { rows: [], summary: {}, range: {}, coverage: {} };
   else if (u.includes("/api/routes/active-keys")) body = { pools: [] };
   else if (u.includes("/api/routes")) body = { servers: [] };
+  else if (u.includes("/api/providers/validate")) body = { ok: true, normalized_type: "openai_chat", base_url: "https://example.com/v1", default_model: "m", models: ["m"], errors: [] };
+  else if (u.includes("/api/providers/discover")) body = { entries: [{ id: "m" }], models: ["m"] };
+  else if (u.includes("/api/providers/routes/bind")) body = { use_ref: "p/m", already_bound: false, written: true };
   else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 0, enabled_count: 0, next_tick_ms: 0, results_path: "" };
   else if (u.includes("/patrol/results")) body = { results: [] };
   else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: [] } };
@@ -260,8 +280,27 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(globalThis.document.getElementById("wizard-actions").children.length > 0, "first wizard step must render action buttons");
     assert.ok(globalThis.document.getElementById("wizard-body").children.length > 0, "first wizard step must render body");
     assert.ok(globalThis.document.getElementById("wizard-body").children[0].children.length > 0, "first wizard step must render step fields");
+    // Walk through wizard steps (discover, validate, probe, commit, route) and execute Validate candidate
+    const { buildWizard } = await import(new URL("../app/views/providers/wizard.js", import.meta.url).href);
+    const wizard = buildWizard();
+    wizard.open();
+    wizard.form.reset({ provider_id: "smoke-provider", provider_type: "openai_chat", base_url: "https://example.com/v1", api_key: "fixture", default_model: "m" });
+    wizard.go(2);
+    const stepNodes = globalThis.document.getElementById("wizard-body").children.at(-1).children;
+    const validateBtn = stepNodes.find((n) => n.textContent === "Validate candidate");
+    assert.ok(validateBtn, "validate step must render Validate candidate button");
+    validateBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const resultRows = stepNodes.at(-1).children.map((n) => n.textContent);
+    assert.ok(!resultRows.some((t) => String(t).includes("not defined")), `validate step failed: ${JSON.stringify(resultRows)}`);
+    assert.ok(resultRows.length > 0, "validate step must render resultRow entries");
+    wizard.go(3);
+    wizard.go(4);
+    wizard.go(5);
   }
 }
+for (const id of pendingTimers) realClearTimeout(id);
+pendingTimers.clear();
 Object.assign(globalThis, prevGlobals);
 
 console.log("responsive shell and WS-4 modularization smoke passed");

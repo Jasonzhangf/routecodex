@@ -324,7 +324,7 @@ function renderDashboardCooldowns() {
     for (const item of pool.health || []) {
       const score = Number(item.score_milli ?? 100);
       if (item.eligible === false || score < 100) {
-        healthItems.push({ pool_id: pool.pool_id, ...item });
+        healthItems.push({ routing_group_id: pool.routing_group_id, pool_id: pool.pool_id, ...item });
       }
     }
   }
@@ -374,7 +374,7 @@ function renderDashboardCooldowns() {
     const tr = el("tr");
     const idTd = el("td", "mono", `${item.provider_id || "—"} / ${item.auth_alias || "—"} (${item.model_id || "—"})`);
     idTd.dataset.label = "Identity";
-    const poolTd = el("td", "mono", item.pool_id || "—");
+    const poolTd = el("td", "mono", item.routing_group_id ? `${item.routing_group_id} / ${item.pool_id || "—"}` : (item.pool_id || "—"));
     poolTd.dataset.label = "Port / Pool";
     const statusTd = el("td");
     statusTd.dataset.label = "Status";

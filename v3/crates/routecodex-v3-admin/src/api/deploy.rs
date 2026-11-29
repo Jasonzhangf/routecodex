@@ -528,6 +528,8 @@ struct ManagedPidCache {
     start_nonce: String,
     #[serde(default)]
     started_at_epoch_ms: u64,
+    #[serde(default)]
+    process_start_token: Option<String>,
 }
 
 #[derive(Debug)]
@@ -614,18 +616,22 @@ fn select_instance<'a>(
         .max_by_key(|record| instance_updated_at(record))
 }
 
-fn instance_liveness_rank(record: &ManagedInstanceRecord) -> (bool, bool, bool, u64) {
+fn instance_liveness_rank(record: &ManagedInstanceRecord) -> (bool, bool, bool, bool, u64) {
     let is_running = record
         .status
         .as_ref()
         .is_ok_and(|status| status.state == "running");
-    let pid_alive = record
+    let liveness = record
         .pid_cache
         .as_ref()
-        .is_ok_and(|cache| cache.pid > 0 && pid_is_alive(cache.pid));
+        .ok()
+        .filter(|cache| cache.pid > 0)
+        .map(|cache| pid_ownership_liveness(cache.pid, cache.process_start_token.as_deref()))
+        .unwrap_or(PidOwnershipLiveness::Dead);
     let has_pid = record.pid_cache.is_ok();
     (
-        is_running && pid_alive,
+        is_running && liveness == PidOwnershipLiveness::AliveVerified,
+        is_running && liveness != PidOwnershipLiveness::Dead,
         is_running,
         has_pid,
         instance_updated_at(record),
@@ -682,6 +688,10 @@ fn project_instance(
         Err(_) => false,
     };
     let pid = pid_cache.ok().map(|cache| cache.pid).filter(|pid| *pid > 0);
+    let pid_alive = pid_cache.ok().filter(|cache| cache.pid > 0).map(|cache| {
+        pid_ownership_liveness(cache.pid, cache.process_start_token.as_deref())
+            != PidOwnershipLiveness::Dead
+    });
     ManagedInstanceProjection {
         state_root: managed_state_root()
             .map(|root| root.display().to_string())
@@ -705,7 +715,7 @@ fn project_instance(
             .filter(|value| *value > 0),
         status_detail: status.ok().and_then(|status| status.detail.clone()),
         pid,
-        pid_alive: pid.map(pid_is_alive),
+        pid_alive,
         start_nonce: pid_cache
             .ok()
             .map(|cache| cache.start_nonce.clone())
@@ -732,6 +742,26 @@ fn project_instance(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PidOwnershipLiveness {
+    Dead,
+    AliveUnverified,
+    AliveVerified,
+}
+
+fn run_ps(args: &[&str]) -> Option<String> {
+    for program in ["ps", "/bin/ps", "/usr/bin/ps"] {
+        match Command::new(program).args(args).output() {
+            Ok(output) if output.status.success() => {
+                return Some(String::from_utf8_lossy(&output.stdout).trim().to_string());
+            }
+            Ok(_) => return None,
+            Err(_) => continue,
+        }
+    }
+    None
+}
+
 /// Explicit-PID liveness check (never a pattern kill). Falls back to absolute paths so the
 /// projection does not depend on the caller's PATH.
 fn pid_is_alive(pid: u32) -> bool {
@@ -739,19 +769,61 @@ fn pid_is_alive(pid: u32) -> bool {
         return false;
     }
     let pid_text = pid.to_string();
-    for program in ["ps", "/bin/ps", "/usr/bin/ps"] {
-        match Command::new(program)
-            .args(["-p", &pid_text, "-o", "pid="])
-            .output()
-        {
-            Ok(output) => {
-                return output.status.success()
-                    && !String::from_utf8_lossy(&output.stdout).trim().is_empty();
-            }
-            Err(_) => continue,
-        }
+    run_ps(&["-p", &pid_text, "-o", "pid="]).is_some_and(|out| !out.is_empty())
+}
+
+fn pid_start_epoch_secs(pid: u32) -> Option<i64> {
+    use chrono::TimeZone;
+    let pid_text = pid.to_string();
+    let raw = run_ps(&["-p", &pid_text, "-o", "lstart="])?;
+    if raw.is_empty() {
+        return None;
     }
-    false
+    let naive = chrono::NaiveDateTime::parse_from_str(raw.trim(), "%a %b %e %H:%M:%S %Y").ok()?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.timestamp())
+}
+
+fn linux_proc_start_ticks(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, fields) = stat.rsplit_once(") ")?;
+    fields.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershipLiveness {
+    if !pid_is_alive(pid) {
+        return PidOwnershipLiveness::Dead;
+    }
+    let Some(token) = expected_token.map(str::trim).filter(|t| !t.is_empty()) else {
+        return PidOwnershipLiveness::AliveUnverified;
+    };
+    if let Some(rest) = token.strip_prefix("macos:") {
+        let Some(expected_sec) = rest.split(':').next().and_then(|s| s.parse::<i64>().ok()) else {
+            return PidOwnershipLiveness::Dead;
+        };
+        return match pid_start_epoch_secs(pid) {
+            Some(actual_sec) if (actual_sec - expected_sec).abs() <= 1 => {
+                PidOwnershipLiveness::AliveVerified
+            }
+            Some(_) => PidOwnershipLiveness::Dead,
+            None => PidOwnershipLiveness::AliveUnverified,
+        };
+    }
+    if let Some(expected_ticks) = token
+        .strip_prefix("linux:")
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        return match linux_proc_start_ticks(pid) {
+            Some(actual_ticks) if actual_ticks == expected_ticks => {
+                PidOwnershipLiveness::AliveVerified
+            }
+            Some(_) => PidOwnershipLiveness::Dead,
+            None => PidOwnershipLiveness::AliveUnverified,
+        };
+    }
+    PidOwnershipLiveness::AliveUnverified
 }
 
 // ---------------------------------------------------------------------------
@@ -1437,6 +1509,7 @@ mod instance_selection_tests {
         state: &str,
         updated_at_epoch_ms: u64,
         pid: Option<u32>,
+        process_start_token: Option<&str>,
     ) -> ManagedInstanceRecord {
         ManagedInstanceRecord {
             instance_id: instance_id.to_string(),
@@ -1458,6 +1531,7 @@ mod instance_selection_tests {
                     pid,
                     start_nonce: "nonce".to_string(),
                     started_at_epoch_ms: updated_at_epoch_ms,
+                    process_start_token: process_start_token.map(str::to_string),
                 }),
                 None => Err("missing pid.cache".to_string()),
             },
@@ -1480,9 +1554,20 @@ mod instance_selection_tests {
         let dead_pid = child.id();
         let _ = child.wait();
         let live_pid = std::process::id();
+        let live_token = pid_start_epoch_secs(live_pid)
+            .map(|sec| format!("macos:{sec}:0"))
+            .or_else(|| linux_proc_start_ticks(live_pid).map(|ticks| format!("linux:{ticks}")));
+        let stale_recycled_token = if live_token
+            .as_deref()
+            .is_some_and(|token| token.starts_with("linux:"))
+        {
+            "linux:1"
+        } else {
+            "macos:1:0"
+        };
 
         let records = vec![
-            instance_record(&dir, "v3-0222", &config_path, "stopped", 1000, None),
+            instance_record(&dir, "v3-0222", &config_path, "stopped", 1000, None, None),
             instance_record(
                 &dir,
                 "v3-c6c3",
@@ -1490,6 +1575,7 @@ mod instance_selection_tests {
                 "running",
                 2000,
                 Some(live_pid),
+                live_token.as_deref(),
             ),
             instance_record(
                 &dir,
@@ -1498,10 +1584,22 @@ mod instance_selection_tests {
                 "running",
                 9000,
                 Some(dead_pid),
+                None,
+            ),
+            instance_record(
+                &dir,
+                "v3-recycled",
+                &config_path,
+                "running",
+                9500,
+                Some(live_pid),
+                Some(stale_recycled_token),
             ),
         ];
         let selected = select_instance(&records, &config_path).expect("selected instance");
         assert_eq!(selected.instance_id, "v3-c6c3");
+        let recycled_proj = project_instance(&records[3], &config_path);
+        assert_eq!(recycled_proj.pid_alive, Some(false));
 
         let nomatch_records = vec![
             instance_record(
@@ -1511,6 +1609,7 @@ mod instance_selection_tests {
                 "running",
                 1000,
                 Some(live_pid),
+                live_token.as_deref(),
             ),
             instance_record(
                 &dir,
@@ -1518,6 +1617,7 @@ mod instance_selection_tests {
                 &other_path,
                 "stopped",
                 5000,
+                None,
                 None,
             ),
         ];

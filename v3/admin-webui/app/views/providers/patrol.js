@@ -210,7 +210,7 @@ export async function loadPatrol() {
   }
 }
 
-function resultRow(label, value) {
+export function resultRow(label, value) {
   const row = el("div", "row");
   row.appendChild(el("span", "name", label));
   row.appendChild(el("span", "meta mono", value));

@@ -1,9 +1,10 @@
 // Providers onboarding wizard and probe terminal.
-import { api, badge, el, showStatus } from "../../core.js";
-import { createDirtyGuard, createField, createForm, validators } from "../../form.js";
+import { api, badge, el, fmtMs, showStatus } from "../../core.js";
+import { confirmDialog, createDirtyGuard, createField, createForm, validators } from "../../form.js";
 import { PROBE_STAGES, createProbeTerminal, probeStageLabel } from "../../probe.js";
 import { describeApiError } from "../provider-models.js";
 import { PROVIDER_TYPES, WIZARD_STEPS, actionButton, apiRaw, handlers, state } from "./context.js";
+import { resultRow } from "./patrol.js";
 
 // ---------------------------------------------------------------------------
 // onboarding wizard
