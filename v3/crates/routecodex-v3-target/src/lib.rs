@@ -271,7 +271,7 @@ struct EligibleOccurrence<'a> {
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
     projection: V3ProviderSchedulingProjection,
-    bucket: (usize, i32, bool, i32),
+    bucket: (std::cmp::Reverse<u64>, usize, i32, bool, i32),
 }
 
 impl V3TargetInterpreter {
@@ -437,38 +437,9 @@ impl V3TargetInterpreter {
                 ));
                 continue;
             }
-            let rank = expanded
-                .route
-                .target_plan
-                .len()
-                .saturating_sub(occurrence.tier_index);
-            let scheduled_priority =
-                self.provider_priority_schedule_priority(expanded, candidate, now_ms);
-            projection.effective_priority = projection
-                .effective_priority
-                .saturating_add(scheduled_priority.saturating_sub(candidate.priority))
-                .saturating_add((rank as i32).saturating_mul(1_000_000));
-            let near_limit =
-                context_window_exceeded_reason(expanded.route.request_input_tokens, candidate)
-                    .is_some()
-                    || context_window_near_limit_reason(
-                        expanded.route.request_input_tokens,
-                        candidate,
-                    )
-                    .is_some();
-            let bucket = (
-                rank,
-                scheduled_priority,
-                !near_limit,
-                projection.effective_priority,
-            );
-            eligible.push(EligibleOccurrence {
-                index,
-                candidate,
-                occurrence,
-                projection,
-                bucket,
-            });
+            eligible.push(self.build_eligible_occurrence(
+                expanded, index, candidate, occurrence, projection, 0, now_ms,
+            ));
         }
         // Fallback: if all non-cooled candidates are exhausted or cooled, allow
         // untried candidates blocked only by automatic health cooldown /
@@ -510,41 +481,71 @@ impl V3TargetInterpreter {
                 }
                 projection.available = true;
                 projection.blocked_scopes.clear();
-                let rank = expanded
-                    .route
-                    .target_plan
-                    .len()
-                    .saturating_sub(occurrence.tier_index);
-                let scheduled_priority =
-                    self.provider_priority_schedule_priority(expanded, candidate, now_ms);
-                projection.effective_priority = projection
-                    .effective_priority
-                    .saturating_add(scheduled_priority.saturating_sub(candidate.priority))
-                    .saturating_add((rank as i32).saturating_mul(1_000_000));
-                let near_limit =
-                    context_window_exceeded_reason(expanded.route.request_input_tokens, candidate)
-                        .is_some()
-                        || context_window_near_limit_reason(
-                            expanded.route.request_input_tokens,
-                            candidate,
-                        )
-                        .is_some();
-                let bucket = (
-                    rank,
-                    scheduled_priority,
-                    !near_limit,
-                    projection.effective_priority,
-                );
-                eligible.push(EligibleOccurrence {
+                let cooldown_until_ms = scheduling
+                    .scheduling_cooldown_until_ms_for_interface(
+                        routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                            &candidate.provider_id,
+                            &candidate.auth_alias,
+                            &candidate.model_id,
+                        ),
+                        &candidate.interface_id,
+                    )
+                    .unwrap_or(0);
+                eligible.push(self.build_eligible_occurrence(
+                    expanded,
                     index,
                     candidate,
                     occurrence,
                     projection,
-                    bucket,
-                });
+                    cooldown_until_ms,
+                    now_ms,
+                ));
             }
         }
         (eligible, unavailable, cooled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_eligible_occurrence<'a>(
+        &self,
+        expanded: &V3Target09CandidateSetExpanded,
+        index: usize,
+        candidate: &'a V3TargetCandidate,
+        occurrence: &'a V3TargetOccurrence,
+        mut projection: V3ProviderSchedulingProjection,
+        cooldown_until_ms: u64,
+        now_ms: u64,
+    ) -> EligibleOccurrence<'a> {
+        let rank = expanded
+            .route
+            .target_plan
+            .len()
+            .saturating_sub(occurrence.tier_index);
+        let scheduled_priority =
+            self.provider_priority_schedule_priority(expanded, candidate, now_ms);
+        projection.effective_priority = projection
+            .effective_priority
+            .saturating_add(scheduled_priority.saturating_sub(candidate.priority))
+            .saturating_add((rank as i32).saturating_mul(1_000_000));
+        let near_limit =
+            context_window_exceeded_reason(expanded.route.request_input_tokens, candidate)
+                .is_some()
+                || context_window_near_limit_reason(expanded.route.request_input_tokens, candidate)
+                    .is_some();
+        let bucket = (
+            std::cmp::Reverse(cooldown_until_ms),
+            rank,
+            scheduled_priority,
+            !near_limit,
+            projection.effective_priority,
+        );
+        EligibleOccurrence {
+            index,
+            candidate,
+            occurrence,
+            projection,
+            bucket,
+        }
     }
 
     pub fn classify_kind(&self, route: V3Router07OpaqueTargetHitOnce) -> V3Target08KindClassified {

@@ -46,7 +46,6 @@ impl Drop for V3PreAcquiredProviderAdmission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V3ProviderAdmissionError {
-    Busy,
     LeaseMismatch,
 }
 
@@ -91,9 +90,7 @@ pub(crate) fn take_or_acquire_provider_admission_scoped(
                 .expect("mismatched pre-acquired provider lease must release through its owner");
             Err(V3ProviderAdmissionError::LeaseMismatch)
         }
-        None => controller
-            .try_acquire_business_scoped(&provider_key, scope)
-            .ok_or(V3ProviderAdmissionError::Busy),
+        None => Ok(controller.acquire_unbounded_business_scoped(&provider_key, scope)),
     }
 }
 
@@ -103,10 +100,6 @@ pub(crate) fn provider_admission_error(
     provider_id: &str,
 ) -> V3ProviderError {
     match error {
-        V3ProviderAdmissionError::Busy => V3ProviderError::ConcurrencyBusy {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-        },
         V3ProviderAdmissionError::LeaseMismatch => V3ProviderError::InternalTransport {
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),
@@ -211,14 +204,15 @@ mod tests {
             .try_acquire_business("provider:key")
             .expect("the first business request occupies the configured budget");
 
-        let result = take_or_acquire_provider_admission(
+        let lease = take_or_acquire_provider_admission(
             None,
             controller.clone(),
             "provider:key".to_string(),
-        );
+        )
+        .expect("missing preacquired lease must be admitted without waiting even at budget");
 
-        assert!(matches!(result, Err(V3ProviderAdmissionError::Busy)));
-        assert_eq!(controller.snapshot("provider:key").unwrap().in_flight, 1);
+        assert_eq!(controller.snapshot("provider:key").unwrap().in_flight, 2);
+        controller.release(lease.into_permit()).unwrap();
         controller.release(held.into_permit()).unwrap();
     }
 

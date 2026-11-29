@@ -642,8 +642,8 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     );
     assert_eq!(
         upstream_calls.load(Ordering::SeqCst),
-        upstream_calls_after_cooldown,
-        "the cooled primary must receive no further business attempt"
+        upstream_calls_after_cooldown + 1,
+        "after healthy fallback fails, the cooled primary is probed once from the cooled pool"
     );
     assert_eq!(
         fallback_calls.load(Ordering::SeqCst),

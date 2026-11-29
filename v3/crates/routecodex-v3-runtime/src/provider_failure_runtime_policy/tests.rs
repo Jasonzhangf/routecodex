@@ -542,9 +542,10 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
         "session",
     )
     .unwrap();
-    assert!(
-        active_selection_invalidation(&selection, candidate, &keys, &health, &session, 1).is_none()
-    );
+    assert!(active_selection_invalidation(
+        &selection, candidate, None, &keys, &health, &session, 1
+    )
+    .is_none());
     health
         .store()
         .record_provider_cooldown_failure(
@@ -557,8 +558,16 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
         )
         .unwrap();
     let mut episode = V3ActiveKeyEpisode::new(selection);
-    if active_selection_invalidation(&episode.selection, candidate, &keys, &health, &session, 3)
-        .is_none()
+    if active_selection_invalidation(
+        &episode.selection,
+        candidate,
+        None,
+        &keys,
+        &health,
+        &session,
+        3,
+    )
+    .is_none()
     {
         episode.begin_attempt();
     }

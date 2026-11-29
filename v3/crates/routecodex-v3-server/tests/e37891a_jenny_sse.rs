@@ -920,7 +920,8 @@ targets = [
     );
     stop_all(handle, vec![alpha, beta]).await;
 
-    assert!(captures.0.is_empty(), "{:?}", captures.0);
+    assert_eq!(captures.0.len(), 1, "{:?}", captures.0);
+    assert!(!captures.0[0].probe, "{:?}", captures.0);
     assert!(captures.1.is_empty(), "{:?}", captures.1);
     let outcome = outcome.unwrap_or_else(|_| {
         panic!(
@@ -928,7 +929,7 @@ targets = [
         )
     });
     let outcome = outcome.expect("request task must join after the contract result");
-    assert_no_client_error_or_empty_success(&outcome);
+    assert_business_sse(&outcome, "alpha-business-ok");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

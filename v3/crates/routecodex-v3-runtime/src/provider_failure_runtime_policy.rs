@@ -591,7 +591,15 @@ pub(crate) fn selection_invalidation(
         {
             return Some(V3SelectionInvalidation::OccurrenceChanged);
         }
-        active_selection_invalidation(witness, &selected.candidate, keys, health, session, now_ms)
+        active_selection_invalidation(
+            witness,
+            &selected.candidate,
+            Some(expanded),
+            keys,
+            health,
+            session,
+            now_ms,
+        )
     } else {
         selected
             .active_selection
@@ -626,15 +634,40 @@ pub(crate) fn prepare_selected_dispatch(
         }
         return Ok(false);
     }
-    if !health.acquire_business_recovery_trial(
+    let selected_key = v3_relay_provider_candidate_key(candidate);
+    let session_alternative_available = expanded.is_some_and(|expanded| {
+        let reader = health.session_bound_availability(session);
+        expanded.candidates.iter().any(|other| {
+            let key = v3_relay_provider_candidate_key(other);
+            key != selected_key
+                && !exclusions.contains(&key)
+                && V3TargetInterpreter::candidate_admitted(other, now_ms)
+                && reader
+                    .availability_for_interface(
+                        &other.provider_id,
+                        &other.interface_id,
+                        Some(&other.auth_alias),
+                        Some(&other.model_id),
+                        now_ms,
+                    )
+                    .available
+        })
+    });
+    let allow_cooled_fallback_probe = !session_alternative_available
+        && !exclusions.contains(&selected_key)
+        && expanded.is_some_and(|expanded| {
+            V3TargetInterpreter::admitted_candidate_count(expanded, now_ms) > 1
+        });
+    if !health.acquire_business_recovery_trial_with_options(
         control,
         &candidate.provider_id,
         &candidate.interface_id,
         &candidate.auth_alias,
         &candidate.model_id,
         now_ms,
+        allow_cooled_fallback_probe,
     )? {
-        exclusions.insert(v3_relay_provider_candidate_key(candidate));
+        exclusions.insert(selected_key);
         return Ok(false);
     }
     if selected.route.estimated_history_turns.is_some()
@@ -773,6 +806,7 @@ pub(crate) fn select_v3_target_with_session_then_global(
 fn active_selection_invalidation(
     selection: &routecodex_v3_target::V3ActiveKeySelection,
     candidate: &V3TargetCandidate,
+    expanded: Option<&V3Target09CandidateSetExpanded>,
     keys: &routecodex_v3_target::V3ActiveKeySelectionState,
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
@@ -785,20 +819,45 @@ fn active_selection_invalidation(
         global: health,
         excluded: &excluded,
     };
-    let available = reader
-        .scheduling_projection_for_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                &candidate.provider_id,
-                &candidate.auth_alias,
-                &candidate.model_id,
-            ),
-            &candidate.interface_id,
-            candidate.priority,
-            candidate.weight,
-            now_ms,
+    let projection = reader.scheduling_projection_for_interface(
+        routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+            &candidate.provider_id,
+            &candidate.auth_alias,
+            &candidate.model_id,
+        ),
+        &candidate.interface_id,
+        candidate.priority,
+        candidate.weight,
+        now_ms,
+    );
+    let cooled_fallback_allowed = !projection.available
+        && V3TargetInterpreter::ignores_single_candidate_automatic_cooldown(
+            1,
+            &projection.blocked_scopes,
         )
-        .available;
-    if !available {
+        && expanded.is_some_and(|expanded| {
+            let selected_key = v3_relay_provider_candidate_key(candidate);
+            let admitted_count = V3TargetInterpreter::admitted_candidate_count(expanded, now_ms);
+            let has_available_alternative = expanded.candidates.iter().any(|other| {
+                v3_relay_provider_candidate_key(other) != selected_key
+                    && V3TargetInterpreter::candidate_admitted(other, now_ms)
+                    && reader
+                        .scheduling_projection_for_interface(
+                            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                                &other.provider_id,
+                                &other.auth_alias,
+                                &other.model_id,
+                            ),
+                            &other.interface_id,
+                            other.priority,
+                            other.weight,
+                            now_ms,
+                        )
+                        .available
+            });
+            admitted_count == 1 || !has_available_alternative
+        });
+    if !projection.available && !cooled_fallback_allowed {
         Some(V3SelectionInvalidation::HealthUnavailable)
     } else if !keys.selection_current(selection) {
         Some(V3SelectionInvalidation::OccurrenceChanged)
@@ -875,6 +934,15 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
         }
         projection.available = projection.available && session.available && !excluded_candidate;
         projection
+    }
+
+    fn scheduling_cooldown_until_ms_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        self.global
+            .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
     }
 
     fn scheduling_projection(
@@ -1071,6 +1139,15 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
             .blocked_scopes
             .extend(availability.blocked_scopes);
         projection
+    }
+
+    fn scheduling_cooldown_until_ms_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        self.store
+            .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
     }
 
     fn scheduling_projection(
