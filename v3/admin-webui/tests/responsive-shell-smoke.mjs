@@ -486,6 +486,12 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(tick1Text.includes("cool-p / cool-k (cool-m)"), `tick 1 must render fresh cooldowns while active-keys stalls: ${tick1Text}`);
     assert.ok(tick1Text.includes("Loading active-key queue state"), `tick 1 must still keep active-keys loading notice: ${tick1Text}`);
 
+    cooldownPoolBody = {
+      listeners: [{
+        port: 4444,
+        entries: [{ provider_id: "cool-p2", auth_alias: "cool-k2", model_id: "cool-m2", kind: "cooldown", remaining_ms: 9000, score_milli: 45 }],
+      }],
+    };
     overviewBody = {
       ...overviewBody,
       traffic: { ...overviewBody.traffic, total_requests: 99, daily_requests: 99 },
@@ -503,8 +509,11 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.equal(fetchUrls.filter((u) => u.includes("/api/routes/active-keys")).length, 0, "stalled in-flight active-keys must not duplicate on ticks");
     const tick2SummaryText = collectMockText(summaryCards).join("\n");
     const tick2PortsText = collectMockText(portsPanel).join("\n");
+    const tick2CooldownText = collectMockText(cooldownPanel).join("\n");
     assert.ok(tick2SummaryText.includes("99"), `tick 2 must render updated overview total=99: ${tick2SummaryText}`);
     assert.ok(tick2PortsText.includes("build v3"), `tick 2 must render updated environment build v3: ${tick2PortsText}`);
+    assert.ok(tick2CooldownText.includes("cool-p2 / cool-k2 (cool-m2)"), `tick 2 must render updated cooldowns while active-keys stalls: ${tick2CooldownText}`);
+    assert.ok(tick2CooldownText.includes("Loading active-key queue state"), `tick 2 must preserve active-keys loading notice: ${tick2CooldownText}`);
 
     cooldownPoolBody = { listeners: [] };
     activeKeysResponseOverride = null;

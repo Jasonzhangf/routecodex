@@ -1684,12 +1684,19 @@ async fn resolve_active_key_control_paths(
     .map_err(io::Error::other)?
 }
 
+fn authorize_active_key_control_peer(remote: SocketAddr) -> Option<Response<Body>> {
+    if !remote.ip().is_loopback() {
+        return Some(json_response(403, json!({"error":"loopback_only"})));
+    }
+    None
+}
+
 async fn active_keys_status(
     State(state): State<Arc<V3ListenerState>>,
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
 ) -> Response<Body> {
-    if !remote.ip().is_loopback() {
-        return json_response(403, json!({"error":"loopback_only"}));
+    if let Some(response) = authorize_active_key_control_peer(remote) {
+        return response;
     }
     let access = state.active_key_control_revoked.read().unwrap();
     if *access {
@@ -1757,8 +1764,8 @@ async fn active_keys_release(
     ConnectInfo(remote): ConnectInfo<SocketAddr>,
     request: Request,
 ) -> Response<Body> {
-    if !remote.ip().is_loopback() {
-        return json_response(403, json!({"error":"loopback_only"}));
+    if let Some(response) = authorize_active_key_control_peer(remote) {
+        return response;
     }
     let Some(active_keys) = &state.active_keys else {
         return json_response(404, json!({"error":"active keys are not configured"}));

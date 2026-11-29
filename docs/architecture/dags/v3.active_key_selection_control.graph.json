@@ -30,7 +30,7 @@
     },
     {
       "id":"Authorize peer and dispatch control",
-      "operator":"routecodex.v3.server.active_keys_control_router",
+      "operator":"routecodex.v3.server.authorize_active_key_control_peer",
       "operator_version":"1",
       "inputs":["Local listener command"],
       "output":{"id":"Scoped selection action","schema":"Object","schema_ref":"v3.target.active_key_scope_validated"},
@@ -38,7 +38,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":[],"writes":[]},
-      "notes":"Loopback peer validation and listener/group/pool authorization dispatching GET to active_keys_status or POST to active_keys_release."
+      "notes":"Shared loopback peer check invoked by both direct listener handlers (GET active_keys_status and POST active_keys_release) before scope and revocation checks."
     },
     {
       "id":"Execute Target selection mode",

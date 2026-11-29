@@ -404,7 +404,9 @@ features:
   - compile_provider_health
   - spawn_v3_server_aggregate
   - start_active_key_control_companion
-  - active_keys_control_router
+  - authorize_active_key_control_peer
+  - active_keys_status
+  - active_keys_release
   - ActiveKeyControlOwner::close_until
   - V3ServerAggregateHandle::shutdown_listener_ports
   - V3ServerAggregateHandle::retained_active_key_cleanup_ports

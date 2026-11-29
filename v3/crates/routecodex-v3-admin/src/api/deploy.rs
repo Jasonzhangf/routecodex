@@ -205,8 +205,7 @@ async fn build_environment(state: &AppState) -> EnvironmentProjection {
     let binary = read_binary_projection();
     let config = read_config_projection(state);
     let instances = read_instance_records();
-    let instance = select_instance(&instances, &state.config_path)
-        .map(|record| project_instance(record, &state.config_path));
+    let instance = select_and_project_instance(&instances, &state.config_path);
     let listeners = probe_listeners(&config.servers).await;
     let logs = collect_log_files(&state.config_path, &config);
     let hooks_sidecar = instance.as_ref().map(|instance| HooksSidecarProjection {
@@ -586,9 +585,39 @@ fn read_instance_records() -> Vec<ManagedInstanceRecord> {
     records
 }
 
+fn select_and_project_instance(
+    records: &[ManagedInstanceRecord],
+    served_config_path: &Path,
+) -> Option<ManagedInstanceProjection> {
+    select_and_project_instance_with(records, served_config_path, &pid_ownership_liveness)
+}
+
+fn select_and_project_instance_with(
+    records: &[ManagedInstanceRecord],
+    served_config_path: &Path,
+    liveness_for: &dyn Fn(u32, Option<&str>) -> PidOwnershipLiveness,
+) -> Option<ManagedInstanceProjection> {
+    let cache = std::cell::RefCell::new(std::collections::HashMap::<
+        (u32, Option<String>),
+        PidOwnershipLiveness,
+    >::new());
+    let cached_liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
+        let key = (pid, token.map(str::to_string));
+        if let Some(&value) = cache.borrow().get(&key) {
+            return value;
+        }
+        let value = liveness_for(pid, token);
+        cache.borrow_mut().insert(key, value);
+        value
+    };
+    select_instance_with(records, served_config_path, &cached_liveness)
+        .map(|record| project_instance_with(record, served_config_path, &cached_liveness))
+}
+
 /// Prefer the live / active / most recently updated instance whose published declaration
 /// points at the served config; otherwise fall back to the most recently written instance
 /// and report `config_match: false`.
+#[cfg(test)]
 fn select_instance<'a>(
     records: &'a [ManagedInstanceRecord],
     served_config_path: &Path,
@@ -667,6 +696,7 @@ fn instance_updated_at(record: &ManagedInstanceRecord) -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
 fn project_instance(
     record: &ManagedInstanceRecord,
     served_config_path: &Path,
@@ -822,27 +852,6 @@ mod win32_proc {
         ) -> i32;
         pub(super) fn CloseHandle(object: *mut core::ffi::c_void) -> i32;
         pub(super) fn GetLastError() -> u32;
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn pid_is_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    unsafe {
-        let handle = win32_proc::OpenProcess(
-            win32_proc::PROCESS_QUERY_LIMITED_INFORMATION | win32_proc::SYNCHRONIZE,
-            0,
-            pid,
-        );
-        if handle.is_null() {
-            return win32_proc::GetLastError() == win32_proc::ERROR_ACCESS_DENIED;
-        }
-        let wait_status = win32_proc::WaitForSingleObject(handle, 0);
-        win32_proc::CloseHandle(handle);
-        // Only a signaled wait (`WAIT_OBJECT_0`) proves exit; `WAIT_FAILED` remains unverified.
-        wait_status != win32_proc::WAIT_OBJECT_0
     }
 }
 
@@ -1106,6 +1115,30 @@ fn pid_ownership_liveness_linux(
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn pid_ownership_liveness_windows(
+    pid: u32,
+    expected_token: Option<&str>,
+    windows_lookup: impl FnOnce(u32) -> ProcTokenProbe<u64>,
+) -> PidOwnershipLiveness {
+    if pid == 0 {
+        return PidOwnershipLiveness::Dead;
+    }
+    match windows_lookup(pid) {
+        ProcTokenProbe::Dead => PidOwnershipLiveness::Dead,
+        ProcTokenProbe::Live(ticks) => verify_start_token(
+            pid,
+            expected_token,
+            |_| ProcTokenProbe::Unverified,
+            |_| ProcTokenProbe::Unverified,
+            |_| ProcTokenProbe::Live(ticks),
+        ),
+        // Single handle probe only: surface WAIT_FAILED / ERROR_ACCESS_DENIED / GetProcessTimes
+        // failure directly as AliveUnverified instead of opening a second handle.
+        ProcTokenProbe::Unverified => PidOwnershipLiveness::AliveUnverified,
+    }
+}
+
 fn pid_ownership_liveness_with(
     pid: u32,
     expected_token: Option<&str>,
@@ -1119,7 +1152,12 @@ fn pid_ownership_liveness_with(
         let _ = (&is_alive, &macos_lookup, &windows_lookup);
         return pid_ownership_liveness_linux(pid, expected_token, linux_lookup);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (&is_alive, &macos_lookup, &linux_lookup);
+        return pid_ownership_liveness_windows(pid, expected_token, windows_lookup);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         if !is_alive(pid) {
             return PidOwnershipLiveness::Dead;
@@ -1139,7 +1177,11 @@ fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershi
     {
         return pid_ownership_liveness_linux(pid, expected_token, linux_proc_probe);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        return pid_ownership_liveness_windows(pid, expected_token, windows_process_start_probe);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         pid_ownership_liveness_with(
             pid,
@@ -2287,6 +2329,76 @@ mod instance_selection_tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].status, "warn");
         assert!(items[0].detail.contains("could not be verified"));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn select_and_project_instance_probes_each_pid_once() {
+        let dir = std::env::temp_dir().join(format!("rcc-select-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, "version = 3\n").unwrap();
+
+        let records = vec![instance_record(
+            &dir,
+            "v3-live",
+            &config_path,
+            "running",
+            9500,
+            Some(4242),
+            Some("linux:987655"),
+        )];
+        let probe_calls = std::cell::Cell::new(0usize);
+        let probe = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
+            probe_calls.set(probe_calls.get() + 1);
+            pid_ownership_liveness_linux(pid, token, |_| ProcTokenProbe::Live(987655))
+        };
+        let projected = select_and_project_instance_with(&records, &config_path, &probe)
+            .expect("selected projection");
+        assert_eq!(projected.instance_id, "v3-live");
+        assert_eq!(projected.pid_alive, Some(true));
+        assert_eq!(
+            probe_calls.get(),
+            1,
+            "selection + projection must probe the selected PID at most once"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_wait_failed_single_probe_maps_to_unverified_and_none() {
+        let dir = std::env::temp_dir().join(format!("rcc-win-waitfail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, "version = 3\n").unwrap();
+
+        let handle_opens = std::cell::Cell::new(0usize);
+        let liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
+            pid_ownership_liveness_windows(pid, token, |_| {
+                handle_opens.set(handle_opens.get() + 1);
+                windows_eval_wait_and_times(0xFFFF_FFFF, 0, 0, 100, 1)
+            })
+        };
+        assert_eq!(
+            liveness(4242, Some("windows:133700000000000000")),
+            PidOwnershipLiveness::AliveUnverified
+        );
+        assert_eq!(handle_opens.get(), 1);
+        let record = instance_record(
+            &dir,
+            "v3-win-waitfail",
+            &config_path,
+            "running",
+            9500,
+            Some(4242),
+            Some("windows:133700000000000000"),
+        );
+        assert_eq!(
+            project_instance_with(&record, &config_path, &liveness).pid_alive,
+            None
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

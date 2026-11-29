@@ -163,42 +163,72 @@ async fn resolve_selection_targets(
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
-fn project_selection_result(raw: SelectionControlRawResponse, is_get: bool) -> ControlResult {
+type SelectionControlOutcomeEntry = (
+    usize,
+    String,
+    Result<SelectionControlRawResponse, (axum::http::StatusCode, String)>,
+);
+
+enum SelectionOutcomeProjection {
+    Scoped {
+        raw: SelectionControlRawResponse,
+        is_get: bool,
+    },
+    Aggregate(Vec<SelectionControlOutcomeEntry>),
+}
+
+fn project_selection_result(input: SelectionOutcomeProjection) -> ControlResult {
     use axum::http::StatusCode;
-    if raw.status.is_success() {
-        let payload: serde_json::Value =
-            serde_json::from_slice(&raw.body_bytes).map_err(|error| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    format!("invalid selection control JSON: {error}"),
-                )
-            })?;
-        if is_get {
-            let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) else {
-                return Err((
-                    StatusCode::BAD_GATEWAY,
-                    "invalid selection control JSON: missing pools array".into(),
-                ));
-            };
-            if !items.iter().all(serde_json::Value::is_object) {
-                return Err((
-                    StatusCode::BAD_GATEWAY,
-                    "invalid selection control JSON: pool entry must be an object".into(),
-                ));
+    match input {
+        SelectionOutcomeProjection::Scoped { raw, is_get } => {
+            if raw.status.is_success() {
+                let payload: serde_json::Value =
+                    serde_json::from_slice(&raw.body_bytes).map_err(|error| {
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            format!("invalid selection control JSON: {error}"),
+                        )
+                    })?;
+                if is_get {
+                    let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array)
+                    else {
+                        return Err((
+                            StatusCode::BAD_GATEWAY,
+                            "invalid selection control JSON: missing pools array".into(),
+                        ));
+                    };
+                    if !items.iter().all(serde_json::Value::is_object) {
+                        return Err((
+                            StatusCode::BAD_GATEWAY,
+                            "invalid selection control JSON: pool entry must be an object".into(),
+                        ));
+                    }
+                }
             }
+            let mut builder = Response::builder().status(raw.status);
+            if let Some(content_type) = raw.content_type {
+                builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
+            }
+            builder
+                .body(Body::from(raw.body_bytes))
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+        }
+        SelectionOutcomeProjection::Aggregate(results) => {
+            let mut pools = Vec::new();
+            let mut errors = Vec::new();
+            for (_, server_id, outcome) in results {
+                collect_aggregate_listener_outcome(&mut pools, &mut errors, server_id, outcome);
+            }
+            Ok((
+                StatusCode::OK,
+                Json(serde_json::json!({ "pools": pools, "errors": errors })),
+            )
+                .into_response())
         }
     }
-    let mut builder = Response::builder().status(raw.status);
-    if let Some(content_type) = raw.content_type {
-        builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
-    }
-    builder
-        .body(Body::from(raw.body_bytes))
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
 async fn aggregate_active_keys(state: &AppState) -> ControlResult {
-    use axum::http::StatusCode;
     let targets = resolve_selection_targets(state, None).await?;
 
     use futures_util::stream::{self, StreamExt};
@@ -213,16 +243,7 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
     .await;
     results.sort_by_key(|(index, _, _)| *index);
 
-    let mut pools = Vec::new();
-    let mut errors = Vec::new();
-    for (_, server_id, outcome) in results {
-        collect_aggregate_listener_outcome(&mut pools, &mut errors, server_id, outcome);
-    }
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({ "pools": pools, "errors": errors })),
-    )
-        .into_response())
+    project_selection_result(SelectionOutcomeProjection::Aggregate(results))
 }
 
 fn collect_aggregate_listener_outcome(
@@ -342,7 +363,7 @@ async fn forward_selection_control(
     let mut targets = resolve_selection_targets(state, Some(server_id)).await?;
     let (resolved_id, bind, port, record_path) = targets.remove(0);
     let raw = send_selection_control(&resolved_id, &bind, port, record_path, body).await?;
-    project_selection_result(raw, is_get)
+    project_selection_result(SelectionOutcomeProjection::Scoped { raw, is_get })
 }
 
 async fn send_selection_control(
