@@ -46,7 +46,6 @@ impl Drop for V3PreAcquiredProviderAdmission {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V3ProviderAdmissionError {
-    Busy,
     LeaseMismatch,
 }
 
@@ -101,10 +100,6 @@ pub(crate) fn provider_admission_error(
     provider_id: &str,
 ) -> V3ProviderError {
     match error {
-        V3ProviderAdmissionError::Busy => V3ProviderError::ConcurrencyBusy {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-        },
         V3ProviderAdmissionError::LeaseMismatch => V3ProviderError::InternalTransport {
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),

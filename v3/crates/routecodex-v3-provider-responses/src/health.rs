@@ -20,11 +20,9 @@ use crate::provider_cooldown_probe::{
 };
 use crate::provider_identity::{V3ProviderIdentityRef, V3ProviderKeyRef};
 use persistence::{
-    legacy_provider_cooldown_state_path_for_listener,
-    legacy_provider_cooldown_state_path_for_manifest, listener_scoped_state_suffix,
-    persist_cooldown_state, provider_cooldown_state_path_for_listener,
-    provider_cooldown_state_path_for_manifest, start_provider_health_persistence,
-    V3ProviderHealthPersistenceWriter,
+    listener_scoped_state_suffix, persist_cooldown_state,
+    provider_cooldown_state_path_for_listener, provider_cooldown_state_path_for_manifest,
+    start_provider_health_persistence, V3ProviderHealthPersistenceWriter,
 };
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderDispositionStepManifest};
 use routecodex_v3_error::{
@@ -497,27 +495,15 @@ impl V3ProviderHealthStore {
 
     pub fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
         let persistence_path = provider_cooldown_state_path_for_manifest(manifest);
-        Self::from_manifest_internal(
-            manifest,
-            Some(persistence_path),
-            Some(legacy_provider_cooldown_state_path_for_manifest(manifest)),
-            None,
-        )
+        Self::from_manifest_internal(manifest, Some(persistence_path), None)
     }
 
     /// Build the store owned by one business listener.
-    ///
-    /// The persistence owner selects a listener-scoped state file. A single
-    /// listener keeps the historical path and legacy migration; a multi-listener
-    /// manifest derives one file per listener and never imports the unowned
-    /// aggregate record into every port.
     pub fn from_manifest_for_listener(
         manifest: &V3Config05ManifestPublished,
         listener: &V3ProviderHealthListenerScope,
     ) -> Self {
         let persistence_path = provider_cooldown_state_path_for_listener(manifest, listener);
-        let legacy_persistence_path =
-            legacy_provider_cooldown_state_path_for_listener(manifest, listener);
         let multi_listener = manifest
             .servers
             .values()
@@ -525,29 +511,23 @@ impl V3ProviderHealthStore {
             .count()
             > 1;
         let prune_scope_suffix = multi_listener.then(|| listener_scoped_state_suffix(listener));
-        Self::from_manifest_internal(
-            manifest,
-            Some(persistence_path),
-            legacy_persistence_path,
-            prune_scope_suffix,
-        )
+        Self::from_manifest_internal(manifest, Some(persistence_path), prune_scope_suffix)
     }
 
     pub fn from_manifest_without_persistence(manifest: &V3Config05ManifestPublished) -> Self {
-        Self::from_manifest_internal(manifest, None, None, None)
+        Self::from_manifest_internal(manifest, None, None)
     }
 
     pub fn from_manifest_with_persistence_path(
         manifest: &V3Config05ManifestPublished,
         persistence_path: PathBuf,
     ) -> Self {
-        Self::from_manifest_internal(manifest, Some(persistence_path), None, None)
+        Self::from_manifest_internal(manifest, Some(persistence_path), None)
     }
 
     fn from_manifest_internal(
         manifest: &V3Config05ManifestPublished,
         persistence_path: Option<PathBuf>,
-        legacy_persistence_path: Option<PathBuf>,
         prune_scope_suffix: Option<String>,
     ) -> Self {
         let configured_disabled = manifest
@@ -592,12 +572,9 @@ impl V3ProviderHealthStore {
             failure_policies,
             ..V3ProviderHealthState::default()
         };
-        if let Some((writer, persisted_entries, episodes)) = start_provider_health_persistence(
-            manifest,
-            persistence_path,
-            legacy_persistence_path,
-            prune_scope_suffix,
-        ) {
+        if let Some((writer, persisted_entries, episodes)) =
+            start_provider_health_persistence(persistence_path, prune_scope_suffix)
+        {
             for (key, blocked_until_ms, next_probe_at_ms) in persisted_entries {
                 if !matches!(
                     key.failure_class,

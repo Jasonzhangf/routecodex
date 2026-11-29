@@ -1,7 +1,6 @@
 pub mod adaptive_concurrency;
 mod error;
 pub mod global_cooldown;
-#[cfg_attr(not(test), allow(dead_code))]
 mod health;
 pub mod key_health;
 mod opencode_zen_headers;
