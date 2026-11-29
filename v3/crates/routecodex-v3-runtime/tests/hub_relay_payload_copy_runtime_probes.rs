@@ -1,12 +1,11 @@
 use routecodex_v3_runtime::{
-    build_v3_hub_req_inbound_01_client_raw,
-    build_v3_provider_resp_inbound_01_raw,
+    build_v3_hub_req_inbound_01_client_raw, build_v3_provider_resp_inbound_01_raw,
     compile_v3_hub_relay_request_hooks, compile_v3_hub_relay_response_hooks,
     try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector,
-    try_build_v3_server_resp_outbound_06_with_framer, V3HubEntryProtocol,
-    V3HubExecutionMode, V3HubInvocationSource, V3HubProviderWireProtocol,
-    V3HubRelayResponseHookProfile, V3HubRequestHookProfile, V3HubRequestSemanticProtocol,
-    V3HubResponseNormalizedKind, V3HubTransportIntent,
+    try_build_v3_server_resp_outbound_06_with_framer, V3HubEntryProtocol, V3HubExecutionMode,
+    V3HubInvocationSource, V3HubProviderWireProtocol, V3HubRelayResponseHookProfile,
+    V3HubRequestHookProfile, V3HubRequestSemanticProtocol, V3HubResponseNormalizedKind,
+    V3HubTransportIntent,
 };
 use serde_json::{json, Value};
 
@@ -101,12 +100,11 @@ fn relay_sse_keeps_one_canonical_payload_without_materializing_stream() {
     let resp03 = hooks
         .govern(resp02, &V3HubRelayResponseHookProfile::empty())
         .expect("SSE response governance");
-    let resp05 =
-        try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-            resp03.into_governed(),
-            Ok,
-        )
-        .unwrap();
+    let resp05 = try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
+        resp03.into_governed(),
+        Ok,
+    )
+    .unwrap();
     let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok).unwrap();
     assert_eq!(resp06.transport_intent(), V3HubTransportIntent::Sse);
     assert_eq!(

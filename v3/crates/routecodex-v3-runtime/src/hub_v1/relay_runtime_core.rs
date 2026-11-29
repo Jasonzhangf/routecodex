@@ -1533,7 +1533,12 @@ where
                         provider_response: Some(provider_response_snapshot),
                     },
                 );
-                return C::finalize_buffered_output(output, transport_intent, &attempt_budget, None);
+                return C::finalize_buffered_output(
+                    output,
+                    transport_intent,
+                    &attempt_budget,
+                    None,
+                );
             }
             V3ProviderResponseBody::Sse(stream) if C::BUFFERED_SSE_RESPONSE => {
                 let sse_idle_timeout =
@@ -1576,7 +1581,9 @@ where
                     .unwrap_or_else(|error| error.into_inner())
                     .take()
                 {
-                    return Err(V3RelayCoreError::ExecutionControlResponse(error.to_string()));
+                    return Err(V3RelayCoreError::ExecutionControlResponse(
+                        error.to_string(),
+                    ));
                 }
                 if let Some(error) = chunk_error {
                     let failure = provider_runtime_failure(error, &selected_target_provider_id);

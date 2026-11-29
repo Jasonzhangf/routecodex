@@ -741,7 +741,8 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         provider_snapshots: V3RelayProviderSnapshots,
     ) -> V3AnthropicRelayRuntimeOutput {
         if observability.finish_reason.is_none() {
-            observability.finish_reason = extract_v3_anthropic_relay_finish_reason(&client_response);
+            observability.finish_reason =
+                extract_v3_anthropic_relay_finish_reason(&client_response);
         }
         observability.usage = extract_v3_anthropic_relay_usage_summary(&client_response);
         V3AnthropicRelayRuntimeOutput {

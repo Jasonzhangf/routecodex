@@ -337,12 +337,10 @@ fn all_adjacent_builders_form_the_fixed_typed_topology() {
         build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01).unwrap();
     let resp02 = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(resp_compat).unwrap();
     let resp03 = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(resp02);
-    let resp05 =
-        try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-            resp03,
-            Ok,
-        )
-        .unwrap();
+    let resp05 = try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
+        resp03, Ok,
+    )
+    .unwrap();
     let _resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok).unwrap();
 }
 
