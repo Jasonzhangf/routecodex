@@ -48,7 +48,7 @@ unnecessary_cast = "allow"
 unnecessary_fold = "allow"
 
 [workspace.lints.rust]
-dead_code = "allow"
+dead_code = "warn"
 
 [workspace.dependencies]
 async-trait = "0.1"

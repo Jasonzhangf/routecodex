@@ -8302,7 +8302,7 @@ chains:
     from_node: V3ServerConsoleObservation
     to_node: V3WebuiObservability
     caller_symbol: record_v3_observability_event
-    caller_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    caller_file: v3/crates/routecodex-v3-server/src/webui_observability/projection.rs
     callee_symbol: v3_webui_observability_append_row
     callee_file: v3/crates/routecodex-v3-debug/src/observability_store.rs
     status: anchored
@@ -9157,9 +9157,9 @@ chains:
     from_node: V3ExecutionControl06SuccessCommitted
     to_node: V3ExecutionControl07PersistenceQueued
     caller_symbol: V3WebuiObservability::record_observed
-    caller_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    caller_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     callee_symbol: V3WebuiObservabilityPersistenceWriter::enqueue
-    callee_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    callee_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     status: anchored
     edge_kind: bounded_observability_persistence_queue_after_lock_release
     owner_feature_id: v3.observability_persistence_isolation
@@ -9172,7 +9172,7 @@ chains:
     from_node: V3ExecutionControl07PersistenceQueued
     to_node: V3ProviderUsagePersistenceDisposition
     caller_symbol: V3WebuiObservability::persist_usage_then_detail
-    caller_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    caller_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     callee_symbol: V3ProviderUsagePersistenceStore::persist_row_before_detail
     callee_file: v3/crates/routecodex-v3-debug/src/observability_store.rs
     status: anchored
@@ -9188,7 +9188,7 @@ chains:
     caller_symbol: V3ServerAggregateHandle::close_runtime_persistence
     caller_file: v3/crates/routecodex-v3-server/src/lib.rs
     callee_symbol: V3WebuiObservability::close_persistence_async
-    callee_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    callee_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     status: anchored
     edge_kind: terminal_usage_writer_close_before_aggregate_return
     owner_feature_id: v3.observability_persistence_isolation
@@ -9201,9 +9201,9 @@ chains:
     from_node: V3ObservabilityWriterTerminalOwned
     to_node: V3ObservabilityWriterShutdownReceived
     caller_symbol: V3WebuiObservabilityPersistenceWriter::finish_close
-    caller_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    caller_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     callee_symbol: run_v3_webui_observability_persistence_writer
-    callee_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    callee_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     status: anchored
     edge_kind: ordered_terminal_shutdown_after_admission_seal
     owner_feature_id: v3.observability_persistence_isolation
@@ -9216,7 +9216,7 @@ chains:
     from_node: V3ObservabilityWriterShutdownReceived
     to_node: V3ObservabilityGenerationClosed
     caller_symbol: run_v3_webui_observability_persistence_writer
-    caller_file: v3/crates/routecodex-v3-server/src/webui_observability.rs
+    caller_file: v3/crates/routecodex-v3-server/src/webui_observability/persistence.rs
     callee_symbol: V3ProviderUsagePersistenceStore::close_generation
     callee_file: v3/crates/routecodex-v3-debug/src/observability_store.rs
     status: anchored

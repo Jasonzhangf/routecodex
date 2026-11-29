@@ -6,12 +6,12 @@ use std::ops::Deref;
 /// reconstructed from either wire shape.
 #[derive(Debug, Clone)]
 pub(crate) struct V3MetadataCenterExecutionPlan {
-    pub(crate) request_id: String,
-    pub(crate) pipeline_id: String,
-    pub(crate) server_id: String,
-    pub(crate) port: u16,
-    pub(crate) session_scope: String,
-    pub(crate) requested_stream: bool,
+    pub(crate) _request_id: String,
+    pub(crate) _pipeline_id: String,
+    pub(crate) _server_id: String,
+    pub(crate) _port: u16,
+    pub(crate) _session_scope: String,
+    pub(crate) _requested_stream: bool,
     plan: V3ResponsesProtocolExecutionPlan,
 }
 
@@ -26,12 +26,12 @@ impl V3MetadataCenterExecutionPlan {
         plan: V3ResponsesProtocolExecutionPlan,
     ) -> Self {
         Self {
-            request_id: request_id.into(),
-            pipeline_id: pipeline_id.into(),
-            server_id: server_id.into(),
-            port,
-            session_scope: session_scope.into(),
-            requested_stream,
+            _request_id: request_id.into(),
+            _pipeline_id: pipeline_id.into(),
+            _server_id: server_id.into(),
+            _port: port,
+            _session_scope: session_scope.into(),
+            _requested_stream: requested_stream,
             plan,
         }
     }

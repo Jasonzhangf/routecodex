@@ -62,6 +62,7 @@ pub async fn execute_v3_gemini_generate_content_request(
     execute_v3_gemini_relay_runtime_with_default_transport(manifest, input).await
 }
 
+#[cfg(test)]
 pub(crate) fn append_v3_openai_chat_relay_sse_done(bytes: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(bytes.len() + 24);
     frame.extend_from_slice(bytes);
@@ -69,6 +70,7 @@ pub(crate) fn append_v3_openai_chat_relay_sse_done(bytes: &[u8]) -> Vec<u8> {
     frame
 }
 
+#[cfg(test)]
 pub(crate) fn build_v3_openai_chat_relay_json_sse_frame(
     value: &Value,
 ) -> Result<Vec<u8>, serde_json::Error> {

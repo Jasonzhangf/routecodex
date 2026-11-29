@@ -3,7 +3,6 @@ use crate::client_transport_observation::{
 };
 use crate::restart_closeout::V3FrontTransportCloseoutState;
 use crate::session_admission::V3ServerRequestActivityPermit;
-use crate::V3MetadataCenterExecutionPlan;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, Response};
@@ -196,51 +195,6 @@ impl V3FrontRequestLease {
             frame_sequence: V3FrontFrameSequence::default(),
             deadline: V3FrontDeadlineBudget::new(now, absolute, idle.min(absolute)),
         }
-    }
-
-    /// Build the Front lease from the request-stage execution plan. The
-    /// response path must not inspect provider response shape to choose this
-    /// mode. The caller must provide the request-ingress pipeline identity;
-    /// this constructor never derives it from payload, provider response, or
-    /// logs.
-    pub(crate) fn from_responses_execution_plan(
-        plan: &V3MetadataCenterExecutionPlan,
-        request_id: impl Into<String>,
-        pipeline_id: impl Into<String>,
-        server_id: impl Into<String>,
-        port: u16,
-        session_scope: impl Into<String>,
-        generation: u64,
-        now: Instant,
-    ) -> Self {
-        let execution_mode = match plan.decision.mode {
-            routecodex_v3_runtime::V3Execution11ProtocolDecisionMode::SameProtocolDirect => {
-                V3FrontExecutionMode::Direct
-            }
-            routecodex_v3_runtime::V3Execution11ProtocolDecisionMode::HubRelay => {
-                V3FrontExecutionMode::Relay
-            }
-        };
-        let absolute = Duration::from_millis(plan.decision.target.candidate.request_timeout_ms);
-        let idle = Duration::from_millis(
-            plan.decision
-                .target
-                .candidate
-                .sse_first_frame_timeout_ms
-                .unwrap_or(plan.decision.target.candidate.request_timeout_ms),
-        );
-        Self::from_execution_mode(
-            execution_mode,
-            request_id,
-            pipeline_id,
-            server_id,
-            port,
-            session_scope,
-            generation,
-            absolute,
-            idle,
-            now,
-        )
     }
 
     pub fn checkpoint(&self, now: Instant) -> V3RuntimeHandoffCheckpoint {

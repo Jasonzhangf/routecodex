@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::fmt;
 
 pub(crate) struct V3ResponsesEntryFacts {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) has_function_call_output: bool,
     pub(crate) has_unpaired_function_call_output: bool,
 }
@@ -44,6 +45,7 @@ pub(crate) fn responses_effective_execution_mode_for_entry_facts(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn responses_effective_execution_mode_for_request_purpose(
     configured_mode: V3EntryProtocolExecutionMode,
     entry_facts: &V3ResponsesEntryFacts,

@@ -39,7 +39,7 @@ pub(super) enum UsageGrain {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ProviderUsageQuery {
+pub(crate) struct ProviderUsageQuery {
     pub view: UsageView,
     pub calendar_period: CalendarPeriod,
     pub timezone: String,
@@ -431,7 +431,7 @@ fn bucket_value(entry: ProviderUsageEntry) -> Value {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct ProviderUsageResponse {
+pub(crate) struct ProviderUsageResponse {
     /// JSON contract for the `provider_usage` response field.
     ///
     /// `summary` contains:
@@ -483,7 +483,7 @@ pub(super) struct ProviderUsageResponse {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct ProviderUsageSourceFilters {
+pub(crate) struct ProviderUsageSourceFilters {
     ports: Option<HashSet<u16>>,
     provider_ids: Option<HashSet<Option<String>>>,
     uses_retained_scope: bool,

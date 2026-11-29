@@ -110,6 +110,7 @@ impl SseState {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn apply_request_compat(payload: Value) -> Result<Value, String> {
     let binding = compile_custom_tool_function_binding(&payload);
     apply_request_compat_with_binding(payload, &binding)

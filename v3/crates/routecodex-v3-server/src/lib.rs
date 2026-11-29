@@ -9,6 +9,8 @@ mod debug_runtime_degradation;
 mod endpoint_handlers;
 mod executors;
 mod frame_builders;
+mod frames;
+mod handlers;
 mod listener_accept;
 mod live_snapshot;
 mod live_snapshot_projections;
@@ -2343,6 +2345,7 @@ pub(crate) fn persist_v3_gemini_relay_failure_evidence(
     );
 }
 
+#[cfg(test)]
 pub(crate) fn persist_v3_responses_relay_failure_sources(
     state: &Arc<V3ListenerState>,
     entry_protocol: &str,

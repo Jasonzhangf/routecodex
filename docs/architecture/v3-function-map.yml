@@ -5806,7 +5806,7 @@ features:
   status: source_controlled_runtime_pending_live_replay
   owner_crate: routecodex-v3-server
   owner_files:
-  - v3/crates/routecodex-v3-server/src/webui_observability.rs
+  - v3/crates/routecodex-v3-server/src/webui_observability
   - v3/crates/routecodex-v3-server/src/webui_observability_endpoints.rs
   - v3/crates/routecodex-v3-server/src/console/impl_bulk.rs
   - v3/crates/routecodex-v3-server/src/console/impl_webui_projection.rs
@@ -5831,7 +5831,7 @@ features:
   - emit_v3_request_console_observation
   - capture_v3_relay_provider_snapshots
   allowed_paths:
-  - v3/crates/routecodex-v3-server/src/webui_observability.rs
+  - v3/crates/routecodex-v3-server/src/webui_observability
   - v3/crates/routecodex-v3-server/src/webui_observability_endpoints.rs
   - v3/crates/routecodex-v3-server/src/console/impl_bulk.rs
   - v3/crates/routecodex-v3-server/src/console/impl_webui_projection.rs
@@ -5997,6 +5997,9 @@ features:
   - v3/crates/routecodex-v3-admin/src/api/observability/cooldown.rs
   - v3/crates/routecodex-v3-admin/src/api/observability/provider_usage.rs
   - v3/crates/routecodex-v3-admin/src/api/observability/store_cache.rs
+  - v3/crates/routecodex-v3-admin/src/api/observability/dto.rs
+  - v3/crates/routecodex-v3-admin/src/api/observability/query_parse.rs
+  - v3/crates/routecodex-v3-admin/src/api/observability/row_projection.rs
   - v3/crates/routecodex-v3-admin/src/api/observability/stream.rs
   - v3/crates/routecodex-v3-admin/src/api/observability_tests.rs
   - v3/crates/routecodex-v3-admin/src/api/providers.rs
@@ -6372,7 +6375,7 @@ features:
   - routecodex-v3-server
   - routecodex-v3-debug
   owner_files:
-  - v3/crates/routecodex-v3-server/src/webui_observability.rs
+  - v3/crates/routecodex-v3-server/src/webui_observability
   - v3/crates/routecodex-v3-debug/src/observability_store.rs
   - docs/architecture/dagpipe/graphs/v3.provider_usage_persistence.graph.json
   - docs/architecture/dagpipe/graphs/v3.provider_usage_persistence_closeout.graph.json
@@ -6394,7 +6397,7 @@ features:
   - V3ProviderUsagePersistenceStore::append_fact
   - v3_webui_observability_read_provider_usage
   allowed_paths:
-  - v3/crates/routecodex-v3-server/src/webui_observability.rs
+  - v3/crates/routecodex-v3-server/src/webui_observability
   - v3/crates/routecodex-v3-debug/src
   - v3/crates/routecodex-v3-debug/src/observability_store.rs
   - docs/architecture
