@@ -492,6 +492,31 @@ impl V3AdaptiveConcurrencyController {
         None
     }
 
+    /// Always admits a business request without concurrency blocking while
+    /// still tracking `in_flight` for observability.
+    pub fn acquire_unbounded_business_scoped(
+        &self,
+        provider_key: &str,
+        scope: Option<&V3ConcurrencyIdentityScope>,
+    ) -> V3AdaptiveConcurrencyLease {
+        let mut states = self
+            .inner
+            .states
+            .lock()
+            .expect("adaptive concurrency state lock should not be poisoned");
+        let state = self.state_mut(&mut states, provider_key, scope);
+        state.in_flight = state.in_flight.saturating_add(1);
+        V3AdaptiveConcurrencyLease {
+            admission: V3AdaptiveConcurrencyAdmission::Lease,
+            permit: V3AdaptiveConcurrencyPermit {
+                provider_key: provider_key.to_string(),
+                identity_scope: scope.cloned(),
+                probe: false,
+            },
+            controller: self.clone(),
+        }
+    }
+
     pub fn try_acquire_probe(
         &self,
         provider_key: &str,

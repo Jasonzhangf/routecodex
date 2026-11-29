@@ -1407,14 +1407,30 @@ where
             result.map_err(std::io::Error::other)
         },
     };
+    let end_error = closeout_end_error(&result, front_socket.closeout_state.is_peer_disconnected());
     observation.emit(
         "http_connection_end",
         &observation.current(),
         None,
-        result.as_ref().err().map(ToString::to_string),
+        end_error,
     );
     front_transport_broker.release_connection(connection_identity);
     result
+}
+
+/// Maps connection closeout result to an optional error string, suppressing expected
+/// hyper EOF noise when the peer has already disconnected cleanly.
+fn closeout_end_error(result: &std::io::Result<()>, peer_disconnected: bool) -> Option<String> {
+    result
+        .as_ref()
+        .err()
+        .filter(|err| {
+            !(peer_disconnected
+                && err
+                    .to_string()
+                    .contains("connection closed before message completed"))
+        })
+        .map(ToString::to_string)
 }
 
 #[cfg(test)]

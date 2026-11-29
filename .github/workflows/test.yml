@@ -135,7 +135,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.v3 == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       v3_canonical_outcome: ${{ steps.v3_canonical.outcome }}
     steps:

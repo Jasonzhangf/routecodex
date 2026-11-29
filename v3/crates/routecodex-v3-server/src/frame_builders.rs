@@ -976,19 +976,18 @@ pub(crate) fn v3_live_client_sse_body_for_protocol(
     v3_io_sse_body_for_protocol(stream, keepalive_interval, protocol)
 }
 
-pub(crate) fn wrap_v3_committed_sse_dump_stream(
-    stream: V3CommittedClientSseStream,
+fn open_v3_sse_dump_file(
     sse_dump_enabled: bool,
     port: u16,
     endpoint: &str,
     request_id: &str,
-) -> V3CommittedClientSseStream {
+    file_name: &str,
+    header_prefix: &str,
+) -> Option<Arc<std::sync::Mutex<std::fs::File>>> {
     if !sse_dump_enabled {
-        return stream;
+        return None;
     }
-    let Some(home) = std::env::var_os("HOME") else {
-        return stream;
-    };
+    let home = std::env::var_os("HOME")?;
     let dump_dir = PathBuf::from(home.as_os_str())
         .join(".rcc")
         .join("sse-dumps")
@@ -998,23 +997,42 @@ pub(crate) fn wrap_v3_committed_sse_dump_stream(
         .join(request_id);
     if let Err(error) = std::fs::create_dir_all(&dump_dir) {
         eprintln!("[v3-sse-dump] create_dir_all failed: {error}");
-        return stream;
+        return None;
     }
-    let mut file = match std::fs::File::create(dump_dir.join("sse-client.bin")) {
+    let mut file = match std::fs::File::create(dump_dir.join(file_name)) {
         Ok(file) => file,
         Err(error) => {
             eprintln!("[v3-sse-dump] create failed: {error}");
-            return stream;
+            return None;
         }
     };
     if let Err(error) = file.write_all(
-        format!("# sse dump start endpoint={endpoint} port={port} request_id={request_id}\n")
+        format!("{header_prefix} endpoint={endpoint} port={port} request_id={request_id}\n")
             .as_bytes(),
     ) {
         eprintln!("[v3-sse-dump] header write failed: {error}");
-        return stream;
+        return None;
     }
-    let file = Arc::new(std::sync::Mutex::new(file));
+    Some(Arc::new(std::sync::Mutex::new(file)))
+}
+
+pub(crate) fn wrap_v3_committed_sse_dump_stream(
+    stream: V3CommittedClientSseStream,
+    sse_dump_enabled: bool,
+    port: u16,
+    endpoint: &str,
+    request_id: &str,
+) -> V3CommittedClientSseStream {
+    let Some(file) = open_v3_sse_dump_file(
+        sse_dump_enabled,
+        port,
+        endpoint,
+        request_id,
+        "sse-client.bin",
+        "# sse dump start",
+    ) else {
+        return stream;
+    };
     let frame_file = Arc::clone(&file);
     stream.observe(
         move |chunk| {
@@ -1043,38 +1061,16 @@ pub(crate) fn wrap_v3_live_sse_dump_stream(
     endpoint: &str,
     request_id: &str,
 ) -> V3ClientSseStream {
-    if !sse_dump_enabled {
-        return stream;
-    }
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(file) = open_v3_sse_dump_file(
+        sse_dump_enabled,
+        port,
+        endpoint,
+        request_id,
+        "sse-client-live.bin",
+        "# live sse dump start",
+    ) else {
         return stream;
     };
-    let dump_dir = PathBuf::from(home.as_os_str())
-        .join(".rcc")
-        .join("sse-dumps")
-        .join(endpoint.trim_start_matches('/'))
-        .join("ports")
-        .join(port.to_string())
-        .join(request_id);
-    if let Err(error) = std::fs::create_dir_all(&dump_dir) {
-        eprintln!("[v3-sse-dump] create_dir_all failed: {error}");
-        return stream;
-    }
-    let mut file = match std::fs::File::create(dump_dir.join("sse-client-live.bin")) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("[v3-sse-dump] create failed: {error}");
-            return stream;
-        }
-    };
-    if let Err(error) = file.write_all(
-        format!("# live sse dump start endpoint={endpoint} port={port} request_id={request_id}\n")
-            .as_bytes(),
-    ) {
-        eprintln!("[v3-sse-dump] header write failed: {error}");
-        return stream;
-    }
-    let file = Arc::new(std::sync::Mutex::new(file));
     Box::pin(stream::unfold(
         (stream, file),
         |(mut stream, file)| async move {

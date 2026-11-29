@@ -365,8 +365,9 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         "health-disabled provider must not persist a fresh automatic cooldown"
     );
 
-    // 6) Health-enabled control: the same seed must be honored, proving the
-    //    fixture really can catch cooldown contamination.
+    // 6) Health-enabled control: the same seed must be loaded into the health
+    //    projection, and when all candidates are cooled, the business request
+    //    probes from the cooled pool and succeeds.
     let enabled_seed = std::env::temp_dir().join(format!(
         "routecodex-issue127-enabled-seed-{}.json",
         std::process::id()
@@ -377,15 +378,24 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         .await
         .unwrap();
     let control_base = format!("http://{}", control.listeners[0].addr);
-    let response = issue127_send(&client, &control_base, "main", "issue127-control-blocked").await;
+    let control_entries = issue127_pool(&client, &control_base).await;
     assert!(
-        response.is_err(),
-        "a health-enabled provider must honor the seeded cooldown and close the transport"
+        control_entries.iter().any(|entry| matches!(
+            entry["provider_id"].as_str(),
+            Some("primary" | "spare")
+        ) && entry["model_id"] == json!("main")),
+        "health-enabled control must load the seeded cooldown projection: {control_entries:?}"
     );
+    let response = issue127_send(&client, &control_base, "main", "issue127-control-blocked")
+        .await
+        .expect("cooled-pool probe must reach upstream when all candidates are cooled");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("issue127-control-blocked"), "{body}");
     assert_eq!(
         issue127_receipts(&upstream, "issue127-control-blocked").await,
-        0,
-        "the seeded cooldown must keep the business request away from the upstream"
+        1,
+        "cooled-pool probe must attempt one upstream candidate and succeed"
     );
     // The control's isolated identity still succeeds with health enabled.
     let response = issue127_send(

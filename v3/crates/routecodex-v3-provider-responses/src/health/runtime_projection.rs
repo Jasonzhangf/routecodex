@@ -35,6 +35,14 @@ impl V3ProviderSchedulingReader for V3ProviderHealthStore {
         })
     }
 
+    fn scheduling_cooldown_until_ms_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> Option<u64> {
+        self.cooldown_until_ms_for_key_with_interface(key_ref, interface_id)
+    }
+
     fn scheduling_projection(
         &self,
         provider_id: &str,

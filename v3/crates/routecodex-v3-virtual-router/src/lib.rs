@@ -241,144 +241,24 @@ impl V3VirtualRouter {
                 .trim_end_matches('/')
                 .ends_with("/responses/compact");
         let has_image = classified.facts.capabilities.contains("vision");
+        let mut classified = classified;
         if !is_compaction && !has_image && !has_unprojected_history_images {
-            if let Some(route_pool_id) = classified.route_policy_pool.as_deref() {
-                let group = manifest
-                    .route_groups
-                    .get(&classified.routing_group_id)
-                    .ok_or_else(|| {
-                        V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-                    })?;
-                let pool = group.pools.get(route_pool_id).ok_or_else(|| {
-                    V3VirtualRouterError::PoolMissing {
-                        group_id: classified.routing_group_id.clone(),
-                        pool_id: route_pool_id.to_string(),
-                    }
-                })?;
-                if pool.targets.is_empty() {
-                    return Err(V3VirtualRouterError::PoolEmpty {
-                        group_id: classified.routing_group_id.clone(),
-                        pool_id: route_pool_id.to_string(),
-                    });
-                }
-                return Ok(V3Router06RoutePoolResolved {
-                    server_id: classified.server_id,
-                    routing_group_id: classified.routing_group_id,
-                    facts: classified.facts,
-                    tiers: vec![build_plan_tier(pool)],
-                });
+            if let Some(route_pool_id) = classified.route_policy_pool.take() {
+                return resolve_single_pool_plan(manifest, classified, &route_pool_id);
             }
         }
         if is_compaction {
-            let group = manifest
-                .route_groups
-                .get(&classified.routing_group_id)
-                .ok_or_else(|| {
-                    V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-                })?;
-            let compact_route_object = group.compact_route_object.as_deref().ok_or_else(|| {
-                V3VirtualRouterError::RouteObjectMissing {
-                    group_id: classified.routing_group_id.clone(),
-                    route_object: "compact".to_string(),
-                }
-            })?;
-            let compact_pool_id = group
-                .route_pool_for_object(compact_route_object)
-                .ok_or_else(|| V3VirtualRouterError::RouteObjectMissing {
-                    group_id: classified.routing_group_id.clone(),
-                    route_object: compact_route_object.to_string(),
-                })?;
-            let compact_pool = group.pools.get(compact_pool_id).ok_or_else(|| {
-                V3VirtualRouterError::PoolMissing {
-                    group_id: classified.routing_group_id.clone(),
-                    pool_id: compact_pool_id.to_string(),
-                }
-            })?;
-            if compact_pool.targets.is_empty() {
-                return Err(V3VirtualRouterError::PoolEmpty {
-                    group_id: classified.routing_group_id.clone(),
-                    pool_id: compact_pool_id.to_string(),
-                });
-            }
-            return Ok(V3Router06RoutePoolResolved {
-                server_id: classified.server_id,
-                routing_group_id: classified.routing_group_id,
-                facts: classified.facts,
-                tiers: vec![build_plan_tier(compact_pool)],
-            });
+            return resolve_compaction_pool_plan(manifest, classified);
         }
         if let Some(direct) = resolve_v3_direct_model_plan(manifest, &classified) {
             return direct;
         }
-        let group = manifest
-            .route_groups
-            .get(&classified.routing_group_id)
-            .ok_or_else(|| {
-                V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-            })?;
-
-        let default_pool = group.pools.get("default").ok_or_else(|| {
-            V3VirtualRouterError::DefaultPoolMissing(classified.routing_group_id.clone())
-        })?;
-        if default_pool.targets.is_empty() {
-            return Err(V3VirtualRouterError::DefaultPoolEmpty(
-                classified.routing_group_id,
-            ));
-        }
-
-        for (pool_id, pool) in &group.pools {
-            if pool_id == DEFAULT_ROUTE {
-                continue;
-            }
-            if pool.match_rule.is_none() {
-                return Err(V3VirtualRouterError::PoolMatchMissing {
-                    group_id: classified.routing_group_id.clone(),
-                    pool_id: pool_id.clone(),
-                });
-            }
-        }
-
-        // Ordinary request. The classifier hands over its current-turn
-        // candidate signals in the fixed order (hosted web_search >
-        // multimodal > longcontext > coding > thinking > search > tools >
-        // default). Take the first candidate that maps to a configured,
-        // non-empty classification pool, then capture its declared default
-        // successor. Do not synthesize implicit capability pools or append any
-        // other classification pool.
-        let mut selected_pool: Option<&V3RoutePoolManifest> = None;
-        for candidate in &classified.facts.route_classification.candidates {
-            if candidate == DEFAULT_ROUTE
-                || (has_image && candidate != "multimodal")
-                || (!has_image && has_unprojected_history_images)
-            {
-                continue;
-            }
-            if let Some(pool) = select_best_matching_pool(
-                &classified.routing_group_id,
-                &group.pools,
-                &classified.facts,
-                Some(candidate),
-                |pool_id, rule| pool_route_signal_matches(pool_id, rule, candidate),
-            )? {
-                selected_pool = Some(pool);
-                break;
-            }
-        }
-        // Default is the unconditional floor: when no other pool is
-        // configured, is empty, or does not satisfy the candidate signal, the
-        // request is served by the required non-empty default pool.
-        let selected_pool = selected_pool.unwrap_or(default_pool);
-        let mut tiers = vec![build_plan_tier(selected_pool)];
-        if selected_pool.id != DEFAULT_ROUTE {
-            tiers.push(build_plan_tier(default_pool));
-        }
-
-        Ok(V3Router06RoutePoolResolved {
-            server_id: classified.server_id,
-            routing_group_id: classified.routing_group_id,
-            facts: classified.facts,
-            tiers,
-        })
+        resolve_classified_pool_plan(
+            manifest,
+            classified,
+            has_image,
+            has_unprojected_history_images,
+        )
     }
 
     pub fn hit_opaque_target_plan_once(
@@ -466,6 +346,130 @@ impl V3VirtualRouter {
     }
 }
 
+fn resolve_compaction_pool_plan(
+    manifest: &V3Config05ManifestPublished,
+    classified: V3Router05RequestClassified,
+) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
+    let group = manifest
+        .route_groups
+        .get(&classified.routing_group_id)
+        .ok_or_else(|| {
+            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
+        })?;
+    let compact_route_object = group.compact_route_object.as_deref().ok_or_else(|| {
+        V3VirtualRouterError::RouteObjectMissing {
+            group_id: classified.routing_group_id.clone(),
+            route_object: "compact".to_string(),
+        }
+    })?;
+    let compact_pool_id = group
+        .route_pool_for_object(compact_route_object)
+        .ok_or_else(|| V3VirtualRouterError::RouteObjectMissing {
+            group_id: classified.routing_group_id.clone(),
+            route_object: compact_route_object.to_string(),
+        })?;
+    resolve_single_pool_plan(manifest, classified, compact_pool_id)
+}
+
+fn resolve_classified_pool_plan(
+    manifest: &V3Config05ManifestPublished,
+    classified: V3Router05RequestClassified,
+    has_image: bool,
+    has_unprojected_history_images: bool,
+) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
+    let group = manifest
+        .route_groups
+        .get(&classified.routing_group_id)
+        .ok_or_else(|| {
+            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
+        })?;
+
+    let default_pool = group.pools.get("default").ok_or_else(|| {
+        V3VirtualRouterError::DefaultPoolMissing(classified.routing_group_id.clone())
+    })?;
+    if default_pool.targets.is_empty() {
+        return Err(V3VirtualRouterError::DefaultPoolEmpty(
+            classified.routing_group_id,
+        ));
+    }
+
+    for (pool_id, pool) in &group.pools {
+        if pool_id == DEFAULT_ROUTE {
+            continue;
+        }
+        if pool.match_rule.is_none() {
+            return Err(V3VirtualRouterError::PoolMatchMissing {
+                group_id: classified.routing_group_id.clone(),
+                pool_id: pool_id.clone(),
+            });
+        }
+    }
+
+    let mut selected_pool: Option<&V3RoutePoolManifest> = None;
+    for candidate in &classified.facts.route_classification.candidates {
+        if candidate == DEFAULT_ROUTE
+            || (has_image && candidate != "multimodal")
+            || (!has_image && has_unprojected_history_images)
+        {
+            continue;
+        }
+        if let Some(pool) = select_best_matching_pool(
+            &classified.routing_group_id,
+            &group.pools,
+            &classified.facts,
+            Some(candidate),
+            |pool_id, rule| pool_route_signal_matches(pool_id, rule, candidate),
+        )? {
+            selected_pool = Some(pool);
+            break;
+        }
+    }
+    let selected_pool = selected_pool.unwrap_or(default_pool);
+    let mut tiers = vec![build_plan_tier(selected_pool)];
+    if selected_pool.id != DEFAULT_ROUTE {
+        tiers.push(build_plan_tier(default_pool));
+    }
+
+    Ok(V3Router06RoutePoolResolved {
+        server_id: classified.server_id,
+        routing_group_id: classified.routing_group_id,
+        facts: classified.facts,
+        tiers,
+    })
+}
+
+fn resolve_single_pool_plan(
+    manifest: &V3Config05ManifestPublished,
+    classified: V3Router05RequestClassified,
+    pool_id: &str,
+) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
+    let group = manifest
+        .route_groups
+        .get(&classified.routing_group_id)
+        .ok_or_else(|| {
+            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
+        })?;
+    let pool = group
+        .pools
+        .get(pool_id)
+        .ok_or_else(|| V3VirtualRouterError::PoolMissing {
+            group_id: classified.routing_group_id.clone(),
+            pool_id: pool_id.to_string(),
+        })?;
+    if pool.targets.is_empty() {
+        return Err(V3VirtualRouterError::PoolEmpty {
+            group_id: classified.routing_group_id.clone(),
+            pool_id: pool_id.to_string(),
+        });
+    }
+    Ok(V3Router06RoutePoolResolved {
+        server_id: classified.server_id,
+        routing_group_id: classified.routing_group_id,
+        facts: classified.facts,
+        tiers: vec![build_plan_tier(pool)],
+    })
+}
+
 fn build_plan_tier(pool: &V3RoutePoolManifest) -> V3Router06SelectionPlanTier {
     V3Router06SelectionPlanTier {
         pool_id: pool.id.clone(),
@@ -485,33 +489,42 @@ fn select_best_matching_pool<'a, F>(
 where
     F: FnMut(&str, &V3RoutePoolMatchManifest) -> bool,
 {
-    let mut matches = pools
-        .iter()
-        .filter_map(|(pool_id, pool)| {
-            if pool_id == DEFAULT_ROUTE || pool.targets.is_empty() {
-                return None;
+    let mut best: Option<(i32, &'a str, &'a V3RoutePoolManifest)> = None;
+    let mut ties: Vec<String> = Vec::new();
+    for (pool_id, pool) in pools {
+        if pool_id == DEFAULT_ROUTE || pool.targets.is_empty() {
+            continue;
+        }
+        let Some(rule) = pool.match_rule.as_ref() else {
+            continue;
+        };
+        if !(pool_matches(rule, facts, route_signal) && candidate_matches(pool_id, rule)) {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((rule.precedence, pool_id.as_str(), pool));
             }
-            let rule = pool.match_rule.as_ref()?;
-            (pool_matches(rule, facts, route_signal) && candidate_matches(pool_id, rule))
-                .then_some((rule.precedence, pool_id.as_str(), pool))
-        })
-        .collect::<Vec<_>>();
-    matches.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
-    let Some((best_precedence, _, best_pool)) = matches.first().copied() else {
-        return Ok(None);
-    };
-    let equally_ranked = matches
-        .iter()
-        .take_while(|(precedence, _, _)| *precedence == best_precedence)
-        .map(|(_, pool_id, _)| (*pool_id).to_string())
-        .collect::<Vec<_>>();
-    if equally_ranked.len() > 1 {
+            Some((best_prec, _, _)) if rule.precedence < best_prec => {
+                ties.clear();
+                best = Some((rule.precedence, pool_id.as_str(), pool));
+            }
+            Some((best_prec, best_id, _)) if rule.precedence == best_prec => {
+                if ties.is_empty() {
+                    ties.push(best_id.to_string());
+                }
+                ties.push(pool_id.clone());
+            }
+            Some(_) => {}
+        }
+    }
+    if !ties.is_empty() {
         return Err(V3VirtualRouterError::AmbiguousPoolMatches {
             group_id: group_id.to_string(),
-            pool_ids: equally_ranked,
+            pool_ids: ties,
         });
     }
-    Ok(Some(best_pool))
+    Ok(best.map(|(_, _, pool)| pool))
 }
 
 /// `provider.model` direct routing, matching the V2 engine semantics: when the
@@ -608,11 +621,9 @@ fn ordered_target_indices(
     advance_state: bool,
 ) -> Vec<usize> {
     match strategy {
-        V3SelectionStrategy::Priority => priority_tier_indices(targets, |target| target.priority)
-            .into_iter()
-            .flatten()
-            .collect(),
-        V3SelectionStrategy::Sticky | V3SelectionStrategy::ActiveQueue => {
+        V3SelectionStrategy::Priority
+        | V3SelectionStrategy::Sticky
+        | V3SelectionStrategy::ActiveQueue => {
             priority_tier_indices(targets, |target| target.priority)
                 .into_iter()
                 .flatten()
@@ -705,15 +716,27 @@ fn swrr_order(
     order
 }
 
-fn semantic_target_key(target: &V3RoutePoolTargetManifest) -> String {
-    format!(
-        "{:?}|{}|{}|{}|{}|{}",
-        target.kind,
-        target.id.as_deref().unwrap_or(""),
-        target.provider.as_deref().unwrap_or(""),
-        target.model.as_deref().unwrap_or(""),
-        target.key.as_deref().unwrap_or(""),
-        target.interface.as_deref().unwrap_or("")
+fn semantic_target_key(
+    target: &V3RoutePoolTargetManifest,
+) -> (
+    u8,
+    Option<&str>,
+    Option<&str>,
+    Option<&str>,
+    Option<&str>,
+    Option<&str>,
+) {
+    let kind_rank = match target.kind {
+        V3RouteTargetKind::ProviderModel => 0,
+        V3RouteTargetKind::Forwarder => 1,
+    };
+    (
+        kind_rank,
+        target.id.as_deref(),
+        target.provider.as_deref(),
+        target.model.as_deref(),
+        target.key.as_deref(),
+        target.interface.as_deref(),
     )
 }
 

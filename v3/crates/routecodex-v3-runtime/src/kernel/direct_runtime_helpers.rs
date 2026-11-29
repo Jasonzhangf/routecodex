@@ -71,19 +71,25 @@ fn v3_direct_selected_available_for_send(
                     .available
         })
     });
-    selected_available_in_session
-        || (expanded.is_some_and(|_| admitted_candidate_count > 1)
-            && !session_alternative_available
-            && !failed_candidates.contains(&selected_key)
-            && provider_health
-                .availability_for_interface(
-                    &selected.candidate.provider_id,
-                    &selected.candidate.interface_id,
-                    Some(&selected.candidate.auth_alias),
-                    Some(&selected.candidate.model_id),
-                    now_epoch_ms,
-                )
-                .available)
+    let global_projection = provider_health.availability_for_interface(
+        &selected.candidate.provider_id,
+        &selected.candidate.interface_id,
+        Some(&selected.candidate.auth_alias),
+        Some(&selected.candidate.model_id),
+        now_epoch_ms,
+    );
+    let cooled_fallback_eligible = expanded.is_some_and(|_| admitted_candidate_count > 1)
+        && !session_alternative_available
+        && !failed_candidates.contains(&selected_key)
+        && (global_projection.available
+            || (routecodex_v3_target::V3TargetInterpreter::ignores_single_candidate_automatic_cooldown(
+                1,
+                &selected_projection.blocked_scopes,
+            ) && routecodex_v3_target::V3TargetInterpreter::ignores_single_candidate_automatic_cooldown(
+                1,
+                &global_projection.blocked_scopes,
+            )));
+    selected_available_in_session || cooled_fallback_eligible
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyResult {
@@ -852,6 +858,241 @@ targets = [
             ),
             "a multi-candidate pool must not exempt a cooled provider from the send gate"
         );
+    }
+
+    #[test]
+    fn send_gate_admits_cooled_fallback_when_all_multi_pool_candidates_are_cooled() {
+        let source = r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 1
+routing_group = "g"
+[providers.a]
+type = "responses"
+base_url = "http://a.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [{ alias = "ka", env = "KEY_A" }] }
+[providers.a.models.m]
+capabilities = ["text"]
+[providers.b]
+type = "responses"
+base_url = "http://b.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [{ alias = "kb", env = "KEY_B" }] }
+[providers.b.models.m]
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "a", model = "m", key = "ka", priority = 2 },
+  { kind = "provider_model", provider = "b", model = "m", key = "kb", priority = 1 },
+]
+"#;
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(source).expect("always-available authoring"),
+        )
+        .expect("always-available manifest");
+        let now_ms = 1_767_232_800_000;
+        let expanded = expanded_candidates(&manifest);
+        let candidate_a = expanded
+            .candidates
+            .iter()
+            .find(|candidate| candidate.provider_id == "a")
+            .expect("provider a candidate")
+            .clone();
+        let selected = routecodex_v3_target::V3Target10ConcreteProviderSelected {
+            route: expanded.route.clone(),
+            candidate: candidate_a.clone(),
+            candidate_count: expanded.candidates.len(),
+            unavailable_candidates: Vec::new(),
+            attempts: 1,
+            default_floor_protected: false,
+            occurrence: candidate_a.occurrences[0].clone(),
+            active_selection: None,
+        };
+        let provider_health = crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(
+            &manifest,
+        );
+        provider_health
+            .store()
+            .record_provider_cooldown_failure_for_interface(
+                routecodex_v3_provider_responses::V3ProviderIdentityRef::new(
+                    "a",
+                    Some("ka"),
+                    Some("m"),
+                ),
+                "default",
+                "test cooldown",
+                now_ms,
+                600_000,
+            )
+            .expect("cooldown a");
+        provider_health
+            .store()
+            .record_provider_cooldown_failure_for_interface(
+                routecodex_v3_provider_responses::V3ProviderIdentityRef::new(
+                    "b",
+                    Some("kb"),
+                    Some("m"),
+                ),
+                "default",
+                "test cooldown",
+                now_ms,
+                600_000,
+            )
+            .expect("cooldown b");
+
+        struct AllCooled;
+        impl V3ProviderAvailabilityReader for AllCooled {
+            fn availability_for_interface(
+                &self,
+                provider_id: &str,
+                interface_id: &str,
+                auth_alias: Option<&str>,
+                model_id: Option<&str>,
+                _now_ms: u64,
+            ) -> V3ProviderAvailabilityProjection {
+                V3ProviderAvailabilityProjection {
+                    provider_id: provider_id.to_string(),
+                    interface_id: interface_id.to_string(),
+                    auth_alias: auth_alias.map(ToOwned::to_owned),
+                    model_id: model_id.map(ToOwned::to_owned),
+                    available: false,
+                    blocked_scopes: vec![
+                        "provider_key_health_cooldown".to_string(),
+                        "provider_cooldown_probe_pending".to_string(),
+                    ],
+                }
+            }
+
+            fn availability(
+                &self,
+                provider_id: &str,
+                auth_alias: Option<&str>,
+                model_id: Option<&str>,
+                now_ms: u64,
+            ) -> V3ProviderAvailabilityProjection {
+                self.availability_for_interface(
+                    provider_id,
+                    "default",
+                    auth_alias,
+                    model_id,
+                    now_ms,
+                )
+            }
+        }
+
+        assert!(
+            v3_direct_selected_available_for_send(
+                &selected,
+                Some(&expanded),
+                &AllCooled,
+                &provider_health,
+                &BTreeSet::new(),
+                now_ms,
+            ),
+            "when every candidate in a multi-candidate pool is only in automatic cooldown, untried cooled candidate must be admitted"
+        );
+
+        let mut failed = BTreeSet::new();
+        failed.insert(candidate_key(&selected.candidate));
+        assert!(
+            !v3_direct_selected_available_for_send(
+                &selected,
+                Some(&expanded),
+                &AllCooled,
+                &provider_health,
+                &failed,
+                now_ms,
+            ),
+            "already-failed candidate in this request must remain excluded"
+        );
+    }
+
+    #[test]
+    fn cooled_pool_selects_fastest_recovering_candidate_first() {
+        let source = r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 1
+routing_group = "g"
+[providers.slow]
+type = "responses"
+base_url = "http://slow.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [{ alias = "k1", env = "KEY_SLOW" }] }
+[providers.slow.models.m]
+capabilities = ["text"]
+[providers.fast]
+type = "responses"
+base_url = "http://fast.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [{ alias = "k2", env = "KEY_FAST" }] }
+[providers.fast.models.m]
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "slow", model = "m", key = "k1", priority = 10 },
+  { kind = "provider_model", provider = "fast", model = "m", key = "k2", priority = 1 },
+]
+"#;
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(source).expect("authoring"),
+        )
+        .expect("manifest");
+        let expanded = expanded_candidates(&manifest);
+        struct CooledOrderReader;
+        impl routecodex_v3_provider_responses::V3ProviderSchedulingReader for CooledOrderReader {
+            fn scheduling_projection(
+                &self,
+                provider_id: &str,
+                auth_alias: &str,
+                model_id: &str,
+                priority: i32,
+                base_weight: u32,
+                _now_ms: u64,
+            ) -> routecodex_v3_provider_responses::V3ProviderSchedulingProjection {
+                let mut p = routecodex_v3_provider_responses::V3ProviderSchedulingProjection::new(
+                    provider_id,
+                    "default",
+                    auth_alias,
+                    model_id,
+                    priority,
+                    1_000,
+                    base_weight,
+                );
+                p.available = false;
+                p.blocked_scopes = vec!["provider_key_health_cooldown".to_string()];
+                p
+            }
+
+            fn scheduling_cooldown_until_ms_for_interface(
+                &self,
+                key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+                _interface_id: &str,
+            ) -> Option<u64> {
+                match key_ref.provider_id {
+                    "slow" => Some(10_000),
+                    "fast" => Some(2_000),
+                    _ => None,
+                }
+            }
+        }
+        let interpreter = routecodex_v3_target::V3TargetInterpreter::default();
+        let sticky = routecodex_v3_target::V3StickySelectionScope::new("s", "g", "sess-1");
+        let selected = interpreter
+            .select_available_with_health_sticky(
+                expanded,
+                &CooledOrderReader,
+                1_000,
+                0,
+                &sticky,
+            )
+            .expect("select fastest recovering cooled candidate");
+        assert_eq!(selected.candidate.provider_id, "fast");
     }
 }
 

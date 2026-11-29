@@ -22,6 +22,25 @@ impl V3ProviderHealthStore {
         model_id: Option<&str>,
         now_ms: u64,
     ) -> Result<V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthError> {
+        self.acquire_provider_business_recovery_trial_for_interface_with_options(
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            now_ms,
+            false,
+        )
+    }
+
+    pub fn acquire_provider_business_recovery_trial_for_interface_with_options(
+        &self,
+        provider_id: &str,
+        interface_id: &str,
+        auth_alias: Option<&str>,
+        model_id: Option<&str>,
+        now_ms: u64,
+        allow_before_expiry: bool,
+    ) -> Result<V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthError> {
         let mut state = self
             .state
             .write()
@@ -44,12 +63,13 @@ impl V3ProviderHealthStore {
             return Ok(V3ProviderBusinessRecoveryAcquisition::NotRequired);
         }
         if probe_state.active_probe.is_some()
-            || probe_state
-                .blocked_until_ms
-                .is_some_and(|deadline| deadline > now_ms)
-            || probe_state
-                .next_probe_at_ms
-                .is_some_and(|deadline| deadline > now_ms)
+            || (!allow_before_expiry
+                && (probe_state
+                    .blocked_until_ms
+                    .is_some_and(|deadline| deadline > now_ms)
+                    || probe_state
+                        .next_probe_at_ms
+                        .is_some_and(|deadline| deadline > now_ms)))
             || precool_observation_conflicts(&state, &key, model_id)
         {
             return Ok(V3ProviderBusinessRecoveryAcquisition::Contended);

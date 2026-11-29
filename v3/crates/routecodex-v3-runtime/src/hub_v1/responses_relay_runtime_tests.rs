@@ -201,6 +201,10 @@ async fn execution_control_payload_architecture_relay_reselection_returns_typed_
         crate::nodes::V3Execution11ProtocolDecisionMode::SameProtocolDirect
     );
     assert_eq!(
+        handoff.request_payload,
+        json!({"model": "client-model", "input": "hello"})
+    );
+    assert_eq!(
         handoff
             .request_execution_control
             .attempt_budget()
@@ -215,6 +219,64 @@ async fn execution_control_payload_architecture_relay_reselection_returns_typed_
             .as_slice(),
         &["relay_first".to_string()]
     );
+}
+
+#[tokio::test]
+async fn relay_direct_handoff_preserves_native_responses_payload_with_tools_and_agent_items() {
+    std::env::set_var("RELAY_FIRST_KEY", "relay-secret");
+    std::env::set_var("DIRECT_SECOND_KEY", "direct-secret");
+    let manifest = anthropic_relay_then_responses_direct_manifest();
+    let transport = RelayFailsBeforeDirectHandoffTransport {
+        provider_ids: Mutex::new(Vec::new()),
+    };
+    let client_payload = json!({
+        "model": "client-model",
+        "instructions": "Keep exact Responses wire fields.",
+        "input": [
+            {"role": "user", "content": "Inspect and patch"},
+            {"type": "agent_message", "content": [{"type": "input_text", "text": "agent step"}]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Running tools"}]},
+            {"type": "custom_tool_call", "call_id": "call_custom_1", "name": "apply_patch", "input": "*** Begin Patch ***"},
+            {"type": "custom_tool_call_output", "call_id": "call_custom_1", "output": "ok"}
+        ],
+        "tools": [
+            {"type": "custom", "name": "apply_patch", "description": "Apply patch"},
+            {"type": "function", "name": "exec_command", "parameters": {"type": "object"}}
+        ],
+        "stream": false
+    });
+
+    let output = execute_v3_responses_relay_runtime_inner(
+        &manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: "test".to_string(),
+            failure_session_scope: V3ProviderFailureSessionScope::new(
+                "test",
+                "default",
+                "relay-direct-native-payload-session",
+            )
+            .expect("session scope"),
+            request_id: "req-relay-direct-native-payload".to_string(),
+            payload: client_payload.clone(),
+        },
+        &transport,
+        V3ProviderFailureRuntimeHealth::from_manifest(&manifest),
+        V3ResponsesRelayRetryPolicy::default(),
+        false,
+        None,
+        None,
+        None,
+        None,
+        BTreeSet::new(),
+        V3ResponsesRelayRuntimeSeeds::default(),
+    )
+    .await
+    .expect("Relay failure must return typed Direct handoff");
+
+    let handoff = output
+        .protocol_direct_handoff
+        .expect("Relay reselection must hand off to SameProtocolDirect");
+    assert_eq!(handoff.request_payload, client_payload);
 }
 
 struct RecordingChatTransport {

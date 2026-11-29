@@ -309,7 +309,8 @@ fn build_responses_wire_payload_with_registry(
     {
         return Err(V3ProviderError::InvalidStreamIntent { request_id });
     }
-    validate_current_responses_data_images(&request_id, &current_request_body)?;
+    WirePreSendOperator::from_config(WirePreSendConfig::default())
+        .apply(&request_id, &current_request_body)?;
     let actual_model = current_request_body
         .get("model")
         .and_then(Value::as_str)
@@ -1103,6 +1104,38 @@ fn normalize_openai_chat_function_tools(
         normalized.push(Value::Object(dual));
     }
     Ok(normalized)
+}
+
+/// Configuration for pre-send wire operators executed by the wire skeleton.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WirePreSendConfig {
+    validate_current_turn_data_images: bool,
+}
+
+impl Default for WirePreSendConfig {
+    fn default() -> Self {
+        Self {
+            validate_current_turn_data_images: true,
+        }
+    }
+}
+
+/// Pre-send wire operator chain configured from `WirePreSendConfig`.
+struct WirePreSendOperator {
+    config: WirePreSendConfig,
+}
+
+impl WirePreSendOperator {
+    fn from_config(config: WirePreSendConfig) -> Self {
+        Self { config }
+    }
+
+    fn apply(&self, request_id: &str, body: &Value) -> Result<(), V3ProviderError> {
+        if self.config.validate_current_turn_data_images {
+            validate_current_responses_data_images(request_id, body)?;
+        }
+        Ok(())
+    }
 }
 
 fn validate_current_responses_data_images(

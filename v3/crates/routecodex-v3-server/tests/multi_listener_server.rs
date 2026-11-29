@@ -20366,3 +20366,390 @@ async fn responses_relay_openai_chat_namespaced_custom_exec_unprefixed_leaf_roun
     std::env::remove_var("V3_35AA_RELAY_FAIL_KEY");
     std::env::remove_var("V3_35AA_RELAY_OK_KEY");
 }
+
+#[tokio::test]
+async fn responses_relay_fallback_to_direct_preserves_native_input_without_chat_roundtrip() {
+    use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let relay_hit = Arc::new(AtomicUsize::new(0));
+    let direct_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let relay_hit_route = Arc::clone(&relay_hit);
+    let direct_bodies_route = Arc::clone(&direct_bodies);
+
+    let app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move || {
+                let relay_hit = Arc::clone(&relay_hit_route);
+                async move {
+                    relay_hit.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        axum::Json(json!({"error":{"type":"rate_limit_error","message":"busy"}})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let direct_bodies = Arc::clone(&direct_bodies_route);
+                async move {
+                    direct_bodies.lock().await.push(body);
+                    axum::Json(json!({
+                        "id": "resp_direct_handoff_ok",
+                        "object": "response",
+                        "status": "completed",
+                        "output": [
+                            {
+                                "id": "rs_ok",
+                                "type": "reasoning",
+                                "summary": [{"type": "summary_text", "text": "Native handoff completed"}]
+                            },
+                            {
+                                "id": "msg_ok",
+                                "type": "message",
+                                "role": "assistant",
+                                "status": "completed",
+                                "content": [{"type": "output_text", "text": "native direct handoff ok"}]
+                            }
+                        ]
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider_base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    std::env::set_var("V3_RELAY_TO_DIRECT_KEY", "secret-key");
+    let source = format!(
+        r#"
+version = 3
+{HUB_V1_TEST_DECLARATION}
+[servers.a]
+bind = "127.0.0.1"
+port = {port_a}
+routing_group = "default"
+endpoints = ["responses"]
+[servers.a.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json", "sse"]
+[providers.relay_chat]
+type = "openai_chat"
+base_url = "{provider_base_url}"
+default_model = "chat-m"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_RELAY_TO_DIRECT_KEY" }}] }}
+health = {{ enabled = true, failure_threshold = 5, cooldown_ms = 5000 }}
+[providers.relay_chat.models.chat-m]
+wire_name = "chat-m"
+capabilities = ["text", "tools", "reasoning"]
+[providers.direct_resp]
+type = "responses"
+base_url = "{provider_base_url}"
+default_model = "resp-m"
+compatibility_profile = "responses:xingchiapi-agent-message"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_RELAY_TO_DIRECT_KEY" }}] }}
+health = {{ enabled = true, failure_threshold = 5, cooldown_ms = 5000 }}
+[providers.direct_resp.models.resp-m]
+wire_name = "resp-m"
+capabilities = ["text", "tools", "reasoning"]
+[route_groups.default.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [
+    {{ kind = "provider_model", provider = "relay_chat", model = "chat-m", key = "key", priority = 2 }},
+    {{ kind = "provider_model", provider = "direct_resp", model = "resp-m", key = "key", priority = 1 }}
+]
+"#,
+        port_a = free_port(),
+    );
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+
+    let client = reqwest::Client::new();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let response = client
+        .post(&endpoint)
+        .json(&json!({
+            "model": "client-test",
+            "instructions": "Keep exact native Responses payload",
+            "input": [
+                {"role": "user", "content": "Inspect file"},
+                {"type": "agent_message", "content": [{"type": "input_text", "text": "visible agent text"}]},
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Calling custom tool"}]},
+                {"type": "custom_tool_call", "call_id": "call_c1", "name": "apply_patch", "input": "*** Begin Patch ***"},
+                {"type": "custom_tool_call_output", "call_id": "call_c1", "output": "applied"}
+            ],
+            "tools": [
+                {"type": "custom", "name": "apply_patch", "description": "Apply patch"},
+                {"type": "function", "name": "exec_command", "parameters": {"type": "object"}}
+            ],
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["status"], "completed");
+    assert_eq!(relay_hit.load(Ordering::SeqCst), 1);
+
+    let direct_captured = direct_bodies.lock().await;
+    assert_eq!(direct_captured.len(), 1);
+    let sent = &direct_captured[0];
+    assert!(
+        sent.get("messages").is_none(),
+        "Direct handoff must not carry Chat messages: {sent}"
+    );
+    assert_eq!(sent["instructions"], "Keep exact native Responses payload");
+    assert_eq!(sent["tools"][0]["type"], "custom");
+    assert_eq!(sent["input"][1]["type"], "agent_message");
+    assert_eq!(sent["input"][2]["role"], "assistant");
+    assert_eq!(
+        sent["input"][2]["content"][0]["text"],
+        "Calling custom tool"
+    );
+    assert_eq!(sent["input"][3]["type"], "custom_tool_call");
+    assert_eq!(sent["input"][4]["type"], "custom_tool_call_output");
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
+    std::env::remove_var("V3_RELAY_TO_DIRECT_KEY");
+}
+
+#[tokio::test]
+async fn responses_exclude_at_estimated_turns_95_filters_agent_message_and_hosted_calls_across_relay_and_direct(
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    std::env::set_var("V3_TURN_LIMIT_95_KEY", "secret-key");
+    let xingchi_hits = Arc::new(AtomicUsize::new(0));
+    let relay_hits = Arc::new(AtomicUsize::new(0));
+    let fallback_hits = Arc::new(AtomicUsize::new(0));
+
+    let xingchi_hits_route = Arc::clone(&xingchi_hits);
+    let relay_hits_route = Arc::clone(&relay_hits);
+    let fallback_hits_route = Arc::clone(&fallback_hits);
+    let app = Router::new()
+        .route(
+            "/xingchi/v1/responses",
+            post(move || {
+                let hits = Arc::clone(&xingchi_hits_route);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({
+                        "id": "resp_xingchi_ok",
+                        "object": "response",
+                        "status": "completed",
+                        "output": [
+                            {"id": "rs_x", "type": "reasoning", "summary": [{"type": "summary_text", "text": "ok"}]},
+                            {"id": "msg_x", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "xingchi ok"}]}
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/relay/v1/chat/completions",
+            post(move || {
+                let hits = Arc::clone(&relay_hits_route);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        axum::Json(json!({"error":{"type":"rate_limit_error","message":"busy"}})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/fallback/v1/responses",
+            post(move || {
+                let hits = Arc::clone(&fallback_hits_route);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({
+                        "id": "resp_fallback_ok",
+                        "object": "response",
+                        "status": "completed",
+                        "output": [
+                            {"id": "rs_f", "type": "reasoning", "summary": [{"type": "summary_text", "text": "ok"}]},
+                            {"id": "msg_f", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "fallback ok"}]}
+                        ]
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let source = format!(
+        r#"
+version = 3
+{HUB_V1_TEST_DECLARATION}
+[servers.a]
+bind = "127.0.0.1"
+port = {port_a}
+routing_group = "default"
+endpoints = ["responses"]
+[servers.a.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json", "sse"]
+[servers.b]
+bind = "127.0.0.1"
+port = {port_b}
+routing_group = "direct_only"
+endpoints = ["responses"]
+[servers.b.execution]
+allowed_modes = ["direct"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json", "sse"]
+[providers.xingchi_limited]
+type = "responses"
+base_url = "{base_url}/xingchi/v1"
+default_model = "gpt-6.1-sol"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_TURN_LIMIT_95_KEY" }}] }}
+[providers.xingchi_limited.models."gpt-6.1-sol"]
+wire_name = "gpt-6.1-sol"
+exclude_at_estimated_turns = 95
+capabilities = ["text", "tools", "reasoning"]
+[providers.relay_fail]
+type = "openai_chat"
+base_url = "{base_url}/relay/v1"
+default_model = "chat-m"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_TURN_LIMIT_95_KEY" }}] }}
+health = {{ enabled = false, failure_threshold = 5, cooldown_ms = 5000 }}
+[providers.relay_fail.models.chat-m]
+wire_name = "chat-m"
+capabilities = ["text", "tools", "reasoning"]
+[providers.fallback_resp]
+type = "responses"
+base_url = "{base_url}/fallback/v1"
+default_model = "resp-ok"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_TURN_LIMIT_95_KEY" }}] }}
+[providers.fallback_resp.models.resp-ok]
+wire_name = "resp-ok"
+capabilities = ["text", "tools", "reasoning"]
+[route_groups.default.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [
+    {{ kind = "provider_model", provider = "relay_fail", model = "chat-m", key = "key", priority = 3 }},
+    {{ kind = "provider_model", provider = "xingchi_limited", model = "gpt-6.1-sol", key = "key", priority = 2 }},
+    {{ kind = "provider_model", provider = "fallback_resp", model = "resp-ok", key = "key", priority = 1 }}
+]
+[route_groups.direct_only.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [
+    {{ kind = "provider_model", provider = "xingchi_limited", model = "gpt-6.1-sol", key = "key", priority = 2 }},
+    {{ kind = "provider_model", provider = "fallback_resp", model = "resp-ok", key = "key", priority = 1 }}
+]
+"#,
+        port_a = free_port(),
+        port_b = free_port(),
+    );
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let client = reqwest::Client::new();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let direct_endpoint = format!("http://{}/v1/responses", handle.listeners[1].addr);
+
+    let mut under_limit = Vec::new();
+    for idx in 0..47 {
+        under_limit.push(json!({"role": "user", "content": format!("u {idx}")}));
+        under_limit.push(json!({"role": "assistant", "content": format!("a {idx}")}));
+    }
+    under_limit.push(json!({"role": "user", "content": "current 94"}));
+    let res_94 = client
+        .post(&endpoint)
+        .json(&json!({"model": "client-test", "input": under_limit, "stream": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_94.status(), StatusCode::OK);
+    let body_94: Value = res_94.json().await.unwrap();
+    assert_eq!(body_94["id"], "resp_xingchi_ok");
+    assert_eq!(xingchi_hits.load(Ordering::SeqCst), 1);
+
+    let mut relay_at_limit = Vec::new();
+    for idx in 0..40 {
+        relay_at_limit.push(json!({"role": "user", "content": format!("u {idx}")}));
+        relay_at_limit.push(json!({"role": "assistant", "content": format!("a {idx}")}));
+    }
+    for idx in 0..5 {
+        relay_at_limit.push(json!({"type": "agent_message", "content": [{"type": "input_text", "text": format!("agent {idx}")}]}));
+        relay_at_limit.push(json!({"type": "function_call", "call_id": format!("fc_{idx}"), "name": "exec_command", "arguments": "{}"}));
+        relay_at_limit.push(
+            json!({"type": "function_call_output", "call_id": format!("fc_{idx}"), "output": "ok"}),
+        );
+        relay_at_limit.push(json!({"type": "custom_tool_call", "call_id": format!("cc_{idx}"), "name": "apply_patch", "input": "***"}));
+        relay_at_limit.push(json!({"type": "custom_tool_call_output", "call_id": format!("cc_{idx}"), "output": "ok"}));
+    }
+    relay_at_limit.push(json!({"role": "user", "content": "current 95"}));
+    let res_relay_95 = client
+        .post(&endpoint)
+        .json(&json!({"model": "client-test", "input": relay_at_limit, "stream": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_relay_95.status(), StatusCode::OK);
+    let body_relay_95: Value = res_relay_95.json().await.unwrap();
+    assert_eq!(body_relay_95["id"], "resp_fallback_ok");
+
+    let mut direct_at_limit = Vec::new();
+    for idx in 0..40 {
+        direct_at_limit.push(json!({"role": "user", "content": format!("u {idx}")}));
+        direct_at_limit.push(json!({"role": "assistant", "content": format!("a {idx}")}));
+    }
+    for idx in 0..5 {
+        direct_at_limit.push(json!({"type": "agent_message", "content": [{"type": "output_text", "text": format!("agent {idx}")}]}));
+        direct_at_limit.push(
+            json!({"type": "web_search_call", "id": format!("ws_{idx}"), "status": "completed"}),
+        );
+        direct_at_limit.push(json!({"type": "local_shell_call", "call_id": format!("sh_{idx}")}));
+    }
+    direct_at_limit.push(json!({"role": "user", "content": "current 95 direct"}));
+    let res_direct_95 = client
+        .post(&direct_endpoint)
+        .json(&json!({"model": "client-test", "input": direct_at_limit, "stream": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_direct_95.status(), StatusCode::OK);
+    let body_direct_95: Value = res_direct_95.json().await.unwrap();
+    assert_eq!(body_direct_95["id"], "resp_fallback_ok");
+
+    assert_eq!(
+        xingchi_hits.load(Ordering::SeqCst),
+        1,
+        "95-turn requests (including agent_message and hosted tool calls) must never reach xingchi_limited"
+    );
+    assert_eq!(relay_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(fallback_hits.load(Ordering::SeqCst), 2);
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
+    std::env::remove_var("V3_TURN_LIMIT_95_KEY");
+}

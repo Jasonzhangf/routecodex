@@ -518,13 +518,18 @@ pub(crate) fn estimate_history_turns(body: &Value, entry_protocol: &str) -> u64 
     for item in items {
         let kind = item.get("type").and_then(Value::as_str);
         match kind {
-            Some("function_call" | "custom_tool_call" | "tool_call") => {
-                // A standalone call can be the entire model reply. Counting
-                // each call is conservative when a reply contains parallel calls.
+            Some("agent_message") => {
                 count += 1;
                 last_is_user = false;
             }
-            Some("function_call_output" | "custom_tool_call_output" | "tool_call_output") => {
+            Some(kind) if kind.ends_with("_call") => {
+                // A standalone call can be the entire model reply (function_call,
+                // custom_tool_call, web_search_call, local_shell_call, apply_patch_call, ...).
+                // Counting each call is conservative when a reply contains parallel calls.
+                count += 1;
+                last_is_user = false;
+            }
+            Some(kind) if kind.ends_with("_call_output") || kind == "tool_search_output" => {
                 last_is_user = false;
             }
             _ => {}
@@ -919,6 +924,22 @@ mod tests {
             {"parts":[{"functionResponse":{"name":"lookup"}}]}
         ]});
         assert_eq!(super::estimate_history_turns(&gemini, "gemini"), 2);
+        let responses_hosted_and_agent = json!({"input":[
+            {"role":"user","content":"start"},
+            {"type":"agent_message","content":[{"type":"output_text","text":"step 1"}]},
+            {"type":"web_search_call","id":"ws_1","status":"completed"},
+            {"type":"tool_search_call","call_id":"ts_1"},
+            {"type":"tool_search_output","call_id":"ts_1","output":"ok"},
+            {"type":"local_shell_call","call_id":"sh_1"},
+            {"type":"local_shell_call_output","call_id":"sh_1","output":"ok"},
+            {"type":"apply_patch_call","call_id":"ap_1"},
+            {"type":"apply_patch_call_output","call_id":"ap_1","output":"ok"},
+            {"role":"user","content":"next"}
+        ]});
+        assert_eq!(
+            super::estimate_history_turns(&responses_hosted_and_agent, "responses"),
+            6
+        );
         let compact = build_v3_router_request_facts_for_entry_with_control(
             &responses,
             "responses",

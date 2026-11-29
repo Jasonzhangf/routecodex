@@ -301,9 +301,7 @@ impl V3ProviderHealthPersistenceWriter {
 }
 
 pub(super) fn start_provider_health_persistence(
-    manifest: &V3Config05ManifestPublished,
     persistence_path: Option<PathBuf>,
-    legacy_persistence_path: Option<PathBuf>,
     prune_scope_suffix: Option<String>,
 ) -> Option<(
     V3ProviderHealthPersistenceWriter,
@@ -311,30 +309,19 @@ pub(super) fn start_provider_health_persistence(
     V3ProviderRateLimitPersistenceEntries,
 )> {
     let path = persistence_path?;
-    let aggregate_legacy = legacy_provider_cooldown_state_path_for_manifest(manifest);
-    let mut preserved = vec![aggregate_legacy];
-    if let Some(legacy) = legacy_persistence_path.as_ref() {
-        preserved.push(legacy.clone());
-    }
-    prune_stale_provider_cooldown_scope_files(
-        &path,
-        legacy_persistence_path.as_deref(),
-        &preserved,
-        prune_scope_suffix.as_deref(),
-    );
-    let mut coordinator =
-        match load_provider_cooldown_coordinator(manifest, path, legacy_persistence_path) {
-            Ok(coordinator) => coordinator,
-            Err(error) => {
-                return Some((
-                    disabled_persistence_writer(format!(
-                        "provider cooldown persistence load failed: {error}"
-                    )),
-                    Vec::new(),
-                    Vec::new(),
-                ))
-            }
-        };
+    prune_stale_provider_cooldown_scope_files(&path, prune_scope_suffix.as_deref());
+    let mut coordinator = match V3ProviderCooldownCoordinator::load(path) {
+        Ok(coordinator) => coordinator,
+        Err(error) => {
+            return Some((
+                disabled_persistence_writer(format!(
+                    "provider cooldown persistence load failed: {error}"
+                )),
+                Vec::new(),
+                Vec::new(),
+            ))
+        }
+    };
     if let Err(error) = coordinator.reset_probe_schedule_for_startup() {
         let entries = coordinator.persisted_entries();
         let episodes = coordinator.persisted_rate_limit_episodes();
@@ -366,12 +353,7 @@ fn disabled_persistence_writer(error: String) -> V3ProviderHealthPersistenceWrit
 /// `provider-cooldowns-<scope>.json` and the superseded ones are never read
 /// again. Recent generations are kept so a rollback still finds its state;
 /// older ones are removed so the state directory cannot grow per revision.
-fn prune_stale_provider_cooldown_scope_files(
-    current: &Path,
-    legacy: Option<&Path>,
-    preserved: &[PathBuf],
-    scope_suffix: Option<&str>,
-) {
+fn prune_stale_provider_cooldown_scope_files(current: &Path, scope_suffix: Option<&str>) {
     const RETAINED_SCOPE_GENERATIONS: usize = 4;
     /// The state directory is shared by every instance, so age gates deletion:
     /// on the generation count alone the newest-four rule would remove the
@@ -394,25 +376,14 @@ fn prune_stale_provider_cooldown_scope_files(
         .file_name()
         .and_then(|name| name.to_str())
         .map(|name| format!("{name}.tmp."));
-    let legacy_tmp_prefix = legacy
-        .and_then(|path| path.file_name())
-        .and_then(|name| name.to_str())
-        .map(|name| format!("{name}.tmp."));
     let current_lock_name = current
         .file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| format!("{name}.lock"));
-    let legacy_lock_name = legacy
-        .and_then(|path| path.file_name())
         .and_then(|name| name.to_str())
         .map(|name| format!("{name}.lock"));
     let mut superseded = Vec::new();
     for entry in entries.flatten() {
         let candidate = entry.path();
-        if candidate == current
-            || legacy == Some(candidate.as_path())
-            || preserved.iter().any(|path| path == &candidate)
-        {
+        if candidate == current {
             continue;
         }
         let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
@@ -432,10 +403,7 @@ fn prune_stale_provider_cooldown_scope_files(
         if name.contains(".tmp.") {
             let owned_tmp = current_tmp_prefix
                 .as_deref()
-                .is_some_and(|prefix| name.starts_with(prefix))
-                || legacy_tmp_prefix
-                    .as_deref()
-                    .is_some_and(|prefix| name.starts_with(prefix));
+                .is_some_and(|prefix| name.starts_with(prefix));
             if owned_tmp
                 && age.is_some_and(|elapsed| elapsed >= std::time::Duration::from_secs(3600))
             {
@@ -446,7 +414,6 @@ fn prune_stale_provider_cooldown_scope_files(
         if name.ends_with(".json.lock") {
             let companion_name = name.trim_end_matches(".lock");
             let owned_lock = current_lock_name.as_deref() == Some(name)
-                || legacy_lock_name.as_deref() == Some(name)
                 || scope_suffix.is_some_and(|suffix| companion_name.ends_with(suffix));
             let companion_json = PathBuf::from(
                 candidate
@@ -504,32 +471,6 @@ fn prune_stale_provider_cooldown_scope_files(
             let _ = fs::remove_file(&lock_path);
         }
     }
-}
-
-fn load_provider_cooldown_coordinator(
-    manifest: &V3Config05ManifestPublished,
-    path: PathBuf,
-    legacy_path: Option<PathBuf>,
-) -> Result<V3ProviderCooldownCoordinator, String> {
-    if std::env::var_os("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE").is_none() && !path.exists() {
-        if let Some(legacy_path) = legacy_path.filter(|legacy| legacy != &path && legacy.exists()) {
-            let legacy = V3ProviderCooldownCoordinator::load(legacy_path)?;
-            let entries = legacy
-                .persisted_entries()
-                .into_iter()
-                .filter(|(key, _, _)| manifest_contains_cooldown_key(manifest, key))
-                .collect();
-            let mut migrated = V3ProviderCooldownCoordinator::new(path);
-            let episodes = legacy
-                .persisted_rate_limit_episodes()
-                .into_iter()
-                .filter(|(key, _)| manifest_contains_cooldown_key(manifest, key))
-                .collect();
-            migrated.replace_entries_and_rate_limit_episodes(entries, episodes)?;
-            return Ok(migrated);
-        }
-    }
-    V3ProviderCooldownCoordinator::load(path)
 }
 
 pub(super) fn manifest_contains_cooldown_key(
@@ -598,27 +539,6 @@ pub(super) fn provider_cooldown_state_path_for_listener(
         return directory.join(file_name);
     }
     default_provider_cooldown_state_path().with_file_name(file_name)
-}
-
-pub(super) fn legacy_provider_cooldown_state_path_for_manifest(
-    manifest: &V3Config05ManifestPublished,
-) -> PathBuf {
-    let scope = legacy_listener_scope_digest(manifest);
-    default_provider_cooldown_state_path()
-        .with_file_name(format!("provider-cooldowns-{scope}.json"))
-}
-
-/// Legacy migration source for one listener.
-///
-/// The historical file is keyed by the whole listener set, so it carries no
-/// port provenance once the manifest has more than one listener. Preserve the
-/// file, but never copy an unowned aggregate record into every port.
-pub(super) fn legacy_provider_cooldown_state_path_for_listener(
-    manifest: &V3Config05ManifestPublished,
-    _listener: &V3ProviderHealthListenerScope,
-) -> Option<PathBuf> {
-    (enabled_business_listener_count(manifest) <= 1)
-        .then(|| legacy_provider_cooldown_state_path_for_manifest(manifest))
 }
 
 pub(super) fn listener_scoped_state_suffix(listener: &V3ProviderHealthListenerScope) -> String {
@@ -712,14 +632,6 @@ fn digest_hex(digest: impl AsRef<[u8]>) -> String {
         .take(16)
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-fn legacy_listener_scope_digest(manifest: &V3Config05ManifestPublished) -> String {
-    let mut hasher = Sha256::new();
-    for (server_id, server) in manifest.servers.iter().filter(|(_, server)| server.enabled) {
-        update_listener_identity_digest(&mut hasher, server_id, &server.bind, server.port);
-    }
-    digest_hex(hasher.finalize())
 }
 
 fn default_provider_cooldown_state_path() -> PathBuf {
@@ -1200,11 +1112,10 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         let path = root.path().join("provider-cooldowns.json");
         let contents = br#"{"schema_version": 5, "entries": []}"#;
         std::fs::write(&path, contents).expect("write unsupported cooldown state");
-        let manifest = manifest("s", "127.0.0.1", 1);
+        let _manifest = manifest("s", "127.0.0.1", 1);
 
-        let (writer, entries, _) =
-            start_provider_health_persistence(&manifest, Some(path.clone()), None, None)
-                .expect("an unreadable cooldown state must not stop provider health persistence");
+        let (writer, entries, _) = start_provider_health_persistence(Some(path.clone()), None)
+            .expect("an unreadable cooldown state must not stop provider health persistence");
 
         assert!(
             entries.is_empty(),
@@ -1240,11 +1151,10 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         let path = root.path().join("provider-cooldowns.json");
         let contents = b"{not json";
         std::fs::write(&path, contents).expect("write corrupt cooldown state");
-        let manifest = manifest("s", "127.0.0.1", 1);
+        let _manifest = manifest("s", "127.0.0.1", 1);
 
-        let (writer, entries, _) =
-            start_provider_health_persistence(&manifest, Some(path.clone()), None, None)
-                .expect("a corrupt cooldown state must not stop provider health persistence");
+        let (writer, entries, _) = start_provider_health_persistence(Some(path.clone()), None)
+            .expect("a corrupt cooldown state must not stop provider health persistence");
 
         assert!(entries.is_empty());
         let alarm = writer.alarm().expect("persistence alarm");
@@ -1270,13 +1180,12 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
                 60_100,
             )])
             .expect("seed persisted cooldown");
-        let manifest = manifest("s", "127.0.0.1", 1);
+        let _manifest = manifest("s", "127.0.0.1", 1);
         TEST_SPAWN_FAILURE
             .with(|failure| failure.set(Some("injected writer start failure".to_string())));
 
-        let (writer, entries, _) =
-            start_provider_health_persistence(&manifest, Some(path), None, None)
-                .expect("spawn failure must keep provider health persistence available");
+        let (writer, entries, _) = start_provider_health_persistence(Some(path), None)
+            .expect("spawn failure must keep provider health persistence available");
 
         assert_eq!(
             entries.len(),
@@ -1354,7 +1263,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         fs::write(&unrelated_tmp, b"{}").expect("write unrelated manifest tmp");
         backdate(&unrelated_tmp);
 
-        prune_stale_provider_cooldown_scope_files(&current, Some(&legacy), &[], None);
+        prune_stale_provider_cooldown_scope_files(&current, None);
 
         assert!(
             !old_lock.exists(),
