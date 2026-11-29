@@ -222,13 +222,36 @@ impl V3RequestExecutionControl {
         model_id: &str,
         now_ms: u64,
     ) -> Result<bool, V3AttemptStoreError> {
+        self.acquire_business_recovery_trial_with_options(
+            store,
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            now_ms,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn acquire_business_recovery_trial_with_options(
+        &self,
+        store: &V3ProviderHealthStore,
+        provider_id: &str,
+        interface_id: &str,
+        auth_alias: &str,
+        model_id: &str,
+        now_ms: u64,
+        allow_before_expiry: bool,
+    ) -> Result<bool, V3AttemptStoreError> {
         let acquisition = store
-            .acquire_provider_business_recovery_trial_for_interface(
+            .acquire_provider_business_recovery_trial_for_interface_with_options(
                 provider_id,
                 interface_id,
                 Some(auth_alias),
                 Some(model_id),
                 now_ms,
+                allow_before_expiry,
             )
             .map_err(|error| {
                 V3AttemptStoreError::InvalidAttemptState(format!(

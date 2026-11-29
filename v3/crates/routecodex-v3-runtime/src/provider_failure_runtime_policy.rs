@@ -626,15 +626,40 @@ pub(crate) fn prepare_selected_dispatch(
         }
         return Ok(false);
     }
-    if !health.acquire_business_recovery_trial(
+    let selected_key = v3_relay_provider_candidate_key(candidate);
+    let session_alternative_available = expanded.is_some_and(|expanded| {
+        let reader = health.session_bound_availability(session);
+        expanded.candidates.iter().any(|other| {
+            let key = v3_relay_provider_candidate_key(other);
+            key != selected_key
+                && !exclusions.contains(&key)
+                && V3TargetInterpreter::candidate_admitted(other, now_ms)
+                && reader
+                    .availability_for_interface(
+                        &other.provider_id,
+                        &other.interface_id,
+                        Some(&other.auth_alias),
+                        Some(&other.model_id),
+                        now_ms,
+                    )
+                    .available
+        })
+    });
+    let allow_cooled_fallback_probe = !session_alternative_available
+        && !exclusions.contains(&selected_key)
+        && expanded.is_some_and(|expanded| {
+            V3TargetInterpreter::admitted_candidate_count(expanded, now_ms) > 1
+        });
+    if !health.acquire_business_recovery_trial_with_options(
         control,
         &candidate.provider_id,
         &candidate.interface_id,
         &candidate.auth_alias,
         &candidate.model_id,
         now_ms,
+        allow_cooled_fallback_probe,
     )? {
-        exclusions.insert(v3_relay_provider_candidate_key(candidate));
+        exclusions.insert(selected_key);
         return Ok(false);
     }
     if selected.route.estimated_history_turns.is_some()

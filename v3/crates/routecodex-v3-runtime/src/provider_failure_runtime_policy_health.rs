@@ -28,14 +28,37 @@ impl V3ProviderFailureRuntimeHealth {
         model_id: &str,
         now_ms: u64,
     ) -> Result<bool, String> {
+        self.acquire_business_recovery_trial_with_options(
+            request_control,
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            now_ms,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn acquire_business_recovery_trial_with_options(
+        &self,
+        request_control: &crate::execution_control::V3RequestExecutionControl,
+        provider_id: &str,
+        interface_id: &str,
+        auth_alias: &str,
+        model_id: &str,
+        now_ms: u64,
+        allow_before_expiry: bool,
+    ) -> Result<bool, String> {
         request_control
-            .acquire_business_recovery_trial(
+            .acquire_business_recovery_trial_with_options(
                 &self.store,
                 provider_id,
                 interface_id,
                 auth_alias,
                 model_id,
                 self.observation_now_ms(now_ms),
+                allow_before_expiry,
             )
             .map_err(|error| error.to_string())
     }
