@@ -38,7 +38,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":[],"writes":[]},
-      "notes":"Direct handlers (GET active_keys_status and POST active_keys_release) enforce loopback peer check, revocation, scope, and optional active_keys configuration (GET returns 200 {\"pools\":[]} immediately when active_keys is None); pre-HTTP/empty/error Admin envelopes propagate untouched."
+      "notes":"Direct handlers (GET active_keys_status and POST active_keys_release) enforce loopback peer check, revocation, scope, and optional active_keys configuration (GET returns 200 {\"pools\":[]} and POST returns 404 immediately when active_keys is None); pre-HTTP/empty/error Admin envelopes propagate untouched."
     },
     {
       "id":"Execute Target selection mode",
@@ -50,7 +50,7 @@
       "output_selector":{"include":[],"exclude":[],"predicate":null},
       "iterator":"Whole",
       "resources":{"reads":["v3.target.active_key_state","v3.target.active_key_policy"],"writes":["v3.target.active_key_state"]},
-      "notes":"When Server dispatches into Target, runs V3ActiveKeySelectionState::snapshot (GET) or V3ActiveKeySelectionState::release (POST, mutating state only on POST); already-settled Server outcomes (403/410/400/404 or 200 {\"pools\":[]}) and pre-HTTP/0-listener Admin envelopes pass through unchanged."
+      "notes":"When Server dispatches into Target, runs V3ActiveKeySelectionState::snapshot (GET) or V3ActiveKeySelectionState::release (POST, mutating state only on POST, including UnknownScope/UnknownMember 404); already-settled Server outcomes (403/410/400/unconfigured-404 or 200 {\"pools\":[]}) and pre-HTTP/0-listener Admin envelopes pass through unchanged."
     },
     {
       "id":"Project selection control result",

@@ -618,9 +618,13 @@ fn capture_host_pid_probe(pid: u32) -> RawPidProbe {
         if !pid_is_alive(pid) {
             return RawPidProbe::Dead;
         }
+        let macos = macos_process_start_probe(pid);
+        if matches!(macos, ProcTokenProbe::Dead) {
+            return RawPidProbe::Dead;
+        }
         RawPidProbe::Unix {
             is_alive: true,
-            macos: macos_process_start_probe(pid),
+            macos,
             linux: ProcTokenProbe::Unverified,
             windows: ProcTokenProbe::Unverified,
         }
@@ -649,7 +653,7 @@ fn evaluate_raw_pid_probe(
             linux,
             windows,
         } => {
-            if !*is_alive {
+            if !*is_alive || matches!(macos, ProcTokenProbe::Dead) {
                 return PidOwnershipLiveness::Dead;
             }
             verify_start_token(
@@ -1242,10 +1246,14 @@ fn pid_ownership_liveness_with(
         if !is_alive(pid) {
             return PidOwnershipLiveness::Dead;
         }
+        let macos_probe = macos_lookup(pid);
+        if matches!(macos_probe, ProcTokenProbe::Dead) {
+            return PidOwnershipLiveness::Dead;
+        }
         verify_start_token(
             pid,
             expected_token,
-            macos_lookup,
+            |_| macos_probe,
             linux_lookup,
             windows_lookup,
         )
@@ -2500,6 +2508,7 @@ mod instance_selection_tests {
             liveness(4242, Some("macos:1700000000:123")),
             PidOwnershipLiveness::Dead
         );
+        assert_eq!(liveness(4242, None), PidOwnershipLiveness::Dead);
         let record = instance_record(
             &dir,
             "v3-macos-exited",
