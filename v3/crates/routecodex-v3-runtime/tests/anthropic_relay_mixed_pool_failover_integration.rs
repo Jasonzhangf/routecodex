@@ -13,8 +13,8 @@
 use async_trait::async_trait;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
-    adaptive_concurrency::V3AdaptiveConcurrencyController, ResponsesTransport, V3ProviderError,
-    V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
+    in_flight_tracker::V3InFlightTracker, ResponsesTransport, V3ProviderError, V3ProviderResp14Raw,
+    V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_runtime::{execute_v3_anthropic_relay_runtime, V3AnthropicRelayRuntimeInput};
 use serde_json::{json, Value};
@@ -320,61 +320,9 @@ async fn anthropic_relay_provider_concurrency_full_does_not_exclude_declared_can
         .as_mut()
         .unwrap()
         .max_in_flight = 1;
-    let controller = V3AdaptiveConcurrencyController::process_shared();
-    let scope =
-        routecodex_v3_provider_responses::adaptive_concurrency::V3ConcurrencyIdentityScope {
-            interface_id: "default".into(),
-            model_id: "gpt-5.5".into(),
-        };
-    controller
-        .ensure_initial_budget(
-            "kdns:concurrency-test",
-            manifest.providers["kdns"]
-                .concurrency
-                .as_ref()
-                .unwrap()
-                .max_in_flight,
-        )
-        .expect("test provider budget must be valid");
-    struct HeldCapacity {
-        controller: V3AdaptiveConcurrencyController,
-        lease: Option<
-            routecodex_v3_provider_responses::adaptive_concurrency::V3AdaptiveConcurrencyLease,
-        >,
-    }
-    impl Drop for HeldCapacity {
-        fn drop(&mut self) {
-            if let Some(lease) = self.lease.take() {
-                self.controller
-                    .release(lease.into_permit())
-                    .expect("release held test capacity");
-            }
-        }
-    }
-    let held = HeldCapacity {
-        controller: controller.clone(),
-        lease: Some(
-            controller
-                .try_acquire_business_scoped("kdns:concurrency-test", Some(&scope))
-                .expect("test provider capacity must be saturated before request"),
-        ),
-    };
-    let full = controller
-        .snapshot_for_scope("kdns:concurrency-test", Some(&scope))
-        .unwrap();
-    assert_eq!(
-        full.hard_max_in_flight, 1,
-        "this fixture must fill the declared hard ceiling"
-    );
-    assert_eq!(full.in_flight, 1);
-    assert_eq!(full.total_provider_in_flight, 1);
-    assert_eq!(
-        full.rate_limit_samples, 0,
-        "capacity is held by a real lease, not synthetic429"
-    );
-    assert!(controller
-        .try_acquire_business_scoped("kdns:concurrency-test", Some(&scope))
-        .is_none());
+    let tracker = V3InFlightTracker::process_shared();
+    let held = tracker.enter("kdns:concurrency-test");
+    assert_eq!(tracker.in_flight("kdns:concurrency-test"), 1);
     let transport = JsonChatCompletionTransport::new();
 
     let output = execute_v3_anthropic_relay_runtime(
@@ -384,17 +332,7 @@ async fn anthropic_relay_provider_concurrency_full_does_not_exclude_declared_can
     )
     .await;
     drop(held);
-    let released = controller
-        .snapshot_for_scope("kdns:concurrency-test", Some(&scope))
-        .unwrap();
-    assert_eq!(released.in_flight, 0);
-    assert_eq!(released.total_provider_in_flight, 0);
-    let available = controller
-        .try_acquire_business_scoped("kdns:concurrency-test", Some(&scope))
-        .expect("capacity must be reusable after release");
-    controller
-        .release(available.into_permit())
-        .expect("release reacquired capacity");
+    assert_eq!(tracker.in_flight("kdns:concurrency-test"), 0);
     let output = output.expect("request admission must ignore provider capacity");
 
     assert_eq!(output.status, 200, "{output:?}");

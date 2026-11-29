@@ -1,7 +1,3 @@
-use crate::adaptive_concurrency::{
-    V3AdaptiveConcurrencyController, V3AdaptiveConcurrencyLease, V3AdaptiveConcurrencyPermitGuard,
-    V3AdaptiveConcurrencyProbeResult, V3ConcurrencyIdentityScope,
-};
 use crate::provider_auth::{
     discovery_models_url, extract_discovered_models, resolve_secret, V3DiscoveredModel,
 };
@@ -9,11 +5,6 @@ use crate::raw_response::{V3ProviderResp14Raw, V3ProviderResponseBody, V3Provide
 use crate::shared::{
     collect_response_headers, content_type, remaining_timeout, send_http_await,
     validated_sse_stream,
-};
-pub use crate::transport_admission::build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency;
-use crate::transport_admission::{
-    provider_admission_error, take_or_acquire_provider_admission_scoped,
-    V3PreAcquiredProviderAdmission,
 };
 use crate::transport_handoff::{
     V3ProviderTransportAttemptControl, V3ProviderTransportAttemptState,
@@ -145,9 +136,7 @@ pub struct V3Transport13ResponsesRequest {
     pub(crate) kind: V3Transport13ResponsesRequestKind,
     handoff_scope: Option<crate::transport_handoff::V3ProviderTransportHandoffScope>,
     transport_attempt_control: Option<V3ProviderTransportAttemptControl>,
-    pre_acquired_admission: V3PreAcquiredProviderAdmission,
     auth_carrier: V3ProviderHttpAuthCarrier,
-    identity_scope: Option<V3ConcurrencyIdentityScope>,
     client_identity_headers_forwarded: bool,
 }
 
@@ -177,23 +166,6 @@ impl V3Transport13ResponsesRequest {
         self
     }
 
-    pub fn with_pre_acquired_admission(mut self, admission: V3AdaptiveConcurrencyLease) -> Self {
-        if self.identity_scope.is_none() {
-            self.identity_scope = admission.identity_scope().cloned();
-        }
-        self.pre_acquired_admission.set(admission);
-        self
-    }
-
-    pub fn with_identity_scope(mut self, scope: V3ConcurrencyIdentityScope) -> Self {
-        self.identity_scope = Some(scope);
-        self
-    }
-
-    pub fn release_pre_acquired_admission(&mut self) {
-        self.pre_acquired_admission.release();
-    }
-
     pub fn transport_kind(&self) -> crate::transport_handoff::V3ProviderTransportKind {
         match &self.kind {
             V3Transport13ResponsesRequestKind::Http { .. } => {
@@ -202,6 +174,16 @@ impl V3Transport13ResponsesRequest {
             V3Transport13ResponsesRequestKind::WebSocketV2 { .. } => {
                 crate::transport_handoff::V3ProviderTransportKind::WebSocketV2
             }
+        }
+    }
+
+    pub fn sse_first_frame_timeout_ms(&self) -> Option<u64> {
+        match &self.kind {
+            V3Transport13ResponsesRequestKind::Http {
+                sse_first_frame_timeout_ms,
+                ..
+            } => *sse_first_frame_timeout_ms,
+            V3Transport13ResponsesRequestKind::WebSocketV2 { .. } => None,
         }
     }
 
@@ -250,19 +232,6 @@ impl V3Transport13ResponsesRequest {
         match &self.kind {
             V3Transport13ResponsesRequestKind::Http { provider_id, .. }
             | V3Transport13ResponsesRequestKind::WebSocketV2 { provider_id, .. } => provider_id,
-        }
-    }
-
-    fn initial_concurrency_budget(&self) -> u32 {
-        match &self.kind {
-            V3Transport13ResponsesRequestKind::Http {
-                initial_concurrency_budget,
-                ..
-            }
-            | V3Transport13ResponsesRequestKind::WebSocketV2 {
-                initial_concurrency_budget,
-                ..
-            } => *initial_concurrency_budget,
         }
     }
 
@@ -443,11 +412,50 @@ pub(crate) fn v3_transport_13_request(
         kind,
         handoff_scope: None,
         transport_attempt_control: None,
-        pre_acquired_admission: V3PreAcquiredProviderAdmission::empty(),
         auth_carrier: V3ProviderHttpAuthCarrier::ExistingBearer,
-        identity_scope: None,
         client_identity_headers_forwarded: false,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency(
+    request_id: impl Into<String>,
+    provider_id: impl Into<String>,
+    url_text: impl AsRef<str>,
+    auth: V3ProviderAuthHandle,
+    stream_intent: V3ResponsesStreamIntent,
+    body: Value,
+    provider_headers: Vec<V3ProviderRequestHeader>,
+    timeout: Option<Duration>,
+    concurrency_acquire_timeout_ms: u64,
+    sse_first_frame_timeout_ms: Option<u64>,
+) -> Result<V3Transport13ResponsesHttpRequest, V3ProviderError> {
+    let request_id = request_id.into();
+    let provider_id = provider_id.into();
+    let url = reqwest::Url::parse(url_text.as_ref()).map_err(|error| {
+        V3ProviderError::InvalidBaseUrl {
+            request_id: request_id.clone(),
+            provider_id: provider_id.clone(),
+            reason: error.to_string(),
+        }
+    })?;
+    Ok(v3_transport_13_request(
+        V3Transport13ResponsesRequestKind::Http {
+            request_id,
+            provider_id,
+            url,
+            auth,
+            stream_intent,
+            body,
+            provider_headers,
+            timeout,
+            initial_concurrency_budget: 8,
+            concurrency_acquire_timeout_ms,
+            sse_first_frame_timeout_ms,
+            cancellation: None,
+            compatibility_profile: None,
+        },
+    ))
 }
 
 pub fn build_v3_transport_13_responses_request_from_v3_provider_12(
@@ -472,10 +480,6 @@ pub fn build_v3_transport_13_responses_request_from_wire_parts(
     endpoint: crate::V3ResponsesRequestEndpoint,
     body: Value,
 ) -> Result<V3Transport13ResponsesRequest, V3ProviderError> {
-    let identity_scope = V3ConcurrencyIdentityScope {
-        interface_id: target.interface_id.clone(),
-        model_id: target.canonical_model_id.clone(),
-    };
     let provider_id = target.provider_id;
     let request_timeout_ms = target.request_timeout_ms;
     let sse_first_frame_timeout_ms = target.sse_first_frame_timeout_ms;
@@ -525,7 +529,7 @@ pub fn build_v3_transport_13_responses_request_from_wire_parts(
                 *timeout_ms = concurrency_acquire_timeout_ms;
                 *request_compatibility_profile = compatibility_profile;
             }
-            Ok(request.with_identity_scope(identity_scope))
+            Ok(request)
         }
         V3ResponsesTransportKind::WebsocketV2 => {
             if endpoint == crate::V3ResponsesRequestEndpoint::Compact {
@@ -567,8 +571,7 @@ pub fn build_v3_transport_13_responses_request_from_wire_parts(
                     initial_concurrency_budget,
                     cancellation: None,
                     compatibility_profile,
-                })
-                .with_identity_scope(identity_scope),
+                }),
             )
         }
     }
@@ -920,6 +923,8 @@ impl ResponsesTransport for ProviderResponsesTransport {
             attempt_key.as_ref(),
         )
         .await?;
+        let _in_flight =
+            crate::in_flight_tracker::V3InFlightTracker::process_shared().enter(&request.provider_key());
         let auth_carrier = request.auth_carrier;
         let client = if request.client_identity_headers_forwarded {
             &self.same_origin_client

@@ -167,8 +167,11 @@ async fn managed_probe_lifecycle_witness(status: Option<u16>, newer_generation: 
         V3ProbeInitiation::AlreadyOwned
     ));
     let capacity_key = format!("{provider_id}:key1");
-    let controller = V3AdaptiveConcurrencyController::process_shared();
-    assert_eq!(controller.snapshot(&capacity_key).unwrap().in_flight, 1);
+    assert_eq!(
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .in_flight(&capacity_key),
+        1
+    );
     if newer_generation {
         health
             .store
@@ -201,7 +204,11 @@ async fn managed_probe_lifecycle_witness(status: Option<u16>, newer_generation: 
                         tokio::task::yield_now().await;
                     }
                 } => {
-                    assert_eq!(controller.snapshot(&capacity_key).unwrap().in_flight, 0);
+                    assert_eq!(
+                        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+                            .in_flight(&capacity_key),
+                        0
+                    );
                 }
                 accepted = listener.accept(), if newer_generation => {
                     let (mut replacement, _) = accepted.unwrap();
@@ -225,7 +232,9 @@ async fn managed_probe_lifecycle_witness(status: Option<u16>, newer_generation: 
                     // One occupied slot/transport proves the old resources ended,
                     // even when the aggregate's all-free state was transient.
                     while owner.capacity.available_permits() != V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY - 1
-                        || controller.snapshot(&capacity_key).unwrap().in_flight != 1
+                        || routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+                            .in_flight(&capacity_key)
+                            != 1
                     {
                         tokio::task::yield_now().await;
                     }
@@ -250,7 +259,11 @@ async fn managed_probe_lifecycle_witness(status: Option<u16>, newer_generation: 
         .expect("shutdown must not wait for held socket release")
         .unwrap();
     drop(replacement_socket);
-    assert_eq!(controller.snapshot(&capacity_key).unwrap().in_flight, 0);
+    assert_eq!(
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .in_flight(&capacity_key),
+        0
+    );
     assert_eq!(
         owner.capacity.available_permits(),
         V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY

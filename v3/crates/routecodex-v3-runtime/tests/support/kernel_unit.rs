@@ -2,7 +2,6 @@ use super::*;
 use async_trait::async_trait;
 use routecodex_v3_config::*;
 use routecodex_v3_provider_responses::{
-    adaptive_concurrency::{V3AdaptiveConcurrencyController, V3AdaptiveConcurrencyLease},
     V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureCooldownScope,
     V3ProviderFailurePolicy, V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
     V3Transport13ResponsesHttpRequest,
@@ -608,30 +607,6 @@ targets = [{{ kind = "forwarder", id = "responses", priority = 1 }}]
     ))
     .unwrap();
     compile_v3_config_05_manifest(authoring).unwrap()
-}
-
-fn saturate_capacity_key(provider_key: &str, declared_max: u32) -> Vec<V3AdaptiveConcurrencyLease> {
-    let controller = V3AdaptiveConcurrencyController::process_shared();
-    let scope = routecodex_v3_provider_responses::adaptive_concurrency::V3ConcurrencyIdentityScope {
-        interface_id: "default".into(), model_id: "test".into(),
-    };
-    controller.ensure_initial_budget(provider_key, declared_max).unwrap();
-    let held: Vec<_> = (0..declared_max).map(|_| controller
-        .try_acquire_business_scoped(provider_key, Some(&scope))
-        .expect("real scoped business leases fill the declared hard ceiling")).collect();
-    assert!(
-        controller.try_acquire_business_scoped(provider_key, Some(&scope)).is_none(),
-        "the declared shared hard ceiling must reject another business admission"
-    );
-    assert_eq!(controller.snapshot_for_scope(provider_key, Some(&scope)).unwrap().total_provider_in_flight, declared_max);
-    held
-}
-
-fn release_capacity_leases(leases: Vec<V3AdaptiveConcurrencyLease>) {
-    let controller = V3AdaptiveConcurrencyController::process_shared();
-    for lease in leases {
-        controller.release(lease.into_permit()).unwrap();
-    }
 }
 
 fn provider_concurrency_relay_input(request_id: &str) -> V3ResponsesRelayRuntimeInput {

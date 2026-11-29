@@ -96,25 +96,6 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
         .expect("replace current episode");
     let newer = projection(&health, 2_011);
     assert!(!newer.available, "the replacement episode remains cooled");
-    let concurrency = V3AdaptiveConcurrencyController::process_shared();
-    let concurrency_key = v3_provider_concurrency_key_parts(PROVIDER, KEY);
-    let concurrency_scope =
-        routecodex_v3_provider_responses::adaptive_concurrency::V3ConcurrencyIdentityScope {
-            interface_id: INTERFACE.into(),
-            model_id: MODEL.into(),
-        };
-    concurrency
-        .ensure_initial_budget(&concurrency_key, 4)
-        .unwrap();
-    let lease = concurrency
-        .try_acquire_business_scoped(&concurrency_key, Some(&concurrency_scope))
-        .unwrap();
-    concurrency.release(lease.into_permit()).unwrap();
-    concurrency
-        .observe_rate_limit_scoped(&concurrency_key, Some(&concurrency_scope), 2_011)
-        .unwrap();
-    let adaptive_before =
-        concurrency.snapshot_for_scope(&concurrency_key, Some(&concurrency_scope));
     let action_key = V3ProviderActionGateKey::new(
         &scope,
         v3_relay_provider_candidate_key_parts(PROVIDER, Some(INTERFACE), Some(KEY), Some(MODEL)),
@@ -139,12 +120,7 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
     assert_eq!(
         projection(&health, 2_021),
         newer,
-        "a superseded recovery result must not mutate adaptive or ordinary health state"
-    );
-    assert_eq!(
-        concurrency.snapshot_for_scope(&concurrency_key, Some(&concurrency_scope)),
-        adaptive_before,
-        "a stale result cannot clear newer adaptive saturation or increase its budget"
+        "a superseded recovery result must not mutate ordinary health state"
     );
     assert_eq!(
         health
