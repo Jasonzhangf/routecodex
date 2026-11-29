@@ -842,16 +842,12 @@ fn parse_ps_stat_is_live(stat_out: &str) -> bool {
     !trimmed.is_empty() && !matches!(trimmed.chars().next(), Some('Z' | 'z' | 'X' | 'x'))
 }
 
-/// Explicit-PID liveness check (never a pattern kill). Rejects zombie (`Z`) / dead (`X`) states
-/// so unreaped exited processes cannot pass as live on Linux or macOS.
+/// Explicit-PID liveness check via `ps -o stat=` (never a pattern kill, never reads `/proc`).
+/// Rejects zombie (`Z`) / dead (`X`) states on Linux and macOS.
 #[cfg(not(target_os = "windows"))]
 fn pid_is_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
-    }
-    #[cfg(target_os = "linux")]
-    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        return linux_proc_stat_start_ticks_if_live(&stat).is_some();
     }
     let pid_text = pid.to_string();
     run_ps(&["-p", &pid_text, "-o", "stat="]).is_some_and(|out| parse_ps_stat_is_live(&out))
@@ -2067,5 +2063,38 @@ mod instance_selection_tests {
             ),
             PidOwnershipLiveness::AliveUnverified
         );
+    }
+
+    #[test]
+    fn linux_unverified_probe_performs_single_stat_read_and_preserves_unverified() {
+        let stat_reads = std::cell::Cell::new(0usize);
+        let result = pid_ownership_liveness_with(
+            4242,
+            Some("linux:12345"),
+            |_| true,
+            |_| None,
+            |_| {
+                stat_reads.set(stat_reads.get() + 1);
+                ProcTokenProbe::Unverified
+            },
+            |_| None,
+        );
+        assert_eq!(result, PidOwnershipLiveness::AliveUnverified);
+        assert_eq!(stat_reads.get(), 1);
+
+        let dead_reads = std::cell::Cell::new(0usize);
+        let dead_result = pid_ownership_liveness_with(
+            4242,
+            Some("linux:12345"),
+            |_| false,
+            |_| None,
+            |_| {
+                dead_reads.set(dead_reads.get() + 1);
+                ProcTokenProbe::Unverified
+            },
+            |_| None,
+        );
+        assert_eq!(dead_result, PidOwnershipLiveness::Dead);
+        assert!(dead_reads.get() <= 1);
     }
 }
