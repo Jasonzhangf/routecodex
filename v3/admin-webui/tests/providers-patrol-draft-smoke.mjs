@@ -7,10 +7,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
-const source = fs.readFileSync(new URL("../app/views/providers.js", import.meta.url), "utf8");
+const source = fs.readFileSync(new URL("../app/views/providers/patrol.js", import.meta.url), "utf8")
+  .replace(/^import .*;\n/gm, "")
+  .replace(/\bexport /g, "");
 const start = source.indexOf("function selectPatrolProvider(");
 const end = source.indexOf("function resultRow(", start);
-assert.ok(start >= 0 && end > start, "providers.js must expose the patrol editor owners");
+assert.ok(start >= 0 && end > start, "providers/patrol.js must expose the patrol editor owners");
 const patrolSource = source.slice(start, end);
 
 // Minimal DOM: enough for the patrol editor, rows and refresh path. It is not a

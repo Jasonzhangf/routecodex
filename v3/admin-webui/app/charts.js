@@ -96,3 +96,36 @@ function chartLabel(bucket, range) {
   if (range === "month") return `${bucket.date.slice(5)} w`;
   return bucket.date.slice(5);
 }
+
+/** Dependency-free inline SVG sparkline for Dashboard KPI cards. */
+export function renderSparkline(values, { width = 72, height = 22, label = "trend" } = {}) {
+  const nums = (Array.isArray(values) ? values : []).map((v) => Number(v || 0));
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("class", "sparkline-svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", label);
+  if (nums.length < 2) {
+    const line = document.createElementNS(svgNS, "path");
+    const y = Math.round(height / 2);
+    line.setAttribute("class", "sparkline-path");
+    line.setAttribute("d", `M 0 ${y} L ${width} ${y}`);
+    svg.appendChild(line);
+    return svg;
+  }
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  const span = Math.max(max - min, 1);
+  const pad = 2;
+  const points = nums.map((val, idx) => {
+    const x = (idx / (nums.length - 1)) * (width - pad * 2) + pad;
+    const y = height - pad - ((val - min) / span) * (height - pad * 2);
+    return `${idx === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+  });
+  const path = document.createElementNS(svgNS, "path");
+  path.setAttribute("class", "sparkline-path");
+  path.setAttribute("d", points.join(" "));
+  svg.appendChild(path);
+  return svg;
+}

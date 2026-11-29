@@ -1,0 +1,163 @@
+/* RouteCodex V3 admin WebUI — dark console skin.
+   Surface colour, elevation and highlight all trace back to the Ambient scene
+   declared below; this file owns layout, type, component states and the
+   elevation shadows (Ambient emits its shadow only on `.ambient`, i.e. the
+   page root, so surfaces carry an explicit shadow derived from the same light
+   vector — direction follows --amb-light-x/y, so the scene stays the single
+   source of the light direction).
+
+   Text and status colours are pinned rather than inherited from Ambient's
+   --amb-label: that token is derived for a lit room (key 0.9 -> 26% lightness)
+   and collapses toward the surface in a dark scene. The values below are
+   measured against the surfaces they render on; see the contrast table in the
+   redesign evidence. */
+
+:root {
+  /* Ambient scene: one overhead-left key light in a dark machine room.
+     Albedo is a dark slate; the key/fill ratio keeps the elevation curve
+     visible without washing the surface out. */
+  --amb-light-x: -1;
+  --amb-light-y: -1;
+  --amb-key-light-intensity: 0.4;
+  --amb-fill-light-intensity: 0.24;
+  --amb-light-hue: 220;
+  --amb-light-saturation: 8%;
+  --amb-albedo: color(srgb-linear .086 .095 .113);
+  --amb-lume-hue: 190;
+
+  /* Type */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Surfaces. --amb-lit is Ambient's lit surface for the scene above; every
+     other surface is a step off it, so an --amb-albedo change re-colours the
+     whole console while text and status colours stay measured. */
+  --bg: color-mix(in srgb, var(--amb-lit), #04060b 46%);
+  --surface-1: var(--amb-lit);
+  --surface-2: color-mix(in srgb, var(--amb-lit), #ffffff 5%);
+  --surface-3: color-mix(in srgb, var(--amb-lit), #ffffff 9%);
+  --surface-header: color-mix(in srgb, var(--amb-lit), #04060b 28%);
+  --surface-sunken: color-mix(in srgb, var(--amb-lit), #04060b 38%);
+
+  /* Text. Measured on every surface these actually render on: --label 10.5:1 on
+     a panel / 14.0:1 on the page; --muted 4.7:1 on the lightest surface in the
+     system (--surface-3), 5.4:1 on --surface-2, 6.2:1 on a panel, 8.4:1 on the
+     page. --muted is deliberately light enough to clear AA on --surface-2 and
+     --surface-3, which are lighter than the panels. */
+  --label: #e9edf5;
+  --muted: #aeb9cd;
+  --line: color-mix(in srgb, #ffffff 10%, transparent);
+  --line-strong: color-mix(in srgb, #ffffff 18%, transparent);
+
+  /* One accent: the scene's lume hue. */
+  --accent: hsl(var(--amb-lume-hue) 88% 68%);
+  --accent-bg: hsl(var(--amb-lume-hue) 84% 46%);
+  --accent-fg: hsl(var(--amb-lume-hue) 92% 7%);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-rail: color-mix(in srgb, var(--accent) 72%, transparent);
+
+  /* Status. The vendor emits status colours only through `.amb-emit-*`
+     (--amb-emit-color); --amb-emit-red / --amb-emit-amber are not defined
+     anywhere, so the previous values resolved to the inherited colour and no
+     danger/warning styling ever rendered. These are lifted one step from the
+     vendor's emit values: measured on a panel, danger 6.0:1, warn 7.4:1,
+     ok 7.1:1. */
+  --danger: #fb9a9a;
+  --warn: #fbbf24;
+  --ok: #4ade80;
+
+  /* Geometry. Outer radius = inner radius + padding, so a panel at 12px that
+     pads 16px holds 8px controls and 6px chips. */
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-xs: 6px;
+  --content-pad: 28px;
+  --content-max: 1320px;
+  --sidebar-w: 232px;
+  --modal-close-dur: 150ms;
+  --ease-state: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Elevation. Layered, low-alpha, and steered by the scene's light vector:
+     the shadow falls away from the key light and the top edge keeps a
+     highlight. No surface is a flat same-colour patch. */
+  --light-dx: calc(var(--amb-light-x) * -1);
+  --light-dy: calc(var(--amb-light-y) * -1);
+  --edge-light: inset 0 1px 0 color-mix(in srgb, #ffffff 7%, transparent);
+  --shadow-1:
+    var(--edge-light),
+    calc(var(--light-dx) * 1px) calc(var(--light-dy) * 1px + 1px) 2px color-mix(in srgb, #02040a 45%, transparent),
+    calc(var(--light-dx) * 2px) calc(var(--light-dy) * 2px + 4px) 10px color-mix(in srgb, #02040a 40%, transparent);
+  --shadow-2:
+    var(--edge-light),
+    calc(var(--light-dx) * 2px) calc(var(--light-dy) * 2px + 3px) 6px color-mix(in srgb, #02040a 50%, transparent),
+    calc(var(--light-dx) * 4px) calc(var(--light-dy) * 4px + 12px) 28px color-mix(in srgb, #02040a 45%, transparent);
+  --shadow-3:
+    var(--edge-light),
+    calc(var(--light-dx) * 4px) calc(var(--light-dy) * 4px + 8px) 18px color-mix(in srgb, #02040a 55%, transparent),
+    calc(var(--light-dx) * 8px) calc(var(--light-dy) * 8px + 32px) 64px color-mix(in srgb, #02040a 55%, transparent);
+}
+
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+}
+
+html { color-scheme: dark; }
+
+body {
+  font: 14px/1.5 var(--font-sans);
+  font-optical-sizing: auto;
+  color: var(--label);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+body.ambient {
+  display: flex;
+  align-items: stretch;
+}
+
+code, .mono, input[type="search"], input[type="number"], pre, textarea {
+  font-family: var(--mono);
+}
+
+code {
+  font-size: 0.92em;
+  background: color-mix(in srgb, #ffffff 8%, transparent);
+  border-radius: var(--radius-xs);
+  padding: 1px 5px;
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+
+/* Light theme tokens (explicit toggle via [data-theme="light"] on <html>) */
+[data-theme="light"] {
+  --amb-albedo: color(srgb-linear .88 .90 .93);
+  --bg: #f3f5f9;
+  --surface-1: #ffffff;
+  --surface-2: #f8fafc;
+  --surface-3: #eef2f7;
+  --surface-header: rgba(255, 255, 255, 0.90);
+  --surface-sunken: #eef2f7;
+  --label: #0f172a;
+  --muted: #475569;
+  --line: rgba(15, 23, 42, 0.10);
+  --line-strong: rgba(15, 23, 42, 0.18);
+  --accent: #2563eb;
+  --accent-bg: #2563eb;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(37, 99, 235, 0.10);
+  --accent-rail: rgba(37, 99, 235, 0.65);
+  --danger: #dc2626;
+  --warn: #d97706;
+  --ok: #16a34a;
+  --elevation-1: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.04);
+  --elevation-2: 0 8px 24px rgba(15, 23, 42, 0.12);
+}

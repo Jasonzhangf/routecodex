@@ -22,6 +22,20 @@ pub const STATIC_REQUESTS_HTML: &str = include_str!("../../../admin-webui/reques
 pub const STATIC_DEPLOY_HTML: &str = include_str!("../../../admin-webui/deploy.html");
 pub const STATIC_APP_JS: &str = include_str!("../../../admin-webui/app.embedded.txt");
 pub const STATIC_STYLE_CSS: &str = include_str!("../../../admin-webui/styles.css");
+pub const STATIC_STYLE_TOKENS_CSS: &str = include_str!("../../../admin-webui/styles/tokens.css");
+pub const STATIC_STYLE_SHELL_CSS: &str = include_str!("../../../admin-webui/styles/shell.css");
+pub const STATIC_STYLE_COMPONENTS_CSS: &str =
+    include_str!("../../../admin-webui/styles/components.css");
+pub const STATIC_STYLE_RESPONSIVE_CARDS_CSS: &str =
+    include_str!("../../../admin-webui/styles/responsive-cards.css");
+pub const STATIC_STYLE_VIEW_USAGE_CSS: &str =
+    include_str!("../../../admin-webui/styles/views/usage.css");
+pub const STATIC_STYLE_VIEW_ROUTES_CSS: &str =
+    include_str!("../../../admin-webui/styles/views/routes.css");
+pub const STATIC_STYLE_VIEW_PROVIDERS_CSS: &str =
+    include_str!("../../../admin-webui/styles/views/providers.css");
+pub const STATIC_STYLE_VIEW_DEPLOY_CSS: &str =
+    include_str!("../../../admin-webui/styles/views/deploy.css");
 pub const STATIC_VENDOR_AMBIENT_CSS: &str = include_str!("../../../admin-webui/vendor/ambient.css");
 pub const STATIC_APP_CORE_JS: &str = include_str!("../../../admin-webui/app/core.js");
 pub const STATIC_APP_SHELL_JS: &str = include_str!("../../../admin-webui/app/shell.js");
@@ -32,8 +46,34 @@ pub const STATIC_APP_PROBE_JS: &str = include_str!("../../../admin-webui/app/pro
 pub const STATIC_VIEW_DASHBOARD_JS: &str =
     include_str!("../../../admin-webui/app/views/dashboard.js");
 pub const STATIC_VIEW_USAGE_JS: &str = include_str!("../../../admin-webui/app/views/usage.js");
+pub const STATIC_VIEW_USAGE_INDEX_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/index.js");
+pub const STATIC_VIEW_USAGE_CONTEXT_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/context.js");
+pub const STATIC_VIEW_USAGE_STATE_FILTER_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/state-filter.js");
+pub const STATIC_VIEW_USAGE_COOLDOWN_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/cooldown-view.js");
+pub const STATIC_VIEW_USAGE_STATS_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/stats-view.js");
+pub const STATIC_VIEW_USAGE_ATTEMPT_MODAL_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/attempt-modal.js");
+pub const STATIC_VIEW_USAGE_REQUESTS_JS: &str =
+    include_str!("../../../admin-webui/app/views/usage/requests-view.js");
 pub const STATIC_VIEW_PROVIDERS_JS: &str =
     include_str!("../../../admin-webui/app/views/providers.js");
+pub const STATIC_VIEW_PROVIDERS_INDEX_JS: &str =
+    include_str!("../../../admin-webui/app/views/providers/index.js");
+pub const STATIC_VIEW_PROVIDERS_CONTEXT_JS: &str =
+    include_str!("../../../admin-webui/app/views/providers/context.js");
+pub const STATIC_VIEW_PROVIDERS_INVENTORY_JS: &str =
+    include_str!("../../../admin-webui/app/views/providers/inventory.js");
+pub const STATIC_VIEW_PROVIDERS_WIZARD_JS: &str =
+    include_str!("../../../admin-webui/app/views/providers/wizard.js");
+pub const STATIC_VIEW_PROVIDERS_PATROL_JS: &str =
+    include_str!("../../../admin-webui/app/views/providers/patrol.js");
+pub const STATIC_VIEW_PROVIDERS_BULK_IMPORT_JS: &str =
+    include_str!("../../../admin-webui/app/views/providers/bulk-import.js");
 pub const STATIC_VIEW_PROVIDER_MODELS_JS: &str =
     include_str!("../../../admin-webui/app/views/provider-models.js");
 pub const STATIC_VIEW_PROVIDER_MODEL_API_JS: &str =
