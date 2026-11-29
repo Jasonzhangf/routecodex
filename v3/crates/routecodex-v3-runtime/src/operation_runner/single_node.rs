@@ -1,9 +1,9 @@
 use super::{request_graph_identity, OperationRunnerError, REQUEST_GRAPH_JSON};
-use pipeline_runtime::{Cancellation, Operator, Registry, Runtime};
+use pipeline_runtime::{Cancellation, Graph, Operator, Registry, Runtime};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 const RESPONSE_GRAPH_JSON: &str = include_str!(
     "../../../../../docs/architecture/dagpipe/v3.operation_runner.response.graph.json"
@@ -11,11 +11,18 @@ const RESPONSE_GRAPH_JSON: &str = include_str!(
 const ERROR_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.error.graph.json");
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum V3OperationGraph {
     Request,
     Response,
     Error,
+}
+
+#[derive(Clone)]
+pub(super) struct SingleNodeSlice {
+    pub(super) graph: Graph,
+    pub(super) input_id: String,
+    pub(super) output_id: String,
 }
 
 impl V3OperationGraph {
@@ -37,16 +44,10 @@ impl V3OperationGraph {
     }
 }
 
-/// Runs one canonical node. Request/response edges carry business values;
-/// Error edges carry error-chain projections. Live typed control stays owned
-/// by the operator instance and is never reconstructed from those projections.
-pub(crate) fn run_v3_single_node_operator(
-    source: V3OperationGraph,
+pub(super) fn extract_single_node_slice(
+    source: &Value,
     node_id: &str,
-    input: Value,
-    operator: impl Operator + 'static,
-) -> Result<Value, OperationRunnerError> {
-    let source = source.source()?;
+) -> Result<SingleNodeSlice, OperationRunnerError> {
     let nodes = source["nodes"]
         .as_array()
         .ok_or_else(|| OperationRunnerError::new("canonical graph has no nodes"))?;
@@ -81,9 +82,49 @@ pub(crate) fn run_v3_single_node_operator(
         "outputs": [output_id],
     });
     let graph = pipeline_runtime::parse_graph_json(&slice.to_string())?;
+    Ok(SingleNodeSlice {
+        graph,
+        input_id: input_id.to_string(),
+        output_id: output_id.to_string(),
+    })
+}
+
+fn cached_single_node_slice(
+    source_kind: V3OperationGraph,
+    node_id: &str,
+) -> Result<SingleNodeSlice, OperationRunnerError> {
+    static CACHE: OnceLock<Mutex<HashMap<(V3OperationGraph, String), SingleNodeSlice>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (source_kind, node_id.to_string());
+    if let Some(slice) = cache
+        .lock()
+        .map_err(|_| OperationRunnerError::new("single-node slice cache is poisoned"))?
+        .get(&key)
+        .cloned()
+    {
+        return Ok(slice);
+    }
+    let slice = extract_single_node_slice(source_kind.source()?, node_id)?;
+    let mut guard = cache
+        .lock()
+        .map_err(|_| OperationRunnerError::new("single-node slice cache is poisoned"))?;
+    Ok(guard.entry(key).or_insert(slice).clone())
+}
+
+/// Runs one canonical node. Request/response edges carry business values;
+/// Error edges carry error-chain projections. Live typed control stays owned
+/// by the operator instance and is never reconstructed from those projections.
+pub(crate) fn run_v3_single_node_operator(
+    source: V3OperationGraph,
+    node_id: &str,
+    input: Value,
+    operator: impl Operator + 'static,
+) -> Result<Value, OperationRunnerError> {
+    let slice = cached_single_node_slice(source, node_id)?;
     let mut registry = Registry::default();
     registry.register(operator)?;
-    let graph = pipeline_runtime::compile(graph, &registry, &BTreeSet::new())?;
+    let graph = pipeline_runtime::compile(slice.graph, &registry, &BTreeSet::new())?;
     static SEQUENCE: AtomicU64 = AtomicU64::new(1);
     let identity = request_graph_identity(
         &graph,
@@ -92,12 +133,12 @@ pub(crate) fn run_v3_single_node_operator(
     let result = Runtime::new(BTreeSet::new()).run(
         &graph,
         identity,
-        HashMap::from([(input_id.to_string(), input)]),
+        HashMap::from([(slice.input_id, input)]),
         &Cancellation::default(),
     )?;
     result
         .outputs
-        .get(output_id)
+        .get(slice.output_id.as_str())
         .map(|output| output.payload.clone())
         .ok_or_else(|| OperationRunnerError::new("operator did not produce its declared output"))
 }

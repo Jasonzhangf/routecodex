@@ -3424,7 +3424,6 @@ features:
   - v3-provider-action-gate-37
   - v3-provider-action-gate-38
   - v3-provider-action-gate-46
-  - v3-provider-action-gate-47
   - v3-provider-action-gate-48
   - v3-provider-action-gate-49
   - v3-provider-action-gate-50
@@ -4570,7 +4569,7 @@ features:
   - Direct-to-Relay handoff reuses the in-flight captured value and existing request_execution_control; it does not re-enter Server ingress or recapture
   - the candidate binds normalize_request_losslessly through V3HubRelayRequestHooks::run and build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01; Direct retains V3Server03HttpRequestRaw/C::build_standardized and does not claim the Relay binding
   - the candidate binds request transforms through run_v3_single_node_operator, which selects the canonical graph node, creates an SDK Registry, calls pipeline_runtime::compile, and executes Runtime::run
-  - the real request callers bind adjust_provider_private_request, encode_provider_wire, and construct_transport_request from execute_v3_relay_runtime_core, construct_responses_relay_transport_request, and execute_v3_anthropic_relay_runtime_inner
+  - the real request callers bind adjust_provider_private_request, encode_provider_wire, and construct_transport_request from execute_v3_relay_runtime_core, construct_responses_relay_transport_request, and execute_v3_relay_runtime_core
   - the Responses request helper is synchronous so SDK execution does not enlarge the async transport poll frame
   - the real response callers bind adjust_provider_private_response, normalize_provider_response, and govern_chat_response through build_provider_resp_compat_02_from_v3_provider_resp_inbound_01, build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id, and V3HubRelayResponseHookRegistry::govern
   - request and response operator instance fields carry typed context outside business JSON; declared side outputs are consumed, and original typed errors remain errors

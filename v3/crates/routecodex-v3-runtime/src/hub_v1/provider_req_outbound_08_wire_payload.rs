@@ -92,17 +92,6 @@ pub struct V3ProviderReqOutbound08WirePayload {
     pub(crate) wire: Option<V3Provider12ResponsesWirePayload>,
 }
 
-/// Temporary compile bridge. Root replaces this call with
-/// `build_v3_provider_req_outbound_08_wire_from_compat_06`.
-pub fn build_v3_provider_req_outbound_08_from_provider_req_compat_06(
-    input: ProviderReqCompat06ProviderCompat,
-) -> V3ProviderReqOutbound08WirePayload {
-    V3ProviderReqOutbound08WirePayload {
-        previous: input,
-        wire: None,
-    }
-}
-
 pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     input: ProviderReqCompat06ProviderCompat,
     request_id: impl Into<String>,
@@ -252,7 +241,7 @@ mod tests {
         build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02,
         build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04,
         build_v3_hub_req_inbound_01_client_raw,
-        build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01,
+        build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01,
         build_v3_hub_req_outbound_07_from_v3_hub_req_target_06,
         build_v3_hub_req_target_06_from_v3_hub_req_execution_05, V3HubEntryProtocol,
         V3HubExecutionMode, V3HubInvocationSource, V3HubProviderWireProtocol,
@@ -346,7 +335,7 @@ mod tests {
             V3HubInvocationSource::Client,
             V3HubTransportIntent::Json,
         );
-        let req02 = build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(req01);
+        let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01).unwrap();
         let req04 = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(req02);
         let req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
             req04,

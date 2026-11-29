@@ -278,7 +278,8 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
                 // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
                 V3RelayCoreError::Target(message)
                 | V3RelayCoreError::StaticRegistry(message)
-                | V3RelayCoreError::EndpointPath(message) => {
+                | V3RelayCoreError::EndpointPath(message)
+                | V3RelayCoreError::ExecutionControlResponse(message) => {
                     V3OpenAiChatRelayRuntimeError::Target(message)
                 }
             };
@@ -510,8 +511,9 @@ fn project_json_response(
     )
     .map_err(|error| V3OpenAiChatRelayRuntimeError::Target(error.to_string()))?;
     trace.push("V3HubRespOutbound05ClientSemantic");
-    let client = resp05.client_payload().clone();
-    let _resp06 = build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05(resp05);
+    let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok)
+        .map_err(V3OpenAiChatRelayRuntimeError::Target)?;
+    let client = resp06.into_client_payload();
     trace.push("V3ServerRespOutbound06ClientFrame");
     Ok(client)
 }

@@ -58,18 +58,7 @@ impl V3HubRespOutbound05ClientSemantic {
     }
 }
 
-/// 标准 05 构建器：client_payload 由 Resp03 governed 投影（对 Responses 协议为 identity）。
-pub fn build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03(
-    input: V3HubRespChatProcess03Governed,
-) -> V3HubRespOutbound05ClientSemantic {
-    let client_payload = Arc::new(input.provider_payload().clone());
-    V3HubRespOutbound05ClientSemantic {
-        previous: input,
-        client_payload,
-    }
-}
-
-pub(crate) fn try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector<F>(
+pub fn try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector<F>(
     input: V3HubRespChatProcess03Governed,
     projector: F,
 ) -> Result<V3HubRespOutbound05ClientSemantic, OperationRunnerError>

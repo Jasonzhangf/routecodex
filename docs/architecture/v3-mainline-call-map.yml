@@ -2621,7 +2621,7 @@ chains:
     to_node: V3HubReqInbound02Normalized
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
-    callee_symbol: build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01
+    callee_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
     status: anchored
     binding_kind: h1_typed_test
@@ -2740,7 +2740,7 @@ chains:
     to_node: V3ProviderReqOutbound08WirePayload
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
-    callee_symbol: build_v3_provider_req_outbound_08_from_provider_req_compat_06
+    callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     status: anchored
     binding_kind: h1_typed_test
@@ -3149,7 +3149,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     binding_kind: h1_typed_test
@@ -3168,7 +3168,7 @@ chains:
     to_node: V3ServerRespOutbound06ClientFrame
     caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/tests.rs
-    callee_symbol: build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05
+    callee_symbol: try_build_v3_server_resp_outbound_06_with_framer
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
     status: anchored
     binding_kind: h1_typed_test
@@ -3247,7 +3247,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: V3HubRelayResponseHookRegistry::govern
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     binding_kind: relay_response_source_slice
@@ -3658,7 +3658,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: relay_sse_keeps_one_canonical_payload_without_materializing_stream
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_relay_payload_copy_runtime_probes.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     binding_kind: test_probe_over_existing_adjacent_chain
@@ -4430,7 +4430,7 @@ chains:
     to_node: V3ProviderReqOutbound08WirePayload
     caller_symbol: execute_v3_anthropic_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_provider_req_outbound_08_from_provider_req_compat_06
+    callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     owner_feature_id: v3.anthropic_relay_runtime_integration
     resource_flow:
@@ -4536,7 +4536,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: execute_v3_anthropic_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     owner_feature_id: v3.anthropic_relay_runtime_integration
     resource_flow:
@@ -4552,7 +4552,7 @@ chains:
   - step_id: v3-anthropic-relay-client-intent-projection-01
     from_node: V3HubRespChatProcess03Governed
     to_node: V3HubRespOutbound05ClientSemantic
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
+    caller_symbol: project_buffered_sse_response
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
     callee_symbol: project_v3_anthropic_client_response_for_provider
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime_codec.rs
@@ -4574,7 +4574,7 @@ chains:
     to_node: V3ServerRespOutbound06ClientFrame
     caller_symbol: execute_v3_anthropic_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05
+    callee_symbol: try_build_v3_server_resp_outbound_06_with_framer
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
     owner_feature_id: v3.anthropic_relay_runtime_integration
     resource_flow:
@@ -4660,7 +4660,7 @@ chains:
     to_node: V3HubReqInbound02Normalized
     caller_symbol: execute_v3_openai_chat_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs
-    callee_symbol: build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01
+    callee_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
     status: anchored
     owner_feature_id: v3.openai_chat_relay_runtime_integration
@@ -4763,7 +4763,7 @@ chains:
     to_node: V3ProviderReqOutbound08WirePayload
     caller_symbol: execute_v3_openai_chat_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs
-    callee_symbol: build_v3_provider_req_outbound_08_from_provider_req_compat_06
+    callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     status: anchored
     owner_feature_id: v3.openai_chat_relay_runtime_integration
@@ -4864,7 +4864,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: project_json_response
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/openai_chat_relay_runtime.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     owner_feature_id: v3.openai_chat_relay_runtime_integration
@@ -4979,7 +4979,7 @@ chains:
     to_node: V3HubReqInbound02Normalized
     caller_symbol: execute_v3_gemini_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs
-    callee_symbol: build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01
+    callee_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
     status: anchored
     owner_feature_id: v3.gemini_relay_runtime_integration
@@ -5082,7 +5082,7 @@ chains:
     to_node: V3ProviderReqOutbound08WirePayload
     caller_symbol: execute_v3_gemini_relay_runtime
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs
-    callee_symbol: build_v3_provider_req_outbound_08_from_provider_req_compat_06
+    callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     status: anchored
     owner_feature_id: v3.gemini_relay_runtime_integration
@@ -5183,7 +5183,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: project_json_response
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     owner_feature_id: v3.gemini_relay_runtime_integration
@@ -5274,8 +5274,8 @@ chains:
   - step_id: v3-hub-relay-closeout-01
     from_node: V3HubReqInbound01ClientRaw
     to_node: V3HubReqInbound02Normalized
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: run_v3_anthropic_relay_runtime_req_inbound
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_hooks.rs
     status: anchored
@@ -5310,8 +5310,8 @@ chains:
   - step_id: v3-hub-relay-closeout-03
     from_node: V3HubReqChatProcess04Governed
     to_node: V3HubReqExecution05Planned
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_execution_05_planned.rs
     status: anchored
@@ -5327,8 +5327,8 @@ chains:
   - step_id: v3-hub-relay-closeout-04
     from_node: V3HubReqExecution05Planned
     to_node: V3HubReqTarget06Resolved
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_hub_req_target_06_from_v3_hub_req_execution_05
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_target_06_resolved.rs
     status: anchored
@@ -5344,8 +5344,8 @@ chains:
   - step_id: v3-hub-relay-closeout-05
     from_node: V3HubReqTarget06Resolved
     to_node: V3HubReqOutbound07ProviderSemantic
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_hub_req_outbound_07_from_v3_hub_req_target_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs
     status: anchored
@@ -5362,8 +5362,8 @@ chains:
   - step_id: v3-hub-relay-closeout-06
     from_node: V3HubReqOutbound07ProviderSemantic
     to_node: ProviderReqCompat06ProviderCompat
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_provider_req_compat_06_from_v3_hub_req_outbound_07
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs
     status: anchored
@@ -5379,9 +5379,9 @@ chains:
   - step_id: v3-hub-relay-closeout-07
     from_node: ProviderReqCompat06ProviderCompat
     to_node: V3ProviderReqOutbound08WirePayload
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_provider_req_outbound_08_from_provider_req_compat_06
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
+    callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     status: anchored
     owner_feature_id: v3.hub_relay_runtime_closeout
@@ -5395,8 +5395,8 @@ chains:
   - step_id: v3-hub-relay-closeout-08
     from_node: V3ProviderReqOutbound08WirePayload
     to_node: V3ProviderReqOutbound09TransportRequest
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     status: anchored
@@ -5432,8 +5432,8 @@ chains:
   - step_id: v3-hub-relay-closeout-09
     from_node: V3ProviderReqOutbound09TransportRequest
     to_node: V3ProviderRespInbound01Raw
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: ResponsesTransport::send
     callee_file: v3/crates/routecodex-v3-provider-responses/src/transport.rs
     status: anchored
@@ -5448,8 +5448,8 @@ chains:
   - step_id: v3-hub-relay-closeout-10
     from_node: V3ProviderRespInbound01Raw
     to_node: ProviderRespCompat02ProviderCompat
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_resp_compat_02_provider_compat.rs
     status: anchored
@@ -5464,8 +5464,8 @@ chains:
   - step_id: v3-hub-relay-closeout-11
     from_node: ProviderRespCompat02ProviderCompat
     to_node: V3HubRespInbound02Normalized
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs
     status: anchored
@@ -5480,8 +5480,8 @@ chains:
   - step_id: v3-hub-relay-closeout-12
     from_node: V3HubRespInbound02Normalized
     to_node: V3HubRespChatProcess03Governed
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: V3HubRelayResponseHookRegistry::govern
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
     status: anchored
@@ -5497,9 +5497,9 @@ chains:
   - step_id: v3-hub-relay-closeout-13
     from_node: V3HubRespChatProcess03Governed
     to_node: V3HubRespOutbound05ClientSemantic
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     owner_feature_id: v3.hub_relay_runtime_closeout
@@ -5515,9 +5515,9 @@ chains:
   - step_id: v3-hub-relay-closeout-14
     from_node: V3HubRespOutbound05ClientSemantic
     to_node: V3ServerRespOutbound06ClientFrame
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
+    callee_symbol: try_build_v3_server_resp_outbound_06_with_framer
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
     status: anchored
     owner_feature_id: v3.hub_relay_runtime_closeout
@@ -6242,7 +6242,7 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: resp05_consumes_resp03_governed_payload_without_semantic_repair
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_relay_response_semantics.rs
-    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03
+    callee_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
     status: anchored
     owner_feature_id: v3.resp03_tool_governance_gap_closeout
@@ -6258,7 +6258,7 @@ chains:
     to_node: V3ServerRespOutbound06ClientFrame
     caller_symbol: resp05_consumes_resp03_governed_payload_without_semantic_repair
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_relay_response_semantics.rs
-    callee_symbol: build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05
+    callee_symbol: try_build_v3_server_resp_outbound_06_with_framer
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
     status: anchored
     owner_feature_id: v3.resp03_tool_governance_gap_closeout
@@ -7473,32 +7473,12 @@ chains:
         side_channel_writes:
           - v3.error.provider_action_gate
     - step_id: v3-provider-action-gate-46
-      from_node: V3ProviderRespInbound01Raw
-      to_node: V3ProviderActionSuccessFinalize
-      caller_symbol: execute_v3_anthropic_relay_runtime_inner
+      from_node: V3AnthropicRelayRuntime
+      to_node: V3RelayCore
+      caller_symbol: execute_v3_anthropic_relay_runtime_inner_with_refill
       caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-      callee_symbol: record_provider_success_after_response_governance
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.error.provider_action_gate
-          - v3.provider.health_state
-        produces:
-          - v3.error.provider_action_gate
-        side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
-    - step_id: v3-provider-action-gate-47
-      from_node: V3ProviderActionSuccessFinalize
-      to_node: V3ProviderActionSuccessRecorded
-      caller_symbol: record_provider_success_after_response_governance
-      caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
-      callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+      callee_symbol: execute_v3_relay_runtime_with_chat_process_refill_and_options
+      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
       status: anchored
       owner_feature_id: v3.provider_action_gate
       resource_flow:
@@ -7832,8 +7812,8 @@ chains:
   - step_id: v3-rd-target-select-anthropic-relay-successor-scan
     from_node: V3Target09CandidateSetExpanded
     to_node: V3Target10ConcreteProviderSelected
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: anchored
@@ -9470,7 +9450,7 @@ chains:
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
         - caller_symbol: execute_v3_responses_relay_runtime_inner
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
-        - caller_symbol: execute_v3_anthropic_relay_runtime_inner
+        - caller_symbol: execute_v3_relay_runtime_core
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
         caller_scope: Direct/4-protocol Relay and Server non-admitting preplan
         acceptance: accepted_fresh_full_chain_matrix
@@ -9488,7 +9468,7 @@ chains:
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
         - caller_symbol: execute_v3_responses_relay_runtime_inner
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs
-        - caller_symbol: execute_v3_anthropic_relay_runtime_inner
+        - caller_symbol: execute_v3_relay_runtime_core
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
         preplan_scope: Server non-admitting preplan preserves real admission and probes for execution
         mode_binding: actual typed V3PlanExecutionModePolicy; control stays outside business payload
@@ -9564,8 +9544,8 @@ chains:
   - step_id: v3-op-runner-req-anthropic-resolve-01
     from_node: V3AnthropicRelayRuntime
     to_node: V3OperationRunnerResolveTarget
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: run_v3_resolve_target_operator
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/resolve_target.rs
     status: runtime_bound
@@ -9578,8 +9558,8 @@ chains:
   - step_id: v3-op-runner-req-anthropic-plan-01
     from_node: V3AnthropicRelayRuntime
     to_node: V3OperationRunnerPlanExecution
-    caller_symbol: execute_v3_anthropic_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: runtime_bound
@@ -9767,7 +9747,7 @@ chains:
       sdk_wired_acceptance_pending:
       - node: inverse_project_client_response
         operator: routecodex.v3.operation.inverse_project_client_response@1
-        consumer_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
+        consumer_symbol: try_try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector_with_projector
         consumer_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
         chat_json_consumer:
           caller_symbol: project_v3_openai_chat_client_response_with_source_terminal

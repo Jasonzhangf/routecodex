@@ -232,142 +232,88 @@ fn validate_arc_schema(
     Ok(registered_type)
 }
 
-fn request_capture_graph_slice_from_sources(
+fn parse_canonical_request_graph(
     graph_source: &str,
     field_profiles_source: &str,
-) -> Result<Graph, OperationRunnerError> {
-    let mut graph: Value = serde_json::from_str(graph_source).map_err(|error| {
+) -> Result<(Value, HashMap<String, String>), OperationRunnerError> {
+    let graph: Value = serde_json::from_str(graph_source).map_err(|error| {
         OperationRunnerError::new(format!("invalid request graph JSON: {error}"))
     })?;
     let registry = project_arc_schema_registry(field_profiles_source)?;
-    let canonical_graph_id = required_string(&graph, "id", "request graph")?.to_string();
+    let canonical_graph_id = required_string(&graph, "id", "request graph")?;
     if canonical_graph_id != CANONICAL_REQUEST_GRAPH_ID {
         return Err(OperationRunnerError::new(format!(
             "request graph ID must be `{CANONICAL_REQUEST_GRAPH_ID}`, got `{canonical_graph_id}`"
         )));
     }
-    let graph_version = required_string(&graph, "version", "request graph")?.to_string();
+    let graph_version = required_string(&graph, "version", "request graph")?;
     if graph_version != CANONICAL_REQUEST_GRAPH_VERSION {
         return Err(OperationRunnerError::new(format!(
             "request graph version must be `{CANONICAL_REQUEST_GRAPH_VERSION}`, got `{graph_version}`"
         )));
     }
-    let slice_graph_id = derived_capture_slice_graph_id(&canonical_graph_id, CAPTURE_NODE_ID);
+    Ok((graph, registry))
+}
 
+fn validate_single_node_arc_schemas(
+    graph: &Value,
+    node_id: &str,
+    expected_input_arc: &str,
+    expected_output_arc: &str,
+    expected_type: ValueType,
+    registry: &HashMap<String, String>,
+) -> Result<Value, OperationRunnerError> {
     let nodes = graph
         .get("nodes")
         .and_then(Value::as_array)
-        .ok_or_else(|| OperationRunnerError::new("request graph omitted node array"))?
-        .clone();
-    let capture_node = nodes
+        .ok_or_else(|| OperationRunnerError::new("request graph omitted node array"))?;
+    let node = nodes
         .iter()
-        .find(|node| node.get("id").and_then(Value::as_str) == Some(CAPTURE_NODE_ID))
-        .cloned()
-        .ok_or_else(|| OperationRunnerError::new("request graph omitted `capture_client_json`"))?;
-    let target_output = required_string(
-        capture_node
-            .get("output")
-            .ok_or_else(|| OperationRunnerError::new("capture node omitted output ARC"))?,
-        "id",
-        "capture output ARC",
-    )?
-    .to_string();
-    if target_output != CLIENT_JSON_ARC {
+        .find(|node| node.get("id").and_then(Value::as_str) == Some(node_id))
+        .ok_or_else(|| OperationRunnerError::new(format!("request graph omitted `{node_id}`")))?;
+    let output = node
+        .get("output")
+        .ok_or_else(|| OperationRunnerError::new(format!("`{node_id}` omitted output ARC")))?;
+    if required_string(output, "id", &format!("`{node_id}` output ARC"))? != expected_output_arc {
         return Err(OperationRunnerError::new(format!(
-            "capture output ARC must be `{CLIENT_JSON_ARC}`, got `{target_output}`"
+            "`{node_id}` output ARC must be `{expected_output_arc}`"
         )));
     }
-
-    let mut included_nodes = BTreeSet::from([CAPTURE_NODE_ID.to_string()]);
-    let edges = graph
-        .get("edges")
-        .and_then(Value::as_array)
-        .ok_or_else(|| OperationRunnerError::new("request graph omitted edge array"))?
-        .clone();
-    loop {
-        let previous_count = included_nodes.len();
-        for edge in &edges {
-            let from = edge.get("from").and_then(Value::as_str).ok_or_else(|| {
-                OperationRunnerError::new("request graph edge omitted string `from`")
-            })?;
-            let to = edge.get("to").and_then(Value::as_str).ok_or_else(|| {
-                OperationRunnerError::new("request graph edge omitted string `to`")
-            })?;
-            if included_nodes.contains(to) {
-                included_nodes.insert(from.to_string());
-            }
-        }
-        if included_nodes.len() == previous_count {
-            break;
-        }
-    }
-
-    let selected_nodes: Vec<Value> = nodes
-        .iter()
-        .filter(|node| {
-            node.get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| included_nodes.contains(id))
-        })
-        .cloned()
-        .collect();
-    if selected_nodes.len() != 1
-        || selected_nodes[0].get("id").and_then(Value::as_str) != Some(CAPTURE_NODE_ID)
-    {
-        return Err(OperationRunnerError::new(
-            "capture delivery slice must contain only `capture_client_json`",
-        ));
-    }
-    let produced_arcs: BTreeSet<String> = selected_nodes
-        .iter()
-        .filter_map(|node| node.get("output"))
-        .filter_map(|output| output.get("id").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect();
-    let required_input_arcs: BTreeSet<String> = selected_nodes
-        .iter()
-        .filter_map(|node| node.get("inputs").and_then(Value::as_array))
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|arc| !produced_arcs.contains(*arc))
-        .map(str::to_string)
-        .collect();
-    if required_input_arcs != BTreeSet::from([SOURCE_REQUEST_ARC.to_string()]) {
-        return Err(OperationRunnerError::new(format!(
-            "capture slice input ARC must be `{SOURCE_REQUEST_ARC}`"
-        )));
-    }
-
-    let graph_inputs = graph
+    let input_arc = graph
         .get("inputs")
         .and_then(Value::as_array)
-        .ok_or_else(|| OperationRunnerError::new("request graph omitted input ARC array"))?
-        .clone();
-    let selected_inputs: Vec<Value> = graph_inputs
-        .iter()
-        .filter(|input| {
-            input
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| required_input_arcs.contains(id))
-        })
-        .cloned()
-        .collect();
-    if selected_inputs.len() != required_input_arcs.len() {
-        return Err(OperationRunnerError::new(
-            "capture slice input ARC is not declared by the request graph",
-        ));
+        .into_iter()
+        .flatten()
+        .chain(nodes.iter().filter_map(|node| node.get("output")))
+        .find(|arc| arc.get("id").and_then(Value::as_str) == Some(expected_input_arc))
+        .ok_or_else(|| {
+            OperationRunnerError::new(format!(
+                "request graph omitted `{expected_input_arc}` ARC definition"
+            ))
+        })?;
+    let input_schema = validate_arc_schema(input_arc, expected_input_arc, registry)?;
+    let output_schema = validate_arc_schema(output, expected_output_arc, registry)?;
+    if input_schema != expected_type || output_schema != expected_type {
+        return Err(OperationRunnerError::new(format!(
+            "`{node_id}` input and output ARCs must use {expected_type:?} schemas"
+        )));
     }
-    for input in &selected_inputs {
-        let arc_id = required_string(input, "id", "capture input ARC")?;
-        let schema = validate_arc_schema(input, arc_id, &registry)?;
-        if schema != ValueType::Any {
-            return Err(OperationRunnerError::new(format!(
-                "capture input ARC `{arc_id}` must use Any schema"
-            )));
-        }
-    }
+    Ok(node.clone())
+}
 
+fn request_capture_graph_slice_from_sources(
+    graph_source: &str,
+    field_profiles_source: &str,
+) -> Result<Graph, OperationRunnerError> {
+    let (graph, registry) = parse_canonical_request_graph(graph_source, field_profiles_source)?;
+    let capture_node = validate_single_node_arc_schemas(
+        &graph,
+        CAPTURE_NODE_ID,
+        SOURCE_REQUEST_ARC,
+        CLIENT_JSON_ARC,
+        ValueType::Any,
+        &registry,
+    )?;
     let capture_resources = capture_node
         .get("resources")
         .and_then(Value::as_object)
@@ -385,151 +331,35 @@ fn request_capture_graph_slice_from_sources(
             )));
         }
     }
-
-    let output = capture_node
-        .get("output")
-        .ok_or_else(|| OperationRunnerError::new("capture node omitted output ARC"))?;
-    let output_schema = validate_arc_schema(output, &target_output, &registry)?;
-    if output_schema != ValueType::Any {
-        return Err(OperationRunnerError::new(format!(
-            "capture output ARC `{target_output}` must use Any schema"
-        )));
+    let slice = single_node::extract_single_node_slice(&graph, CAPTURE_NODE_ID)?;
+    if slice.input_id != SOURCE_REQUEST_ARC || slice.output_id != CLIENT_JSON_ARC {
+        return Err(OperationRunnerError::new(
+            "capture delivery slice must map `source-request` -> `client-json`",
+        ));
     }
-
-    let root = graph
-        .as_object_mut()
-        .ok_or_else(|| OperationRunnerError::new("request graph must be a JSON object"))?;
-    root.insert("id".to_string(), Value::String(slice_graph_id));
-    root.insert("version".to_string(), Value::String(graph_version));
-    root.insert("nodes".to_string(), Value::Array(selected_nodes));
-    root.insert(
-        "edges".to_string(),
-        Value::Array(
-            edges
-                .iter()
-                .filter(|edge| {
-                    let from = edge.get("from").and_then(Value::as_str);
-                    let to = edge.get("to").and_then(Value::as_str);
-                    from.is_some_and(|id| included_nodes.contains(id))
-                        && to.is_some_and(|id| included_nodes.contains(id))
-                })
-                .cloned()
-                .collect(),
-        ),
-    );
-    root.insert("inputs".to_string(), Value::Array(selected_inputs));
-    root.insert("outputs".to_string(), serde_json::json!([target_output]));
-
-    let slice_source = serde_json::to_string(&graph)
-        .map_err(|error| OperationRunnerError::new(format!("invalid capture slice: {error}")))?;
-    Ok(pipeline_runtime::parse_graph_json(&slice_source)?)
+    Ok(slice.graph)
 }
 
 fn request_project_standard_graph_slice_from_sources(
     graph_source: &str,
     field_profiles_source: &str,
 ) -> Result<Graph, OperationRunnerError> {
-    let mut graph: Value = serde_json::from_str(graph_source).map_err(|error| {
-        OperationRunnerError::new(format!("invalid request graph JSON: {error}"))
-    })?;
-    let registry = project_arc_schema_registry(field_profiles_source)?;
-    let canonical_graph_id = required_string(&graph, "id", "request graph")?.to_string();
-    if canonical_graph_id != CANONICAL_REQUEST_GRAPH_ID {
-        return Err(OperationRunnerError::new(format!(
-            "request graph ID must be `{CANONICAL_REQUEST_GRAPH_ID}`, got `{canonical_graph_id}`"
-        )));
-    }
-    let graph_version = required_string(&graph, "version", "request graph")?.to_string();
-    if graph_version != CANONICAL_REQUEST_GRAPH_VERSION {
-        return Err(OperationRunnerError::new(format!(
-            "request graph version must be `{CANONICAL_REQUEST_GRAPH_VERSION}`, got `{graph_version}`"
-        )));
-    }
-    let nodes = graph
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| OperationRunnerError::new("request graph omitted node array"))?;
-    let node = nodes
-        .iter()
-        .find(|node| node.get("id").and_then(Value::as_str) == Some(PROJECT_STANDARD_NODE_ID))
-        .cloned()
-        .ok_or_else(|| {
-            OperationRunnerError::new("request graph omitted `project_standard_provider_request`")
-        })?;
-    let output = node
-        .get("output")
-        .ok_or_else(|| OperationRunnerError::new("standard projection node omitted output ARC"))?;
-    if required_string(output, "id", "standard projection output ARC")?
-        != STANDARD_PROVIDER_REQUEST_ARC
-    {
-        return Err(OperationRunnerError::new(format!(
-            "standard projection output ARC must be `{STANDARD_PROVIDER_REQUEST_ARC}`"
-        )));
-    }
-    let inputs = node
-        .get("inputs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| OperationRunnerError::new("standard projection node omitted input ARCs"))?;
-    if inputs.as_slice() != [Value::String(GOVERNED_REQUEST_ARC.to_string())] {
-        return Err(OperationRunnerError::new(format!(
-            "standard projection input ARC must be only `{GOVERNED_REQUEST_ARC}`"
-        )));
-    }
-    let edges = graph
-        .get("edges")
-        .and_then(Value::as_array)
-        .ok_or_else(|| OperationRunnerError::new("request graph omitted edge array"))?;
-    let producer_id = edges
-        .iter()
-        .find(|edge| {
-            edge.get("to").and_then(Value::as_str) == Some(PROJECT_STANDARD_NODE_ID)
-                && edge.get("arc_id").and_then(Value::as_str) == Some(GOVERNED_REQUEST_ARC)
-        })
-        .and_then(|edge| edge.get("from").and_then(Value::as_str))
-        .ok_or_else(|| {
-            OperationRunnerError::new(
-                "request graph omitted governed-request edge into project_standard_provider_request",
-            )
-        })?;
-    let input = nodes
-        .iter()
-        .find(|node| node.get("id").and_then(Value::as_str) == Some(producer_id))
-        .and_then(|node| node.get("output"))
-        .filter(|output| output.get("id").and_then(Value::as_str) == Some(GOVERNED_REQUEST_ARC))
-        .cloned()
-        .ok_or_else(|| {
-            OperationRunnerError::new("request graph omitted governed-request producer ARC")
-        })?;
-    let input_schema = validate_arc_schema(&input, GOVERNED_REQUEST_ARC, &registry)?;
-    let output_schema = validate_arc_schema(output, STANDARD_PROVIDER_REQUEST_ARC, &registry)?;
-    if input_schema != ValueType::Object || output_schema != ValueType::Object {
+    let (graph, registry) = parse_canonical_request_graph(graph_source, field_profiles_source)?;
+    validate_single_node_arc_schemas(
+        &graph,
+        PROJECT_STANDARD_NODE_ID,
+        GOVERNED_REQUEST_ARC,
+        STANDARD_PROVIDER_REQUEST_ARC,
+        ValueType::Object,
+        &registry,
+    )?;
+    let slice = single_node::extract_single_node_slice(&graph, PROJECT_STANDARD_NODE_ID)?;
+    if slice.input_id != GOVERNED_REQUEST_ARC || slice.output_id != STANDARD_PROVIDER_REQUEST_ARC {
         return Err(OperationRunnerError::new(
-            "standard projection input and output ARCs must use Object schemas",
+            "standard projection slice must map `governed-request` -> `standard-provider-request`",
         ));
     }
-    let root = graph
-        .as_object_mut()
-        .ok_or_else(|| OperationRunnerError::new("request graph must be a JSON object"))?;
-    root.insert(
-        "id".to_string(),
-        Value::String(derived_capture_slice_graph_id(
-            &canonical_graph_id,
-            PROJECT_STANDARD_NODE_ID,
-        )),
-    );
-    root.insert("version".to_string(), Value::String(graph_version));
-    root.insert("nodes".to_string(), Value::Array(vec![node]));
-    root.insert("edges".to_string(), Value::Array(Vec::new()));
-    root.insert("inputs".to_string(), Value::Array(vec![input]));
-    root.insert(
-        "outputs".to_string(),
-        Value::Array(vec![Value::String(
-            STANDARD_PROVIDER_REQUEST_ARC.to_string(),
-        )]),
-    );
-    let slice_source = serde_json::to_string(&graph)
-        .map_err(|error| OperationRunnerError::new(format!("invalid standard slice: {error}")))?;
-    Ok(pipeline_runtime::parse_graph_json(&slice_source)?)
+    Ok(slice.graph)
 }
 
 fn request_project_standard_graph_slice() -> Result<Graph, OperationRunnerError> {

@@ -15,17 +15,7 @@ pub struct V3ServerRespOutbound06ClientFrame {
     framed_client_payload: Arc<Value>,
 }
 
-pub fn build_v3_server_resp_outbound_06_from_v3_hub_resp_outbound_05(
-    input: V3HubRespOutbound05ClientSemantic,
-) -> V3ServerRespOutbound06ClientFrame {
-    let framed_client_payload = input.client_payload.clone();
-    V3ServerRespOutbound06ClientFrame {
-        previous: input,
-        framed_client_payload,
-    }
-}
-
-pub(crate) fn try_build_v3_server_resp_outbound_06_with_framer<F>(
+pub fn try_build_v3_server_resp_outbound_06_with_framer<F>(
     input: V3HubRespOutbound05ClientSemantic,
     frame_json_fn: F,
 ) -> Result<V3ServerRespOutbound06ClientFrame, String>
@@ -262,7 +252,11 @@ mod tests {
         let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw).unwrap();
         let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
         let governed = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized);
-        let semantic = build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03(governed);
+        let semantic = super::super::try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
+            governed,
+            Ok,
+        )
+        .unwrap();
         let output = try_build_v3_server_resp_outbound_06_with_framer(semantic, |mut input| {
             input["finalized"] = json!(true);
             Ok(input)
@@ -341,7 +335,11 @@ mod tests {
         let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw).unwrap();
         let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
         let governed = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized);
-        let semantic = build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03(governed);
+        let semantic = super::super::try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
+            governed,
+            Ok,
+        )
+        .unwrap();
         let manifest = routecodex_v3_config::V3MemoryRawCaptureManifest {
             enabled: true,
             project_root: root.0.clone(),

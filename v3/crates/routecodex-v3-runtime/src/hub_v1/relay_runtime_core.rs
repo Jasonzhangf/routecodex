@@ -511,9 +511,8 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     fn req_inbound_02(
         req01: V3HubReqInbound01ClientRaw,
     ) -> Result<V3HubReqInbound02Normalized, V3RelayCoreError> {
-        Ok(build_v3_hub_req_inbound_02_from_v3_hub_req_inbound_01(
-            req01,
-        ))
+        build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01)
+            .map_err(V3RelayCoreError::Target)
     }
 
     /// HTTP status 失败构造（错误 body 形状是协议 wire 差异：gemini/openai 原样 +
@@ -603,6 +602,81 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         error: impl std::fmt::Display,
     ) -> V3RelayProviderFailure {
         provider_request_failure(source_stage, error_type, error)
+    }
+
+    const BUFFERED_SSE_RESPONSE: bool = false;
+
+    fn project_buffered_sse_response<'a>(
+        _request_id: &'a str,
+        _chunks: Vec<Vec<u8>>,
+        _provider_wire_protocol: V3HubProviderWireProtocol,
+        _transport_intent: V3HubTransportIntent,
+        _compatibility_profile: Option<&'a str>,
+        _attempt_drop_context: &'a crate::projection_drop_log::V3ProjectionDropContext,
+        _trace: &'a mut Vec<&'static str>,
+        _refill: &'a mut V3RelayRefillCarrier,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<(Value, V3RuntimeStreamObservation), V3RelayCoreError>,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async {
+            Err(V3RelayCoreError::Target(
+                "buffered SSE projection is not enabled for this codec".to_string(),
+            ))
+        })
+    }
+
+    fn buffered_sse_closeout_failure<'a>(
+        _error: V3RelayCoreError,
+        _chunks: Vec<Vec<u8>>,
+        _request_id: &'a str,
+        _provider_id: &'a str,
+        _provider_wire_protocol: V3HubProviderWireProtocol,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = (
+                        V3RelayProviderFailure,
+                        Option<routecodex_v3_error::V3InternalErrorCode>,
+                    ),
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            (
+                provider_request_failure(
+                    "V3ProviderRespInbound01Raw",
+                    "provider_response_error",
+                    "buffered SSE closeout failed",
+                ),
+                None,
+            )
+        })
+    }
+
+    fn finalize_buffered_output(
+        output: Self::Output,
+        _transport_intent: V3HubTransportIntent,
+        _attempt_budget: &crate::nodes::V3AttemptBudget,
+        _stream_observation: Option<V3RuntimeStreamObservation>,
+    ) -> Result<Self::Output, V3RelayCoreError> {
+        Ok(output)
+    }
+
+    fn json_projection_failure(
+        error: V3RelayCoreError,
+        request_id: &str,
+        provider_id: &str,
+    ) -> (
+        V3RelayProviderFailure,
+        Option<routecodex_v3_error::V3InternalErrorCode>,
+    ) {
+        provider_response_governance_failure(error, request_id, provider_id)
     }
 }
 
@@ -1338,7 +1412,11 @@ where
                         provider_value,
                         provider_wire_protocol,
                         &req05.previous.previous.previous.payload.0,
-                        V3HubTransportIntent::Json,
+                        if C::BUFFERED_SSE_RESPONSE {
+                            transport_intent
+                        } else {
+                            V3HubTransportIntent::Json
+                        },
                         &mut trace,
                         selected_target_compatibility_profile.as_deref(),
                         retain_response_cipher,
@@ -1354,6 +1432,9 @@ where
                 };
                 let client_response = match projection {
                     Ok(client_response) => client_response,
+                    Err(error @ V3RelayCoreError::ExecutionControlResponse(_)) => {
+                        return Err(error);
+                    }
                     Err(error) => {
                         let (mut failure, response_processing_code) = if !has_business_content {
                             (
@@ -1365,7 +1446,7 @@ where
                                 None,
                             )
                         } else {
-                            provider_response_governance_failure(
+                            C::json_projection_failure(
                                 error,
                                 request_id,
                                 &selected_target_provider_id,
@@ -1443,7 +1524,7 @@ where
                         .map_err(V3RelayCoreError::Target)?;
                 }
                 observability.provider_failure_events = std::mem::take(failure_events);
-                return Ok(C::assemble_json_output(
+                let output = C::assemble_json_output(
                     client_response,
                     trace,
                     observability,
@@ -1451,7 +1532,210 @@ where
                         provider_request: Some(provider_request_snapshot),
                         provider_response: Some(provider_response_snapshot),
                     },
-                ));
+                );
+                return C::finalize_buffered_output(output, transport_intent, &attempt_budget, None);
+            }
+            V3ProviderResponseBody::Sse(stream) if C::BUFFERED_SSE_RESPONSE => {
+                let sse_idle_timeout =
+                    v3_provider_sse_idle_timeout(manifest, &selected_target_provider_id)
+                        .map_err(V3RelayCoreError::Target)?;
+                let stream = guard_v3_provider_sse_attempt_deadline(
+                    request_id,
+                    &selected_target_provider_id,
+                    stream,
+                    attempt_budget.residence_deadline(),
+                );
+                let stream = guard_v3_provider_sse_idle_with_first_frame_elapsed(
+                    request_id,
+                    &selected_target_provider_id,
+                    stream,
+                    sse_idle_timeout,
+                    sse_first_frame_elapsed,
+                );
+                let local_failure = Arc::new(Mutex::new(None));
+                let mut stream = guard_v3_relay_sse_payload(
+                    request_id,
+                    &selected_target_provider_id,
+                    stream,
+                    &attempt_budget,
+                    Arc::clone(&local_failure),
+                );
+                let mut chunks = Vec::new();
+                let mut chunk_error = None;
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(chunk) => chunks.push(chunk),
+                        Err(error) => {
+                            chunk_error = Some(error);
+                            break;
+                        }
+                    }
+                }
+                if let Some(error) = local_failure
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take()
+                {
+                    return Err(V3RelayCoreError::ExecutionControlResponse(error.to_string()));
+                }
+                if let Some(error) = chunk_error {
+                    let failure = provider_runtime_failure(error, &selected_target_provider_id);
+                    let terminal_failure = active_failure!(
+                        &failure_context,
+                        selected,
+                        failure.clone(),
+                        &mut V3RelayProviderFailurePolicyState {
+                            failed_candidates: &mut failed_candidates,
+                            same_candidate_retries: &mut same_candidate_retries,
+                            trace: &mut trace,
+                            last_external_http: &mut last_external_http,
+                        },
+                        &mut retry_selected,
+                        failure_events,
+                    )
+                    .await
+                    .map_err(V3RelayCoreError::Target)?;
+                    if let Some(failure) = terminal_failure {
+                        return Ok(C::assemble_failure_output(
+                            failure,
+                            trace,
+                            std::mem::take(failure_events),
+                        ));
+                    }
+                    if attempt_budget.residence_deadline() <= std::time::Instant::now() {
+                        return Ok(C::assemble_failure_output(
+                            terminalize_provider_failure(failure, last_external_http.clone()),
+                            trace,
+                            std::mem::take(failure_events),
+                        ));
+                    }
+                    continue;
+                }
+                let provider_response_snapshot = serde_json::json!({
+                    "object": "routecodex.v3.provider_response_snapshot",
+                    "stage": "provider-response",
+                    "bodyKind": "sse",
+                    "rawSse": chunks
+                        .iter()
+                        .map(|chunk| String::from_utf8_lossy(chunk).to_string())
+                        .collect::<String>(),
+                });
+                let attempt_drop_context = drop_ctx
+                    .clone()
+                    .with_attempt_target(&selected.route.pool_id, &selected_target_provider_id);
+                let (client_response, stream_observation) = match C::project_buffered_sse_response(
+                    request_id,
+                    chunks.clone(),
+                    provider_wire_protocol,
+                    transport_intent,
+                    selected_target_compatibility_profile.as_deref(),
+                    &attempt_drop_context,
+                    &mut trace,
+                    refill,
+                )
+                .await
+                {
+                    Ok(closeout) => closeout,
+                    Err(error @ V3RelayCoreError::ExecutionControlResponse(_)) => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        let (mut failure, response_processing_code) =
+                            C::buffered_sse_closeout_failure(
+                                error,
+                                chunks,
+                                request_id,
+                                &selected_target_provider_id,
+                                provider_wire_protocol,
+                            )
+                            .await;
+                        failure.provider_status = Some(provider_status);
+                        if let Some(failure) = active_failure!(
+                            &failure_context,
+                            selected,
+                            failure,
+                            &mut V3RelayProviderFailurePolicyState {
+                                failed_candidates: &mut failed_candidates,
+                                same_candidate_retries: &mut same_candidate_retries,
+                                trace: &mut trace,
+                                last_external_http: &mut last_external_http,
+                            },
+                            &mut retry_selected,
+                            failure_events,
+                            response_processing_code,
+                        )
+                        .await
+                        .map_err(V3RelayCoreError::Target)?
+                        {
+                            return Ok(C::assemble_failure_output(
+                                failure,
+                                trace,
+                                std::mem::take(failure_events),
+                            ));
+                        }
+                        continue;
+                    }
+                };
+                let attempt_success_receipt =
+                    crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
+                if let (Some(keys), Some(episode)) =
+                    (active_keys.as_deref(), active_episode.as_mut())
+                {
+                    keys.accepted_success(episode)
+                        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
+                }
+                provider_health
+                    .record_provider_success_with_business_recovery(
+                        &request_execution_control,
+                        &attempt_success_receipt,
+                        &failure_session_scope,
+                        &selected_target_provider_id,
+                        &selected_target_interface_id,
+                        Some(&selected_target_auth_alias),
+                        Some(&selected_target_model_id),
+                        v3_relay_provider_policy_now_epoch_ms()
+                            .map_err(V3RelayCoreError::Target)?,
+                    )
+                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
+                let mut observability = build_v3_relay_observability(
+                    C::ENTRY_KIND,
+                    &selected,
+                    if transport_intent == V3HubTransportIntent::Sse {
+                        "sse"
+                    } else {
+                        "json"
+                    },
+                );
+                observability.provider_status = Some(provider_status);
+                observability.response_status = Some("completed".to_string());
+                observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
+                observability.usage = extract_v3_runtime_usage_summary(&client_response);
+                observability.timing = Some(
+                    runtime_timing
+                        .finish_runtime()
+                        .map_err(V3RelayCoreError::Target)?,
+                );
+                if let Some(pending) = route_policy_pending.as_ref() {
+                    pending
+                        .commit::<String>()
+                        .map_err(V3RelayCoreError::Target)?;
+                }
+                observability.provider_failure_events = std::mem::take(failure_events);
+                let output = C::assemble_json_output(
+                    client_response,
+                    trace,
+                    observability,
+                    V3RelayProviderSnapshots {
+                        provider_request: Some(provider_request_snapshot),
+                        provider_response: Some(provider_response_snapshot),
+                    },
+                );
+                return C::finalize_buffered_output(
+                    output,
+                    transport_intent,
+                    &attempt_budget,
+                    Some(stream_observation),
+                );
             }
             V3ProviderResponseBody::Sse(stream) => {
                 // 首帧守卫：provider SSE 首帧错误/空流/挂起在响应头前被捕获，
@@ -2123,6 +2407,49 @@ where
     C: V3RelayProtocolCodec,
     T: ResponsesTransport,
 {
+    execute_v3_relay_runtime_with_chat_process_refill_and_options::<C, T>(
+        manifest,
+        server_id,
+        failure_session_scope,
+        request_id,
+        endpoint_path,
+        execution_mode,
+        initial_payload,
+        transport,
+        provider_health,
+        retry_policy,
+        Vec::new(),
+        true,
+        initial_handoff,
+        active_keys,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_options<C, T>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    failure_session_scope: V3ProviderFailureSessionScope,
+    request_id: &str,
+    endpoint_path: &str,
+    execution_mode: V3HubExecutionMode,
+    initial_payload: Value,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    retry_policy: V3RelayProviderFailureRetryPolicy,
+    provider_header_overrides: Vec<V3ProviderRequestHeader>,
+    allow_exhaustion_rescue_probe: bool,
+    initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+) -> Result<
+    (C::Output, Vec<V3RuntimeProviderFailureObservation>),
+    (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
+>
+where
+    C: V3RelayProtocolCodec,
+    T: ResponsesTransport,
+{
     let request_execution_control = super::relay_runtime_shared::relay_request_execution_control(
         manifest,
         server_id,
@@ -2163,8 +2490,8 @@ where
             transport,
             provider_health.clone(),
             retry_policy,
-            Vec::new(),
-            true,
+            provider_header_overrides.clone(),
+            allow_exhaustion_rescue_probe,
             initial_handoff.take(),
             &mut failure_events,
             &mut carrier,

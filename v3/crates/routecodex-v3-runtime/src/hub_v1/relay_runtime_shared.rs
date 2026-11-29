@@ -48,6 +48,7 @@ pub enum V3RelayCoreError {
     EndpointPath(String),
     Target(String),
     ResponseGovernance(super::V3HubRelayResponseError),
+    ExecutionControlResponse(String),
     ProviderPoolExhausted { attempted_candidates: Vec<String> },
 }
 
@@ -58,6 +59,9 @@ impl fmt::Display for V3RelayCoreError {
             V3RelayCoreError::EndpointPath(message) => write!(f, "endpoint path: {message}"),
             V3RelayCoreError::Target(message) => write!(f, "target: {message}"),
             V3RelayCoreError::ResponseGovernance(error) => error.fmt(f),
+            V3RelayCoreError::ExecutionControlResponse(message) => {
+                write!(f, "execution control response: {message}")
+            }
             V3RelayCoreError::ProviderPoolExhausted {
                 attempted_candidates,
             } => write!(f, "provider pool exhausted after {attempted_candidates:?}"),
