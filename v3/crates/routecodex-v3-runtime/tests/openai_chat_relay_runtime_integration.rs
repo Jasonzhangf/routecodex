@@ -105,6 +105,7 @@ async fn execute_v3_openai_chat_relay_runtime<T: ResponsesTransport>(
 
 struct FailSecondaryThenRecoverPrimaryTransport {
     primary_provider_id: String,
+    fail_primary: std::sync::atomic::AtomicBool,
     captures: Mutex<Vec<(String, String, Value)>>,
 }
 
@@ -119,14 +120,16 @@ impl ResponsesTransport for FailSecondaryThenRecoverPrimaryTransport {
             request.url().to_string(),
             request.body().clone(),
         ));
-        if request.provider_id() != self.primary_provider_id {
+        if request.provider_id() != self.primary_provider_id
+            || self.fail_primary.load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(V3ProviderError::HttpStatus {
                 response: Box::new(V3ProviderHttpFailure {
                     request_id: request.request_id().to_string(),
                     provider_id: request.provider_id().to_string(),
                     status: 503,
                     headers: vec![],
-                    body: br#"{"error":{"message":"controlled secondary business failure"}}"#
+                    body: br#"{"error":{"message":"controlled provider business failure"}}"#
                         .to_vec(),
                     body_read_failure: None,
                 }),
@@ -2575,6 +2578,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
 
     let transport = FailSecondaryThenRecoverPrimaryTransport {
         primary_provider_id: primary.clone(),
+        fail_primary: std::sync::atomic::AtomicBool::new(true),
         captures: Mutex::new(Vec::new()),
     };
     let failure_session_scope = routecodex_v3_error::V3ProviderFailureSessionScope::new(
@@ -2639,13 +2643,13 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         Some("HTTP_503"),
         "the real upstream HTTP status owns the external link code; the body remains diagnostic evidence",
     );
-    assert_eq!(external.provider_id.as_deref(), Some(secondary.as_str()));
+    assert_eq!(external.provider_id.as_deref(), Some(primary.as_str()));
     assert!(
         external
             .message
             .as_deref()
-            .is_some_and(|message| message.contains("controlled secondary business failure")),
-        "the terminal source must preserve the sibling's actual failure: {external:?}"
+            .is_some_and(|message| message.contains("controlled provider business failure")),
+        "the terminal source must preserve the final candidate's actual failure: {external:?}"
     );
     let secondary_availability = provider_health.store().availability(
         &secondary,
@@ -2655,17 +2659,20 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     );
     assert!(
         secondary_availability.available && secondary_availability.blocked_scopes.is_empty(),
-        "the final eligible failure must not mutate sibling health: {secondary_availability:?}"
+        "non-final single failure must not cool sibling health: {secondary_availability:?}"
     );
     {
         let first_captures = transport.captures.lock().unwrap();
-        assert_eq!(first_captures.len(), 1);
+        assert_eq!(first_captures.len(), 2);
         assert_eq!(first_captures[0].0, secondary);
         assert_eq!(
             first_captures[0].1,
             "http://secondary.invalid/v1/chat/completions"
         );
         assert_eq!(first_captures[0].2["model"], "chat-wire-model");
+        assert_eq!(first_captures[1].0, primary);
+        assert_eq!(first_captures[1].1, format!("{base_url}/chat/completions"));
+        assert_eq!(first_captures[1].2["model"], "chat-wire-model");
     }
 
     let deadline = provider_health
@@ -2733,6 +2740,9 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         "the authenticated 2xx probe must restore the exact provider identity: {restored:?}"
     );
 
+    transport
+        .fail_primary
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     // A fresh request through the same public Runtime consumer must now select
     // the recovered primary and release the previous request's lane.
     let recovered = tokio::time::timeout(
@@ -2762,10 +2772,10 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     .expect("a restored provider must not hang a fresh request")
     .expect("a restored provider must serve the fresh request");
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 2);
-    assert_eq!(captures[1].0, primary);
-    assert_eq!(captures[1].1, format!("{base_url}/chat/completions"));
-    assert_eq!(captures[1].2["model"], "chat-wire-model");
+    assert_eq!(captures.len(), 3);
+    assert_eq!(captures[2].0, primary);
+    assert_eq!(captures[2].1, format!("{base_url}/chat/completions"));
+    assert_eq!(captures[2].2["model"], "chat-wire-model");
     drop(captures);
     assert_eq!(recovered.status, 200);
     assert!(recovered.error_chain.is_none());
