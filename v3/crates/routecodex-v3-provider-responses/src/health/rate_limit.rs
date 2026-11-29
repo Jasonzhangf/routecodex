@@ -117,7 +117,7 @@ impl V3ProviderHealthStore {
 pub(super) fn accept_qualified_probe_success(
     state: &mut V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
-    now_ms: u64,
+    _now_ms: u64,
     qualified: bool,
 ) -> bool {
     let Some(history) = state.adaptive_history.get_mut(key) else {
@@ -131,12 +131,6 @@ pub(super) fn accept_qualified_probe_success(
     }
     episode.reset_429_observations();
     episode.probe_required = false;
-    if let Some(not_before) = episode.not_before_ms.filter(|until| now_ms < *until) {
-        if let Some(probe) = state.provider_cooldown_probes.get_mut(key) {
-            probe.next_probe_at_ms = Some(not_before);
-        }
-        return false;
-    }
     history.rate_limit_episode = None;
     true
 }

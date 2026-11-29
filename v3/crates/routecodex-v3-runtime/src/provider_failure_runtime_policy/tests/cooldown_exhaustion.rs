@@ -70,12 +70,12 @@ fn request_local_provider_failure_excludes_only_failed_candidate() {
     }
 
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("first provider must be selectable before failure"),
     };
     let failed_key = selected.candidate.auth_alias.clone();
-    let excluded = BTreeSet::from([v3_relay_provider_candidate_key(&selected.candidate)]);
+    let excluded = BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)]);
 
     let V3RelayProviderTargetResolution::Selected(selected) =
         resolve_target(&manifest, scope, &excluded, &health)
@@ -104,8 +104,8 @@ fn request_local_exclusion_identity_preserves_sibling_interface() {
         Some("gpt-test"),
     );
     assert_ne!(default_key, sibling_key);
-    let excluded = BTreeSet::from([default_key]);
-    assert!(!excluded.contains(&sibling_key));
+    let excluded = BTreeMap::from([(default_key, routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)]);
+    assert!(!excluded.contains_key(&sibling_key));
 }
 
 #[tokio::test]
@@ -145,7 +145,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &body,
-            request_local_excluded_candidates: &BTreeSet::new(),
+            request_local_excluded_candidates: &std::collections::BTreeMap::new(),
             provider_health: &health,
             now_ms: 20_001,
             deterministic_sample: 0,
@@ -294,7 +294,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         &failure_session_scope,
         &health.session_bound_availability(&failure_session_scope),
         &health,
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         20_001,
         0,
         None,
@@ -310,7 +310,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
             V3PlanExecutionTargetSource::Expanded(expanded),
             &failure_session_scope,
             &health,
-            &BTreeSet::new(),
+            &BTreeMap::new(),
             &BTreeSet::new(),
             20_001,
             0,
@@ -379,7 +379,7 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &body,
-            request_local_excluded_candidates: &BTreeSet::new(),
+            request_local_excluded_candidates: &std::collections::BTreeMap::new(),
             provider_health: &health,
             now_ms: 20_001,
             deterministic_sample: 0,
@@ -453,7 +453,7 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
             V3PlanExecutionTargetSource::Expanded(expanded),
             &failure_session_scope,
             &health,
-            &BTreeSet::new(),
+            &BTreeMap::new(),
             &BTreeSet::new(),
             20_001,
             0,

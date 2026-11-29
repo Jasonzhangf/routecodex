@@ -756,7 +756,7 @@ async fn success_in_any_session_publishes_availability_change_for_waiters() {
 }
 
 #[test]
-fn success_in_any_session_does_not_recover_provider_cooldown_without_probe() {
+fn success_in_any_session_recovers_provider_cooldown_immediately() {
     let store = V3ProviderHealthStore::default();
     store
         .record_provider_cooldown_failure(
@@ -768,7 +768,7 @@ fn success_in_any_session_does_not_recover_provider_cooldown_without_probe() {
             10,
         )
         .unwrap();
-    // 未到期的 provider cooldown 不得由业务成功清除。
+    // 只要在真实业务请求中取得成功，无论 now_ms 是否小于 blocked_until_ms，立即原子复活。
     store
         .record_provider_success_in_session(
             &session("session-a"),
@@ -779,7 +779,7 @@ fn success_in_any_session_does_not_recover_provider_cooldown_without_probe() {
         )
         .unwrap();
     assert!(
-        !store
+        store
             .availability_for_session(
                 &session("session-a"),
                 "provider-a",
@@ -788,52 +788,13 @@ fn success_in_any_session_does_not_recover_provider_cooldown_without_probe() {
                 105,
             )
             .available,
-        "a real success must not recover provider cooldown without probe success"
+        "a real business success must immediately recover provider cooldown"
     );
-
     assert_eq!(
         store
             .provider_cooldown_probe_next_deadline_ms("provider-a", Some("key-a"), Some("gpt-5.5"),)
             .unwrap(),
-        Some(5_100)
-    );
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("gpt-5.5"))
-        .unwrap()
-        .expect("pending provider cooldown must acquire a probe");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 106)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_session(
-                &session("session-a"),
-                "provider-a",
-                Some("key-a"),
-                Some("gpt-5.5"),
-                106,
-            )
-            .available,
-        "a successful probe before the minimum cannot recover the identity"
-    );
-    let permit = store
-        .acquire_provider_cooldown_probe_if_due("provider-a", Some("key-a"), Some("gpt-5.5"), 5_100)
-        .unwrap()
-        .expect("minimum expiry must leave the current probe due");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 5_100)
-        .unwrap();
-    assert!(
-        store
-            .availability_for_session(
-                &session("session-a"),
-                "provider-a",
-                Some("key-a"),
-                Some("gpt-5.5"),
-                5_101,
-            )
-            .available,
-        "successful probe must recover the exact provider key/model"
+        None
     );
 }
 

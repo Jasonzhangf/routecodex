@@ -181,7 +181,7 @@ fn complete_v3_provider_health_probe(
 struct V3ManagedProbeSender {
     sender: tokio::sync::mpsc::Sender<V3ManagedProbe>,
     capacity: std::sync::Arc<tokio::sync::Semaphore>,
-    diagnostics: Arc<std::sync::Mutex<BTreeSet<V3PrecoolIdentity>>>,
+    diagnostics: Arc<std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>>,
 }
 
 /// Observation only: no diagnostic outcome settles business recovery.
@@ -197,8 +197,8 @@ pub enum V3ProviderDiagnosticOutcome {
 }
 
 struct V3DiagnosticOwnership {
-    active: Arc<std::sync::Mutex<BTreeSet<V3PrecoolIdentity>>>,
-    identity: V3PrecoolIdentity,
+    active: Arc<std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>>,
+    identity: routecodex_v3_provider_responses::V3ProviderCooldownProbeKey,
 }
 
 impl Drop for V3DiagnosticOwnership {
@@ -245,12 +245,12 @@ impl V3ProviderFailureRuntimeHealth {
         let Some(owner) = owner.filter(|owner| !owner.sender.is_closed()) else {
             return Ok(V3ProviderDiagnosticOutcome::OwnerUnavailable);
         };
-        let identity = precool_identity(
-            &target.provider_id,
-            &target.interface_id,
-            Some(&target.auth.alias),
-            Some(&target.canonical_model_id),
-        );
+        let identity = routecodex_v3_provider_responses::V3ProviderCooldownProbeKey {
+            provider_id: target.provider_id.clone().into(),
+            interface_id: target.interface_id.clone().into(),
+            auth_alias: Some(target.auth.alias.clone()),
+            model_id: Some(target.canonical_model_id.clone()),
+        };
         let ownership = {
             let mut active = owner
                 .diagnostics

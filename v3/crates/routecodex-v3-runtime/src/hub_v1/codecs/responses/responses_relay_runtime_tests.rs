@@ -187,7 +187,7 @@ async fn execution_control_payload_architecture_relay_reselection_returns_typed_
         None,
         None,
         None,
-        BTreeSet::new(),
+        std::collections::BTreeMap::new(),
         V3ResponsesRelayRuntimeSeeds::default(),
     )
     .await
@@ -267,7 +267,7 @@ async fn relay_direct_handoff_preserves_native_responses_payload_with_tools_and_
         None,
         None,
         None,
-        BTreeSet::new(),
+        std::collections::BTreeMap::new(),
         V3ResponsesRelayRuntimeSeeds::default(),
     )
     .await
@@ -344,7 +344,7 @@ async fn target_protocol_unmapped_field_continues_first_attempt_without_reselect
         None,
         None,
         None,
-        BTreeSet::new(),
+        std::collections::BTreeMap::new(),
         V3ResponsesRelayRuntimeSeeds::default(),
     )
     .await

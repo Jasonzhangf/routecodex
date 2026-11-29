@@ -191,7 +191,7 @@ fn req04_target_coordinator_selects_without_changing_payload() {
         entry_kind: "responses",
         endpoint_path: "/v1/responses",
         body: &body,
-        request_local_excluded_candidates: &BTreeSet::new(),
+        request_local_excluded_candidates: &std::collections::BTreeMap::new(),
         failure_session_scope: &scope,
         provider_health: &health,
         now_ms: 1,

@@ -286,7 +286,7 @@ fn typed_quota_failure_cools_immediately_and_success_cannot_reopen_it() {
         .unwrap();
     assert_eq!(success.failure_streak, 0);
     assert!(
-        !success.available,
-        "matching success must not shorten the committed one-hour minimum"
+        success.available,
+        "matching success must immediately recover committed cooldown"
     );
 }

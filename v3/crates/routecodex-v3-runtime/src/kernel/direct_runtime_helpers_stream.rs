@@ -1515,14 +1515,18 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
     provider_response_snapshot: Option<serde_json::Value>,
 ) -> V3ResponsesDirectRuntimeOutput {
     match source {
-        Ok(source) => error_output_with_observability_and_snapshots(
-            source,
-            node_trace,
-            hook_registry,
-            observability,
-            provider_request_snapshot,
-            provider_response_snapshot,
-        ),
+        Ok(source) => {
+            let mut output = error_output_with_observability_and_snapshots(
+                source,
+                node_trace,
+                hook_registry,
+                observability,
+                provider_request_snapshot,
+                provider_response_snapshot,
+            );
+            output.terminal_disposition = Some(terminal_disposition_from_witness(last_external_http));
+            output
+        }
         Err(fault) => {
             let mut output = operator_fault_output_with_observability_and_snapshots(
                 fault,
@@ -1531,12 +1535,21 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(match last_external_http {
-                Some(witness) => V3ProviderTerminalDisposition::ExternalHttp(witness),
-                None => V3ProviderTerminalDisposition::NoResponse,
-            });
+            output.terminal_disposition = Some(terminal_disposition_from_witness(last_external_http));
             output
         }
+    }
+}
+
+fn terminal_disposition_from_witness(
+    witness: Option<V3ExternalHttpWitness>,
+) -> V3ProviderTerminalDisposition {
+    match witness {
+        Some(witness) if witness.status() >= 400 && witness.body_read_failure().is_none() => {
+            V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
+        }
+        Some(witness) => V3ProviderTerminalDisposition::ExternalHttp(witness),
+        None => V3ProviderTerminalDisposition::NoResponse,
     }
 }
 
@@ -1696,9 +1709,7 @@ pub(crate) fn target_exhausted_output_with_observability(
         Ok(actual) => {
             V3ErrorHandlingCenter::provider_terminal_disposition_for_source(actual, true, witness)
         }
-        Err(_) => witness
-            .map(V3ProviderTerminalDisposition::ExternalHttp)
-            .unwrap_or(V3ProviderTerminalDisposition::NoResponse),
+        Err(_) => terminal_disposition_from_witness(witness),
     };
     let mut output = match source {
         Ok(source) => {
@@ -1769,9 +1780,7 @@ pub(crate) fn provider_terminal_output(
     };
     let disposition = match decision.clone().try_into_terminal() {
         Ok(terminal) => V3ErrorHandlingCenter::provider_terminal_disposition(terminal, witness),
-        Err(_) => witness
-            .map(V3ProviderTerminalDisposition::ExternalHttp)
-            .unwrap_or(V3ProviderTerminalDisposition::NoResponse),
+        Err(_) => terminal_disposition_from_witness(witness),
     };
     provider_terminal_output_with_decision_projection(
         decision,
@@ -1928,10 +1937,7 @@ fn sdk_runtime_fault_output_with_observability_and_snapshots(
 ) -> V3ResponsesDirectRuntimeOutput {
     V3ResponsesDirectRuntimeOutput {
         observability,
-        terminal_disposition: Some(match witness {
-            Some(response) => V3ProviderTerminalDisposition::ExternalHttp(response),
-            None => V3ProviderTerminalDisposition::NoResponse,
-        }),
+        terminal_disposition: Some(terminal_disposition_from_witness(witness)),
         diagnostic_source: Some(sdk_fault),
         diagnostic_cause: Some(original_source),
         stream_observation: None,
@@ -1987,7 +1993,7 @@ mod target_exhaustion_disposition_tests {
         assert_eq!(output.diagnostic_cause, Some(original));
         assert_eq!(
             output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
         );
         assert!(output.error_chain.is_none());
         assert!(matches!(
@@ -2038,7 +2044,7 @@ mod target_exhaustion_disposition_tests {
         );
         assert_eq!(
             output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
         );
     }
 
@@ -2078,7 +2084,7 @@ mod target_exhaustion_disposition_tests {
         assert_eq!(output.diagnostic_cause, Some(original));
         assert_eq!(
             output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
         );
     }
 
@@ -2122,7 +2128,7 @@ mod target_exhaustion_disposition_tests {
         );
         assert_eq!(
             external.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
         );
     }
 
@@ -2415,7 +2421,7 @@ mod target_exhaustion_disposition_tests {
 pub(crate) fn relay_handoff_output(
     target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
-    request_local_excluded_candidates: BTreeSet<String>,
+    request_local_excluded_candidates: BTreeMap<String, u8>,
     request_local_busy_candidates: BTreeSet<String>,
     route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
@@ -2494,50 +2500,6 @@ fn client_payload_debug_value(payload: &V3Resp15ClientPayload) -> Value {
     }
 }
 
-struct V3RuntimeAttemptAvailability<'a, R> {
-    base: &'a R,
-    failed_candidates: &'a BTreeSet<String>,
-}
-
-impl<R: V3ProviderAvailabilityReader> V3ProviderAvailabilityReader
-    for V3RuntimeAttemptAvailability<'_, R>
-{
-    fn availability_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        let mut projection = self.base.availability_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-        );
-        let key = availability_key(provider_id, interface_id, auth_alias, model_id);
-        if self.failed_candidates.contains(&key) {
-            projection.available = false;
-            projection
-                .blocked_scopes
-                .push(format!("request_failed:{key}"));
-        }
-        projection
-    }
-
-    fn availability(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.availability_for_interface(provider_id, "default", auth_alias, model_id, now_ms)
-    }
-}
-
 fn candidate_key(candidate: &V3TargetCandidate) -> String {
     availability_key(
         &candidate.provider_id,
@@ -2560,62 +2522,6 @@ fn availability_key(
         auth_alias.unwrap_or(""),
         model_id.unwrap_or("")
     )
-}
-
-fn remaining_available_candidates<R: V3ProviderAvailabilityReader>(
-    candidates: &[V3TargetCandidate],
-    availability: &R,
-    failed_candidates: &BTreeSet<String>,
-    now_ms: u64,
-) -> usize {
-    let attempt_availability = V3RuntimeAttemptAvailability {
-        base: availability,
-        failed_candidates,
-    };
-    candidates
-        .iter()
-        .filter(|candidate| {
-            // A window-inactive or capability-mismatched sibling cannot take
-            // this request, so it is not a remaining candidate.
-            routecodex_v3_target::V3TargetInterpreter::candidate_admitted(candidate, now_ms)
-                && attempt_availability
-                    .availability_for_interface(
-                        &candidate.provider_id,
-                        &candidate.interface_id,
-                        Some(&candidate.auth_alias),
-                        Some(&candidate.model_id),
-                        0,
-                    )
-                    .available
-        })
-        .count()
-}
-
-fn first_remaining_available_candidate_key<R: V3ProviderAvailabilityReader>(
-    candidates: &[V3TargetCandidate],
-    availability: &R,
-    failed_candidates: &BTreeSet<String>,
-    now_ms: u64,
-) -> Option<String> {
-    let attempt_availability = V3RuntimeAttemptAvailability {
-        base: availability,
-        failed_candidates,
-    };
-    candidates
-        .iter()
-        .find(|candidate| {
-            routecodex_v3_target::V3TargetInterpreter::candidate_admitted(candidate, now_ms)
-                && attempt_availability
-                    .availability_for_interface(
-                        &candidate.provider_id,
-                        &candidate.interface_id,
-                        Some(&candidate.auth_alias),
-                        Some(&candidate.model_id),
-                        0,
-                    )
-                    .available
-        })
-        .map(candidate_key)
 }
 
 fn require_static_hooks(hook_registry: &V3HookRegistry) {

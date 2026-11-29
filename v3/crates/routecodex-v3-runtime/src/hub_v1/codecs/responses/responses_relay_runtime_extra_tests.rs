@@ -1021,7 +1021,7 @@ targets = [{ kind = "provider_model", provider = "test", model = "test", key = "
         V3ResponsesRelayRetryPolicy::default(), false,
         Some(Arc::new(|_, failure| eprintln!("refusal harness typed failure: {failure:?}"))),
         None, None, None,
-        BTreeSet::new(), V3ResponsesRelayRuntimeSeeds::default(),
+        std::collections::BTreeMap::new(), V3ResponsesRelayRuntimeSeeds::default(),
     ).await.expect("real relay chain must accept representable refusal");
     assert_eq!(output.status, 200, "relay failure: {:?}", output);
     let body = match output.client_body {

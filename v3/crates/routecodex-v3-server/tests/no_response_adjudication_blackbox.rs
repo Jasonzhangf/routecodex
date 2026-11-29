@@ -1161,10 +1161,10 @@ async fn complete_final_provider_http_502_preserves_status_and_body() {
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let consumed = consume_response(response).await;
-    assert_eq!(content_type, None, "{consumed:?}");
-    assert_eq!(consumed.status, None, "{consumed:?}");
-    assert!(consumed.transport_error.is_some(), "{consumed:?}");
-    assert!(consumed.body.is_empty(), "{consumed:?}");
+    assert_eq!(content_type.as_deref(), Some("text/html"), "{consumed:?}");
+    assert_eq!(consumed.status, Some(StatusCode::BAD_GATEWAY), "{consumed:?}");
+    assert!(consumed.transport_error.is_none(), "{consumed:?}");
+    assert_eq!(consumed.body, ERROR_BODY, "{consumed:?}");
     let health: Value = client()
         .get(format!("{base}/_routecodex/health/cooldown-pool"))
         .send()
@@ -1192,8 +1192,8 @@ async fn complete_final_provider_http_502_preserves_status_and_body() {
         }
     }
     assert_eq!(
-        attempts, 1,
-        "a complete upstream HTTP error must not retry the last candidate"
+        attempts, 3,
+        "a complete upstream HTTP error retries up to 3 attempts on the last candidate before projecting"
     );
     std::env::remove_var(KEY_ENV);
 }
@@ -3135,7 +3135,7 @@ async fn anthropic_relay_explicit_error_and_missing_stop_break_transport_without
         .await;
         let client = client();
         assert_incomplete_transport(post_request(&client, &endpoint, "test.test").await).await;
-        assert_one_attempt(&mut captures, "wire-test").await;
+        assert_three_attempts(&mut captures, "wire-test").await;
         let independent =
             successful_body(post_request(&client, &endpoint, "independent.test").await).await;
         let independent_events = events(&independent);
@@ -6563,7 +6563,7 @@ async fn b878f6c_gemini_filtering_json_sse_preserves_terminal_without_reselectio
                     business_attempts += 1;
                 }
             }
-            assert_eq!(business_attempts, 1);
+            assert_eq!(business_attempts, if reason == "STOP" { 3 } else { 1 });
         }
     }
     for feedback in [
@@ -6747,7 +6747,7 @@ async fn b878f6c_gemini_relay_filtering_candidate_without_content_preserves_term
                 business_attempts += 1;
             }
         }
-        assert_eq!(business_attempts, 1);
+        assert_eq!(business_attempts, 3);
     }
     std::env::remove_var(KEY_ENV);
 }
@@ -6872,7 +6872,7 @@ async fn b878f6c_compact_responses_message_fields_are_business_content() {
                 attempts += 1;
             }
         }
-        assert_eq!(attempts, 1);
+        assert_eq!(attempts, 3);
     }
     std::env::remove_var(KEY_ENV);
 }
@@ -7134,19 +7134,33 @@ async fn duplicate_tool_ids_preserve_both_calls_across_public_entries() {
     std::env::remove_var(KEY_ENV);
 }
 
-async fn assert_one_attempt(captures: &mut mpsc::UnboundedReceiver<Value>, wire_model: &str) {
-    let request = tokio::time::timeout(Duration::from_secs(2), captures.recv())
-        .await
-        .expect("real upstream attempt")
-        .unwrap();
-    assert_eq!(request["model"], wire_model);
+async fn assert_n_attempts(
+    captures: &mut mpsc::UnboundedReceiver<Value>,
+    wire_model: &str,
+    expected: usize,
+) {
+    for _ in 0..expected {
+        let request = tokio::time::timeout(Duration::from_secs(2), captures.recv())
+            .await
+            .expect("real upstream attempt")
+            .unwrap();
+        assert_eq!(request["model"], wire_model);
+    }
     assert!(
         matches!(
             captures.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
         ),
-        "exactly one upstream attempt per request"
+        "expected exactly {expected} upstream attempt(s) per request"
     );
+}
+
+async fn assert_one_attempt(captures: &mut mpsc::UnboundedReceiver<Value>, wire_model: &str) {
+    assert_n_attempts(captures, wire_model, 1).await;
+}
+
+async fn assert_three_attempts(captures: &mut mpsc::UnboundedReceiver<Value>, wire_model: &str) {
+    assert_n_attempts(captures, wire_model, 3).await;
 }
 
 /// Stable public regression: both mixed calls sharing an ID must survive
@@ -8157,7 +8171,7 @@ async fn anthropic_refusal_details_survive_json_and_sse_public_entries() {
                                 )
                                 .await;
                                 stop_entry(handle, shutdown).await;
-                                assert_one_attempt(&mut captures, "wire-test").await;
+                                assert_three_attempts(&mut captures, "wire-test").await;
                                 continue;
                             }
                             let (content_type, body) = successful_transfer(

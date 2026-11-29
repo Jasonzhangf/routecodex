@@ -1903,9 +1903,9 @@ features:
     exclusions still block, and /v1/models exposes every enabled provider model as a provider.model direct id'
   required_contract:
   - Ordinary classification selects the first configured non-empty pool in the fixed
-    order hosted web_search, multimodal, longcontext, coding, thinking, search, tools, default; the
-    default pool is explicit, non-empty, and is the no-match endpoint rather than an
-    appended fallback after another matched pool
+    order hosted web_search, multimodal, longcontext, coding, thinking, search, tools, default;
+    when a non-default classification pool is selected, the default pool is appended as the
+    second-tier fallback after the classified pool's healthy candidates are exhausted
   - Optional classification pools may be absent or empty and are skipped; no implicit
     capability pool is built from provider declarations; no longcontext pool is
     configured for ordinary requests, so a retained longcontext candidate is skipped

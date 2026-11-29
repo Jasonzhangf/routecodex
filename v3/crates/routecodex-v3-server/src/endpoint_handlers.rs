@@ -426,7 +426,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             Some(route_selection_event_sink.clone()),
             plan.map(|plan| plan.decision.target.clone()),
             plan.map(|plan| plan.expanded.clone()),
-            BTreeSet::new(),
+            std::collections::BTreeMap::new(),
             {
                 let mut seeds = plan.map_or_else(V3ResponsesRelayRuntimeSeeds::default, |plan| {
                     plan.relay_runtime_seeds()

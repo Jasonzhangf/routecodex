@@ -62,15 +62,15 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
         .expect("business success receipt");
     assert_eq!(recovered_by_business.failure_streak, 0);
     assert!(
-        !recovered_by_business.available,
-        "business success must reset the streak without shortening the short cooldown"
+        recovered_by_business.available,
+        "business success must immediately recover cooldown"
     );
     assert!(
-        !recoverable_health
+        recoverable_health
             .store()
             .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 25_009)
             .available,
-        "the identity stays cooled until 15 seconds after the tenth observation"
+        "recovered identity stays available"
     );
     assert!(
         recoverable_health

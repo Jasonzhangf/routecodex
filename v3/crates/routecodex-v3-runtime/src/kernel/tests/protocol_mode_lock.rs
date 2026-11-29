@@ -361,7 +361,7 @@ async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_with
     for target in &mut manifest.forwarders.get_mut("responses").unwrap().targets {
         target.provider = Some(provider_id.into());
     }
-    manifest.servers.get_mut("test").unwrap().execution.as_mut().unwrap().attempt_store.residence_timeout_ms = 300;
+    manifest.servers.get_mut("test").unwrap().execution.as_mut().unwrap().attempt_store.residence_timeout_ms = 5_000;
     let raw = V3Server03HttpRequestRaw {
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
@@ -397,16 +397,16 @@ async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_with
     // The last HTTP400 records exact identity health, ends this request
     // transport immediately, and stays out of the client.
     let output = execution.await;
-    assert_eq!(transport.sends.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.sends.load(Ordering::SeqCst), 3);
     // Capacity admission is removed, so there is no process-shared lease snapshot here.
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        1,
-        "generic provider HTTP 400 must not retry the same candidate: {output:?}"
+        3,
+        "generic provider HTTP 400 must retry up to 3 attempts on the last candidate: {output:?}"
     );
-    assert_eq!(output.observability.as_ref().and_then(|value| value.attempts), Some(1),
-        "exhaustion must preserve its completed provider attempt: {output:?}");
-    assert!(matches!(output.terminal_disposition, Some(V3ProviderTerminalDisposition::ExternalHttp(ref witness))
+    assert_eq!(output.observability.as_ref().and_then(|value| value.attempts), Some(3),
+        "exhaustion must preserve its completed provider attempts: {output:?}");
+    assert!(matches!(output.terminal_disposition, Some(V3ProviderTerminalDisposition::ProjectExternalHttp(ref witness))
         if witness.status() == 400 && String::from_utf8_lossy(witness.body()).contains("prompt is too long")),
         "the complete final provider400 stays internal for diagnostics: {output:?}");
     assert!(
@@ -419,7 +419,7 @@ async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_with
     assert!(observation.timing.is_some(), "exhaustion must finish the original Runtime timing");
     let failure = observation
         .provider_failure_events
-        .first()
+        .last()
         .expect("generic provider failure event");
     assert_eq!(failure.error_type.as_deref(), Some("provider_http_400"));
     assert_eq!(
@@ -441,7 +441,7 @@ async fn direct_transport_failure_without_response_records_exact_identity_observ
     let routing_group = "direct_transport_last_candidate";
     let mut manifest = scoped_test_manifest(provider_compat_single_manifest(), routing_group);
     manifest.servers.get_mut("test").unwrap().execution.as_mut().unwrap()
-        .attempt_store.residence_timeout_ms = 300;
+        .attempt_store.residence_timeout_ms = 5_000;
     let raw = V3Server03HttpRequestRaw {
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
@@ -475,15 +475,15 @@ async fn direct_transport_failure_without_response_records_exact_identity_observ
 
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        1,
-        "a response-less transport failure must not retry the last candidate: {output:?}"
+        3,
+        "a response-less transport failure must retry up to 3 attempts on the last candidate: {output:?}"
     );
     let observation = output
         .observability
         .expect("transport failure must publish observability");
     let failure = observation
         .provider_failure_events
-        .first()
+        .last()
         .expect("transport failure event");
     assert_eq!(
         failure.error_type.as_deref(),

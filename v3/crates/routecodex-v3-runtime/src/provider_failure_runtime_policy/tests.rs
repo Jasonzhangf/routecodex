@@ -110,8 +110,6 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
             101,
         )
         .unwrap();
-    assert!(health.precool_probe_keys().unwrap().is_empty(),
-        "an already-cooled identity must stay with its cooldown recovery owner, not a new unacquirable precool lane");
     assert_eq!(record.state, "cooldown");
     let permit = health
         .store
@@ -258,7 +256,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &scope,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         1,
         0,
         Some(&active),
@@ -272,7 +270,10 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &expanded,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeSet::from([v3_relay_provider_candidate_key(&selected.candidate)]),
+        &BTreeMap::from([(
+            v3_relay_provider_candidate_key(&selected.candidate),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        )]),
         &scope,
         Some(&keys),
         v3_relay_provider_policy_now_epoch_ms().unwrap(),
@@ -294,7 +295,10 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         provider_health: &health,
         deterministic_sample: 0,
     };
-    let mut failed = BTreeSet::new();
+    let mut failed = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let mut witness = None;
     let mut state = V3RelayProviderFailurePolicyState {
@@ -338,7 +342,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         .filter(|candidate| {
             state
                 .failed_candidates
-                .contains(&v3_relay_provider_candidate_key(candidate))
+                .contains_key(&v3_relay_provider_candidate_key(candidate))
         })
         .map(V3TargetCandidate::active_key_identity)
         .collect();
@@ -376,11 +380,15 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         episode.begin_attempt().unwrap();
         keys.record_delivery_failure(&mut episode).unwrap();
     }
+    let mut exhausted_failed = state.failed_candidates.clone();
+    for v in exhausted_failed.values_mut() {
+        *v = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
+    }
     let observed = observe_v3_target_successors(
         &expanded,
         &health.session_bound_availability(&scope),
         &health,
-        state.failed_candidates,
+        &exhausted_failed,
         &scope,
         Some(&keys),
         1,
@@ -389,7 +397,10 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         observed.is_empty(),
         "held-only default cannot count as a health successor"
     );
-    let mut failed = BTreeSet::new();
+    let mut failed = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let mut witness = None;
     let mut held_state = V3RelayProviderFailurePolicyState {
@@ -429,7 +440,7 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
     let V3RelayProviderTargetResolution::Selected(selected) = resolve_target(
         &manifest,
         "active-dispatch-health",
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         &health,
     ) else {
         panic!("healthy target");
@@ -518,7 +529,7 @@ fn hold_during_recovery_acquisition_releases_trial_without_consuming_a_dispatch(
     let V3RelayProviderTargetResolution::Selected(mut selected) = resolve_target(
         &manifest,
         "post-acquire-selection",
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         &health,
     ) else {
         panic!("healthy target")
@@ -786,7 +797,7 @@ targets = [
 fn resolve_target(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
-    excluded: &BTreeSet<String>,
+    excluded: &BTreeMap<String, u8>,
     health: &V3ProviderFailureRuntimeHealth,
 ) -> V3RelayProviderTargetResolution {
     let failure_session_scope =
@@ -805,7 +816,7 @@ fn resolve_target(
 fn resolve_target_for_scope(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
-    excluded: &BTreeSet<String>,
+    excluded: &BTreeMap<String, u8>,
     health: &V3ProviderFailureRuntimeHealth,
     failure_session_scope: &V3ProviderFailureSessionScope,
     now_ms: u64,
@@ -830,7 +841,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let failure = V3ProviderFailureAction::recoverable("transport");
 
-    let selected = resolve_target(&manifest, "failback_liveness", &BTreeSet::new(), &health);
+    let selected = resolve_target(&manifest, "failback_liveness", &BTreeMap::new(), &health);
     let V3RelayProviderTargetResolution::Selected(selected) = selected else {
         panic!("healthy primary must be selected");
     };
@@ -842,7 +853,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
             .record_provider_failure_action("second", "key1", "gpt-test", &failure, now_ms)
             .expect("primary failure");
     }
-    let selected = resolve_target(&manifest, "failback_liveness", &BTreeSet::new(), &health);
+    let selected = resolve_target(&manifest, "failback_liveness", &BTreeMap::new(), &health);
     let V3RelayProviderTargetResolution::Selected(selected) = selected else {
         panic!("backup must be selected while primary is blocked");
     };
@@ -867,7 +878,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     let selected = resolve_target_for_scope(
         &manifest,
         "failback_liveness",
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         &health,
         &test_provider_failure_scope(
             "failback_liveness",
@@ -1039,7 +1050,7 @@ fn target_resolution_does_not_expose_default_floor_error_while_global_pool_is_al
     let resolution = resolve_target_for_scope(
         &manifest,
         scope,
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         &health,
         &session,
         now + 10,
@@ -1079,7 +1090,7 @@ fn session_transient_bypass_is_not_labeled_as_global_probe_pending() {
     let reader = V3SessionGlobalSchedulingReader {
         session: &session_availability,
         global: &health,
-        excluded: &BTreeSet::new(),
+        excluded: &BTreeMap::new(),
     };
     let scheduling = V3ProviderSchedulingReader::scheduling_projection(
         &reader, "first", "key1", "gpt-test", 1, 1, 2_000_001,
@@ -1131,7 +1142,7 @@ fn classifier_failure_preserves_its_own_error01_stage_and_code() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
 
     assert_resolution_failure(
-        resolve_target(&manifest, "missing-server", &BTreeSet::new(), &health),
+        resolve_target(&manifest, "missing-server", &BTreeMap::new(), &health),
         "V3Router05RequestClassified",
         "target_resolution_classification_failed",
     );
@@ -1149,7 +1160,7 @@ fn route_plan_failure_preserves_its_own_error01_stage_and_code() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
 
     assert_resolution_failure(
-        resolve_target(&manifest, "resolution_plan", &BTreeSet::new(), &health),
+        resolve_target(&manifest, "resolution_plan", &BTreeMap::new(), &health),
         "V3Router06RoutePoolResolved",
         "target_resolution_route_plan_failed",
     );
@@ -1162,7 +1173,7 @@ fn candidate_expansion_failure_preserves_its_own_error01_stage_and_code() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
 
     assert_resolution_failure(
-        resolve_target(&manifest, "resolution_expand", &BTreeSet::new(), &health),
+        resolve_target(&manifest, "resolution_expand", &BTreeMap::new(), &health),
         "V3Target09CandidateSetExpanded",
         "target_resolution_candidate_expansion_failed",
     );
@@ -1172,13 +1183,16 @@ fn candidate_expansion_failure_preserves_its_own_error01_stage_and_code() {
 fn unavailable_candidate_is_exhaustion_not_runtime_failure() {
     let manifest = target_resolution_manifest("resolution_exhausted");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let mut excluded = BTreeSet::new();
-    excluded.insert(v3_relay_provider_candidate_key_parts(
-        "primary",
-        None,
-        Some("key1"),
-        Some("gpt-test"),
-    ));
+    let mut excluded = BTreeMap::new();
+    excluded.insert(
+        v3_relay_provider_candidate_key_parts(
+            "primary",
+            None,
+            Some("key1"),
+            Some("gpt-test"),
+        ),
+        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+    );
 
     let V3RelayProviderTargetResolution::Exhausted {
         attempted_candidates,
@@ -1398,12 +1412,15 @@ fn post_commit_sse_failures_cool_provider_and_block_fresh_session() {
 async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429() {
     let mut manifest = target_resolution_manifest("resolution_policy");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, "resolution_policy", &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, "resolution_policy", &BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select a provider"),
     };
     manifest.providers.remove("primary");
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1479,7 +1496,7 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
     let selected = match resolve_target(
         &manifest,
         "relay_protocol_filter",
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         &health,
     ) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
@@ -1508,7 +1525,7 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
     let resolution = reselect_from_captured_target_plan(
         &context,
         &selected,
-        &BTreeSet::from([selected_key.clone()]),
+        &BTreeMap::from([(selected_key.clone(), routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)]),
         1,
         None,
     )
@@ -1588,7 +1605,7 @@ targets = [
         entry_kind: "openai_chat",
         endpoint_path: "/v1/chat/completions",
         body: &body,
-        request_local_excluded_candidates: &BTreeSet::new(),
+        request_local_excluded_candidates: &std::collections::BTreeMap::new(),
         provider_health: &health,
         now_ms: 1,
         deterministic_sample: 0,
@@ -1655,7 +1672,7 @@ targets = [
 async fn transport_error_selects_untried_same_provider_sibling_key() {
     let manifest = transport_thrash_manifest("transport_thrash");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, "transport_thrash", &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, "transport_thrash", &BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the first provider"),
     };
@@ -1669,7 +1686,7 @@ async fn transport_error_selects_untried_same_provider_sibling_key() {
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1712,14 +1729,14 @@ async fn transport_error_selects_untried_same_provider_sibling_key() {
     // observation and health still own the recovery policy.
     assert_eq!(
         *state.failed_candidates,
-        BTreeSet::from(["first:default:key1:gpt-test".to_string()])
+        BTreeMap::from([("first:default:key1:gpt-test".to_string(), 1)])
     );
     assert!(!state
         .failed_candidates
-        .contains(&"second:default:key1:gpt-test".to_string()));
+        .contains_key(&"second:default:key1:gpt-test".to_string()));
     assert!(!state
         .failed_candidates
-        .contains(&"first:default:key2:gpt-test".to_string()));
+        .contains_key(&"first:default:key2:gpt-test".to_string()));
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -1832,11 +1849,14 @@ public_code = "E_PATH_RATE_LIMIT"
     )
     .expect("path-project manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1937,11 +1957,14 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -1990,11 +2013,14 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
     let scope = "codec_failure_no_retry";
     let manifest = codec_failure_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,

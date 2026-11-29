@@ -63,7 +63,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
         source,
         429,
         &mut V3DirectProviderFailurePolicyState {
-            failed_candidates: &mut BTreeSet::new(),
+            failed_candidates: &mut std::collections::BTreeMap::new(),
             trace: &mut Vec::new(),
         },
         None,
@@ -144,7 +144,7 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
         },
     )
     .expect("typed first-byte timeout source");
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
@@ -187,15 +187,15 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
         "{code} must continue to the same provider's untried sibling auth key"
     );
     assert!(
-        failed_candidates.contains(&selected_key),
+        failed_candidates.contains_key(&selected_key),
         "the failed exact key stays request-local excluded"
     );
     assert!(
-        !failed_candidates.contains(&sibling_key),
+        !failed_candidates.contains_key(&sibling_key),
         "the same provider's untried sibling auth key stays eligible for this request"
     );
     assert!(
-        !failed_candidates.contains(&other_provider_key),
+        !failed_candidates.contains_key(&other_provider_key),
         "another provider stays eligible for this request"
     );
 }
@@ -263,7 +263,7 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
             )
         })
         .collect();
-    let mut failed = BTreeSet::new();
+    let mut failed = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let mut last = None;
     let result = run_v3_relay_provider_failure_policy_with_response_source(
@@ -296,7 +296,7 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
     let V3Error05ExecutionAction::Reselect = result.decision.action else {
         panic!("expected reselection")
     };
-    assert_eq!(failed, BTreeSet::from([key]));
+    assert_eq!(failed, std::collections::BTreeMap::from([(key, 1)]));
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     assert_eq!(
         result.event.diagnostic_source.source_kind,
@@ -374,7 +374,7 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     )
     .expect("typed markup source");
     assert_eq!(source.source_kind, V3ErrorSourceKind::RuntimeFailure);
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = vec![];
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
@@ -405,7 +405,7 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     };
     assert_eq!(
         failed_candidates,
-        BTreeSet::from([candidate_key(&selected.candidate)])
+        std::collections::BTreeMap::from([(candidate_key(&selected.candidate), 1)])
     );
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));
@@ -532,7 +532,7 @@ fn direct_source_fault_preserves_http_witness_observability_and_snapshots() {
     assert_eq!(output.observability, Some(observability));
     assert_eq!(
         output.terminal_disposition,
-        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+        Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
     );
     assert_eq!(output.provider_request_snapshot, Some(request_snapshot));
     assert!(output.error_chain.is_none());
@@ -896,10 +896,10 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
             )
             .unwrap();
         assert!(
-            !health
+            health
                 .availability("openai", Some("key1"), Some("gpt-test"), committed_at + 1)
                 .available,
-            "a matching in-flight success cannot shorten committed cooldown"
+            "a matching in-flight success must immediately recover committed cooldown"
         );
     }
 }

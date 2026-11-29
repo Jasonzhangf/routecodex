@@ -5,6 +5,7 @@ use crate::operation_runner::plan_execution::{
     V3PlanExecutionModePolicy, V3PlanExecutionStop, V3PlanExecutionTargetSource,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 fn map_responses_plan_stop_to_failure(
     stop: V3PlanExecutionStop,
@@ -98,7 +99,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeSet<String>,
+    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> std::pin::Pin<
     Box<
@@ -147,7 +148,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeSet<String>,
+    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
     invocation_source: V3HubInvocationSource,
     chat_process_refill: V3ResponsesRelayRefillSignal,
@@ -419,6 +420,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             provider_health: &provider_failure_health,
             deterministic_sample,
         };
+        let mut retry_backoff_step = 0usize;
         loop {
             let (selected, protocol_decision) = if let Some((selected, protocol_decision)) =
                 initial_selected.take()
@@ -482,6 +484,36 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     .active_selection
                     .clone()
                     .map(routecodex_v3_target::V3ActiveKeyEpisode::new);
+            }
+            if !matches!(
+                crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
+                    &selected,
+                    &failed_candidates,
+                    &provider_health,
+                    v3_relay_provider_policy_now_epoch_ms()
+                        .map_err(V3ResponsesRelayRuntimeError::Target)?,
+                    &mut retry_backoff_step,
+                    attempt_budget.residence_deadline(),
+                )
+                .await,
+                crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
+            ) {
+                let failure = map_responses_plan_stop_to_failure(
+                    V3PlanExecutionStop::Failed(
+                        routecodex_v3_error::build_v3_error_01_source_raised(
+                            routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
+                            "V3AttemptBudget",
+                            "residence_deadline_exceeded",
+                            "residence deadline exceeded during retry backoff",
+                        ),
+                    ),
+                    &mut request_execution_control,
+                    client_response_transport_intent,
+                    attempt_budget.transport_attempts(),
+                    last_external_http.as_ref(),
+                    &provider_failure_events,
+                )?;
+                return Ok(provider_failure_output(failure, trace, 0));
             }
             active_attempt_dispatched = false;
             if matches!(
@@ -703,6 +735,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
                         &selected.candidate,
                     ),
+                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
                 );
                 continue;
             }

@@ -152,7 +152,7 @@ struct V3ResponsesDirectRuntimeCoreState {
     // with initial_selected_target so in-Target reselection keeps working
     // when routing was preplanned.
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeSet<String>,
+    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_request_local_busy_candidates: BTreeSet<String>,
     initial_route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
     initial_route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
@@ -177,7 +177,7 @@ impl V3ResponsesDirectRuntimeCoreState {
             initial_selected_target: None,
             initial_protocol_decision: None,
             initial_expanded: None,
-            initial_request_local_excluded_candidates: BTreeSet::new(),
+            initial_request_local_excluded_candidates: BTreeMap::new(),
             initial_request_local_busy_candidates: BTreeSet::new(),
             initial_route_policy_scope: None,
             initial_route_policy_pending: None,
@@ -289,7 +289,7 @@ pub struct V3ResponsesProtocolRelayHandoff {
     pub active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
-    pub request_local_excluded_candidates: BTreeSet<String>,
+    pub request_local_excluded_candidates: BTreeMap<String, u8>,
     pub request_local_busy_candidates: BTreeSet<String>,
     pub route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
@@ -328,7 +328,7 @@ pub struct V3ResponsesProtocolExecutionPlan {
     // Request-local candidates already failed before this plan/handoff was
     // consumed. This keeps Direct/Relay handoffs on one Error01-06 attempt set
     // without storing control state in the normal request payload.
-    pub request_local_excluded_candidates: BTreeSet<String>,
+    pub request_local_excluded_candidates: BTreeMap<String, u8>,
     pub request_local_busy_candidates: BTreeSet<String>,
     pub _route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub _route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,

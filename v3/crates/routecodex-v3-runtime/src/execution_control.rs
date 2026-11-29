@@ -1,5 +1,5 @@
 use futures_util::Stream;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -119,7 +119,7 @@ pub(crate) struct V3AttemptBudget {
 pub struct V3RequestExecutionControl {
     failure: Arc<Mutex<Option<V3RequestFailure>>>,
     attempt_budget: V3AttemptBudget,
-    refill_excluded_candidates: Arc<Mutex<BTreeSet<String>>>,
+    refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
@@ -387,7 +387,7 @@ impl V3RequestExecutionControl {
 
     pub(crate) fn take_refill_excluded_candidates(
         &self,
-    ) -> Result<BTreeSet<String>, V3AttemptStoreError> {
+    ) -> Result<BTreeMap<String, u8>, V3AttemptStoreError> {
         let mut candidates = self.refill_excluded_candidates.lock().map_err(|_| {
             V3AttemptStoreError::InvalidAttemptState("refill candidate state is unavailable".into())
         })?;
@@ -396,7 +396,7 @@ impl V3RequestExecutionControl {
 
     pub(crate) fn store_refill_excluded_candidates(
         &self,
-        candidates: BTreeSet<String>,
+        candidates: BTreeMap<String, u8>,
     ) -> Result<(), V3AttemptStoreError> {
         *self.refill_excluded_candidates.lock().map_err(|_| {
             V3AttemptStoreError::InvalidAttemptState("refill candidate state is unavailable".into())
