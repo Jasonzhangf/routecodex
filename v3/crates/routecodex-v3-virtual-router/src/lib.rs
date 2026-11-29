@@ -608,11 +608,9 @@ fn ordered_target_indices(
     advance_state: bool,
 ) -> Vec<usize> {
     match strategy {
-        V3SelectionStrategy::Priority => priority_tier_indices(targets, |target| target.priority)
-            .into_iter()
-            .flatten()
-            .collect(),
-        V3SelectionStrategy::Sticky | V3SelectionStrategy::ActiveQueue => {
+        V3SelectionStrategy::Priority
+        | V3SelectionStrategy::Sticky
+        | V3SelectionStrategy::ActiveQueue => {
             priority_tier_indices(targets, |target| target.priority)
                 .into_iter()
                 .flatten()
@@ -705,15 +703,27 @@ fn swrr_order(
     order
 }
 
-fn semantic_target_key(target: &V3RoutePoolTargetManifest) -> String {
-    format!(
-        "{:?}|{}|{}|{}|{}|{}",
-        target.kind,
-        target.id.as_deref().unwrap_or(""),
-        target.provider.as_deref().unwrap_or(""),
-        target.model.as_deref().unwrap_or(""),
-        target.key.as_deref().unwrap_or(""),
-        target.interface.as_deref().unwrap_or("")
+fn semantic_target_key(
+    target: &V3RoutePoolTargetManifest,
+) -> (
+    u8,
+    Option<&str>,
+    Option<&str>,
+    Option<&str>,
+    Option<&str>,
+    Option<&str>,
+) {
+    let kind_rank = match target.kind {
+        V3RouteTargetKind::ProviderModel => 0,
+        V3RouteTargetKind::Forwarder => 1,
+    };
+    (
+        kind_rank,
+        target.id.as_deref(),
+        target.provider.as_deref(),
+        target.model.as_deref(),
+        target.key.as_deref(),
+        target.interface.as_deref(),
     )
 }
 
