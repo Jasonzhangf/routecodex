@@ -103,7 +103,14 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
         {
             Ok((status, Json(payload))) if status.is_success() => {
                 if let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) {
-                    pools.extend(items.iter().cloned());
+                    for item in items {
+                        let mut pool = item.clone();
+                        if let Some(obj) = pool.as_object_mut() {
+                            obj.entry("server_id")
+                                .or_insert_with(|| serde_json::json!(server_id));
+                        }
+                        pools.push(pool);
+                    }
                 } else {
                     errors.push(serde_json::json!({
                         "server_id": server_id,
@@ -411,7 +418,9 @@ mod selection_control_tests {
         let pools = body["pools"].as_array().unwrap();
         assert_eq!(pools.len(), 2);
         assert_eq!(pools[0]["routing_group_id"], "a");
+        assert_eq!(pools[0]["server_id"], "alpha");
         assert_eq!(pools[1]["routing_group_id"], "b");
+        assert_eq!(pools[1]["server_id"], "beta");
         assert_eq!(body["errors"].as_array().unwrap().len(), 0);
         task_a.abort();
         task_b.abort();

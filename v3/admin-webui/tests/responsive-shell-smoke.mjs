@@ -143,6 +143,22 @@ for (const file of jsFiles) {
   }
 }
 
+function matchesMockSelector(node, selector) {
+  if (!node || typeof node !== "object" || !node.tagName) return false;
+  if (selector === "input:checked") return node.tagName === "INPUT" && Boolean(node.checked);
+  if (selector.startsWith(".")) {
+    return String(node.className || "").split(/\s+/).includes(selector.slice(1));
+  }
+  return node.tagName === selector.toUpperCase();
+}
+
+function collectMockText(node, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (node.textContent) out.push(String(node.textContent));
+  for (const child of node.children || []) collectMockText(child, out);
+  return out;
+}
+
 function makeMockElement(tag = "div") {
   const listeners = new Map();
   return {
@@ -175,12 +191,30 @@ function makeMockElement(tag = "div") {
       if (list) listeners.set(type, list.filter((item) => item !== fn));
     },
     append(...nodes) { this.children.push(...nodes); },
-    appendChild(node) { this.children.push(node); return node; },
+    appendChild(node) {
+      this.children.push(node);
+      if (this.tagName === "SELECT" && node?.tagName === "OPTION" && this.children.length === 1) {
+        this.value = node.value;
+      }
+      return node;
+    },
     replaceChildren(...nodes) { this.children = [...nodes]; },
     insertBefore(node) { return node; },
     remove() {},
-    querySelector() { return makeMockElement(); },
-    querySelectorAll() { return []; },
+    querySelectorAll(selector) {
+      const matched = [];
+      const visit = (nodes) => {
+        for (const child of nodes || []) {
+          if (matchesMockSelector(child, selector)) matched.push(child);
+          if (child?.children?.length) visit(child.children);
+        }
+      };
+      visit(this.children);
+      return matched;
+    },
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || makeMockElement();
+    },
     closest() { return null; },
     contains() { return false; },
     showModal() { this.open = true; },
@@ -249,6 +283,30 @@ globalThis.document = {
 };
 globalThis.fetch = async (url) => {
   const u = String(url);
+  if (u.includes("/api/providers/probe")) {
+    const encoder = new TextEncoder();
+    const chunks = [
+      encoder.encode('data: {"event":"stage_started","stage":"auth","label":"Auth","index":1,"total":1}\n\n'),
+      encoder.encode('data: {"event":"stage_result","stage":"auth","label":"Auth","duration_ms":12}\n\n'),
+      encoder.encode('data: {"event":"probe_complete","ok":true,"duration_ms":12,"probe_id":"p1"}\n\n'),
+    ];
+    let idx = 0;
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "text/event-stream" },
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (idx < chunks.length) return { value: chunks[idx++], done: false };
+              return { value: undefined, done: true };
+            },
+          };
+        },
+      },
+    };
+  }
   let body = {};
   if (u.includes("/api/admin/session")) body = { token: "test" };
   else if (u.includes("/api/overview")) body = { runtime: { managed_instance: { state: "running", instance_id: "test" }, ports: [] }, providers: { total: 1, enabled: 1, disabled: 0 }, traffic: { total_requests: 0, daily_requests: 0, persisted_provider_errors: 0, persisted_error_count: 0, cache_hit_rate_percent: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, route_targets: {} }, revisions: [], requests: {} };
@@ -256,11 +314,29 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/observability/cooldown-pool")) body = { listeners: [] };
   else if (u.includes("/api/observability/records")) body = { records: [], total: 0, page: 1, page_size: 50, listener_ports: [], stats: { by_port: {} }, facets: {}, timeseries: [] };
   else if (u.includes("/api/observability/provider-usage")) body = { rows: [], summary: {}, range: {}, coverage: {} };
-  else if (u.includes("/api/routes/active-keys")) body = { pools: [] };
+  else if (u.includes("/api/routes/active-keys")) {
+    body = {
+      pools: [
+        {
+          server_id: "alpha",
+          routing_group_id: "shared",
+          pool_id: "default",
+          health: [{ provider_id: "p1", auth_alias: "k1", model_id: "m1", eligible: true, score_milli: 75 }],
+        },
+        {
+          server_id: "beta",
+          routing_group_id: "shared",
+          pool_id: "default",
+          health: [{ provider_id: "p2", auth_alias: "k2", model_id: "m2", eligible: true, score_milli: null }],
+        },
+      ],
+    };
+  }
   else if (u.includes("/api/routes")) body = { servers: [] };
   else if (u.includes("/api/providers/validate")) body = { ok: true, normalized_type: "openai_chat", base_url: "https://example.com/v1", default_model: "m", models: ["m"], errors: [] };
   else if (u.includes("/api/providers/discover")) body = { entries: [{ id: "m" }], models: ["m"] };
   else if (u.includes("/api/providers/routes/bind")) body = { use_ref: "p/m", already_bound: false, written: true };
+  else if (u.includes("/api/providers/smoke-provider")) body = { provider_id: "smoke-provider", created: false, normalized_type: "openai_chat", path: "/tmp/provider.toml", backup: "/tmp/provider.bak", source_sha256: "abc", revision_seq: 2 };
   else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 0, enabled_count: 0, next_tick_ms: 0, results_path: "" };
   else if (u.includes("/patrol/results")) body = { results: [] };
   else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: [] } };
@@ -272,6 +348,16 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
   mockById.clear();
   await import(new URL(`../app/${entry}`, import.meta.url).href);
   await new Promise((resolve) => setTimeout(resolve, 25));
+  if (entry === "views/dashboard.js") {
+    const cooldownPanel = globalThis.document.getElementById("dashboard-cooldowns-panel");
+    const panelText = collectMockText(cooldownPanel).join("\n");
+    assert.ok(panelText.includes("alpha / shared / default"), `dashboard must qualify alpha listener/pool: ${panelText}`);
+    assert.ok(panelText.includes("beta / shared / default"), `dashboard must qualify beta listener/pool: ${panelText}`);
+    assert.ok(panelText.includes("75"), `dashboard must render score_milli=75: ${panelText}`);
+    assert.ok(panelText.includes("score n/a"), `dashboard must render 'score n/a' when score_milli is null: ${panelText}`);
+    assert.ok(panelText.includes("Score unavailable for 1 active-key member(s)."), `dashboard must surface unavailable notice: ${panelText}`);
+    assert.ok(!panelText.includes("All providers and keys are healthy"), "dashboard must not claim healthy when score_milli is unavailable");
+  }
   if (entry === "views/providers/index.js") {
     const wizardPanel = globalThis.document.getElementById("wizard-panel");
     wizardPanel.hidden = true;
@@ -280,23 +366,57 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
     assert.ok(globalThis.document.getElementById("wizard-actions").children.length > 0, "first wizard step must render action buttons");
     assert.ok(globalThis.document.getElementById("wizard-body").children.length > 0, "first wizard step must render body");
     assert.ok(globalThis.document.getElementById("wizard-body").children[0].children.length > 0, "first wizard step must render step fields");
-    // Walk through wizard steps (discover, validate, probe, commit, route) and execute Validate candidate
+    // Walk through wizard steps (discover, validate, probe, commit, route) and execute handlers
     const { buildWizard } = await import(new URL("../app/views/providers/wizard.js", import.meta.url).href);
+    const { state: providerState } = await import(new URL("../app/views/providers/context.js", import.meta.url).href);
     const wizard = buildWizard();
     wizard.open();
     wizard.form.reset({ provider_id: "smoke-provider", provider_type: "openai_chat", base_url: "https://example.com/v1", api_key: "fixture", default_model: "m" });
     wizard.go(2);
-    const stepNodes = globalThis.document.getElementById("wizard-body").children.at(-1).children;
-    const validateBtn = stepNodes.find((n) => n.textContent === "Validate candidate");
+    const validateNodes = globalThis.document.getElementById("wizard-body").children.at(-1).children;
+    const validateBtn = validateNodes.find((n) => n.textContent === "Validate candidate");
     assert.ok(validateBtn, "validate step must render Validate candidate button");
     validateBtn.click();
     await new Promise((resolve) => setTimeout(resolve, 25));
-    const resultRows = stepNodes.at(-1).children.map((n) => n.textContent);
-    assert.ok(!resultRows.some((t) => String(t).includes("not defined")), `validate step failed: ${JSON.stringify(resultRows)}`);
-    assert.ok(resultRows.length > 0, "validate step must render resultRow entries");
+    const validateRows = validateNodes.at(-1).children.map((n) => n.textContent);
+    assert.ok(!validateRows.some((t) => String(t).includes("not defined")), `validate step failed: ${JSON.stringify(validateRows)}`);
+    assert.ok(validateRows.length > 0, "validate step must render resultRow entries");
+
+    // Step 3: Probe (SSE stream -> onComplete -> fmtMs)
     wizard.go(3);
+    const probeNodes = globalThis.document.getElementById("wizard-body").children.at(-1).children;
+    const probeBtn = probeNodes.find((n) => n.textContent === "Run probe ladder");
+    assert.ok(probeBtn, "probe step must render Run probe ladder button");
+    probeBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const statusText = collectMockText(globalThis.document.getElementById("status-bar")).join(" ");
+    assert.ok(statusText.includes("ms"), `probe onComplete must format duration via fmtMs: ${statusText}`);
+
+    // Step 4: Commit existing provider (confirmDialog + Overwrite + resultRow)
+    providerState.providers = [{ id: "smoke-provider" }];
     wizard.go(4);
+    const commitNodes = globalThis.document.getElementById("wizard-body").children.at(-1).children;
+    const commitBtn = commitNodes.find((n) => n.textContent === "Commit provider");
+    assert.ok(commitBtn, "commit step must render Commit provider button");
+    commitBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const overwriteBtn = globalThis.document.body.querySelectorAll("button").find((b) => b.textContent === "Overwrite");
+    assert.ok(overwriteBtn, "existing provider commit must open Overwrite confirmDialog");
+    overwriteBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const commitResultText = collectMockText(commitNodes.at(-1)).join(" ");
+    assert.ok(commitResultText.includes("smoke-provider"), `commit result must render resultRow entries: ${commitResultText}`);
+
+    // Step 5: Route (Bind route + resultRow)
+    providerState.routes = { servers: [{ server_id: "alpha", port: 4444 }] };
     wizard.go(5);
+    const routeNodes = globalThis.document.getElementById("wizard-body").children.at(-1).children;
+    const bindBtn = routeNodes.find((n) => n.textContent === "Bind route");
+    assert.ok(bindBtn, "route step must render Bind route button");
+    bindBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const routeResultText = collectMockText(routeNodes.at(-1)).join(" ");
+    assert.ok(routeResultText.includes("p/m"), `route bind must render resultRow entries: ${routeResultText}`);
   }
 }
 for (const id of pendingTimers) realClearTimeout(id);

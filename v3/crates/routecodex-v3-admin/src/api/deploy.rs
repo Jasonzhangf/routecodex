@@ -772,18 +772,33 @@ fn pid_is_alive(pid: u32) -> bool {
     run_ps(&["-p", &pid_text, "-o", "pid="]).is_some_and(|out| !out.is_empty())
 }
 
-fn pid_start_epoch_secs(pid: u32) -> Option<i64> {
-    use chrono::TimeZone;
-    let pid_text = pid.to_string();
-    let raw = run_ps(&["-p", &pid_text, "-o", "lstart="])?;
-    if raw.is_empty() {
+#[cfg(target_os = "macos")]
+fn macos_process_start_token(pid: u32) -> Option<String> {
+    if pid == 0 {
         return None;
     }
-    let naive = chrono::NaiveDateTime::parse_from_str(raw.trim(), "%a %b %e %H:%M:%S %Y").ok()?;
-    chrono::Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|dt| dt.timestamp())
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int,
+        )
+    };
+    if size != std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int || info.pbi_pid != pid {
+        return None;
+    }
+    Some(format!(
+        "macos:{}:{}",
+        info.pbi_start_tvsec, info.pbi_start_tvusec
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_process_start_token(_pid: u32) -> Option<String> {
+    None
 }
 
 fn linux_proc_start_ticks(pid: u32) -> Option<u64> {
@@ -799,14 +814,21 @@ fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershi
     let Some(token) = expected_token.map(str::trim).filter(|t| !t.is_empty()) else {
         return PidOwnershipLiveness::AliveUnverified;
     };
-    if let Some(rest) = token.strip_prefix("macos:") {
-        let Some(expected_sec) = rest.split(':').next().and_then(|s| s.parse::<i64>().ok()) else {
+    if token.starts_with("macos:") {
+        let Some(parts) = token.strip_prefix("macos:").and_then(|rest| {
+            let mut it = rest.split(':');
+            let sec = it.next()?.parse::<u64>().ok()?;
+            let usec = it.next()?.parse::<u64>().ok()?;
+            if it.next().is_some() {
+                return None;
+            }
+            Some((sec, usec))
+        }) else {
             return PidOwnershipLiveness::Dead;
         };
-        return match pid_start_epoch_secs(pid) {
-            Some(actual_sec) if (actual_sec - expected_sec).abs() <= 1 => {
-                PidOwnershipLiveness::AliveVerified
-            }
+        let normalized = format!("macos:{}:{}", parts.0, parts.1);
+        return match macos_process_start_token(pid) {
+            Some(actual) if actual == normalized => PidOwnershipLiveness::AliveVerified,
             Some(_) => PidOwnershipLiveness::Dead,
             None => PidOwnershipLiveness::AliveUnverified,
         };
@@ -1554,16 +1576,17 @@ mod instance_selection_tests {
         let dead_pid = child.id();
         let _ = child.wait();
         let live_pid = std::process::id();
-        let live_token = pid_start_epoch_secs(live_pid)
-            .map(|sec| format!("macos:{sec}:0"))
+        let live_token = macos_process_start_token(live_pid)
             .or_else(|| linux_proc_start_ticks(live_pid).map(|ticks| format!("linux:{ticks}")));
-        let stale_recycled_token = if live_token
-            .as_deref()
-            .is_some_and(|token| token.starts_with("linux:"))
-        {
-            "linux:1"
-        } else {
-            "macos:1:0"
+        let stale_recycled_token = match live_token.as_deref() {
+            Some(token) if token.starts_with("macos:") => {
+                let mut parts = token.split(':');
+                let _ = parts.next();
+                let sec = parts.next().unwrap_or("1");
+                let usec: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                format!("macos:{sec}:{}", usec.wrapping_add(1))
+            }
+            _ => "linux:1".to_string(),
         };
 
         let records = vec![
@@ -1593,7 +1616,7 @@ mod instance_selection_tests {
                 "running",
                 9500,
                 Some(live_pid),
-                Some(stale_recycled_token),
+                Some(&stale_recycled_token),
             ),
         ];
         let selected = select_instance(&records, &config_path).expect("selected instance");

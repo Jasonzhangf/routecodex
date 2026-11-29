@@ -298,7 +298,10 @@ function renderPorts(data) {
 }
 
 function renderScoreBar(scoreMilli) {
-  const score = Number.isFinite(Number(scoreMilli)) ? Math.max(10, Math.min(150, Number(scoreMilli))) : 100;
+  if (scoreMilli == null || !Number.isFinite(Number(scoreMilli))) {
+    return el("span", "muted", "score n/a");
+  }
+  const score = Math.max(10, Math.min(150, Number(scoreMilli)));
   const wrap = el("span", "score-cell");
   const track = el("span", "score-bar-track");
   const fill = el("span", `score-bar-fill ${score < 50 ? "bad" : score < 85 ? "warn" : ""}`);
@@ -320,11 +323,19 @@ function renderDashboardCooldowns() {
   }
   const pools = Array.isArray(state.activeKeys?.pools) ? state.activeKeys.pools : [];
   const healthItems = [];
+  let missingScoreCount = 0;
   for (const pool of pools) {
     for (const item of pool.health || []) {
-      const score = Number(item.score_milli ?? 100);
-      if (item.eligible === false || score < 100) {
-        healthItems.push({ routing_group_id: pool.routing_group_id, pool_id: pool.pool_id, ...item });
+      const hasScore = item.score_milli != null && Number.isFinite(Number(item.score_milli));
+      if (!hasScore) missingScoreCount += 1;
+      const score = hasScore ? Number(item.score_milli) : null;
+      if (item.eligible === false || (score != null && score < 100) || !hasScore) {
+        healthItems.push({
+          server_id: pool.server_id,
+          routing_group_id: pool.routing_group_id,
+          pool_id: pool.pool_id,
+          ...item,
+        });
       }
     }
   }
@@ -332,6 +343,7 @@ function renderDashboardCooldowns() {
   const unavailableMessages = [];
   if (state.cooldownPoolError) unavailableMessages.push(`Cooldown pool unavailable: ${state.cooldownPoolError}`);
   if (state.activeKeysError) unavailableMessages.push(`Active-key queue state unavailable: ${state.activeKeysError}`);
+  if (missingScoreCount > 0) unavailableMessages.push(`Score unavailable for ${missingScoreCount} active-key member(s).`);
   for (const err of queueErrors) {
     unavailableMessages.push(`Listener ${err.server_id || "unknown"} queue unavailable (${err.status || "error"}): ${err.error || "control error"}`);
   }
@@ -374,15 +386,20 @@ function renderDashboardCooldowns() {
     const tr = el("tr");
     const idTd = el("td", "mono", `${item.provider_id || "—"} / ${item.auth_alias || "—"} (${item.model_id || "—"})`);
     idTd.dataset.label = "Identity";
-    const poolTd = el("td", "mono", item.routing_group_id ? `${item.routing_group_id} / ${item.pool_id || "—"}` : (item.pool_id || "—"));
+    const poolLabelParts = [];
+    if (item.server_id) poolLabelParts.push(item.server_id);
+    if (item.routing_group_id && item.routing_group_id !== item.server_id) poolLabelParts.push(item.routing_group_id);
+    if (item.pool_id) poolLabelParts.push(item.pool_id);
+    const poolTd = el("td", "mono", poolLabelParts.join(" / ") || "—");
     poolTd.dataset.label = "Port / Pool";
     const statusTd = el("td");
     statusTd.dataset.label = "Status";
-    statusTd.appendChild(badge(item.eligible === false ? "warn" : "ok"));
+    const hasScore = item.score_milli != null && Number.isFinite(Number(item.score_milli));
+    statusTd.appendChild(badge(item.eligible === false || !hasScore ? "warn" : "ok"));
     const scoreTd = el("td");
     scoreTd.dataset.label = "score_milli";
     scoreTd.appendChild(renderScoreBar(item.score_milli));
-    const reasonTd = el("td", "muted", item.reason || "degraded weight");
+    const reasonTd = el("td", "muted", item.reason || (!hasScore ? "score unavailable" : "degraded weight"));
     reasonTd.dataset.label = "Remaining / Reason";
     tr.append(idTd, poolTd, statusTd, scoreTd, reasonTd);
     tbody.appendChild(tr);
