@@ -6045,6 +6045,7 @@ features:
   entry_symbols:
   - active_keys
   - aggregate_active_keys
+  - collect_aggregate_listener_outcome
   - forward_selection_control
   - release_active_key
   - send_selection_control

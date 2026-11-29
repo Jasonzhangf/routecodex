@@ -20,66 +20,111 @@ const state = {
   environmentError: null,
   cooldownPool: null,
   cooldownPoolError: null,
+  cooldownLoaded: false,
   activeKeys: null,
   activeKeysError: null,
+  activeKeysLoaded: false,
   sparkHistory: [],
 };
 
-async function load() {
-  const overviewPromise = loadOverview().then(() => {
+let overviewSeq = 0;
+let environmentSeq = 0;
+let cooldownSeq = 0;
+let activeKeysSeq = 0;
+let overviewInFlight = false;
+let environmentInFlight = false;
+let cooldownInFlight = false;
+let activeKeysInFlight = false;
+
+function load(force = false) {
+  const overviewPromise = triggerOverview(force);
+  const environmentPromise = triggerEnvironment(force);
+  void triggerCooldownPool(force);
+  void triggerActiveKeys(force);
+  // Only await overview/environment so slow or stalled observability calls never block auto-refresh ticks.
+  return Promise.allSettled([overviewPromise, environmentPromise]);
+}
+
+async function triggerOverview(force = false) {
+  if (!force && overviewInFlight) return;
+  overviewInFlight = true;
+  const seq = ++overviewSeq;
+  try {
+    const overview = await api("/api/overview");
+    if (seq !== overviewSeq) return;
+    state.overview = overview;
+    const total = Number(overview?.traffic?.total_requests || 0);
+    state.sparkHistory = [...state.sparkHistory.slice(-11), total];
     renderDashboard();
     refreshGlobalPulse();
-  });
-  const environmentPromise = loadEnvironment().then(() => {
-    if (state.overview) renderDashboard();
-  });
-  const cooldownPromise = loadCooldownAndKeys().then(() => {
-    renderDashboardCooldowns();
-  });
-  await Promise.allSettled([overviewPromise, environmentPromise, cooldownPromise]);
-}
-
-async function loadOverview() {
-  try {
-    state.overview = await api("/api/overview");
-    const total = Number(state.overview?.traffic?.total_requests || 0);
-    state.sparkHistory = [...state.sparkHistory.slice(-11), total];
   } catch (error) {
-    showStatus("err", `overview failed: ${error.message}`);
+    if (seq === overviewSeq) showStatus("err", `overview failed: ${error.message}`);
+  } finally {
+    if (seq === overviewSeq) overviewInFlight = false;
   }
 }
 
-async function loadEnvironment() {
+async function triggerEnvironment(force = false) {
+  if (!force && environmentInFlight) return;
+  environmentInFlight = true;
+  const seq = ++environmentSeq;
   try {
-    state.environment = await api("/api/environment");
+    const env = await api("/api/environment");
+    if (seq !== environmentSeq) return;
+    state.environment = env;
     state.environmentError = null;
   } catch (error) {
+    if (seq !== environmentSeq) return;
     state.environment = null;
     state.environmentError = error.message;
+  } finally {
+    if (seq === environmentSeq) environmentInFlight = false;
+  }
+  if (seq === environmentSeq && state.overview) renderDashboard();
+}
+
+async function triggerCooldownPool(force = false) {
+  if (!force && cooldownInFlight) return;
+  cooldownInFlight = true;
+  const seq = ++cooldownSeq;
+  try {
+    const cd = await api("/api/observability/cooldown-pool");
+    if (seq !== cooldownSeq) return;
+    state.cooldownPool = cd;
+    state.cooldownPoolError = null;
+  } catch (error) {
+    if (seq !== cooldownSeq) return;
+    state.cooldownPool = null;
+    state.cooldownPoolError = error?.message || "cooldown pool unavailable";
+  } finally {
+    if (seq === cooldownSeq) {
+      state.cooldownLoaded = true;
+      cooldownInFlight = false;
+      renderDashboardCooldowns();
+    }
   }
 }
 
-let cooldownAndKeysSeq = 0;
-
-async function loadCooldownAndKeys() {
-  const seq = ++cooldownAndKeysSeq;
-  let cooldownPoolError = null;
-  let activeKeysError = null;
-  const [cd, ak] = await Promise.all([
-    api("/api/observability/cooldown-pool").catch((error) => {
-      cooldownPoolError = error?.message || "cooldown pool unavailable";
-      return null;
-    }),
-    api("/api/routes/active-keys").catch((error) => {
-      activeKeysError = error?.message || "active-key queue state unavailable";
-      return null;
-    }),
-  ]);
-  if (seq !== cooldownAndKeysSeq) return;
-  state.cooldownPool = cd;
-  state.cooldownPoolError = cooldownPoolError;
-  state.activeKeys = ak;
-  state.activeKeysError = activeKeysError;
+async function triggerActiveKeys(force = false) {
+  if (!force && activeKeysInFlight) return;
+  activeKeysInFlight = true;
+  const seq = ++activeKeysSeq;
+  try {
+    const ak = await api("/api/routes/active-keys");
+    if (seq !== activeKeysSeq) return;
+    state.activeKeys = ak;
+    state.activeKeysError = null;
+  } catch (error) {
+    if (seq !== activeKeysSeq) return;
+    state.activeKeys = null;
+    state.activeKeysError = error?.message || "active-key queue state unavailable";
+  } finally {
+    if (seq === activeKeysSeq) {
+      state.activeKeysLoaded = true;
+      activeKeysInFlight = false;
+      renderDashboardCooldowns();
+    }
+  }
 }
 
 function renderDashboard() {
@@ -383,13 +428,17 @@ function renderDashboardCooldowns() {
     if (!err || typeof err !== "object") continue;
     unavailableMessages.push(`Listener ${safeText(err.server_id, "unknown")} queue unavailable (${safeText(err.status, "error")}): ${safeText(err.error, "control error")}`);
   }
-  if (!cooldownEntries.length && !healthItems.length && !unavailableMessages.length) {
+  const pendingMessages = [];
+  if (!state.cooldownLoaded) pendingMessages.push("Loading cooldown pool…");
+  if (!state.activeKeysLoaded) pendingMessages.push("Loading active-key queue state…");
+  const statusMessages = [...unavailableMessages, ...pendingMessages];
+  if (!cooldownEntries.length && !healthItems.length && !statusMessages.length) {
     panel.replaceChildren(el("div", "muted", "No active cooldowns or degraded active-key members reported."));
     return;
   }
   if (!cooldownEntries.length && !healthItems.length) {
     const host = el("div", "stack");
-    for (const msg of unavailableMessages) host.appendChild(el("div", "muted", msg));
+    for (const msg of statusMessages) host.appendChild(el("div", "muted", msg));
     panel.replaceChildren(host);
     return;
   }
@@ -441,9 +490,9 @@ function renderDashboardCooldowns() {
     tbody.appendChild(tr);
   }
   table.append(thead, tbody);
-  if (unavailableMessages.length) {
+  if (statusMessages.length) {
     const wrap = el("div", "stack");
-    for (const msg of unavailableMessages) wrap.appendChild(el("div", "muted", msg));
+    for (const msg of statusMessages) wrap.appendChild(el("div", "muted", msg));
     wrap.appendChild(table);
     panel.replaceChildren(wrap);
     return;
@@ -495,6 +544,6 @@ function renderRevisions(data) {
   panel.appendChild(list);
 }
 
-document.getElementById("refresh-btn").addEventListener("click", load);
-startAutoRefresh(load);
-load();
+document.getElementById("refresh-btn").addEventListener("click", () => load(true));
+startAutoRefresh(() => load(false));
+load(true);

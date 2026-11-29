@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config_mgmt::{
-    apply_user_route_group_view, user_route_groups_from_selection, UserRouteGroupView,
+    UserRouteGroupView, apply_user_route_group_view, user_route_groups_from_selection,
 };
 use serde::Serialize;
 
@@ -148,115 +148,121 @@ async fn aggregate_active_keys(state: &AppState) -> ControlResult {
     let mut pools = Vec::new();
     let mut errors = Vec::new();
     for (_, server_id, outcome) in results {
-        match outcome {
-            Ok(raw) if raw.status.is_success() => {
-                match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
-                    Ok(payload) => {
-                        if let Some(items) =
-                            payload.get("pools").and_then(serde_json::Value::as_array)
-                        {
-                            let mut malformed = false;
-                            for item in items {
-                                if let Some(obj) = item.as_object() {
-                                    let mut pool = obj.clone();
-                                    pool.insert(
-                                        "server_id".to_string(),
-                                        serde_json::json!(server_id),
-                                    );
-                                    pools.push(serde_json::Value::Object(pool));
-                                } else {
-                                    malformed = true;
-                                }
-                            }
-                            if malformed {
-                                errors.push(serde_json::json!({
-                                    "server_id": server_id,
-                                    "status": StatusCode::BAD_GATEWAY.as_u16(),
-                                    "error": "invalid selection control JSON: pool entry must be an object",
-                                }));
-                            }
-                        } else {
-                            errors.push(serde_json::json!({
-                                "server_id": server_id,
-                                "status": StatusCode::BAD_GATEWAY.as_u16(),
-                                "error": "invalid selection control JSON: missing pools array",
-                            }));
-                        }
-                    }
-                    Err(error) => {
-                        errors.push(serde_json::json!({
-                            "server_id": server_id,
-                            "status": StatusCode::BAD_GATEWAY.as_u16(),
-                            "error": format!("invalid selection control JSON: {error}"),
-                        }));
-                    }
-                }
-            }
-            Ok(raw) => {
-                let content_type = raw
-                    .content_type
-                    .as_ref()
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string);
-                let (raw_body, raw_body_encoding) = match std::str::from_utf8(&raw.body_bytes) {
-                    Ok(text) => (text.to_string(), "utf8"),
-                    Err(_) => {
-                        use std::fmt::Write;
-                        let mut hex = String::with_capacity(raw.body_bytes.len() * 2);
-                        for byte in &raw.body_bytes {
-                            let _ = write!(&mut hex, "{byte:02x}");
-                        }
-                        (hex, "hex")
-                    }
-                };
-                let (error, body) = if raw.is_json {
-                    match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
-                        Ok(payload) => {
-                            let message = payload
-                                .get("error")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string)
-                                .unwrap_or_else(|| payload.to_string());
-                            (message, payload)
-                        }
-                        Err(_) => {
-                            let raw_text = lossless_error_body(&raw.body_bytes);
-                            (raw_text.clone(), serde_json::Value::String(raw_text))
-                        }
-                    }
-                } else {
-                    let raw_text = lossless_error_body(&raw.body_bytes);
-                    (raw_text.clone(), serde_json::Value::String(raw_text))
-                };
-                let mut entry = serde_json::Map::new();
-                entry.insert("server_id".to_string(), serde_json::json!(server_id));
-                entry.insert("status".to_string(), serde_json::json!(raw.status.as_u16()));
-                if let Some(content_type) = content_type {
-                    entry.insert("content_type".to_string(), serde_json::json!(content_type));
-                }
-                entry.insert("body".to_string(), body);
-                entry.insert("raw_body".to_string(), serde_json::json!(raw_body));
-                entry.insert(
-                    "raw_body_encoding".to_string(),
-                    serde_json::json!(raw_body_encoding),
-                );
-                entry.insert("error".to_string(), serde_json::json!(error));
-                errors.push(serde_json::Value::Object(entry));
-            }
-            Err((status, error)) => {
-                errors.push(serde_json::json!({
-                    "server_id": server_id,
-                    "status": status.as_u16(),
-                    "error": error,
-                }));
-            }
-        }
+        collect_aggregate_listener_outcome(&mut pools, &mut errors, server_id, outcome);
     }
     Ok((
         StatusCode::OK,
         Json(serde_json::json!({ "pools": pools, "errors": errors })),
     )
         .into_response())
+}
+
+fn collect_aggregate_listener_outcome(
+    pools: &mut Vec<serde_json::Value>,
+    errors: &mut Vec<serde_json::Value>,
+    server_id: String,
+    outcome: Result<SelectionControlRawResponse, (axum::http::StatusCode, String)>,
+) {
+    use axum::http::StatusCode;
+    match outcome {
+        Ok(raw) if raw.status.is_success() => {
+            match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
+                Ok(payload) => {
+                    if let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array)
+                    {
+                        let mut malformed = false;
+                        for item in items {
+                            if let Some(obj) = item.as_object() {
+                                let mut pool = obj.clone();
+                                pool.insert("server_id".to_string(), serde_json::json!(server_id));
+                                pools.push(serde_json::Value::Object(pool));
+                            } else {
+                                malformed = true;
+                            }
+                        }
+                        if malformed {
+                            errors.push(serde_json::json!({
+                                "server_id": server_id,
+                                "status": StatusCode::BAD_GATEWAY.as_u16(),
+                                "error": "invalid selection control JSON: pool entry must be an object",
+                            }));
+                        }
+                    } else {
+                        errors.push(serde_json::json!({
+                            "server_id": server_id,
+                            "status": StatusCode::BAD_GATEWAY.as_u16(),
+                            "error": "invalid selection control JSON: missing pools array",
+                        }));
+                    }
+                }
+                Err(error) => {
+                    errors.push(serde_json::json!({
+                        "server_id": server_id,
+                        "status": StatusCode::BAD_GATEWAY.as_u16(),
+                        "error": format!("invalid selection control JSON: {error}"),
+                    }));
+                }
+            }
+        }
+        Ok(raw) => {
+            let content_type = raw
+                .content_type
+                .as_ref()
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let (raw_body, raw_body_encoding) = match std::str::from_utf8(&raw.body_bytes) {
+                Ok(text) => (text.to_string(), "utf8"),
+                Err(_) => {
+                    use std::fmt::Write;
+                    let mut hex = String::with_capacity(raw.body_bytes.len() * 2);
+                    for byte in &raw.body_bytes {
+                        let _ = write!(&mut hex, "{byte:02x}");
+                    }
+                    (hex, "hex")
+                }
+            };
+            let (error, body) = if raw.is_json {
+                match serde_json::from_slice::<serde_json::Value>(&raw.body_bytes) {
+                    Ok(payload) => {
+                        let message = payload
+                            .get("error")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| payload.to_string());
+                        (message, payload)
+                    }
+                    Err(_) => {
+                        let raw_text = lossless_error_body(&raw.body_bytes);
+                        (raw_text.clone(), serde_json::Value::String(raw_text))
+                    }
+                }
+            } else {
+                let raw_text = lossless_error_body(&raw.body_bytes);
+                (raw_text.clone(), serde_json::Value::String(raw_text))
+            };
+            let mut entry = serde_json::Map::new();
+            entry.insert("server_id".to_string(), serde_json::json!(server_id));
+            entry.insert("status".to_string(), serde_json::json!(raw.status.as_u16()));
+            if let Some(content_type) = content_type {
+                entry.insert("content_type".to_string(), serde_json::json!(content_type));
+            }
+            entry.insert("body".to_string(), body);
+            entry.insert("raw_body".to_string(), serde_json::json!(raw_body));
+            entry.insert(
+                "raw_body_encoding".to_string(),
+                serde_json::json!(raw_body_encoding),
+            );
+            entry.insert("error".to_string(), serde_json::json!(error));
+            errors.push(serde_json::Value::Object(entry));
+        }
+        Err((status, error)) => {
+            errors.push(serde_json::json!({
+                "server_id": server_id,
+                "status": status.as_u16(),
+                "error": error,
+            }));
+        }
+    }
 }
 
 async fn forward_selection_control(
@@ -379,7 +385,7 @@ async fn send_selection_control(
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,
                         "Server-owned loopback control address is unavailable".into(),
-                    ))
+                    ));
                 }
             },
         },
@@ -518,9 +524,11 @@ mod selection_control_tests {
         );
         server_task.abort();
         let _ = server_task.await;
-        assert!(tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .is_ok());
+        assert!(
+            tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .is_ok()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -593,8 +601,8 @@ mod selection_control_tests {
     }
 
     #[tokio::test]
-    async fn active_keys_route_keeps_healthy_pools_and_surfaces_unavailable_and_malformed_listeners(
-    ) {
+    async fn active_keys_route_keeps_healthy_pools_and_surfaces_unavailable_and_malformed_listeners()
+     {
         use axum::routing::get;
 
         let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -673,10 +681,12 @@ mod selection_control_tests {
         assert_eq!(errors[0]["status"], 503);
         assert_eq!(errors[1]["server_id"], "gamma_malformed");
         assert_eq!(errors[1]["status"], 502);
-        assert!(errors[1]["error"]
-            .as_str()
-            .unwrap()
-            .contains("missing pools array"));
+        assert!(
+            errors[1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("missing pools array")
+        );
 
         admin_task.abort();
         task_ok.abort();
@@ -688,8 +698,8 @@ mod selection_control_tests {
     }
 
     #[tokio::test]
-    async fn active_keys_stamps_authoritative_server_id_rejects_non_object_pools_and_preserves_plain_text_status(
-    ) {
+    async fn active_keys_stamps_authoritative_server_id_rejects_non_object_pools_and_preserves_plain_text_status()
+     {
         use axum::routing::get;
         let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_ok = listener_ok.local_addr().unwrap().port();
@@ -839,10 +849,12 @@ mod selection_control_tests {
         assert_eq!(errors.len(), 5);
         assert_eq!(errors[0]["server_id"], "alpha");
         assert_eq!(errors[0]["status"], 502);
-        assert!(errors[0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("pool entry must be an object"));
+        assert!(
+            errors[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("pool entry must be an object")
+        );
         assert_eq!(errors[1]["server_id"], "delta_plain_json");
         assert_eq!(errors[1]["status"], 503);
         assert_eq!(errors[1]["error"], "{\"fake\":true}\n");
@@ -873,11 +885,13 @@ mod selection_control_tests {
             .await
             .unwrap();
         assert_eq!(direct_malformed.status(), reqwest::StatusCode::BAD_GATEWAY);
-        assert!(direct_malformed
-            .text()
-            .await
-            .unwrap()
-            .contains("pool entry must be an object"));
+        assert!(
+            direct_malformed
+                .text()
+                .await
+                .unwrap()
+                .contains("pool entry must be an object")
+        );
 
         let direct = client
             .get(format!(

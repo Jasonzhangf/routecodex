@@ -246,8 +246,12 @@ const prevGlobals = {
 const realSetTimeout = globalThis.setTimeout;
 const realClearTimeout = globalThis.clearTimeout;
 const pendingTimers = new Set();
+const registeredIntervals = [];
 const mockById = new Map();
-globalThis.setInterval = () => 0;
+globalThis.setInterval = (fn) => {
+  registeredIntervals.push(fn);
+  return registeredIntervals.length;
+};
 globalThis.clearInterval = () => {};
 globalThis.setTimeout = (fn, ms, ...args) => {
   const id = realSetTimeout(() => {
@@ -311,6 +315,7 @@ let activeKeysBody = {
     },
   ],
 };
+let cooldownPoolBody = { listeners: [] };
 let activeKeysResponseOverride = null;
 const fetchUrls = [];
 globalThis.fetch = async (url) => {
@@ -347,7 +352,7 @@ globalThis.fetch = async (url) => {
   if (u.includes("/api/admin/session")) body = { token: "test" };
   else if (u.includes("/api/overview")) body = { runtime: { managed_instance: { state: "running", instance_id: "test" }, ports: [] }, providers: { total: 1, enabled: 1, disabled: 0 }, traffic: { total_requests: 0, daily_requests: 0, persisted_provider_errors: 0, persisted_error_count: 0, cache_hit_rate_percent: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, route_targets: {} }, revisions: [], requests: {} };
   else if (u.includes("/api/environment")) body = { config: { path: "/tmp/c.toml", server_count: 0, provider_count: 0, routes: [] }, binary: { path: "/usr/local/bin/rccv3", version: "0.90.4953", sha256: "a".repeat(64) }, instance: { state: "running", instance_id: "test", pid: 1, pid_alive: true, errors: [], listeners: [] }, listeners: [], admin: { port: 8777 } };
-  else if (u.includes("/api/observability/cooldown-pool")) body = { listeners: [] };
+  else if (u.includes("/api/observability/cooldown-pool")) body = cooldownPoolBody;
   else if (u.includes("/api/observability/records")) {
     body = {
       records: [],
@@ -390,10 +395,60 @@ globalThis.fetch = async (url) => {
 for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/providers/index.js", "views/routes.js", "views/deploy.js"]) {
   mockById.clear();
   fetchUrls.length = 0;
+  registeredIntervals.length = 0;
+  let releaseInitialActiveKeys = null;
+  if (entry === "views/dashboard.js") {
+    activeKeysResponseOverride = () => new Promise((resolve) => {
+      releaseInitialActiveKeys = () => resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () => JSON.stringify(activeKeysBody),
+      });
+    });
+  }
   await import(new URL(`../app/${entry}`, import.meta.url).href);
   await new Promise((resolve) => setTimeout(resolve, 25));
   if (entry === "views/dashboard.js") {
     const cooldownPanel = globalThis.document.getElementById("dashboard-cooldowns-panel");
+    const summaryCards = globalThis.document.getElementById("summary-cards");
+    assert.ok(summaryCards.children.length > 0, "overview #summary-cards must render immediately while /api/routes/active-keys stalls");
+    const initialLoadingText = collectMockText(cooldownPanel).join("\n");
+    assert.ok(initialLoadingText.includes("Loading active-key queue state"), `initial stalled dashboard must show loading state instead of empty: ${initialLoadingText}`);
+    assert.ok(!initialLoadingText.includes("No active cooldowns or degraded active-key members reported."), "initial stalled dashboard must not falsely report empty");
+
+    // Two startAutoRefresh ticks must still fire and update overview + cooldown pool while /api/routes/active-keys stays pending.
+    assert.ok(registeredIntervals.length >= 1, "dashboard must register startAutoRefresh interval");
+    const autoRefreshTick = registeredIntervals.at(-1);
+    cooldownPoolBody = {
+      listeners: [{
+        port: 4444,
+        entries: [{ provider_id: "cool-p", auth_alias: "cool-k", model_id: "cool-m", kind: "cooldown", remaining_ms: 15000, score_milli: 60 }],
+      }],
+    };
+    fetchUrls.length = 0;
+    await autoRefreshTick();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const tick1OverviewCount = fetchUrls.filter((u) => u.includes("/api/overview")).length;
+    const tick1CooldownCount = fetchUrls.filter((u) => u.includes("/api/observability/cooldown-pool")).length;
+    assert.ok(tick1OverviewCount >= 1, `tick 1 must fetch /api/overview while active-keys stalls: got ${tick1OverviewCount}`);
+    assert.ok(tick1CooldownCount >= 1, `tick 1 must fetch /api/observability/cooldown-pool while active-keys stalls: got ${tick1CooldownCount}`);
+    const tick1Text = collectMockText(cooldownPanel).join("\n");
+    assert.ok(tick1Text.includes("cool-p / cool-k (cool-m)"), `tick 1 must render fresh cooldowns while active-keys stalls: ${tick1Text}`);
+    assert.ok(tick1Text.includes("Loading active-key queue state"), `tick 1 must still keep active-keys loading notice: ${tick1Text}`);
+
+    fetchUrls.length = 0;
+    await autoRefreshTick();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.ok(fetchUrls.filter((u) => u.includes("/api/overview")).length >= 1, "tick 2 must continue fetching /api/overview while active-keys stalls");
+    assert.ok(fetchUrls.filter((u) => u.includes("/api/observability/cooldown-pool")).length >= 1, "tick 2 must continue fetching /api/observability/cooldown-pool while active-keys stalls");
+    assert.equal(fetchUrls.filter((u) => u.includes("/api/routes/active-keys")).length, 0, "stalled in-flight active-keys must not duplicate on ticks");
+
+    cooldownPoolBody = { listeners: [] };
+    activeKeysResponseOverride = null;
+    releaseInitialActiveKeys();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
     const panelText = collectMockText(cooldownPanel).join("\n");
     assert.ok(panelText.includes("alpha / shared / default"), `dashboard must qualify alpha listener/pool: ${panelText}`);
     assert.ok(!panelText.includes("wrong-server") && !panelText.includes("wrong-group") && !panelText.includes("wrong-pool"), `item-level IDs must not overwrite authoritative pool IDs: ${panelText}`);
@@ -485,7 +540,6 @@ for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/provid
         text: async () => JSON.stringify({ pools: [], errors: [] }),
       });
     });
-    const summaryCards = globalThis.document.getElementById("summary-cards");
     summaryCards.replaceChildren();
     refreshBtn.click();
     await new Promise((resolve) => setTimeout(resolve, 25));

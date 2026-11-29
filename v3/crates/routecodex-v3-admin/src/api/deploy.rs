@@ -269,7 +269,7 @@ fn read_binary_projection() -> BinaryProjection {
                 sha256: None,
                 size_bytes: None,
                 error: Some(format!("current_exe failed: {error}")),
-            }
+            };
         }
     };
     let version =
@@ -310,7 +310,7 @@ fn read_config_projection(state: &AppState) -> ConfigProjection {
                 servers: Vec::new(),
                 providers: Vec::new(),
                 error: Some(format!("config authoring read failed: {error}")),
-            }
+            };
         }
     };
     match state.store.validate(&authoring) {
@@ -392,7 +392,7 @@ async fn probe_listeners(servers: &[ServerProjection]) -> Vec<ListenerHealthProj
                     reported_server_id: None,
                     error: Some(format!("http client build failed: {error}")),
                 })
-                .collect()
+                .collect();
         }
     };
     let mut projections = Vec::new();
@@ -803,7 +803,7 @@ mod win32_proc {
             process_id: u32,
         ) -> *mut core::ffi::c_void;
         pub(super) fn WaitForSingleObject(handle: *mut core::ffi::c_void, milliseconds: u32)
-            -> u32;
+        -> u32;
         pub(super) fn GetProcessTimes(
             process: *mut core::ffi::c_void,
             creation_time: *mut FileTime,
@@ -853,10 +853,17 @@ fn pid_is_alive(pid: u32) -> bool {
     run_ps(&["-p", &pid_text, "-o", "stat="]).is_some_and(|out| parse_ps_stat_is_live(&out))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProcTokenProbe<T> {
+    Live(T),
+    Dead,
+    Unverified,
+}
+
 #[cfg(target_os = "windows")]
-fn windows_process_start_ticks(pid: u32) -> Option<u64> {
+fn windows_process_start_probe(pid: u32) -> ProcTokenProbe<u64> {
     if pid == 0 {
-        return None;
+        return ProcTokenProbe::Dead;
     }
     unsafe {
         let handle = win32_proc::OpenProcess(
@@ -865,9 +872,17 @@ fn windows_process_start_ticks(pid: u32) -> Option<u64> {
             pid,
         );
         if handle.is_null() {
-            return None;
+            return if win32_proc::GetLastError() == win32_proc::ERROR_ACCESS_DENIED {
+                ProcTokenProbe::Unverified
+            } else {
+                ProcTokenProbe::Dead
+            };
         }
         let still_running = win32_proc::WaitForSingleObject(handle, 0) == win32_proc::WAIT_TIMEOUT;
+        if !still_running {
+            win32_proc::CloseHandle(handle);
+            return ProcTokenProbe::Dead;
+        }
         let mut creation = win32_proc::FileTime {
             dw_low_date_time: 0,
             dw_high_date_time: 0,
@@ -884,32 +899,22 @@ fn windows_process_start_ticks(pid: u32) -> Option<u64> {
             dw_low_date_time: 0,
             dw_high_date_time: 0,
         };
-        let got_times = still_running
-            && win32_proc::GetProcessTimes(
-                handle,
-                &mut creation,
-                &mut exit,
-                &mut kernel,
-                &mut user,
-            ) != 0;
+        let got_times =
+            win32_proc::GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
+                != 0;
         win32_proc::CloseHandle(handle);
         if !got_times {
-            return None;
+            return ProcTokenProbe::Unverified;
         }
-        Some((u64::from(creation.dw_high_date_time) << 32) | u64::from(creation.dw_low_date_time))
+        ProcTokenProbe::Live(
+            (u64::from(creation.dw_high_date_time) << 32) | u64::from(creation.dw_low_date_time),
+        )
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-fn windows_process_start_ticks(_pid: u32) -> Option<u64> {
-    None
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ProcTokenProbe<T> {
-    Live(T),
-    Dead,
-    Unverified,
+fn windows_process_start_probe(_pid: u32) -> ProcTokenProbe<u64> {
+    ProcTokenProbe::Unverified
 }
 
 #[cfg(target_os = "macos")]
@@ -983,7 +988,7 @@ fn verify_start_token(
     expected_token: Option<&str>,
     macos_lookup: impl FnOnce(u32) -> ProcTokenProbe<String>,
     linux_lookup: impl FnOnce(u32) -> ProcTokenProbe<u64>,
-    windows_lookup: impl FnOnce(u32) -> Option<u64>,
+    windows_lookup: impl FnOnce(u32) -> ProcTokenProbe<u64>,
 ) -> PidOwnershipLiveness {
     let Some(token) = expected_token.map(str::trim).filter(|t| !t.is_empty()) else {
         return PidOwnershipLiveness::AliveUnverified;
@@ -1026,11 +1031,11 @@ fn verify_start_token(
             return PidOwnershipLiveness::Dead;
         };
         return match windows_lookup(pid) {
-            Some(actual_ticks) if actual_ticks == expected_ticks => {
+            ProcTokenProbe::Live(actual_ticks) if actual_ticks == expected_ticks => {
                 PidOwnershipLiveness::AliveVerified
             }
-            Some(_) => PidOwnershipLiveness::Dead,
-            None => PidOwnershipLiveness::AliveUnverified,
+            ProcTokenProbe::Live(_) | ProcTokenProbe::Dead => PidOwnershipLiveness::Dead,
+            ProcTokenProbe::Unverified => PidOwnershipLiveness::AliveUnverified,
         };
     }
     PidOwnershipLiveness::AliveUnverified
@@ -1053,7 +1058,7 @@ fn pid_ownership_liveness_linux(
             expected_token,
             |_| ProcTokenProbe::Unverified,
             |_| ProcTokenProbe::Live(ticks),
-            |_| None,
+            |_| ProcTokenProbe::Unverified,
         ),
         ProcTokenProbe::Unverified => {
             if is_alive(pid) {
@@ -1071,7 +1076,7 @@ fn pid_ownership_liveness_with(
     is_alive: impl FnOnce(u32) -> bool,
     macos_lookup: impl FnOnce(u32) -> ProcTokenProbe<String>,
     linux_lookup: impl FnOnce(u32) -> ProcTokenProbe<u64>,
-    windows_lookup: impl FnOnce(u32) -> Option<u64>,
+    windows_lookup: impl FnOnce(u32) -> ProcTokenProbe<u64>,
 ) -> PidOwnershipLiveness {
     #[cfg(target_os = "linux")]
     {
@@ -1100,7 +1105,7 @@ fn pid_ownership_liveness(pid: u32, expected_token: Option<&str>) -> PidOwnershi
         pid_is_alive,
         macos_process_start_probe,
         linux_proc_probe,
-        windows_process_start_ticks,
+        windows_process_start_probe,
     )
 }
 
@@ -1463,7 +1468,7 @@ fn provider_inventory_items(
                 "fail",
                 error,
                 Some("make the provider directory readable"),
-            )]
+            )];
         }
     };
     let mut items = Vec::new();
@@ -1817,8 +1822,8 @@ mod instance_selection_tests {
     }
 
     #[test]
-    fn select_instance_prefers_live_pid_over_stale_running_and_preserves_nomatch_timestamp_fallback(
-    ) {
+    fn select_instance_prefers_live_pid_over_stale_running_and_preserves_nomatch_timestamp_fallback()
+     {
         let dir = std::env::temp_dir().join(format!("rcc-select-inst-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("config.toml");
@@ -1842,7 +1847,10 @@ mod instance_selection_tests {
             ProcTokenProbe::Live(ticks) => Some(format!("linux:{ticks}")),
             ProcTokenProbe::Dead | ProcTokenProbe::Unverified => None,
         })
-        .or_else(|| windows_process_start_ticks(live_pid).map(|ticks| format!("windows:{ticks}")))
+        .or_else(|| match windows_process_start_probe(live_pid) {
+            ProcTokenProbe::Live(ticks) => Some(format!("windows:{ticks}")),
+            ProcTokenProbe::Dead | ProcTokenProbe::Unverified => None,
+        })
         .expect("host start token must resolve for current process");
         assert_eq!(
             pid_ownership_liveness(live_pid, Some(&live_token)),
@@ -2003,7 +2011,7 @@ mod instance_selection_tests {
                     |_| true,
                     |_| ProcTokenProbe::Unverified,
                     |_| linux_proc_probe_stat_result(Ok(zombie_stat.to_string())),
-                    |_| None,
+                    |_| ProcTokenProbe::Unverified,
                 ),
                 102 => pid_ownership_liveness_with(
                     pid,
@@ -2016,7 +2024,7 @@ mod instance_selection_tests {
                                 .to_string(),
                         ))
                     },
-                    |_| None,
+                    |_| ProcTokenProbe::Unverified,
                 ),
                 _ => PidOwnershipLiveness::Dead,
             }
@@ -2048,7 +2056,7 @@ mod instance_selection_tests {
                 Some("windows:133700000000000000"),
                 |_| ProcTokenProbe::Unverified,
                 |_| ProcTokenProbe::Unverified,
-                |_| Some(133700000000000000)
+                |_| ProcTokenProbe::Live(133700000000000000)
             ),
             PidOwnershipLiveness::AliveVerified
         );
@@ -2058,7 +2066,7 @@ mod instance_selection_tests {
                 Some("windows:133700000000000001"),
                 |_| ProcTokenProbe::Unverified,
                 |_| ProcTokenProbe::Unverified,
-                |_| Some(133700000000000000)
+                |_| ProcTokenProbe::Live(133700000000000000)
             ),
             PidOwnershipLiveness::Dead
         );
@@ -2068,7 +2076,7 @@ mod instance_selection_tests {
                 Some("windows:bad"),
                 |_| ProcTokenProbe::Unverified,
                 |_| ProcTokenProbe::Unverified,
-                |_| Some(133700000000000000)
+                |_| ProcTokenProbe::Live(133700000000000000)
             ),
             PidOwnershipLiveness::Dead
         );
@@ -2078,9 +2086,29 @@ mod instance_selection_tests {
                 Some("windows:133700000000000000"),
                 |_| ProcTokenProbe::Unverified,
                 |_| ProcTokenProbe::Unverified,
-                |_| None
+                |_| ProcTokenProbe::Dead
+            ),
+            PidOwnershipLiveness::Dead
+        );
+        assert_eq!(
+            verify_start_token(
+                4242,
+                Some("windows:133700000000000000"),
+                |_| ProcTokenProbe::Unverified,
+                |_| ProcTokenProbe::Unverified,
+                |_| ProcTokenProbe::Unverified
             ),
             PidOwnershipLiveness::AliveUnverified
+        );
+        assert_eq!(
+            verify_start_token(
+                4242,
+                Some("macos:1700000000:123"),
+                |_| ProcTokenProbe::Dead,
+                |_| ProcTokenProbe::Unverified,
+                |_| ProcTokenProbe::Unverified
+            ),
+            PidOwnershipLiveness::Dead
         );
     }
 
@@ -2126,6 +2154,7 @@ mod instance_selection_tests {
         assert_eq!(dead_reads.get(), 1);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn macos_exit_esrch_between_reads_returns_dead() {
         let dir = std::env::temp_dir().join(format!("rcc-macos-esrch-{}", std::process::id()));
@@ -2141,7 +2170,7 @@ mod instance_selection_tests {
                 |_| true,
                 |_| ProcTokenProbe::Dead,
                 |_| ProcTokenProbe::Unverified,
-                |_| None,
+                |_| ProcTokenProbe::Unverified,
             )
         };
         assert_eq!(
@@ -2174,6 +2203,46 @@ mod instance_selection_tests {
             let _ = child.wait();
             assert_eq!(macos_process_start_probe(dead_pid), ProcTokenProbe::Dead);
         }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn windows_exit_between_reads_returns_dead() {
+        let dir = std::env::temp_dir().join(format!("rcc-win-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, "version = 3\n").unwrap();
+
+        let liveness = |pid: u32, token: Option<&str>| -> PidOwnershipLiveness {
+            pid_ownership_liveness_with(
+                pid,
+                token,
+                // Simulate initial WaitForSingleObject/pid_is_alive seeing true right before exit.
+                |_| true,
+                |_| ProcTokenProbe::Unverified,
+                |_| ProcTokenProbe::Unverified,
+                |_| ProcTokenProbe::Dead,
+            )
+        };
+        assert_eq!(
+            liveness(4242, Some("windows:133700000000000000")),
+            PidOwnershipLiveness::Dead
+        );
+        let record = instance_record(
+            &dir,
+            "v3-win-exited",
+            &config_path,
+            "running",
+            9500,
+            Some(4242),
+            Some("windows:133700000000000000"),
+        );
+        assert_eq!(
+            project_instance_with(&record, &config_path, &liveness).pid_alive,
+            Some(false)
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
