@@ -1041,19 +1041,24 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
             admin_state.spawn_background();
             routecodex_v3_admin::router((*admin_state).clone())
         } else {
-            let config_path = canonical_admin_config_path.as_ref().ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "observability requires HOME or an explicit canonical config path",
-                )
-            })?;
-            let observability_store_path = routecodex_v3_config::v3_webui_observability_store_path(
-                config_path,
-                manifest.debug.log_file.as_deref(),
-                server.port,
-            );
-            let webui_observability =
-                V3WebuiObservability::load_persisted(&observability_store_path);
+            let webui_observability = match canonical_admin_config_path.as_ref() {
+                Some(config_path) => {
+                    let observability_store_path =
+                        routecodex_v3_config::v3_webui_observability_store_path(
+                            config_path,
+                            manifest.debug.log_file.as_deref(),
+                            server.port,
+                        );
+                    V3WebuiObservability::load_persisted(&observability_store_path)
+                }
+                None => {
+                    eprintln!(
+                        "[webui-observability] non-fatal startup warning: server={} port={} missing HOME or canonical config path; continuing with in-memory observability",
+                        server.id, server.port
+                    );
+                    V3WebuiObservability::new()
+                }
+            };
             observability_writers.push(webui_observability.clone());
             // Each business listener owns its own provider health store,
             // availability generation, failure/action state and recovery

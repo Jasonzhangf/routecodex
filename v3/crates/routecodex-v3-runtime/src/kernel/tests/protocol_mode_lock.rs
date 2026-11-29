@@ -224,6 +224,130 @@ async fn direct_generic_provider_http_400_reselects_untried_sibling_model() {
     assert_eq!(output.client_payload.status, 200);
 }
 
+struct DirectSecondProviderSuccessTransport {
+    sends: AtomicUsize,
+}
+
+#[async_trait]
+impl ResponsesTransport for DirectSecondProviderSuccessTransport {
+    async fn send(
+        &self,
+        request: V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.provider_id(), "second");
+        Ok(V3ProviderResp14Raw::from_json(
+            request.request_id(),
+            request.provider_id(),
+            200,
+            vec![V3ProviderResponseHeader {
+                name: "content-type".to_string(),
+                value: b"application/json".to_vec(),
+            }],
+            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn direct_post_selection_request_build_error_reselects_next_provider() {
+    let routing_group = "direct_post_selection_build_recovery";
+    let authoring = routecodex_v3_config::parse_v3_config_02_authoring(
+        r#"
+version = 3
+
+[servers.test]
+bind = "127.0.0.1"
+port = 4444
+routing_group = "default"
+[servers.test.execution]
+allowed_modes = ["direct"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json"]
+
+[providers.first]
+type = "responses"
+base_url = "not-a-valid-url"
+default_model = "test"
+auth = { type = "api_key", entries = [{ alias = "key", env = "FIRST_KEY" }] }
+[providers.first.models.test]
+wire_name = "wire-first"
+
+[providers.second]
+type = "responses"
+base_url = "http://second.invalid/v1"
+default_model = "test"
+auth = { type = "api_key", entries = [{ alias = "key", env = "FIRST_KEY" }] }
+[providers.second.models.test]
+wire_name = "wire-second"
+
+[forwarders.responses]
+model = "client-model"
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "first", model = "test", key = "key", priority = 2 },
+  { kind = "provider_model", provider = "second", model = "test", key = "key", priority = 1 }
+]
+
+[route_groups.default.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
+"#,
+    )
+    .unwrap();
+    let manifest = scoped_test_manifest(
+        routecodex_v3_config::compile_v3_config_05_manifest(authoring).unwrap(),
+        routing_group,
+    );
+    let raw = V3Server03HttpRequestRaw {
+        request_purpose: V3RequestPurpose::Conversation,
+        port: Some(7777),
+        pipeline_id: Some("test-pipeline:test-session:direct-build-recovery".to_string()),
+        server_id: "test".to_string(),
+        failure_session_scope: test_failure_session_scope(routing_group),
+        request_id: "req-direct-build-recovery".to_string(),
+        execution_id: "exec-direct-build-recovery".to_string(),
+        method: "POST".to_string(),
+        path: "/v1/responses".to_string(),
+        body: json!({"model":"client-model","input":"hello"}),
+    };
+    let transport = DirectSecondProviderSuccessTransport {
+        sends: AtomicUsize::new(0),
+    };
+    let plan = plan_v3_responses_protocol_execution_with_provider_health(
+        &manifest,
+        raw.clone(),
+        V3ProviderFailureRuntimeHealth::from_manifest(&manifest),
+        0,
+    )
+    .expect("protocol plan");
+    assert_eq!(plan.decision.target.candidate.provider_id, "first");
+
+    let output = execute_v3_responses_direct_runtime_kernel_core(
+        V3ResponsesDirectRuntimeCoreState::new().with_initial_plan(&plan),
+        &manifest,
+        raw,
+        crate::register_responses_direct_hooks(),
+        &transport,
+    )
+    .await;
+
+    assert!(
+        output.node_trace.contains(&"V3TargetLocalReselected"),
+        "post-selection build error must reselect second provider: {output:?}"
+    );
+    assert_eq!(
+        transport.sends.load(Ordering::SeqCst),
+        1,
+        "only second provider should reach transport.send: {output:?}"
+    );
+    assert!(
+        output.error_chain.is_none(),
+        "second provider must succeed without terminal error: {output:?}"
+    );
+    assert_eq!(output.client_payload.status, 200);
+}
+
 #[tokio::test]
 async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_without_wait() {
     let routing_group = "direct_provider_compat_terminal";

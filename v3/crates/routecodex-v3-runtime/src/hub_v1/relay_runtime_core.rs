@@ -1223,9 +1223,7 @@ where
                 "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
             ))
         })?;
-        if let Err(timing_error) = runtime_timing.start_external() {
-            return Err(V3RelayCoreError::Target(timing_error));
-        }
+        runtime_timing.start_external_nonfatal(request_id, "relay_transport_send");
         let attempt_timeout = v3_relay_transport_send_timeout(
             manifest,
             &selected_target_provider_id,
@@ -1275,7 +1273,7 @@ where
                             response.body_read_failure.as_deref(),
                         ),
                     );
-                    let _ = runtime_timing.finish_external();
+                    runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
                     if let Some(failure) = active_failure!(
                         &failure_context,
                         selected,
@@ -1314,7 +1312,7 @@ where
                         );
                     let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
                     failure.failed_attempt_evidence = failed_attempt_evidence;
-                    let _ = runtime_timing.finish_external();
+                    runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
                     if let Some(failure) = active_failure!(
                         &failure_context,
                         selected,
@@ -1346,9 +1344,7 @@ where
         // as if no response had arrived. A branch that can read a body replaces
         // this with the fuller witness.
         last_external_http = Some(crate::hub_v1::external_http_witness_head(&provider_raw));
-        if let Err(timing_error) = runtime_timing.finish_external() {
-            return Err(V3RelayCoreError::Target(timing_error));
-        }
+        runtime_timing.finish_external_nonfatal(request_id, "relay_transport_response");
         let provider_status = provider_raw.status();
         let sse_first_frame_elapsed =
             std::time::Duration::from_millis(provider_raw.sse_first_frame_elapsed_ms());
@@ -1513,15 +1509,14 @@ where
                 observability.response_status = Some("completed".to_string());
                 observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
                 observability.usage = extract_v3_runtime_usage_summary(&client_response);
-                observability.timing = Some(
-                    runtime_timing
-                        .finish_runtime()
-                        .map_err(V3RelayCoreError::Target)?,
-                );
+                observability.timing =
+                    runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
                 if let Some(pending) = route_policy_pending.as_ref() {
-                    pending
-                        .commit::<String>()
-                        .map_err(V3RelayCoreError::Target)?;
+                    if let Err(error) = pending.commit::<String>() {
+                        eprintln!(
+                            "[route-policy] non-fatal commit warning req={request_id} stage=relay_json_closeout: {error}"
+                        );
+                    }
                 }
                 observability.provider_failure_events = std::mem::take(failure_events);
                 let output = C::assemble_json_output(
@@ -1717,15 +1712,14 @@ where
                 observability.response_status = Some("completed".to_string());
                 observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
                 observability.usage = extract_v3_runtime_usage_summary(&client_response);
-                observability.timing = Some(
-                    runtime_timing
-                        .finish_runtime()
-                        .map_err(V3RelayCoreError::Target)?,
-                );
+                observability.timing =
+                    runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
                 if let Some(pending) = route_policy_pending.as_ref() {
-                    pending
-                        .commit::<String>()
-                        .map_err(V3RelayCoreError::Target)?;
+                    if let Err(error) = pending.commit::<String>() {
+                        eprintln!(
+                            "[route-policy] non-fatal commit warning req={request_id} stage=relay_json_closeout: {error}"
+                        );
+                    }
                 }
                 observability.provider_failure_events = std::mem::take(failure_events);
                 let output = C::assemble_json_output(
@@ -1979,15 +1973,14 @@ where
                     observability.response_status = Some("completed".to_string());
                     observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
                     observability.usage = extract_v3_runtime_usage_summary(&client_response);
-                    observability.timing = Some(
-                        runtime_timing
-                            .finish_runtime()
-                            .map_err(V3RelayCoreError::Target)?,
-                    );
+                    observability.timing = runtime_timing
+                        .finish_runtime_nonfatal(request_id, "relay_sse_to_json_closeout");
                     if let Some(pending) = route_policy_pending.as_ref() {
-                        pending
-                            .commit::<String>()
-                            .map_err(V3RelayCoreError::Target)?;
+                        if let Err(error) = pending.commit::<String>() {
+                            eprintln!(
+                                "[route-policy] non-fatal commit warning req={request_id} stage=relay_sse_to_json_closeout: {error}"
+                            );
+                        }
                     }
                     observability.provider_failure_events = std::mem::take(failure_events);
                     return Ok(C::assemble_json_output(
@@ -2354,15 +2347,14 @@ where
                     .snapshot()
                     .ok()
                     .and_then(|snapshot| snapshot.usage);
-                observability.timing = Some(
-                    runtime_timing
-                        .finish_runtime()
-                        .map_err(V3RelayCoreError::Target)?,
-                );
+                observability.timing =
+                    runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
                 if let Some(pending) = route_policy_pending.as_ref() {
-                    pending
-                        .commit::<String>()
-                        .map_err(V3RelayCoreError::Target)?;
+                    if let Err(error) = pending.commit::<String>() {
+                        eprintln!(
+                            "[route-policy] non-fatal commit warning req={request_id} stage=relay_json_closeout: {error}"
+                        );
+                    }
                 }
                 observability.provider_failure_events = std::mem::take(failure_events);
                 // The response chain is recorded only once this attempt is
