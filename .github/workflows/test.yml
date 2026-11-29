@@ -25,6 +25,7 @@ jobs:
       v3_debug: ${{ steps.changed.outputs.v3_debug }}
       v3_router: ${{ steps.changed.outputs.v3_router }}
       v3_tool: ${{ steps.changed.outputs.v3_tool }}
+      v3_test_args: ${{ steps.crate_scope.outputs.v3_test_args }}
       v4: ${{ steps.changed.outputs.v4 }}
       v4_full: ${{ steps.changed.outputs.v4_full }}
     steps:
@@ -49,6 +50,64 @@ jobs:
           ROUTECODEX_GATE_SCOPE_ONLY: '1'
         run: |
           ROUTECODEX_GATE_SCOPE_OUTPUT="$GITHUB_OUTPUT" npm run --silent verify:fast
+      - name: Compute affected V3 cargo test scope
+        id: crate_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DIFF_HEAD: ${{ github.sha }}
+        run: |
+          node -e '
+            const { execFileSync } = require("child_process");
+            const fs = require("fs");
+            const out = process.env.GITHUB_OUTPUT;
+            const emit = (v) => fs.appendFileSync(out, `v3_test_args=${v}\n`);
+            if (process.env.EVENT_NAME !== "pull_request" || !process.env.DIFF_BASE) {
+              emit("--workspace");
+              process.exit(0);
+            }
+            const files = execFileSync("git", ["diff", "--name-only", process.env.DIFF_BASE, process.env.DIFF_HEAD], { encoding: "utf8" })
+              .split(/\r?\n/).filter(Boolean);
+            const sharedRoots = new Set([
+              "routecodex-v3-config",
+              "routecodex-v3-error",
+              "routecodex-v3-hooks",
+              "provider-compat-core",
+              "routecodex-v3-route-classifier",
+              "routecodex-v3-sse",
+              "routecodex-v3-agent-memory",
+              "routecodex-v3-debug",
+              "routecodex-v3-oauth",
+              "routecodex-v3-config-mgmt",
+              "routecodex-v3-provider-responses",
+              "routecodex-v3-target",
+              "routecodex-v3-virtual-router",
+              "routecodex-v3-runtime",
+            ]);
+            const crates = new Set();
+            for (const f of files) {
+              if (!f.startsWith("v3/")) continue;
+              const m = f.match(/^v3\/crates\/([^/]+)\//);
+              if (!m || sharedRoots.has(m[1])) {
+                emit("--workspace");
+                process.exit(0);
+              }
+              crates.add(m[1]);
+              if (m[1] === "routecodex-v3-server") {
+                crates.add("routecodex-v3-cli");
+                crates.add("routecodex-v3-lifecycle");
+              } else if (m[1] === "routecodex-v3-admin") {
+                crates.add("routecodex-v3-server");
+                crates.add("routecodex-v3-cli");
+                crates.add("routecodex-v3-lifecycle");
+              }
+            }
+            if (crates.size === 0) {
+              emit("--workspace");
+            } else {
+              emit([...crates].sort().map((c) => `-p ${c}`).join(" "));
+            }
+          '
       - name: Scope classifier regression
         run: npm run test:verify-fast-scope
       - name: Scope decision
@@ -72,11 +131,13 @@ jobs:
       - name: Repo sanity (no root junk)
         run: npm run verify:repo-sanity
 
-  test:
+  v3-fast-gates:
     needs: scope
     if: needs.scope.outputs.v3 == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
+    outputs:
+      v3_canonical_outcome: ${{ steps.v3_canonical.outcome }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,6 +149,9 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             v3/package-lock.json
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: v3
       - name: Install root dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install V3 dependencies
@@ -95,7 +159,7 @@ jobs:
       - name: Fetch Rust dependencies for V3 checks
         run: cargo fetch --locked --manifest-path v3/Cargo.toml
       - name: Prepare native previous-release migration fixture
-        if: ${{ !cancelled() && (needs.scope.outputs.v3_architecture == 'true' || needs.scope.outputs.v3_build == 'true') }}
+        if: ${{ !cancelled() && needs.scope.outputs.v3_architecture == 'true' }}
         run: node v3/scripts/prepare-v3-previous-release-fixture.mjs
       - name: Install pinned DAGPipe graph CLI
         if: ${{ !cancelled() && needs.scope.outputs.v3_architecture == 'true' }}
@@ -140,35 +204,56 @@ jobs:
       - name: V3 route-classifier semantic gate
         if: ${{ !cancelled() && needs.scope.outputs.v3_router == 'true' }}
         run: npm run test:route-classifier-semantics
+
+  test:
+    needs: [scope, v3-fast-gates]
+    if: needs.scope.outputs.v3_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            v3/package-lock.json
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: v3
+      - name: Install root dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install V3 dependencies
+        run: npm ci --prefix v3 --ignore-scripts --no-audit --no-fund
+      - name: Fetch Rust dependencies for V3 checks
+        run: cargo fetch --locked --manifest-path v3/Cargo.toml
+      - name: Prepare native previous-release migration fixture
+        run: node v3/scripts/prepare-v3-previous-release-fixture.mjs
       - name: Build (release)
-        if: needs.scope.outputs.v3_build == 'true'
         env:
           BUILD_MODE: release
           # Prevent build scripts from mutating version files in CI.
         run: npm run build:min
       - name: Install direct V3 CLI binary
-        if: needs.scope.outputs.v3_build == 'true'
         run: npm run install:v3
       - name: Install built V3 CLI shim
-        if: needs.scope.outputs.v3_build == 'true'
         run: npm run fix:cli-shim
       - name: Allow unprivileged user namespaces for Codex sandbox
-        if: needs.scope.outputs.v3_build == 'true'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Prepare pinned Codex consumer
-        if: needs.scope.outputs.v3_build == 'true'
         run: |
           npm install --prefix "$RUNNER_TEMP/rcc-codex-consumer" \
             --no-save --no-package-lock --no-audit --no-fund \
             "@openai/codex@0.163.0-alpha.10.2"
           echo "CODEX_CLI_PATH=$RUNNER_TEMP/rcc-codex-consumer/node_modules/.bin/codex" >> "$GITHUB_ENV"
       - name: Verify pinned Codex consumer prerequisite
-        if: needs.scope.outputs.v3_build == 'true'
         run: |
           "$CODEX_CLI_PATH" --version
       - name: Installed V3 protocol live-mock matrix
         id: v3_protocol_matrix
-        if: needs.scope.outputs.v3_build == 'true'
         run: |
           node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs \
             --binary "$HOME/.local/bin/rccv3" \
@@ -183,12 +268,11 @@ jobs:
           path: ${{ runner.temp }}/v3-installed-protocol-matrix
           if-no-files-found: warn
       - name: Run host tests after install
-        if: needs.scope.outputs.v3_build == 'true'
         run: |
-          if [[ '${{ needs.scope.outputs.v3_architecture }}' == 'true' && '${{ steps.v3_canonical.outcome }}' == 'success' ]]; then
+          if [[ '${{ needs.scope.outputs.v3_architecture }}' == 'true' && '${{ needs.v3-fast-gates.outputs.v3_canonical_outcome }}' == 'success' ]]; then
             node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli -p routecodex-v3-lifecycle -- --nocapture
           else
-            node v3/scripts/run-v3-cargo-test.mjs --workspace -- --nocapture
+            node v3/scripts/run-v3-cargo-test.mjs ${{ needs.scope.outputs.v3_test_args }} -- --nocapture
           fi
       - name: V3 cargo test stack environment regression
         if: needs.scope.outputs.v3_build == 'true'
