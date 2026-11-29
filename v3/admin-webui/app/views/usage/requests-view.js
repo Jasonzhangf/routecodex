@@ -3,7 +3,7 @@ import { api, badge, copyText, el, fmtCompact, fmtMs, showStatus, timeText } fro
 import { populateFacetSelect } from "./stats-view.js";
 import {
   applyTableWidths, attachColumnResizers, comboOf, compareCodes, compactErrorReason,
-  compactFinishReason, endpointLabel, handlers, hitRateText, loadTableWidths, metaValue,
+  compactFinishReason, endpointLabel, groupRank, handlers, hitRateText, loadTableWidths, metaValue,
   rowStableKey, rowType, state, statusOf, statusText, usageText,
 } from "./context.js";
 
@@ -684,7 +684,7 @@ document.querySelectorAll("#entries-sub-tab-bar .sub-tab-btn").forEach((btn) => 
     const next = btn.dataset.subTab === "reason" ? "reason" : "pool";
     if (state.entriesGroup === next) return;
     state.entriesGroup = next;
-    renderAll();
+    handlers.renderAll();
   });
 });
 document.getElementById("calendar-period").addEventListener("change", () => {
@@ -694,8 +694,8 @@ document.getElementById("calendar-period").addEventListener("change", () => {
   resetSelectionAndPage();
   handlers.load();
 });
-document.getElementById("chart-grain").addEventListener("change", loadStatistics);
-document.getElementById("chart-metric").addEventListener("change", renderTimeseries);
+document.getElementById("chart-grain").addEventListener("change", () => handlers.loadStatistics());
+document.getElementById("chart-metric").addEventListener("change", () => handlers.renderTimeseries());
 ["model-filter","endpoint-filter","route-filter","protocol-filter","mode-filter","search-filter"].forEach((id) => {
   const input = document.getElementById(id);
   let timer = null;

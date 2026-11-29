@@ -19,7 +19,7 @@ pub fn routes() -> Router<AppState> {
 
 #[derive(serde::Deserialize)]
 struct ListenerQuery {
-    server_id: String,
+    server_id: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -56,7 +56,10 @@ async fn active_keys(
     State(state): State<AppState>,
     Query(query): Query<ListenerQuery>,
 ) -> ControlResult {
-    forward_selection_control(&state, &query.server_id, None).await
+    match query.server_id {
+        Some(server_id) => forward_selection_control(&state, &server_id, None).await,
+        None => aggregate_active_keys(&state).await,
+    }
 }
 
 async fn release_active_key(
@@ -69,6 +72,43 @@ async fn release_active_key(
         "model_id": request.model_id, "auth_alias": request.auth_alias,
     });
     forward_selection_control(&state, &request.server_id, Some(body)).await
+}
+
+async fn aggregate_active_keys(state: &AppState) -> ControlResult {
+    use axum::http::StatusCode;
+    let store = state.store.clone();
+    let config_path = state.config_path.clone();
+    let targets = tokio::task::spawn_blocking(move || {
+        let selection = store
+            .read_user_routing()
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let mut servers = Vec::new();
+        for (server_id, server) in selection.servers {
+            if !server.enabled {
+                continue;
+            }
+            let record_path = control_record_path(&config_path, &server_id)
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            servers.push((server_id, server, record_path));
+        }
+        Ok::<_, (StatusCode, String)>(servers)
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+
+    let mut pools = Vec::new();
+    for (server_id, server, record_path) in targets {
+        let (status, Json(payload)) =
+            send_selection_control(&server_id, &server.bind, server.port, record_path, None)
+                .await?;
+        if !status.is_success() {
+            return Ok((status, Json(payload)));
+        }
+        if let Some(items) = payload.get("pools").and_then(serde_json::Value::as_array) {
+            pools.extend(items.iter().cloned());
+        }
+    }
+    Ok((StatusCode::OK, Json(serde_json::json!({ "pools": pools }))))
 }
 
 async fn forward_selection_control(
@@ -100,14 +140,20 @@ async fn forward_selection_control(
     })
     .await
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
-    let business_addr = format!("{}:{}", server.bind, server.port)
+    send_selection_control(server_id, &server.bind, server.port, record_path, body).await
+}
+
+async fn send_selection_control(
+    server_id: &str,
+    bind: &str,
+    port: u16,
+    record_path: routecodex_v3_config::V3ActiveKeyControlPaths,
+    body: Option<serde_json::Value>,
+) -> ControlResult {
+    use axum::http::StatusCode;
+    let business_addr = format!("{bind}:{port}")
         .parse::<std::net::SocketAddr>()
-        .or_else(|_| {
-            server
-                .bind
-                .parse()
-                .map(|ip| std::net::SocketAddr::new(ip, server.port))
-        })
+        .or_else(|_| bind.parse().map(|ip| std::net::SocketAddr::new(ip, port)))
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
     let address = match record_path.read_until(deadline).await {
@@ -267,6 +313,73 @@ mod selection_control_tests {
         assert!(tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_keys_aggregates_enabled_listeners_when_server_id_omitted() {
+        use axum::routing::get;
+        let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_a = listener_a.local_addr().unwrap().port();
+        let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_b = listener_b.local_addr().unwrap().port();
+        let task_a = tokio::spawn(async move {
+            axum::serve(
+                listener_a,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(|| async {
+                        Json(serde_json::json!({"pools": [{"routing_group_id": "a", "pool_id": "default"}]}))
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let task_b = tokio::spawn(async move {
+            axum::serve(
+                listener_b,
+                Router::new().route(
+                    "/_routecodex/selection/active-keys",
+                    get(|| async {
+                        Json(serde_json::json!({"pools": [{"routing_group_id": "b", "pool_id": "default"}]}))
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "rcc-active-ui-agg-{}-{port_a}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "version = 3\n\
+                 [servers.alpha]\nbind = \"127.0.0.1\"\nport = {port_a}\n[servers.alpha.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n\
+                 [servers.beta]\nbind = \"127.0.0.1\"\nport = {port_b}\n[servers.beta.routes.default]\ntiers = [[{{ use = \"p/m\" }}]]\n"
+            ),
+        )
+        .unwrap();
+        let state = AppState::new(path);
+        let (status, Json(body)) = active_keys(
+            State(state),
+            Query(ListenerQuery { server_id: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let pools = body["pools"].as_array().unwrap();
+        assert_eq!(pools.len(), 2);
+        assert_eq!(pools[0]["routing_group_id"], "a");
+        assert_eq!(pools[1]["routing_group_id"], "b");
+        task_a.abort();
+        task_b.abort();
+        let _ = task_a.await;
+        let _ = task_b.await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

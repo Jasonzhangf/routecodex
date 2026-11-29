@@ -99,4 +99,149 @@ const attemptModalJs = read("app/views/usage/attempt-modal.js");
 assert.match(attemptModalJs, /renderDetailWaterfall/, "attempt-modal.js must render Attempt waterfall");
 assert.match(attemptModalJs, /sample-copy-row/, "attempt-modal.js must provide sample path copy row");
 
+// 5. Verify all relative ES imports/exports resolve and every view entry boots in ESM.
+function walkJs(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkJs(full));
+    else if (entry.name.endsWith(".js")) out.push(full);
+  }
+  return out;
+}
+const appDir = path.resolve(new URL("../app", import.meta.url).pathname);
+const jsFiles = walkJs(appDir);
+const exportMap = new Map();
+for (const file of jsFiles) {
+  const src = fs.readFileSync(file, "utf8");
+  const exported = new Set();
+  for (const m of src.matchAll(/^\s*export\s+(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)) {
+    exported.add(m[1]);
+  }
+  for (const m of src.matchAll(/^\s*export\s*\{([^}]+)\}/gm)) {
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/\s+as\s+/).pop().trim();
+      if (name) exported.add(name);
+    }
+  }
+  exportMap.set(file, exported);
+}
+for (const file of jsFiles) {
+  const src = fs.readFileSync(file, "utf8");
+  for (const m of src.matchAll(/import\s+(?:(\{[^}]*\})|[A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/gs)) {
+    const target = path.resolve(path.dirname(file), m[2]);
+    assert.ok(fs.existsSync(target), `${path.relative(appDir, file)} imports missing ${m[2]}`);
+    if (m[1]) {
+      const targetExports = exportMap.get(target) || new Set();
+      for (const item of m[1].slice(1, -1).split(",")) {
+        const name = item.trim().split(/\s+as\s+/)[0].trim();
+        if (name) {
+          assert.ok(targetExports.has(name), `${path.relative(appDir, file)} imports missing export '${name}' from ${m[2]}`);
+        }
+      }
+    }
+  }
+}
+
+function makeMockElement(tag = "div") {
+  return {
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    innerHTML: "",
+    value: "all",
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    options: [],
+    selectedIndex: 0,
+    style: {},
+    dataset: {},
+    children: [],
+    childNodes: [],
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    attributes: new Map(),
+    setAttribute(k, v) { this.attributes.set(k, String(v)); },
+    getAttribute(k) { return this.attributes.get(k) ?? null; },
+    removeAttribute(k) { this.attributes.delete(k); },
+    addEventListener() {},
+    removeEventListener() {},
+    append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.children.push(node); return node; },
+    replaceChildren(...nodes) { this.children = [...nodes]; },
+    insertBefore(node) { return node; },
+    remove() {},
+    querySelector() { return makeMockElement(); },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    contains() { return false; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    focus() {},
+    click() {},
+    cloneNode() { return makeMockElement(tag); },
+  };
+}
+const prevGlobals = {
+  window: globalThis.window,
+  document: globalThis.document,
+  localStorage: globalThis.localStorage,
+  fetch: globalThis.fetch,
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+};
+const mockById = new Map();
+globalThis.setInterval = () => 0;
+globalThis.clearInterval = () => {};
+globalThis.window = {
+  location: { pathname: "/", hash: "", search: "", href: "http://127.0.0.1:8777/" },
+  addEventListener() {},
+  removeEventListener() {},
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  innerWidth: 1440,
+};
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.document = {
+  documentElement: makeMockElement("html"),
+  body: makeMockElement("body"),
+  head: makeMockElement("head"),
+  visibilityState: "visible",
+  getElementById(id) {
+    if (!mockById.has(id)) mockById.set(id, makeMockElement());
+    return mockById.get(id);
+  },
+  querySelector: () => makeMockElement(),
+  querySelectorAll: () => [],
+  createElement: (tag) => makeMockElement(tag),
+  createElementNS: (_ns, tag) => makeMockElement(tag),
+  createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+  addEventListener() {},
+  removeEventListener() {},
+};
+globalThis.fetch = async (url) => {
+  const u = String(url);
+  let body = {};
+  if (u.includes("/api/admin/session")) body = { token: "test" };
+  else if (u.includes("/api/overview")) body = { runtime: { managed_instance: { state: "running", instance_id: "test" }, ports: [] }, providers: { total: 1, enabled: 1, disabled: 0 }, traffic: { total_requests: 0, daily_requests: 0, persisted_provider_errors: 0, persisted_error_count: 0, cache_hit_rate_percent: 0, input_tokens: 0, output_tokens: 0, total_tokens: 0, route_targets: {} }, revisions: [], requests: {} };
+  else if (u.includes("/api/environment")) body = { config: { path: "/tmp/c.toml", server_count: 0, provider_count: 0, routes: [] }, binary: { path: "/usr/local/bin/rccv3", version: "0.90.4953", sha256: "a".repeat(64) }, instance: { state: "running", instance_id: "test", pid: 1, pid_alive: true, errors: [], listeners: [] }, listeners: [], admin: { port: 8777 } };
+  else if (u.includes("/api/observability/cooldown-pool")) body = { listeners: [] };
+  else if (u.includes("/api/observability/records")) body = { records: [], total: 0, page: 1, page_size: 50, listener_ports: [], stats: { by_port: {} }, facets: {}, timeseries: [] };
+  else if (u.includes("/api/observability/provider-usage")) body = { rows: [], summary: {}, range: {}, coverage: {} };
+  else if (u.includes("/api/routes/active-keys")) body = { pools: [] };
+  else if (u.includes("/api/routes")) body = { servers: [] };
+  else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 0, enabled_count: 0, next_tick_ms: 0, results_path: "" };
+  else if (u.includes("/patrol/results")) body = { results: [] };
+  else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: [] } };
+  else if (u.includes("/api/providers")) body = [];
+  const raw = JSON.stringify(body);
+  return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body, text: async () => raw };
+};
+for (const entry of ["views/dashboard.js", "views/usage/index.js", "views/providers/index.js", "views/routes.js", "views/deploy.js"]) {
+  mockById.clear();
+  await import(new URL(`../app/${entry}`, import.meta.url).href);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+}
+Object.assign(globalThis, prevGlobals);
+
 console.log("responsive shell and WS-4 modularization smoke passed");

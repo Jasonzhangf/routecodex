@@ -584,29 +584,41 @@ fn read_instance_records() -> Vec<ManagedInstanceRecord> {
     records
 }
 
-/// Prefer the instance whose published declaration points at the served config; otherwise
-/// fall back to the most recently written instance and say so via `config_match: false`.
+/// Prefer the active / most recently updated instance whose published declaration
+/// points at the served config; otherwise fall back to the newest record overall
+/// and report `config_match: false`.
 fn select_instance<'a>(
     records: &'a [ManagedInstanceRecord],
     served_config_path: &Path,
 ) -> Option<&'a ManagedInstanceRecord> {
     let served = std::fs::canonicalize(served_config_path).ok();
     if let Some(served) = served.as_deref() {
-        if let Some(record) = records.iter().find(|record| {
-            record
-                .declaration
-                .as_ref()
-                .ok()
-                .and_then(|declaration| std::fs::canonicalize(&declaration.config_path).ok())
-                .as_deref()
-                == Some(served)
-        }) {
+        if let Some(record) = records
+            .iter()
+            .filter(|record| {
+                record
+                    .declaration
+                    .as_ref()
+                    .ok()
+                    .and_then(|declaration| std::fs::canonicalize(&declaration.config_path).ok())
+                    .as_deref()
+                    == Some(served)
+            })
+            .max_by_key(|record| instance_rank(record))
+        {
             return Some(record);
         }
     }
-    records
-        .iter()
-        .max_by_key(|record| instance_updated_at(record))
+    records.iter().max_by_key(|record| instance_rank(record))
+}
+
+fn instance_rank(record: &ManagedInstanceRecord) -> (bool, bool, u64) {
+    let is_running = record
+        .status
+        .as_ref()
+        .is_ok_and(|status| status.state == "running");
+    let has_pid = record.pid_cache.is_ok();
+    (is_running, has_pid, instance_updated_at(record))
 }
 
 fn instance_updated_at(record: &ManagedInstanceRecord) -> u64 {
@@ -1401,4 +1413,59 @@ fn epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod instance_selection_tests {
+    use super::*;
+
+    fn instance_record(
+        dir: &Path,
+        instance_id: &str,
+        config_path: &Path,
+        state: &str,
+        updated_at_epoch_ms: u64,
+        with_pid: bool,
+    ) -> ManagedInstanceRecord {
+        ManagedInstanceRecord {
+            instance_id: instance_id.to_string(),
+            dir: dir.join(instance_id),
+            declaration: Ok(ManagedInstanceDeclaration {
+                instance_id: instance_id.to_string(),
+                config_path: config_path.display().to_string(),
+                config_digest: "abc".to_string(),
+                executable_path: "/tmp/rccv3".to_string(),
+                listeners: Vec::new(),
+            }),
+            status: Ok(ManagedStatusRecord {
+                state: state.to_string(),
+                updated_at_epoch_ms,
+                detail: None,
+            }),
+            pid_cache: if with_pid {
+                Ok(ManagedPidCache {
+                    pid: 12345,
+                    start_nonce: "nonce".to_string(),
+                    started_at_epoch_ms: updated_at_epoch_ms,
+                })
+            } else {
+                Err("missing pid.cache".to_string())
+            },
+        }
+    }
+
+    #[test]
+    fn select_instance_prefers_running_instance_over_alphabetically_earlier_stopped() {
+        let dir = std::env::temp_dir().join(format!("rcc-select-inst-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.toml");
+        std::fs::write(&config_path, "version = 3\n").unwrap();
+        let records = vec![
+            instance_record(&dir, "v3-0222", &config_path, "stopped", 1000, false),
+            instance_record(&dir, "v3-c6c3", &config_path, "running", 2000, true),
+        ];
+        let selected = select_instance(&records, &config_path).expect("selected instance");
+        assert_eq!(selected.instance_id, "v3-c6c3");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
