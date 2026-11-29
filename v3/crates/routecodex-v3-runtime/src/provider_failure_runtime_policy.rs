@@ -591,7 +591,15 @@ pub(crate) fn selection_invalidation(
         {
             return Some(V3SelectionInvalidation::OccurrenceChanged);
         }
-        active_selection_invalidation(witness, &selected.candidate, keys, health, session, now_ms)
+        active_selection_invalidation(
+            witness,
+            &selected.candidate,
+            Some(expanded),
+            keys,
+            health,
+            session,
+            now_ms,
+        )
     } else {
         selected
             .active_selection
@@ -798,6 +806,7 @@ pub(crate) fn select_v3_target_with_session_then_global(
 fn active_selection_invalidation(
     selection: &routecodex_v3_target::V3ActiveKeySelection,
     candidate: &V3TargetCandidate,
+    expanded: Option<&V3Target09CandidateSetExpanded>,
     keys: &routecodex_v3_target::V3ActiveKeySelectionState,
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
@@ -810,20 +819,45 @@ fn active_selection_invalidation(
         global: health,
         excluded: &excluded,
     };
-    let available = reader
-        .scheduling_projection_for_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                &candidate.provider_id,
-                &candidate.auth_alias,
-                &candidate.model_id,
-            ),
-            &candidate.interface_id,
-            candidate.priority,
-            candidate.weight,
-            now_ms,
+    let projection = reader.scheduling_projection_for_interface(
+        routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+            &candidate.provider_id,
+            &candidate.auth_alias,
+            &candidate.model_id,
+        ),
+        &candidate.interface_id,
+        candidate.priority,
+        candidate.weight,
+        now_ms,
+    );
+    let cooled_fallback_allowed = !projection.available
+        && V3TargetInterpreter::ignores_single_candidate_automatic_cooldown(
+            1,
+            &projection.blocked_scopes,
         )
-        .available;
-    if !available {
+        && expanded.is_some_and(|expanded| {
+            let selected_key = v3_relay_provider_candidate_key(candidate);
+            let admitted_count = V3TargetInterpreter::admitted_candidate_count(expanded, now_ms);
+            let has_available_alternative = expanded.candidates.iter().any(|other| {
+                v3_relay_provider_candidate_key(other) != selected_key
+                    && V3TargetInterpreter::candidate_admitted(other, now_ms)
+                    && reader
+                        .scheduling_projection_for_interface(
+                            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                                &other.provider_id,
+                                &other.auth_alias,
+                                &other.model_id,
+                            ),
+                            &other.interface_id,
+                            other.priority,
+                            other.weight,
+                            now_ms,
+                        )
+                        .available
+            });
+            admitted_count == 1 || !has_available_alternative
+        });
+    if !projection.available && !cooled_fallback_allowed {
         Some(V3SelectionInvalidation::HealthUnavailable)
     } else if !keys.selection_current(selection) {
         Some(V3SelectionInvalidation::OccurrenceChanged)
