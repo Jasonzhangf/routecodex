@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 mod error_decision;
+#[cfg(test)]
 pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{
@@ -58,7 +59,9 @@ const CAPTURE_NODE_ID: &str = "capture_client_json";
 const PROJECT_STANDARD_NODE_ID: &str = "project_standard_provider_request";
 const SOURCE_REQUEST_ARC: &str = "source-request";
 const CLIENT_JSON_ARC: &str = "client-json";
+#[cfg(test)]
 const GOVERNED_REQUEST_ARC: &str = "governed-request";
+#[cfg(test)]
 const STANDARD_PROVIDER_REQUEST_ARC: &str = "standard-provider-request";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +112,7 @@ impl RuntimeRequestGraphEntry {
     }
 }
 
+#[cfg(test)]
 fn derived_capture_slice_graph_id(canonical_graph_id: &str, selected_node_id: &str) -> String {
     format!("{canonical_graph_id}.{selected_node_id}")
 }
@@ -151,6 +155,7 @@ impl RuntimeRequestGraphEntry {
     }
 }
 
+#[cfg(test)]
 fn request_graph_identity(graph: &CompiledGraph, execution_id: String) -> Identity {
     request_graph_identity_with_origin(graph, execution_id, V3RequestOriginKind::ClientEntry)
 }
@@ -169,6 +174,7 @@ fn request_graph_identity_with_origin(
     }
 }
 
+#[cfg(test)]
 fn request_capture_identity(graph: &CompiledGraph, execution_id: String) -> Identity {
     request_graph_identity(graph, execution_id)
 }
@@ -378,6 +384,7 @@ fn request_capture_graph_slice_from_sources(
     Ok(slice.graph)
 }
 
+#[cfg(test)]
 fn request_project_standard_graph_slice_from_sources(
     graph_source: &str,
     field_profiles_source: &str,
@@ -400,10 +407,12 @@ fn request_project_standard_graph_slice_from_sources(
     Ok(slice.graph)
 }
 
+#[cfg(test)]
 fn request_project_standard_graph_slice() -> Result<Graph, OperationRunnerError> {
     request_project_standard_graph_slice_from_sources(REQUEST_GRAPH_JSON, FIELD_PROFILES_YAML)
 }
 
+#[cfg(test)]
 pub(crate) fn compile_v3_operation_runner_request_project_standard_provider_request(
     registry: &Registry,
 ) -> Result<CompiledGraph, OperationRunnerError> {

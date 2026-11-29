@@ -7,24 +7,25 @@ use crate::hub_v1::{
 use crate::nodes::V3ProviderAttemptSseStream;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{
-    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3InternalErrorCode,
+    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
 };
 use routecodex_v3_provider_responses::{
     V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderSseStream,
 };
 use routecodex_v3_sse::{
-    build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder,
-    SseTransportLimits,
+    build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder, SseTransportLimits,
 };
 use std::collections::BTreeMap;
 use std::fmt;
 
-use super::stream_idle_budget::{
-    direct_external_error, direct_internal_error, v3_direct_sse_default_timeout, v3_direct_sse_frame_interval_timeout, V3DirectSourceError,
-    V3DirectSourceResult,
+use super::sse_observation::{
+    build_v3_provider_sse_json_error, observed_sse_client_stream_with_timeout_and_request_id,
+    provider_body_source, sse_transport_source,
 };
-use super::sse_observation::{build_v3_provider_sse_json_error, observed_sse_client_stream_with_timeout_and_request_id, provider_body_source, sse_transport_source};
+use super::stream_idle_budget::{
+    direct_external_error, direct_internal_error, v3_direct_sse_default_timeout,
+    v3_direct_sse_frame_interval_timeout, V3DirectSourceError, V3DirectSourceResult,
+};
 
 pub(crate) enum V3ProviderAttemptBody {
     Json(serde_json::Value),
@@ -94,14 +95,6 @@ pub(crate) fn strip_v3_response_id_from_json_body(body: &mut serde_json::Value) 
         }
     }
     changed
-}
-
-pub(crate) async fn project_provider_raw_to_client_payload_with_plan(
-    raw: V3ProviderResp14Raw,
-    plan: &V3DirectResponseCompatPlan,
-    tool_thinking_enabled: bool,
-) -> V3DirectSourceResult<V3ProviderResponseProjection> {
-    project_provider_raw_to_client_payload_inner(raw, plan, tool_thinking_enabled, false).await
 }
 
 pub(crate) async fn project_provider_raw_to_client_payload_with_plan_and_projection(
@@ -248,7 +241,7 @@ pub(crate) fn format_v3_provider_http_error_message(status: u16, body: &[u8]) ->
     }
 }
 
-async fn project_provider_raw_to_client_payload_inner(
+pub(super) async fn project_provider_raw_to_client_payload_inner(
     raw: V3ProviderResp14Raw,
     compat_plan: &V3DirectResponseCompatPlan,
     _tool_thinking_enabled: bool,

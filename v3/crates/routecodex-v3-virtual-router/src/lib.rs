@@ -716,16 +716,16 @@ fn swrr_order(
     order
 }
 
-fn semantic_target_key(
-    target: &V3RoutePoolTargetManifest,
-) -> (
+type SemanticTargetKey<'a> = (
     u8,
-    Option<&str>,
-    Option<&str>,
-    Option<&str>,
-    Option<&str>,
-    Option<&str>,
-) {
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
+fn semantic_target_key(target: &V3RoutePoolTargetManifest) -> SemanticTargetKey<'_> {
     let kind_rank = match target.kind {
         V3RouteTargetKind::ProviderModel => 0,
         V3RouteTargetKind::Forwarder => 1,

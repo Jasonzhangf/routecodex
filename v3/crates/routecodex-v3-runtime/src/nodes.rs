@@ -420,6 +420,7 @@ pub(crate) fn build_v3_router_request_facts_for_entry_and_endpoint(
 /// relay 目标解析（provider_failure_runtime_policy）使用的 facts 构建：
 /// Hosted web_search declarations contribute native provider routing capability.
 /// RCC does not execute search locally.
+#[cfg(test)]
 pub(crate) fn build_v3_router_request_facts_for_entry_with_manifest(
     body: &Value,
     entry_protocol: &str,

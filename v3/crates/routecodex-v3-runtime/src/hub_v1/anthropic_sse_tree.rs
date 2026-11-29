@@ -3,24 +3,6 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseTransportObject {
-    event_name: Option<String>,
-    data: Value,
-}
-
-impl V3AnthropicSseTransportObject {
-    pub(crate) fn new(event_name: Option<String>, data: Value) -> Self {
-        Self { event_name, data }
-    }
-    pub(crate) fn event_name(&self) -> Option<&str> {
-        self.event_name.as_deref()
-    }
-    pub(crate) fn data(&self) -> &Value {
-        &self.data
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct V3AnthropicSseProtocolMetadata {
     pub(crate) event_type: String,
     pub(crate) index: Option<usize>,
@@ -99,18 +81,6 @@ pub(crate) enum V3AnthropicSseBlockKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum V3AnthropicSseDelta {
-    Text(String),
-    InputJsonFragment(String),
-    Thinking(String),
-    Signature(String),
-    Extension {
-        delta_type: String,
-        fields: Vec<V3AnthropicSseExtension>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct V3AnthropicSseBlock {
     pub(crate) index: usize,
     pub(crate) kind: V3AnthropicSseBlockKind,
@@ -130,46 +100,6 @@ pub(crate) struct V3AnthropicSseBlock {
 pub(crate) enum V3AnthropicSseTerminalState {
     MessageStop,
     Error,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseSemanticObject {
-    pub(crate) protocol: V3AnthropicSseProtocolMetadata,
-    pub(crate) message: Option<V3AnthropicSseMessage>,
-    pub(crate) block: Option<V3AnthropicSseBlock>,
-    pub(crate) delta: Option<V3AnthropicSseDelta>,
-    pub(crate) usage: Option<V3AnthropicSseUsage>,
-    pub(crate) terminal: Option<V3AnthropicSseTerminalState>,
-    pub(crate) extensions: Vec<V3AnthropicSseExtension>,
-}
-
-pub(crate) struct V3AnthropicSseHookInput<'a> {
-    pub(crate) transport: &'a V3AnthropicSseTransportObject,
-    pub(crate) protocol: &'a V3AnthropicSseProtocolMetadata,
-    pub(crate) semantic: &'a V3AnthropicSseSemanticObject,
-}
-
-pub(crate) trait V3AnthropicSseSemanticHook {
-    fn notify(&mut self, input: &V3AnthropicSseHookInput<'_>);
-    fn rewrite(
-        &mut self,
-        semantic: &mut V3AnthropicSseSemanticObject,
-    ) -> Result<(), V3AnthropicSseTreeError>;
-}
-
-pub(crate) fn apply_v3_anthropic_sse_semantic_hook(
-    semantic: &mut V3AnthropicSseSemanticObject,
-    transport: &V3AnthropicSseTransportObject,
-    protocol: &V3AnthropicSseProtocolMetadata,
-    hook: &mut impl V3AnthropicSseSemanticHook,
-) -> Result<(), V3AnthropicSseTreeError> {
-    let input = V3AnthropicSseHookInput {
-        transport,
-        protocol,
-        semantic,
-    };
-    hook.notify(&input);
-    hook.rewrite(semantic)
 }
 
 #[derive(Debug, Default, Clone)]

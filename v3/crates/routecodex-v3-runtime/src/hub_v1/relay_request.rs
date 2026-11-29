@@ -199,7 +199,6 @@ impl GovernChatRequestContext {
 #[derive(Debug)]
 struct GovernChatRequestFailureSideOutput {
     error: V3HubRelayRequestError,
-    events: Vec<V3HubRelayRequestHookEvent>,
 }
 
 enum GovernChatRequestOperatorSideOutput {
@@ -253,7 +252,6 @@ impl Operator for GovernChatRequestOperator {
                     *slot = Some(GovernChatRequestOperatorSideOutput::Failure(Box::new(
                         GovernChatRequestFailureSideOutput {
                             error: error.clone(),
-                            events,
                         },
                     )));
                 }

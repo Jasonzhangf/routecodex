@@ -382,8 +382,8 @@ function assertAnthropicTypedError05Binding() {
   }
   assertCallerInvokesCallee({
     step_id: 'v3-provider-action-gate-anthropic-shared-delegation',
-    caller_symbol: 'handle_provider_failure_with_response_code',
-    caller_file: files.relayShared,
+    caller_symbol: 'execute_v3_relay_runtime_core',
+    caller_file: files.relayCore,
     callee_symbol: 'handle_provider_failure_with_response_code_and_active_keys',
     callee_file: files.relayShared,
     call_witness: /\bhandle_provider_failure_with_response_code_and_active_keys\s*\(/u,
@@ -969,7 +969,6 @@ assertIncludes(
   resource?.allowed_writers,
   [
     'V3ProviderFailureRuntimeHealth::defer_provider_health_action',
-    'V3ProviderFailureRuntimeHealth::managed_precool_probe',
     'V3ProviderActionGate::commit_terminal_admission',
     'V3ProviderActionGate::record_failure_and_commit_terminal_projection',
   ],

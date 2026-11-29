@@ -91,31 +91,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core<T: ResponsesTransport +
     )
     .await
 }
-/// A provider failure after the client commit cannot switch candidate or retry,
-/// but it is still a provider-health event. Record it for the exact attempted
-/// identity so a provider that breaks mid-stream cools down like it does on the
-/// Relay post-commit path. Returns a trace node when the bookkeeping itself
-/// fails, so the record attempt is never silently dropped.
-fn record_post_commit_direct_provider_failure(
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    source: &V3Error01SourceRaised,
-) -> Result<(), &'static str> {
-    if source.source_kind != V3ErrorSourceKind::ProviderFailure {
-        return Ok(());
-    }
-    provider_health
-        .record_post_commit_provider_stream_failure_from_source_for_interface(
-            failure_session_scope,
-            &selected.candidate.provider_id,
-            &selected.candidate.interface_id,
-            Some(&selected.candidate.auth_alias),
-            Some(&selected.candidate.model_id),
-            source,
-        )
-        .map_err(|_| "V3DirectPostCommitProviderHealthRecord")
-}
 
 async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     T: ResponsesTransport + ?Sized,
@@ -342,7 +317,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         }
     }
     let request_local_busy_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::<String, usize>::new();
     let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
     let mut initial_selected_target = initial_selected_target;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
@@ -703,7 +677,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     502,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                     },
                     active_keys.as_deref(),
@@ -1024,7 +997,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     502,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                     },
                     active_keys.as_deref(),
@@ -1235,7 +1207,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     provider_status,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                     },
                     active_keys.as_deref(),
@@ -1400,7 +1371,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     provider_status,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                     },
                     active_keys.as_deref(),
@@ -1569,7 +1539,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                                 provider_status,
                                 &mut V3DirectProviderFailurePolicyState {
                                     failed_candidates: &mut failed_candidates,
-                                    same_candidate_retries: &mut same_candidate_retries,
                                     trace: &mut trace,
                                 },
                                 active_keys.as_deref(),

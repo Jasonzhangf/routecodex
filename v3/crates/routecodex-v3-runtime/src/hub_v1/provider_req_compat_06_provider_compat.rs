@@ -206,18 +206,6 @@ pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     })
 }
 
-pub(crate) fn provider_req_compat_reasoning_effort_explicit(payload: &Value) -> bool {
-    payload
-        .get("reasoning_effort")
-        .or_else(|| {
-            payload
-                .get("reasoning")
-                .and_then(Value::as_object)
-                .and_then(|reasoning| reasoning.get("effort"))
-        })
-        .is_some()
-}
-
 pub(crate) fn apply_v3_provider_req_compat_to_provider_payload(
     payload: Value,
     selected: &routecodex_v3_target::V3TargetCandidate,

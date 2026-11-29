@@ -40,6 +40,7 @@ impl V3RelaySseHookCatalog {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn with_responses(
         mut self,
         notify: for<'a> fn(&V3ResponsesSseHookInput<'a>),
@@ -50,6 +51,7 @@ impl V3RelaySseHookCatalog {
         self
     }
 
+    #[cfg(test)]
     pub(crate) const fn with_chat(
         mut self,
         notify: for<'a> fn(&V3OpenAiChatSseHookInput<'a>),
@@ -90,12 +92,6 @@ impl Default for V3RelaySseHookCatalog {
 }
 
 fn noop_responses_notify(_input: &V3ResponsesSseHookInput<'_>) {}
-
-fn noop_responses_rewrite(
-    _semantic: &mut V3ResponsesSseSemanticObject,
-) -> Result<(), V3ResponsesSseTreeError> {
-    Ok(())
-}
 
 fn noop_chat_notify(_input: &V3OpenAiChatSseHookInput<'_>) {}
 

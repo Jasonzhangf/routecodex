@@ -4,6 +4,7 @@ use super::*;
 pub(super) const V3_DIRECT_TRANSPORT_HANG_REASON: &str =
     "provider response header timed out (suspected hang)";
 
+#[cfg(test)]
 pub(super) fn responses_direct_transport_response_timeout(
     manifest: &V3Config05ManifestPublished,
     provider_id: &str,

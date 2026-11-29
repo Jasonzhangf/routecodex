@@ -45,7 +45,6 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
             _ => panic!("valid fixture must select the default-floor provider"),
         };
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -58,12 +57,10 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
         failed_candidates: &mut failed_candidates,
-        same_candidate_retries: &mut same_candidate_retries,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -94,7 +91,7 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
     );
     assert!(result.retry_selected.is_none());
     assert!(result.terminal_projection.is_some());
-    assert!(state.same_candidate_retries.is_empty());
+    assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
 }
 
 #[tokio::test]
@@ -114,7 +111,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -127,7 +123,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -141,7 +136,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -195,7 +189,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
             )
             .available
     );
-    assert!(same_candidate_retries.is_empty());
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
 }
 
@@ -214,7 +207,6 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
         .expect("capture Target09 before execution");
     let failed_key = v3_relay_provider_candidate_key(&selected.candidate);
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -227,7 +219,6 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -241,7 +232,6 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -299,7 +289,6 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
             .available
     );
     assert!(result.terminal_projection.is_none());
-    assert!(same_candidate_retries.is_empty());
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
 }
 
@@ -317,7 +306,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -330,7 +318,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -344,7 +331,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -375,7 +361,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         Some("first:default:key:sibling")
     );
     assert!(result.terminal_projection.is_none());
-    assert!(same_candidate_retries.is_empty());
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
 }
 
@@ -390,7 +375,6 @@ async fn relay_provider_failure_projects_target_expansion_error() {
     };
     manifest.providers.clear();
     let mut failed_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -403,7 +387,6 @@ async fn relay_provider_failure_projects_target_expansion_error() {
         )
         .expect("test failure session scope"),
         provider_health: &health,
-        retry_policy: V3RelayProviderFailureRetryPolicy::default(),
         deterministic_sample: 0,
     };
 
@@ -417,7 +400,6 @@ async fn relay_provider_failure_projects_target_expansion_error() {
         None,
         &mut V3RelayProviderFailurePolicyState {
             failed_candidates: &mut failed_candidates,
-            same_candidate_retries: &mut same_candidate_retries,
             trace: &mut trace,
             last_external_http: &mut None,
         },

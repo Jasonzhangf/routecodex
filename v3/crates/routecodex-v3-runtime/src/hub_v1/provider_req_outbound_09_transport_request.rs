@@ -70,20 +70,8 @@ pub fn build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08(
 }
 
 impl V3ProviderReqOutbound09TransportRequest {
-    pub(crate) fn into_provider_semantic_payload(self) -> Value {
-        self.previous.previous.provider_semantic_payload().clone()
-    }
-
     pub fn compat_profile_id(&self) -> &str {
         self.previous.compat_profile().as_str()
-    }
-
-    pub(crate) fn transport_request(&self) -> Option<&V3Transport13ResponsesHttpRequest> {
-        self.transport.as_ref()
-    }
-
-    pub(crate) fn into_transport_request(self) -> Option<V3Transport13ResponsesHttpRequest> {
-        self.transport
     }
 
     pub fn provider_request_projection(&self) -> Option<Value> {

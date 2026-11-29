@@ -15,14 +15,14 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum UsageView {
+pub(crate) enum UsageView {
     Requests,
     Attempts,
     All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CalendarPeriod {
+pub(crate) enum CalendarPeriod {
     Day,
     Week,
     Month,
@@ -31,7 +31,7 @@ pub(super) enum CalendarPeriod {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum UsageGrain {
+pub(crate) enum UsageGrain {
     Day,
     Week,
     Month,

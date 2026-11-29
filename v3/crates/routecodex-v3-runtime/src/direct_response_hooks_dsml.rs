@@ -8,7 +8,6 @@ mod tests {
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use crate::direct_response_hooks::V3DirectResponseHookFailure;
-    use super::*;
     use crate::tool_markup_parser::{ASCII_TOOL_CALLS, CLOSE, END_INVOKE, END_PARAM, OPEN};
     fn sample(text: &str) -> Value {
         json!({"status":"completed","output_text":text,"output":[{"id":"m","type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"output_tokens":42},"extension":{"keep":true}})

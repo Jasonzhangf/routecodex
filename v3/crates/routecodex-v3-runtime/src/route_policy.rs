@@ -78,10 +78,6 @@ impl Drop for V3RoutePolicyPendingGuard {
 }
 
 impl V3RoutePolicyPendingGuard {
-    pub(crate) fn scope(&self) -> &V3RoutePolicyScope {
-        &self.scope
-    }
-
     pub(crate) fn commit<E: From<String>>(&self) -> Result<(), E> {
         self.state
             .commit_request_from_guard(&self.scope, &self.request_id, &self.identity)

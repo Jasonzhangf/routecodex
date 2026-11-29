@@ -77,15 +77,12 @@ struct V3FieldEntry {
 #[derive(Debug)]
 enum V3TableData {
     Value {
-        protocols: Vec<String>,
         rows: Vec<V3ValueRow>,
     },
     Field {
-        protocols: Vec<String>,
         entries: Vec<V3FieldEntry>,
     },
     FieldWhitelist {
-        protocols: Vec<String>,
         /// protocol -> 允许透传的顶层字段名（字段名驻留 'static，表只加载一次）。
         whitelists: BTreeMap<String, BTreeSet<&'static str>>,
     },
@@ -146,23 +143,17 @@ fn load_all_tables() -> Result<V3ProtocolTables, String> {
         match kind {
             "protocol_value_map" => {
                 let rows = validate_value_table(table_id, &protocols, &parsed)?;
-                tables.insert(table_id.to_string(), V3TableData::Value { protocols, rows });
+                tables.insert(table_id.to_string(), V3TableData::Value { rows });
             }
             "bidi_field_map" => {
                 let entries = validate_field_table(table_id, &protocols, &parsed)?;
-                tables.insert(
-                    table_id.to_string(),
-                    V3TableData::Field { protocols, entries },
-                );
+                tables.insert(table_id.to_string(), V3TableData::Field { entries });
             }
             "field_whitelist_map" => {
                 let whitelists = validate_whitelist_table(table_id, &protocols, &parsed)?;
                 tables.insert(
                     table_id.to_string(),
-                    V3TableData::FieldWhitelist {
-                        protocols,
-                        whitelists,
-                    },
+                    V3TableData::FieldWhitelist { whitelists },
                 );
             }
             other => return Err(format!("table '{table_id}' has unsupported kind '{other}'")),

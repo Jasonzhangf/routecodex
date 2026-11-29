@@ -98,6 +98,7 @@ fn take_gemini_native_request_record(source: &mut Value) -> Result<Option<Value>
     Ok(request_record)
 }
 
+#[cfg(test)]
 fn project_gemini_chat_request(source: &mut Value) -> Result<(), String> {
     project_gemini_chat_request_with_governed_tools(source)
 }

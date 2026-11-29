@@ -112,6 +112,7 @@ pub enum V3ResponsesRelayDryRunOutcome {
     DirectHandoff(V3ResponsesProtocolDirectHandoff),
 }
 
+#[cfg(test)]
 impl V3ResponsesRelayDryRunOutcome {
     pub(crate) fn into_foundation(self) -> crate::V3FoundationRuntimeOutput {
         match self {
@@ -177,12 +178,6 @@ impl V3ResponsesRelayRetryPolicy {
         let _ = manifest;
         Self {
             same_candidate_retries: 0,
-        }
-    }
-
-    pub(crate) fn as_shared_policy(self) -> V3RelayProviderFailureRetryPolicy {
-        V3RelayProviderFailureRetryPolicy {
-            same_candidate_retries: self.same_candidate_retries,
         }
     }
 }
@@ -365,10 +360,6 @@ pub(crate) struct V3ProviderFailureDirective {
 }
 
 impl V3ProviderFailureDirective {
-    pub(crate) fn from_matched_policy(policy: V3ProviderErrorActionPolicyManifest) -> Self {
-        Self { policy }
-    }
-
     pub(crate) fn policy(&self) -> &V3ProviderErrorActionPolicyManifest {
         &self.policy
     }
@@ -377,7 +368,6 @@ impl V3ProviderFailureDirective {
 pub(crate) struct V3ResponsesRelayProviderRetryState<'state> {
     pub(crate) last_external_http: &'state mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
     pub(crate) failed_candidates: &'state mut BTreeSet<String>,
-    pub(crate) same_candidate_retries: &'state mut BTreeMap<String, usize>,
     pub(crate) retry_selected:
         &'state mut Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     pub(crate) provider_failure_events: &'state mut Vec<V3RuntimeProviderFailureObservation>,
@@ -429,15 +419,6 @@ impl V3RuntimeStreamObservation {
 
     pub(crate) fn has_source_summary_observed(&self) -> bool {
         self.source_summary_observed.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn record_post_commit_error(&self, error: &str) -> Result<(), String> {
-        let mut snapshot = self
-            .inner
-            .lock()
-            .map_err(|_| "V3 runtime stream observation state lock is poisoned".to_string())?;
-        snapshot.post_commit_error = Some(error.to_string());
-        Ok(())
     }
 
     pub(crate) fn record_observation_error(&self, error: &str) -> Result<(), String> {

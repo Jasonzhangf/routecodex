@@ -24,15 +24,12 @@ impl V3ToolThinkingTurnContext {
         self.enabled
     }
 
-    pub(crate) fn is_original_custom_tool(&self, name: &str) -> bool {
-        self.original_custom_tool_names.contains(name)
-    }
-
     pub(crate) fn original_custom_tool_names(&self) -> Option<&BTreeSet<String>> {
         self.enabled.then_some(&self.original_custom_tool_names)
     }
 }
 
+#[cfg(test)]
 pub(crate) fn inject_v3_tool_thinking_guidance_at_req04(
     payload: &mut Value,
     current_payload_start: usize,

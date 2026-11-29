@@ -829,7 +829,6 @@ features:
   - build_v3_error_06_client_projected_from_v3_error_05
   - V3ProviderFailureRuntimeHealth::record_provider_failure_record
   - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy
-  - V3ProviderFailureRuntimeHealth::record_provider_transient_bypass_in_session
   - V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope
   - V3ProviderFailureRuntimeHealth::session_bound_availability
   - V3ProviderSessionAvailabilityReader::availability
@@ -2933,7 +2932,7 @@ features:
   - unsupported_client_metadata_paths
   - validate_openai_metadata
   - project_openai_chat_reasoning_summary_policy
-  - project_openai_chat_provider_tools
+  - project_openai_chat_provider_tools_for_web_search_mode_recording
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - execute_v3_responses_relay_runtime_inner
   - apply_v3_response_cipher_policy
@@ -4397,7 +4396,6 @@ features:
   entry_symbols:
   - V3ProviderActionGate
   - V3ProviderFailureRuntimeHealth::defer_provider_health_action
-  - V3ProviderFailureRuntimeHealth::managed_precool_probe
   - V3ProviderFailureRuntimeHealth::record_post_commit_provider_stream_failure
   - provider_failure_runtime_policy::tests::post_commit_response_stream_failure_updates_global_key_health
   - provider_failure_runtime_policy::tests::post_commit_transient_stream_failures_count_toward_global_cooldown
@@ -5881,7 +5879,6 @@ features:
   - V3RelaySseHookCatalog::rewrite_responses
   - V3DirectSseTypedHookCatalog::new
   - V3DirectSseTypedHookCatalog::with_responses
-  - V3DirectSseTypedHookCatalog::with_chat
   - V3HookRegistry::direct_sse_typed_hooks
   - map_v3_client_sse_stream
   - V3OpenAiChatRelayClientBody::into_v3_client_body

@@ -721,16 +721,6 @@ fn v3_openai_chat_content_to_parts(value: &Value) -> Vec<Value> {
     }
 }
 
-fn v3_openai_chat_message_has_visible_payload(message: &Value) -> bool {
-    message
-        .get("content")
-        .is_some_and(|content| !v3_openai_chat_content_is_empty(content))
-        || message
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .is_some_and(|tool_calls| !tool_calls.is_empty())
-}
-
 fn collect_v3_openai_chat_tool_call_ids(message: &Value) -> Vec<String> {
     message
         .get("tool_calls")

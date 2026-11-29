@@ -103,6 +103,7 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
     )))
 }
 
+#[cfg(test)]
 fn rewrite_v3_direct_thinking_tag_sse_bytes(input: &[u8]) -> Result<Vec<u8>, String> {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let frames = decoder

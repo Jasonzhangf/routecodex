@@ -7,17 +7,6 @@ use serde_json::{json, Value};
 pub(crate) const V3_RELAY_TRANSPORT_HANG_REASON: &str =
     "provider transport did not return response headers within timeout";
 
-pub(crate) fn server_routing_group(
-    manifest: &V3Config05ManifestPublished,
-    server_id: &str,
-) -> Result<String, V3ResponsesRelayRuntimeError> {
-    manifest
-        .servers
-        .get(server_id)
-        .map(|server| server.routing_group.clone())
-        .ok_or_else(|| V3ResponsesRelayRuntimeError::Target("server missing".to_string()))
-}
-
 pub(crate) fn allowed_execution_modes_for_relay_server(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,

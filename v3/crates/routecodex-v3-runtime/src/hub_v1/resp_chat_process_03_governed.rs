@@ -130,26 +130,6 @@ fn v3_tool_thinking_fields_from_parameter_value_at_resp03(
     }
 }
 
-fn v3_tool_thinking_fields_from_tool_call_at_resp03(
-    object: &serde_json::Map<String, Value>,
-) -> Option<V3ToolThinkingFields> {
-    if v3_is_gemini_tool_call_object_at_resp03(object) {
-        return None;
-    }
-    if object.get("type").and_then(Value::as_str) == Some("custom_tool_call") {
-        return v3_custom_tool_thinking_wrapper_at_resp03(object)
-            .map(|(fields, _native_input)| fields);
-    }
-    let parameter = if object.get("type").and_then(Value::as_str) == Some("tool_use") {
-        object.get("input")
-    } else if let Some(function) = object.get("function").and_then(Value::as_object) {
-        function.get("arguments")
-    } else {
-        object.get("arguments")
-    }?;
-    v3_tool_thinking_fields_from_parameter_value_at_resp03(parameter)
-}
-
 /// Custom/free-form tools carry their native input as a string.  The only
 /// governed wrapper accepted at Resp03 is an explicit JSON object inside that
 /// string: `{"input":"<native>","reason":"...",...}`.  A malformed or
@@ -196,31 +176,6 @@ pub(super) fn recognized_v3_custom_tool_wrapper_input_at_resp03(
         return None;
     }
     wrapper.get("input")?.as_str()
-}
-
-fn v3_tool_thinking_raw_parameter_from_tool_call_at_resp03(
-    object: &serde_json::Map<String, Value>,
-) -> Option<String> {
-    if object.get("type").and_then(Value::as_str) == Some("custom_tool_call") {
-        if v3_custom_tool_thinking_wrapper_at_resp03(object).is_some() {
-            return object
-                .get("input")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-        }
-        return serde_json::to_string(object).ok();
-    }
-    let parameter = if object.get("type").and_then(Value::as_str) == Some("tool_use") {
-        object.get("input")
-    } else if let Some(function) = object.get("function").and_then(Value::as_object) {
-        function.get("arguments")
-    } else {
-        object.get("arguments")
-    }?;
-    match parameter {
-        Value::String(raw) => Some(raw.clone()),
-        _ => serde_json::to_string(parameter).ok(),
-    }
 }
 
 fn strip_v3_tool_thinking_fields_from_object_at_resp03(
@@ -2219,19 +2174,6 @@ pub(crate) struct V3ThinkHarvest {
     visible_text: String,
     reasoning_segments: Vec<String>,
     changed: bool,
-}
-
-impl V3ThinkHarvest {
-    /// Visible text left after harvesting, for the committed-projection parity
-    /// gate.
-    pub(crate) fn visible_text(&self) -> &str {
-        &self.visible_text
-    }
-
-    /// Harvested reasoning segments, in order.
-    pub(crate) fn reasoning_segments(&self) -> &[String] {
-        &self.reasoning_segments
-    }
 }
 
 /// Whole-attempt owner of the `think` block rule. The committed Relay client

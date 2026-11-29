@@ -247,7 +247,6 @@ where
         );
     let mut failed_candidates = BTreeSet::new();
     let mut request_local_busy_candidates = BTreeSet::new();
-    let mut same_candidate_retries = BTreeMap::<String, usize>::new();
     let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
     let mut active_episode = None::<V3ActiveKeyEpisode>;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
@@ -530,7 +529,6 @@ where
                     502,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                     },
                     active_keys.as_deref(),
@@ -821,7 +819,6 @@ where
                     502,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
-                        same_candidate_retries: &mut same_candidate_retries,
                         trace: &mut trace,
                     },
                     active_keys.as_deref(),
@@ -1032,7 +1029,6 @@ where
                 provider_status,
                 &mut V3DirectProviderFailurePolicyState {
                     failed_candidates: &mut failed_candidates,
-                    same_candidate_retries: &mut same_candidate_retries,
                     trace: &mut trace,
                 },
                 active_keys.as_deref(),
@@ -1209,7 +1205,6 @@ where
                         502,
                         &mut V3DirectProviderFailurePolicyState {
                             failed_candidates: &mut failed_candidates,
-                            same_candidate_retries: &mut same_candidate_retries,
                             trace: &mut trace,
                         },
                         active_keys.as_deref(),
@@ -1399,7 +1394,6 @@ where
                             provider_status,
                             &mut V3DirectProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                             },
                             active_keys.as_deref(),
@@ -1569,7 +1563,6 @@ where
                             provider_status,
                             &mut V3DirectProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
-                                same_candidate_retries: &mut same_candidate_retries,
                                 trace: &mut trace,
                             },
                             active_keys.as_deref(),

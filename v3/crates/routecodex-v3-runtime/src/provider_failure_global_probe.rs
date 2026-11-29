@@ -1,7 +1,8 @@
-use crate::provider_failure_runtime_policy::{
-    apply_v3_internal_provider_failure_policy, V3ProviderFailureRuntimeHealth,
-};
+#[cfg(test)]
+use crate::provider_failure_runtime_policy::apply_v3_internal_provider_failure_policy;
+use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::V3Config05ManifestPublished;
+#[cfg(test)]
 use routecodex_v3_error::{
     build_v3_provider_failure_action_from_v3_error_02,
     build_v3_provider_global_error_fingerprint_from_classified, V3Error02Classified,
@@ -120,6 +121,7 @@ fn build_v3_provider_global_probe_target_at(
 }
 
 impl V3ProviderFailureRuntimeHealth {
+    #[cfg(test)]
     pub(crate) fn record_provider_global_health_for_classified_error(
         &self,
         scope: &V3ProviderFailureSessionScope,
