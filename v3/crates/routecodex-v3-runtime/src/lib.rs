@@ -20,10 +20,12 @@ pub mod route_policy;
 mod runtime_timing;
 mod selected_provider_model_binding;
 mod shared;
+mod shared_parts;
 mod shared_custom_tool_function_sse;
 mod shared_direct_thinking_compat;
 pub(crate) mod sse_object_pipeline;
 mod token_estimation;
+mod tool_markup_harvest;
 mod tool_markup_parser;
 
 pub use diagnostics::{project_v3_virtual_router_dry_run, project_v3_virtual_router_status};
