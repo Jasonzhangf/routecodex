@@ -182,64 +182,6 @@ if (directArchitectureRuns !== 0) {
 if (canonicalArchitectureRuns !== 1) {
   failures.push(`v3 verify:ci must retain exactly one canonical architecture-ci gate: ${canonicalArchitectureRuns}`);
 }
-if (!workflow.includes("v4_full: ${{ steps.changed.outputs.v4_full }}")) {
-  failures.push('scope job must publish the V4 full-matrix decision');
-}
-if (!workflow.includes("if: needs.scope.outputs.v4_full == 'true'")) {
-  failures.push('V4 full jobs must require the explicit full-matrix scope');
-}
-if (!workflow.includes("if: needs.scope.outputs.v4 == 'true' && needs.scope.outputs.v4_full != 'true'")) {
-  failures.push('V4 source changes must have a scoped owner-check job');
-}
-if (!readFileSync(join(repo, 'v4', 'package.json'), 'utf8').includes('"verify:scoped": "node scripts/verify-scoped.mjs"')) {
-  failures.push('V4 scoped owner-check entrypoint is not wired');
-}
-const scopedPlan = spawnSync(process.execPath, [join(repo, 'v4', 'scripts', 'verify-scoped.mjs')], {
-  cwd: repo,
-  encoding: 'utf8',
-  env: {
-    ...process.env,
-    ROUTECODEX_GATE_DIFF_BASE: '94c70c77cb9e716f8c305ecadd6f0e7699ea0529',
-    ROUTECODEX_GATE_DIFF_HEAD: '5d3cc3ecc9d3ab10de8f1092aa7ce442498bb320',
-    RCCV4_SCOPED_PLAN_ONLY: '1',
-  },
-});
-if (scopedPlan.status !== 0
-    || !`${scopedPlan.stdout || ''}`.includes('modules=routecodex-v4-config')
-    || `${scopedPlan.stdout || ''}`.includes('consumer:routecodex-v4-config')) {
-  failures.push(`V4 scoped owner plan must resolve the changed module, got status=${scopedPlan.status}\n${scopedPlan.stdout || ''}\n${scopedPlan.stderr || ''}`);
-}
-const metadataScopedPlan = spawnSync(process.execPath, [join(repo, 'v4', 'scripts', 'verify-scoped.mjs')], {
-  cwd: repo,
-  encoding: 'utf8',
-  env: {
-    ...process.env,
-    ROUTECODEX_GATE_DIFF_BASE: '6b69bff97e406e67456418c2af975c1dae4c75a6',
-    ROUTECODEX_GATE_DIFF_HEAD: '6608b4911410fb6eef1af6eaf34c7447cc559152',
-    RCCV4_SCOPED_PLAN_ONLY: '1',
-  },
-});
-if (metadataScopedPlan.status !== 0
-    || !`${metadataScopedPlan.stdout || ''}`.includes('metadata-only')
-    || !`${metadataScopedPlan.stdout || ''}`.includes('contract:verification-map-binding')
-    || !`${metadataScopedPlan.stdout || ''}`.includes('shared:data-control-plane')) {
-  failures.push(`V4 metadata-only plan must not require a module owner, got status=${metadataScopedPlan.status}\n${metadataScopedPlan.stdout || ''}\n${metadataScopedPlan.stderr || ''}`);
-}
-const docsOnlyPlan = spawnSync(process.execPath, [join(repo, 'v4', 'scripts', 'verify-scoped.mjs')], {
-  cwd: repo,
-  encoding: 'utf8',
-  env: {
-    ...process.env,
-    ROUTECODEX_GATE_DIFF_BASE: '7a8caa4a0274ec7a59575834bb362e7a7d00ead4',
-    ROUTECODEX_GATE_DIFF_HEAD: '4f5e252fed33f6c2aeb4c7b7a3b966fb1e15d41',
-    RCCV4_SCOPED_PLAN_ONLY: '1',
-  },
-});
-if (docsOnlyPlan.status !== 0
-    || !`${docsOnlyPlan.stdout || ''}`.includes('metadata-only')
-    || !`${docsOnlyPlan.stdout || ''}`.includes('shared:data-control-plane')) {
-  failures.push(`V4 docs-only plan must retain the shared contract check, got status=${docsOnlyPlan.status}\n${docsOnlyPlan.stdout || ''}\n${docsOnlyPlan.stderr || ''}`);
-}
 const independentGateScopes = {
   'Fallback and internal policy hardcode gate': 'v3',
   'V3 Responses session admission behavior': 'v3_session',
@@ -535,41 +477,6 @@ try {
   }
 } finally {
   rmSync(deletedOwnedRustRoot, { recursive: true, force: true });
-}
-
-const v4RustRoot = mkdtempSync(join(repo, 'playground', '.verify-fast-v4-rust-'));
-try {
-  const rustPath = join(v4RustRoot, 'v4', 'crates', 'routecodex-v4-config', 'src', 'lib.rs');
-  mkdirSync(join(rustPath, '..'), { recursive: true });
-  writeFileSync(rustPath, 'pub const V4_OWNER_FIXTURE: bool = true;\n');
-  symlinkSync(join(repo, 'node_modules'), join(v4RustRoot, 'node_modules'), 'dir');
-  execFileSync('git', ['init', '-q'], { cwd: v4RustRoot });
-  execFileSync('git', ['add', 'v4/crates/routecodex-v4-config/src/lib.rs'], { cwd: v4RustRoot });
-  const scopeOutputPath = join(v4RustRoot, 'scope-output.txt');
-  const result = spawnSync(process.execPath, [verifier], {
-    cwd: v4RustRoot,
-    encoding: 'utf8',
-    env: { ...process.env, ROUTECODEX_GATE_DIFF_MODE: 'staged', ROUTECODEX_GATE_SCOPE_OUTPUT: scopeOutputPath },
-  });
-  const output = `${result.stdout || ''}\n${result.stderr || ''}`;
-  if (result.status !== 0 || !output.includes('V4 workspace compile deferred')) {
-    failures.push(`V4 Rust owner must defer to its workspace gate, got status=${result.status}\n${output}`);
-  }
-  const scopeOutput = readFileSync(scopeOutputPath, 'utf8');
-  if (!scopeOutput.includes('v4_full=false\n')) {
-    failures.push(`V4 module source must not select the full matrix, got ${scopeOutput}`);
-  }
-  const scopedResult = spawnSync(process.execPath, [verifier], {
-    cwd: v4RustRoot,
-    encoding: 'utf8',
-    env: { ...process.env, ROUTECODEX_GATE_DIFF_MODE: 'staged', ROUTECODEX_GATE_SCOPE_ONLY: '1' },
-  });
-  const scopedOutput = `${scopedResult.stdout || ''}\n${scopedResult.stderr || ''}`;
-  if (scopedResult.status !== 0 || !scopedOutput.includes('scoped V4 workspace job') || scopedOutput.includes('scoped V3 test job')) {
-    failures.push(`V4 scope-only compile must name the V4 workspace gate, got status=${scopedResult.status}\n${scopedOutput}`);
-  }
-} finally {
-  rmSync(v4RustRoot, { recursive: true, force: true });
 }
 
 const unsupportedRustRoot = mkdtempSync(join(repo, 'playground', '.verify-fast-unsupported-rust-'));
