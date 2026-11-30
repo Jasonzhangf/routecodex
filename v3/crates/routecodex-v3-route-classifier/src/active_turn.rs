@@ -771,6 +771,14 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
     if value.get("type").and_then(Value::as_str) == Some("output_text") {
         return ResponsesTurnRole::Assistant;
     }
+    if let Some(raw_type) = value.get("type").and_then(Value::as_str) {
+        let trimmed = raw_type.trim();
+        if trimmed.eq_ignore_ascii_case("input_audio")
+            || trimmed.eq_ignore_ascii_case("input_video")
+        {
+            return ResponsesTurnRole::User;
+        }
+    }
     match kind {
         ResponsesTurnKind::Text | ResponsesTurnKind::Image => ResponsesTurnRole::User,
         ResponsesTurnKind::WebSearch
@@ -779,6 +787,43 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
         ResponsesTurnKind::ToolOutput => ResponsesTurnRole::Tool,
         _ => ResponsesTurnRole::Other,
     }
+}
+
+/// Allocation-free predicate matching `responses_role_for_value(value) == ResponsesTurnRole::User`.
+pub fn is_responses_user_entry(value: &Value) -> bool {
+    let type_trimmed = value
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if type_trimmed.eq_ignore_ascii_case("function_call_output")
+        || type_trimmed.eq_ignore_ascii_case("tool_call_output")
+        || type_trimmed.eq_ignore_ascii_case("custom_tool_call_output")
+    {
+        return false;
+    }
+    if let Some(role) = value.get("role").and_then(Value::as_str) {
+        return role.trim().eq_ignore_ascii_case("user");
+    }
+    if type_trimmed.eq_ignore_ascii_case("output_text") {
+        return false;
+    }
+    type_trimmed.eq_ignore_ascii_case("input_text")
+        || type_trimmed.eq_ignore_ascii_case("text")
+        || type_trimmed.eq_ignore_ascii_case("image")
+        || type_trimmed.eq_ignore_ascii_case("input_image")
+        || type_trimmed.eq_ignore_ascii_case("input_audio")
+        || type_trimmed.eq_ignore_ascii_case("input_video")
+        || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"input_image")
+}
+
+#[inline]
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 fn responses_kind_for_value(value: &Value) -> ResponsesTurnKind {

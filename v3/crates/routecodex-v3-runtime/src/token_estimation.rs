@@ -370,21 +370,14 @@ fn current_chat_start(items: &[Value]) -> usize {
     start
 }
 
-fn is_responses_user_turn(item: &Value) -> bool {
-    if let Some(role) = item.get("role").and_then(Value::as_str) {
-        return role == "user";
-    }
-    matches!(
-        item.get("type").and_then(Value::as_str),
-        Some("input_text" | "input_image" | "input_audio" | "input_video")
-    )
-}
-
 fn current_responses_start(items: &[Value]) -> usize {
-    let Some(mut start) = items.iter().rposition(is_responses_user_turn) else {
+    let Some(mut start) = items
+        .iter()
+        .rposition(routecodex_v3_route_classifier::is_responses_user_entry)
+    else {
         return 0;
     };
-    while start > 0 && is_responses_user_turn(&items[start - 1]) {
+    while start > 0 && routecodex_v3_route_classifier::is_responses_user_entry(&items[start - 1]) {
         start -= 1;
     }
     start
@@ -469,6 +462,11 @@ fn count_responses_context(value: &Value, count: &mut ByteCount) {
                     }
                     if let Some(content) = map.get("content") {
                         count_content(content, count);
+                    }
+                }
+                Some("input_text") | Some("text") => {
+                    if let Some(text) = map.get("text") {
+                        count_content(text, count);
                     }
                 }
                 _ => count_structured(value, count),
@@ -635,14 +633,21 @@ mod tests {
         });
         assert!(estimate_v3_current_turn_tokens(&anthropic_tool_continuation) >= 180_000);
 
-        let roleless_current_turn = json!({
-            "input": [
-                {"role": "user", "content": "z".repeat(800_000)},
-                {"role": "assistant", "content": "ok"},
-                {"type": "input_text", "text": "short"}
-            ]
-        });
-        assert!(estimate_v3_request_tokens(&roleless_current_turn) >= 180_000);
-        assert!(estimate_v3_current_turn_tokens(&roleless_current_turn) < 100);
+        for current in [
+            json!({"type": "input_text", "text": "short"}),
+            json!({"type": "text", "text": "short"}),
+            json!({"type": "input_audio", "input_audio": {"data": "abc", "format": "wav"}}),
+            json!({"type": "input_video", "video_url": "data:video/mp4;base64,AAAA"}),
+        ] {
+            let roleless_current_turn = json!({
+                "input": [
+                    {"role": "user", "content": "z".repeat(800_000)},
+                    {"role": "assistant", "content": "ok"},
+                    current
+                ]
+            });
+            assert!(estimate_v3_request_tokens(&roleless_current_turn) >= 180_000);
+            assert!(estimate_v3_current_turn_tokens(&roleless_current_turn) < 100);
+        }
     }
 }

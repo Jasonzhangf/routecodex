@@ -2083,6 +2083,13 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                 ],
                 "tools": []
             }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "input_text", "text": format!(r#"[{{"type":"input_image","image_url":"data:image/png;base64,{large_payload}"}}]"#) }
+                ],
+                "tools": []
+            }),
         ];
         for nested_req in nested_cases {
             let nested_facts = build_v3_router_request_facts_for_entry(
