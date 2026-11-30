@@ -41,8 +41,11 @@ const server = readRequired("v3/crates/routecodex-v3-server/src/lib.rs");
 const serverLiveSnapshot = readRequired(
   "v3/crates/routecodex-v3-server/src/live_snapshot.rs",
 );
-const serverFrameBuilders = readRequired(
-  "v3/crates/routecodex-v3-server/src/frame_builders.rs",
+const serverFramesHttpJson = readRequired(
+  "v3/crates/routecodex-v3-server/src/frames/http_json.rs",
+);
+const serverFramesSse = readRequired(
+  "v3/crates/routecodex-v3-server/src/frames/sse_frames.rs",
 );
 const v3FunctionMap = readRequired("docs/architecture/v3-function-map.yml");
 const functionMap = readRequired("docs/architecture/function-map.yml");
@@ -203,7 +206,7 @@ requireMatch(
   "Direct-sample scope gate must consult the store enablement flag",
 );
 requireMatch(
-  serverFrameBuilders,
+  serverFramesHttpJson,
   /fn build_v3_debug_runtime_from_manifest[\s\S]*unwrap_or\(200\) as usize[\s\S]*unwrap_or\(200\) as usize/,
   "In-memory raw request/response retention must default to 200",
 );
@@ -242,22 +245,22 @@ requireMatch(
   /raw_sse:\s*Arc<Mutex<V3DebugBoundedTextCapture>>/,
   "Server SSE recorders must use Debug-owned capture",
 );
-const directProjectionStart = serverFrameBuilders.indexOf(
+const directProjectionStart = serverFramesSse.indexOf(
   "fn responses_direct_output_response_with_console(",
 );
-let directProjectionEnd = serverFrameBuilders.indexOf(
+let directProjectionEnd = serverFramesSse.indexOf(
   "\npub(crate) fn wrap_v3_direct_committed_sse_console_stream(",
   directProjectionStart,
 );
 if (directProjectionEnd === -1) {
-  directProjectionEnd = serverFrameBuilders.indexOf(
+  directProjectionEnd = serverFramesSse.indexOf(
     "pub(crate) fn wrap_v3_direct_committed_sse_console_stream(",
     directProjectionStart,
   );
 }
 const directProjection =
   directProjectionStart >= 0 && directProjectionEnd > directProjectionStart
-    ? serverFrameBuilders.slice(directProjectionStart, directProjectionEnd)
+    ? serverFramesSse.slice(directProjectionStart, directProjectionEnd)
     : "";
 requireMatch(
   directProjection,

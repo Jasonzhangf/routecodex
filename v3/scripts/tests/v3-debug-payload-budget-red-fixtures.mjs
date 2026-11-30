@@ -29,7 +29,8 @@ const copied = [
   "v3/crates/routecodex-v3-debug/tests/debug_runtime_contract.rs",
   "v3/crates/routecodex-v3-server/src/lib.rs",
   "v3/crates/routecodex-v3-server/src/live_snapshot.rs",
-  "v3/crates/routecodex-v3-server/src/frame_builders.rs",
+  "v3/crates/routecodex-v3-server/src/frames/http_json.rs",
+  "v3/crates/routecodex-v3-server/src/frames/sse_frames.rs",
   "v3/crates/routecodex-v3-server/src/console/impl_bulk.rs",
   "v3/crates/routecodex-v3-config/src/types.rs",
   "v3/crates/routecodex-v3-config/src/validate.rs",
@@ -73,7 +74,7 @@ const cases = [
   },
   {
     name: "Direct SSE success keepalive is removed again",
-    path: "v3/crates/routecodex-v3-server/src/frame_builders.rs",
+    path: "v3/crates/routecodex-v3-server/src/frames/sse_frames.rs",
     mutate: (source) => {
       const start = source.indexOf(
         "fn responses_direct_output_response_with_console(",
