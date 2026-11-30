@@ -2127,8 +2127,8 @@ mod instance_selection_tests {
                 None,
             ),
         ];
-        let fallback = select_instance(&nomatch_records, &config_path).expect("fallback instance");
-        assert_eq!(fallback.instance_id, "v3-newest-stopped");
+        let selected = select_instance(&nomatch_records, &config_path).expect("selected instance");
+        assert_eq!(selected.instance_id, "v3-newest-stopped");
 
         let transition_records = vec![
             instance_record(
