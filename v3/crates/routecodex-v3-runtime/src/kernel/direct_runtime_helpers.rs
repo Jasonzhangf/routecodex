@@ -178,6 +178,43 @@ pub(crate) struct V3DirectProviderFailurePolicyState<'state> {
     trace: &'state mut Vec<&'static str>,
 }
 
+pub(crate) fn build_v3_direct_source_raised_external(
+    source_kind: V3ErrorSourceKind,
+    source_stage: &'static str,
+    code: impl Into<String>,
+    message: impl Into<String>,
+    external_error: routecodex_v3_error::V3ExternalErrorLink,
+) -> Result<V3Error01SourceRaised, crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault> {
+    let code = code.into();
+    let message = message.into();
+    crate::operation_runner::run_v3_err01_source_raised_operator(
+        source_kind.clone(),
+        source_stage,
+        &code,
+        &message,
+        crate::operation_runner::V3Err01SourceInput::External(external_error.clone()),
+    )
+    .map(|(_, source)| source)
+    .map_err(|error| {
+        let original = build_v3_error_01_source_raised_external(
+            source_kind,
+            source_stage,
+            code,
+            message,
+            external_error,
+        );
+        crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault {
+            policy_failure: Box::new(build_v3_error_01_source_raised(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3Error01SourceRaised",
+                "v3_route_target_runtime_failure",
+                error.to_string(),
+            )),
+            original_source: Some(Box::new(original)),
+        }
+    })
+}
+
 fn direct_policy_failure(
     original_source: &V3Error01SourceRaised,
     source_stage: &'static str,

@@ -518,7 +518,7 @@ where
                     );
                 }
                 let source = if matches!(source.source_kind, V3ErrorSourceKind::RuntimeFailure) {
-                    build_v3_error_01_source_raised_external(
+                    match crate::kernel::build_v3_direct_source_raised_external(
                         V3ErrorSourceKind::ProviderFailure,
                         $stage,
                         source.code.clone(),
@@ -531,7 +531,17 @@ where
                             upstream_request_id: None,
                             message: Some(source.message),
                         },
-                    )
+                    ) {
+                        Ok(source) => source,
+                        Err(fault) => {
+                            return direct_runtime_helpers_stream::source_failure_output(
+                                Err(fault),
+                                last_external_http.clone(),
+                                trace,
+                                &crate::hooks::register_responses_direct_hooks(),
+                            );
+                        }
+                    }
                 } else {
                     source
                 };
@@ -1005,7 +1015,7 @@ where
                 C::request_id(&standardized),
                 "direct_provider_http_error",
             );
-            let source = build_v3_error_01_source_raised_external(
+            let source = match crate::kernel::build_v3_direct_source_raised_external(
                 V3ErrorSourceKind::ProviderFailure,
                 "V3ProviderResp14Raw",
                 format!("provider_http_{provider_status}"),
@@ -1026,7 +1036,17 @@ where
                         |detail| format!("provider returned HTTP {provider_status}: {detail}"),
                     )),
                 },
-            );
+            ) {
+                Ok(source) => source,
+                Err(fault) => {
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        Err(fault),
+                        last_external_http.clone(),
+                        trace,
+                        &crate::hooks::register_responses_direct_hooks(),
+                    );
+                }
+            };
             let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
                 &V3DirectProviderFailurePolicyContext {
                     manifest: Some(manifest),

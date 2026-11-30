@@ -488,20 +488,30 @@ fn terminal_failure_source(
         .provider_status
         .map(|status| format!("provider_http_{status}"))
         .unwrap_or_else(|| failure.policy_error_type.clone());
-    routecodex_v3_error::build_v3_error_01_source_raised_external(
+    let external = routecodex_v3_error::V3ExternalErrorLink {
+        kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+        status: failure.provider_status,
+        code: Some(external_code.clone()),
+        provider_id: None,
+        upstream_request_id: None,
+        message: Some(failure.policy_error_message.clone()),
+    };
+    crate::operation_runner::run_v3_err01_source_raised_operator(
         routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
         failure.source_stage,
         &external_code,
         &failure.policy_error_message,
-        routecodex_v3_error::V3ExternalErrorLink {
-            kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
-            status: failure.provider_status,
-            code: Some(external_code.clone()),
-            provider_id: None,
-            upstream_request_id: None,
-            message: Some(failure.policy_error_message.clone()),
-        },
+        crate::operation_runner::V3Err01SourceInput::External(external.clone()),
     )
+    .map(|(_, source)| source)
+    .unwrap_or_else(|error| {
+        routecodex_v3_error::build_v3_error_01_source_raised(
+            routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
+            "V3Error01SourceRaised",
+            "err01_source_operator_sdk_failure",
+            format!("{external_code}: {} ({error})", failure.policy_error_message),
+        )
+    })
 }
 
 pub(crate) fn provider_response_stream_failure(

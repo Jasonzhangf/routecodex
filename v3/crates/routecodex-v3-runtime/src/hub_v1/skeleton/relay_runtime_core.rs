@@ -572,10 +572,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let s9 = Arc::clone(&state);
 
     let operators = vec![
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.capture_client_json",
-            Ok,
-        ),
+        Box::new(crate::operation_runner::CaptureClientJsonOperator),
         crate::operation_runner::closure_graph_op(
             "routecodex.v3.operation.normalize_request_losslessly",
             Ok,

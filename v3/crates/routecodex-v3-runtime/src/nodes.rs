@@ -764,6 +764,26 @@ pub(crate) fn raise_v3_execution_11_protocol_decision_failure(
     )
 }
 
+fn protocol_decision_err01(code: &str, message: impl Into<String>) -> V3Error01SourceRaised {
+    let message = message.into();
+    crate::operation_runner::run_v3_err01_source_raised_operator(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3Execution11ProtocolDecision",
+        code,
+        &message,
+        crate::operation_runner::V3Err01SourceInput::Plain,
+    )
+    .map(|(_, source)| source)
+    .unwrap_or_else(|error| {
+        build_v3_error_01_source_raised(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3Error01SourceRaised",
+            "err01_source_operator_sdk_failure",
+            format!("{code}: {message} ({error})"),
+        )
+    })
+}
+
 pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
     selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     entry_protocol: &str,
@@ -774,14 +794,7 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
         &selected.candidate.provider_id,
         &selected.candidate.provider_type,
     )
-    .map_err(|error| {
-        build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Execution11ProtocolDecision",
-            "provider_protocol_unresolved",
-            error,
-        )
-    })?;
+    .map_err(|error| protocol_decision_err01("provider_protocol_unresolved", error))?;
     let direct_allowed = allowed_modes
         .iter()
         .any(|mode| mode.trim().eq_ignore_ascii_case("direct"));
@@ -798,9 +811,7 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
             .unwrap_or(false);
     let mode = if responses_process_requires_relay {
         if !relay_allowed {
-            return Err(build_v3_error_01_source_raised(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Execution11ProtocolDecision",
+            return Err(protocol_decision_err01(
                 "responses_process_chat_relay_not_allowed",
                 "responses provider process=chat requires relay mode but relay is not allowed",
             ));
@@ -812,9 +823,7 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
         } else if relay_allowed {
             V3Execution11ProtocolDecisionMode::HubRelay
         } else {
-            return Err(build_v3_error_01_source_raised(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Execution11ProtocolDecision",
+            return Err(protocol_decision_err01(
                 "protocol_same_execution_mode_not_allowed",
                 "same protocol selected target requires direct or relay mode but neither is allowed",
             ));
@@ -822,9 +831,7 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
     } else if relay_allowed {
         V3Execution11ProtocolDecisionMode::HubRelay
     } else {
-        return Err(build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Execution11ProtocolDecision",
+        return Err(protocol_decision_err01(
             "protocol_mismatch_relay_not_allowed",
             format!(
                 "entry protocol {:?} selected provider protocol {:?} requires relay but relay is not allowed",
@@ -856,9 +863,7 @@ fn entry_protocol_wire_protocol(
         "gemini" | "gemini_chat" | "gemini-chat" => {
             Ok(crate::hub_v1::V3HubProviderWireProtocol::Gemini)
         }
-        other => Err(build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Execution11ProtocolDecision",
+        other => Err(protocol_decision_err01(
             "entry_protocol_unresolved",
             format!("unsupported entry protocol for protocol decision: {other}"),
         )),
