@@ -132,8 +132,7 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
     provider_health: V3ProviderFailureRuntimeHealth,
     handoff: crate::V3ResponsesProtocolRelayHandoff,
 ) -> Result<V3AnthropicRelayRuntimeOutput, V3AnthropicRelayRuntimeError> {
-    let route_policy_pending = handoff.route_policy_pending.clone();
-    let output = execute_v3_anthropic_relay_runtime_inner_with_refill(
+    execute_v3_anthropic_relay_runtime_inner_with_refill(
         manifest,
         input,
         crate::default_responses_transport(),
@@ -144,15 +143,7 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
         Some(handoff),
         None,
     )
-    .await?;
-    if output.status < 400 && output.terminal_disposition.is_none() {
-        if let Some(pending) = route_policy_pending {
-            pending
-                .commit::<String>()
-                .map_err(V3AnthropicRelayRuntimeError::Target)?;
-        }
-    }
-    Ok(output)
+    .await
 }
 
 pub async fn execute_v3_anthropic_relay_dry_run_runtime(

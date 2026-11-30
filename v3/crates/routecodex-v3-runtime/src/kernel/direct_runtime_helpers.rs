@@ -165,7 +165,6 @@ pub(crate) struct V3DirectProviderFailurePolicyContext<
     recovery_control: Option<&'ctx crate::execution_control::V3RequestExecutionControl>,
     availability: &'ctx R,
     expanded: Option<&'ctx routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    provider_pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1375,17 +1374,14 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
                     .and_then(|error| error.code.as_deref()),
             ));
     let failed_key = candidate_key(&selected.candidate);
-    let expanded_candidates = match (context.expanded, context.provider_pinned) {
-        (Some(expanded), _) => Some(&expanded.candidates),
-        (None, true) => None,
-        (None, false) => {
-            return Err(direct_policy_failure(
-                &source,
-                "V3Target09CandidateSetExpanded",
-                "routed candidate set missing",
-            ))
-        }
+    let Some(expanded) = context.expanded else {
+        return Err(direct_policy_failure(
+            &source,
+            "V3Target09CandidateSetExpanded",
+            "routed candidate set missing",
+        ));
     };
+    let expanded_candidates = Some(&expanded.candidates);
     crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
         state.failed_candidates,
         failed_key.clone(),
