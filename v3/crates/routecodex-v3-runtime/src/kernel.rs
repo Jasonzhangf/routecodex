@@ -685,7 +685,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     );
                 }
                 let source = if matches!(source.source_kind, V3ErrorSourceKind::RuntimeFailure) {
-                    build_v3_error_01_source_raised_external(
+                    match self::build_v3_direct_source_raised_external(
                         V3ErrorSourceKind::ProviderFailure,
                         $stage,
                         source.code.clone(),
@@ -698,7 +698,17 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                             upstream_request_id: None,
                             message: Some(source.message),
                         },
-                    )
+                    ) {
+                        Ok(source) => source,
+                        Err(fault) => {
+                            return direct_runtime_helpers_stream::source_failure_output(
+                                Err(fault),
+                                last_external_http.clone(),
+                                trace,
+                                &hook_registry,
+                            );
+                        }
+                    }
                 } else {
                     source
                 };
