@@ -235,7 +235,7 @@ const cases = [
       'record_failure_and_commit_terminal_projection',
       'project_terminal_without_wait',
     ),
-    diagnostic: /missing record_failure_and_commit_terminal_projection/u,
+    diagnostic: /(missing record_failure_and_commit_terminal_projection|declared symbol not found: V3ProviderActionGate::record_failure_and_commit_terminal_projection)/u,
   },
   {
     name: 'V3 admitted action permit loses explicit drop ownership',
