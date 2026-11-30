@@ -28,7 +28,7 @@ pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators_with_target_recovery,
     run_v3_error_06_terminal_projection_operator,
 };
-use operators::CaptureClientJsonOperator;
+pub(crate) use operators::CaptureClientJsonOperator;
 use operators::ProjectStandardProviderRequestOperator;
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err05_execution_decision,
