@@ -164,6 +164,27 @@ fn provider_failure_session_scope_label(key: &V3ProviderFailureSessionKey) -> St
     )
 }
 
+fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool {
+    const SESSION_STATE_IDLE_TTL_MS: u64 = 30 * 60_000;
+    state
+        .cooldowns
+        .values()
+        .any(|cooldown| cooldown.until_ms.is_some_and(|until_ms| until_ms <= now_ms))
+        || state.provider_cooldown_probes.values().any(|probe_state| {
+            probe_state.active_probe.is_none()
+                && probe_state.next_probe_at_ms.is_none()
+                && probe_state
+                    .blocked_until_ms
+                    .is_none_or(|blocked_until_ms| blocked_until_ms <= now_ms)
+        })
+        || state.consecutive_failures.values().any(|failure| {
+            failure
+                .last_failure_at_ms
+                .saturating_add(SESSION_STATE_IDLE_TTL_MS)
+                <= now_ms
+        })
+}
+
 fn remove_expired_session_state(state: &mut V3ProviderHealthState, now_ms: u64) {
     const SESSION_STATE_IDLE_TTL_MS: u64 = 30 * 60_000;
     state

@@ -2247,11 +2247,26 @@ impl V3ProviderHealthStore {
             auth_alias,
             model_id,
         );
-        let mut state = self
-            .state
-            .write()
-            .expect("provider health lock should not be poisoned in session projection");
-        remove_expired_session_state(&mut state, now_ms);
+        let state = {
+            let read_state = self
+                .state
+                .read()
+                .expect("provider health lock should not be poisoned in session projection");
+            if !has_expired_session_state(&read_state, now_ms) {
+                read_state
+            } else {
+                drop(read_state);
+                let mut write_state = self
+                    .state
+                    .write()
+                    .expect("provider health lock should not be poisoned in session projection");
+                remove_expired_session_state(&mut write_state, now_ms);
+                drop(write_state);
+                self.state
+                    .read()
+                    .expect("provider health lock should not be poisoned in session projection")
+            }
+        };
         let mut projection = global_availability_projection(
             &state,
             provider_id,

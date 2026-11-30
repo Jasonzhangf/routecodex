@@ -549,7 +549,7 @@ where
                         &crate::hooks::register_responses_direct_hooks(),
                     );
                 }
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
+                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
                         failure_session_scope: &direct_failure_session_scope,
@@ -569,6 +569,7 @@ where
                     active_keys.as_deref(),
                     active_episode.as_mut(),
                     last_external_http.as_ref(),
+                    false,
                 )
                 .await
                 {
@@ -780,7 +781,23 @@ where
         runtime_timing.start_external_nonfatal(C::request_id(&standardized), "direct_send");
         last_external_http = None;
         request_execution_control.begin_actual_send();
-        let provider_raw = match transport.send(transport_request).await {
+        let provider_raw = match tokio::time::timeout(
+            crate::kernel::default_transport::responses_direct_transport_send_timeout(
+                manifest,
+                &C::policy_target(&policy).candidate.provider_id,
+                transport_request.stream_intent(),
+            ),
+            transport.send(transport_request),
+        )
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(V3ProviderError::Transport {
+                request_id: C::request_id(&standardized).to_string(),
+                provider_id: C::policy_target(&policy).candidate.provider_id.clone(),
+                reason: crate::kernel::default_transport::V3_DIRECT_TRANSPORT_HANG_REASON
+                    .to_string(),
+            })
+        }) {
             Ok(raw) => raw,
             Err(error) => {
                 let failed_attempt_evidence = {

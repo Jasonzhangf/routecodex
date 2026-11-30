@@ -700,7 +700,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 } else {
                     source
                 };
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
+                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
                         failure_session_scope: &direct_failure_session_scope,
@@ -720,6 +720,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     active_keys.as_deref(),
                     active_episode.as_mut(),
                     last_external_http.as_ref(),
+                    false,
                 )
                 .await
                 {
