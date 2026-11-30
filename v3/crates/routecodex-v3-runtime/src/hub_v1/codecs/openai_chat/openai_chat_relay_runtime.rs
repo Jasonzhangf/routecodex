@@ -4,9 +4,7 @@ use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
-use routecodex_v3_error::{
-    build_v3_error_01_source_raised, V3ErrorSourceKind, V3ProviderFailureSessionScope,
-};
+use routecodex_v3_error::{V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{ResponsesTransport, V3ProviderError, V3ProviderSseStream};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
