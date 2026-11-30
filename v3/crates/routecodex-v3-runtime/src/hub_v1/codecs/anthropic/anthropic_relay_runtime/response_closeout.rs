@@ -173,15 +173,13 @@ where
                 if !from_raw {
                     return Ok(payload);
                 }
-                let mut resp01 = g
+                let resp01 = g
                     .resp01
                     .take()
                     .ok_or_else(|| "resp01 missing".to_string())?;
-                let profile = resp01.compatibility_profile.clone();
-                let compat_payload =
-                    match crate::hub_v1::provider_resp_compat_02_provider_compat::apply_v3_provider_resp_compat(
-                        &resp01,
-                        &profile,
+                let compat =
+                    match crate::hub_v1::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
+                        resp01,
                     ) {
                         Ok(v) => v,
                         Err(err) => {
@@ -190,11 +188,8 @@ where
                             return Err(msg);
                         }
                     };
-                resp01.payload = V3HubResponsePayload(Arc::new(compat_payload.clone()));
-                g.compat = Some(ProviderRespCompat02ProviderCompat {
-                    previous: resp01,
-                    profile,
-                });
+                let compat_payload = compat.previous.payload.0.as_ref().clone();
+                g.compat = Some(compat);
                 g.trace.push("ProviderRespCompat02ProviderCompat");
                 Ok(compat_payload)
             },

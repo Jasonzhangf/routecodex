@@ -730,15 +730,13 @@ fn project_json_response_with_source(
                 let mut g = s1
                     .lock()
                     .map_err(|_| "gemini response state poisoned".to_string())?;
-                let mut resp01 = g
+                let resp01 = g
                     .resp01
                     .take()
                     .ok_or_else(|| "resp01 missing".to_string())?;
-                let profile = resp01.compatibility_profile.clone();
-                let compat_payload =
-                    match super::provider_resp_compat_02_provider_compat::apply_v3_provider_resp_compat(
-                        &resp01,
-                        &profile,
+                let compat =
+                    match super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
+                        resp01,
                     ) {
                         Ok(v) => v,
                         Err(err) => {
@@ -748,12 +746,8 @@ fn project_json_response_with_source(
                             return Err(msg);
                         }
                     };
-                resp01.payload =
-                    super::V3HubResponsePayload(std::sync::Arc::new(compat_payload.clone()));
-                g.compat = Some(ProviderRespCompat02ProviderCompat {
-                    previous: resp01,
-                    profile,
-                });
+                let compat_payload = compat.previous.payload.0.as_ref().clone();
+                g.compat = Some(compat);
                 g.trace.push("ProviderRespCompat02ProviderCompat");
                 Ok(compat_payload)
             },
