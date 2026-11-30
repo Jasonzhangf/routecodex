@@ -960,6 +960,26 @@ fn tool_category_from_call_value(value: &Value) -> Option<String> {
     None
 }
 
+/// Allocation-free predicate matching `GeminiTurnRole::User` in `project_gemini_entries`.
+pub fn is_gemini_user_entry(content: &Value) -> bool {
+    if content.get("role").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    let Some(parts) = content.get("parts").and_then(Value::as_array) else {
+        return true;
+    };
+    !parts.iter().any(|part| {
+        part.get("functionResponse").is_some()
+            || part.get("function_response").is_some()
+            || part.get("type").and_then(Value::as_str).is_some_and(|t| {
+                t.trim().eq_ignore_ascii_case("function_response")
+                    || t.trim().eq_ignore_ascii_case("tool_result")
+                    || t.trim().eq_ignore_ascii_case("function_call_output")
+                    || t.trim().eq_ignore_ascii_case("tool_call_output")
+            })
+    })
+}
+
 fn project_gemini_entries(contents: &[Value]) -> Vec<GeminiTurnEntry> {
     contents
         .iter()

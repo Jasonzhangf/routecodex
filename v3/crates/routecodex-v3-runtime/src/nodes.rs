@@ -2254,5 +2254,34 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                 large_text_facts.route_classification.candidates
             );
         }
+
+        // Gemini user prompt -> model functionCall -> short user functionResponse must keep
+        // the earlier user prompt in current_turn_input_tokens and trigger longcontext.
+        let gemini_tool_followup = json!({
+            "contents": [
+                { "role": "user", "parts": [{ "text": large_payload }] },
+                { "role": "model", "parts": [{ "functionCall": { "name": "lookup", "args": {} } }] },
+                { "role": "user", "parts": [{ "functionResponse": { "name": "lookup", "response": { "ok": true } } }] }
+            ]
+        });
+        let gemini_facts = build_v3_router_request_facts_for_entry(
+            &gemini_tool_followup,
+            "gemini",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(
+            gemini_facts.current_turn_input_tokens >= threshold,
+            "gemini functionResponse followup should retain prompt tokens: {}",
+            gemini_facts.current_turn_input_tokens
+        );
+        assert!(
+            gemini_facts
+                .route_classification
+                .candidates
+                .iter()
+                .any(|c| c == "longcontext"),
+            "gemini functionResponse followup should route to longcontext: {:?}",
+            gemini_facts.route_classification.candidates
+        );
     }
 }

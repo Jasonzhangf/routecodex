@@ -628,7 +628,7 @@ fn decode_json_exact_key_cursor<'a>(
             out_len += 1;
             continue;
         }
-        if b == 0xff {
+        if !b.is_ascii() {
             return None;
         }
         out[out_len] = b;
@@ -907,11 +907,11 @@ fn current_responses_start(items: &[Value]) -> usize {
 fn current_gemini_start(items: &[Value]) -> usize {
     let Some(mut start) = items
         .iter()
-        .rposition(|item| item.get("role").and_then(Value::as_str) == Some("user"))
+        .rposition(routecodex_v3_route_classifier::is_gemini_user_entry)
     else {
         return 0;
     };
-    while start > 0 && items[start - 1].get("role").and_then(Value::as_str) == Some("user") {
+    while start > 0 && routecodex_v3_route_classifier::is_gemini_user_entry(&items[start - 1]) {
         start -= 1;
     }
     start
