@@ -302,13 +302,22 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                     .resp03
                     .take()
                     .ok_or_else(|| "resp03 missing".to_string())?;
-                let projected = project_v3_responses_client_completed_response(&payload);
-                guard.resp05 = Some(
-                    super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
+                let resp05 = match super::responses_sse_tree::V3ResponsesJsonDocument::from_json(&payload) {
+                    Ok(tree) => super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
                         resp03,
-                        projected.clone(),
+                        &tree,
+                        project_v3_responses_client_completed_response,
                     ),
-                );
+                    Err(_) => {
+                        let projected = project_v3_responses_client_completed_response(&payload);
+                        super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
+                            resp03,
+                            projected,
+                        )
+                    }
+                };
+                let projected = resp05.client_payload().clone();
+                guard.resp05 = Some(resp05);
                 guard.trace.push("V3HubRespOutbound05ClientSemantic");
                 Ok(projected)
             },

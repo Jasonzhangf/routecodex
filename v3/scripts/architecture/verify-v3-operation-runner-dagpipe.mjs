@@ -1434,12 +1434,12 @@ for (const expected of [
     failures.push(`v3-mainline-call-map.yml: v3.operation_runner.dagpipe.request missing ${expected.from} -> ${expected.to} caller edge`);
     continue;
   }
-  if (edge.step_id !== expected.stepId || edge.status !== 'binding_pending') {
-    failures.push(`v3-mainline-call-map.yml: ${expected.stepId} must preserve status binding_pending`);
+  if (edge.step_id !== expected.stepId || edge.status !== 'runtime_bound') {
+    failures.push(`v3-mainline-call-map.yml: ${expected.stepId} must be runtime_bound`);
   }
   for (const field of ['caller_symbol', 'caller_file', 'callee_symbol', 'callee_file']) {
-    if (edge[field] !== 'pending') {
-      failures.push(`v3-mainline-call-map.yml: ${expected.stepId} must keep ${field} pending, not fake source binding`);
+    if (!edge[field] || edge[field] === 'pending') {
+      failures.push(`v3-mainline-call-map.yml: ${expected.stepId} must bind ${field} (cannot be pending)`);
     }
   }
 }

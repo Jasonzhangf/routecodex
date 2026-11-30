@@ -103,6 +103,20 @@ pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_wit
     }
 }
 
+/// Direct typed Responses SSE semantic tree -> Resp05 client semantic projection.
+pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
+    input: V3HubRespChatProcess03Governed,
+    tree: &super::responses_sse_tree::V3ResponsesJsonDocument,
+    project_fn: impl FnOnce(&Value) -> Value,
+) -> V3HubRespOutbound05ClientSemantic {
+    let normalized = tree.to_normalized_value();
+    let client_payload = project_fn(&normalized);
+    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
+        input,
+        client_payload,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
