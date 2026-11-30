@@ -8888,7 +8888,7 @@ chains:
     caller_file: v3/crates/routecodex-v3-server/src/restart_handoff.rs
     callee_symbol: V3FrontRequestLeaseKey
     callee_file: v3/crates/routecodex-v3-server/src/restart_handoff.rs
-    status: binding_pending
+    status: runtime_bound
     owner_feature_id: v3.runtime_restart_handoff_skeleton
     resource_flow:
       consumes: [v3.front.request_lease]
@@ -8902,7 +8902,7 @@ chains:
     caller_file: v3/crates/routecodex-v3-server/src/lib.rs
     callee_symbol: V3ServerRequestActivityGate::begin_maintenance
     callee_file: v3/crates/routecodex-v3-server/src/session_admission.rs
-    status: binding_pending
+    status: runtime_bound
     owner_feature_id: v3.runtime_restart_handoff_skeleton
     resource_flow:
       consumes: [v3.front.request_activity_gate, v3.front.deadline_budget, v3.front.client_closeout_frame]
