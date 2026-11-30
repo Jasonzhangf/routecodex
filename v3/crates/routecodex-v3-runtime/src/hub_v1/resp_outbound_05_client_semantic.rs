@@ -16,8 +16,16 @@ pub struct V3HubRespOutbound05ClientSemantic {
     pub(crate) client_payload: Arc<Value>,
 }
 
-struct InverseProjectClientResponseOperator<F> {
+pub(crate) struct InverseProjectClientResponseOperator<F> {
     projector: Mutex<Option<F>>,
+}
+
+impl<F> InverseProjectClientResponseOperator<F> {
+    pub(crate) fn new(projector: F) -> Self {
+        Self {
+            projector: Mutex::new(Some(projector)),
+        }
+    }
 }
 
 impl<F> Operator for InverseProjectClientResponseOperator<F>
