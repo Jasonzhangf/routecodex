@@ -1,4 +1,5 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
+use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
 use crate::hub_v1::{
     record_v3_provider_sse_json_frame_for_protocol, V3HubProviderWireProtocol,

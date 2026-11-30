@@ -1,4 +1,6 @@
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
     ResponsesTransport, V3ProviderError, V3ProviderRequestHeader, V3ProviderResp14Raw,
@@ -158,7 +160,7 @@ data: {"type":"message_stop"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -193,7 +195,7 @@ data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -234,7 +236,7 @@ data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(stream),
+                Box::pin(stream.map(|item| item.map(Bytes::from))),
             ));
         }
 
@@ -272,7 +274,7 @@ data: {"type":"message_stop"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -309,7 +311,7 @@ data: {"type":"response.output_text.delta","response_id":"resp_flaky_eof","delta
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(stream),
+                Box::pin(stream.map(|item| item.map(Bytes::from))),
             ));
         }
 
@@ -335,7 +337,7 @@ data: {"type":"response.completed","response":{"id":"resp_stable","status":"comp
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }

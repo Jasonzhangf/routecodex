@@ -34,7 +34,7 @@ impl ResponsesTransport for DirectProviderInterruptedHttpError {
                 value: b"text/event-stream".to_vec(),
             }],
             Box::pin(futures_util::stream::iter([
-                Ok(b"data: {\"error\":".to_vec()),
+                Ok(b"data: {\"error\":".to_vec().into()),
                 Err(V3ProviderError::Transport {
                     request_id: request.request_id().into(),
                     provider_id: request.provider_id().into(),
@@ -128,7 +128,7 @@ impl ResponsesTransport for DirectProviderFamilyFailureTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_sibling","status":"completed","output_text":"ok"}"#.to_vec(),
+            br#"{"id":"resp_sibling","status":"completed","output_text":"ok"}"#.to_vec().into(),
         ))
     }
 }
@@ -244,7 +244,7 @@ impl ResponsesTransport for DirectSecondProviderSuccessTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec(),
+            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec().into(),
         ))
     }
 }

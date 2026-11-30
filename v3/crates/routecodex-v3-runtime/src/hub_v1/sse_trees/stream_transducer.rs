@@ -17,7 +17,7 @@ pub(crate) struct SseStreamTransducer {
     provider_protocol: Option<V3HubProviderWireProtocol>,
     pub(crate) done_seen: bool,
     pub(crate) terminal_seen: bool,
-    pub(crate) pending_closeout: Option<Vec<u8>>,
+    pub(crate) pending_closeout: Option<Bytes>,
 }
 
 impl Default for SseStreamTransducer {

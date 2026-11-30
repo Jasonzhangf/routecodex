@@ -1304,9 +1304,9 @@ async fn provider_internal_transport_response_lane_recovers_without_client_error
                     value: b"text/event-stream".to_vec(),
                 }],
                 Box::pin(stream::iter([
-                    Ok::<Vec<u8>, V3ProviderError>(
+                    Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                         b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_internal\",\"status\":\"in_progress\",\"output\":[]}}\n\n".to_vec(),
-                    ),
+                    )),
                     Err(V3ProviderError::InternalTransport {
                         request_id: request.request_id().to_string(),
                         provider_id: request.provider_id().to_string(),
@@ -1569,12 +1569,12 @@ async fn direct_sse_precommit_failures_reselect_before_client_stream() {
                     self.sends.load(Ordering::SeqCst)
                 );
                 let frames = vec![
-                    Ok::<Vec<u8>, V3ProviderError>(
+                    Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                         b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"status\":\"in_progress\",\"content\":[]}}\n\n".to_vec(),
-                    ),
-                    Ok::<Vec<u8>, V3ProviderError>(
+                    )),
+                    Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                         b"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"HTTP_429\",\"message\":\"first quota exhausted\"}}}\n\n".to_vec(),
-                    ),
+                    )),
                 ];
                 return Ok(V3ProviderResp14Raw::from_sse(
                     request.request_id().to_string(),
@@ -1694,12 +1694,12 @@ async fn direct_sse_incomplete_commits_original_attempt_without_reselection() {
             if attempt == 0 {
                 assert_eq!(request.provider_id(), "first");
                 let frames = vec![
-                    Ok::<Vec<u8>, V3ProviderError>(
+                    Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                         b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"provider-a-must-not-commit\"}\n\n".to_vec(),
-                    ),
-                    Ok::<Vec<u8>, V3ProviderError>(
+                    )),
+                    Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                         b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_a\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n".to_vec(),
-                    ),
+                    )),
                 ];
                 return Ok(V3ProviderResp14Raw::from_sse(
                     request.request_id().to_string(),
@@ -1713,9 +1713,9 @@ async fn direct_sse_incomplete_commits_original_attempt_without_reselection() {
                 ));
             }
             assert_eq!(request.provider_id(), "second");
-            let frames = vec![Ok::<Vec<u8>, V3ProviderError>(
+            let frames = vec![Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                 b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_b\",\"status\":\"in_progress\",\"output\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"provider-b-only\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_b\",\"status\":\"completed\",\"output\":[{\"type\":\"output_text\",\"text\":\"provider-b-only\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":3,\"total_tokens\":13}}}\n\n".to_vec(),
-            )];
+            ))];
             Ok(V3ProviderResp14Raw::from_sse(
                 request.request_id().to_string(),
                 request.provider_id().to_string(),
@@ -2056,7 +2056,7 @@ async fn direct_sse_full_attempt_commit_ignores_late_error_after_terminal() {
     .collect::<Vec<_>>()
     .await;
     assert_eq!(frames.len(), 1);
-    let text = String::from_utf8(frames.into_iter().next().unwrap()).unwrap();
+    let text = String::from_utf8(frames.into_iter().next().unwrap().to_vec()).unwrap();
     assert!(text.contains("response.completed"));
 }
 
@@ -2083,10 +2083,10 @@ async fn direct_sse_no_continuation_stream_error_is_not_silent_eof() {
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
+                Box::pin(stream::iter(vec![Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                     b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
                         .to_vec(),
-                )])),
+                ))])),
             ))
         }
     }
@@ -2173,12 +2173,12 @@ async fn responses_direct_debug_entrypoint_retries_post_frame_failure_before_fro
                         value: b"text/event-stream".to_vec(),
                     }],
                     Box::pin(stream::iter([
-                        Ok::<Vec<u8>, V3ProviderError>(
+                        Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                             b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_first\",\"status\":\"in_progress\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec(),
-                        ),
-                        Ok::<Vec<u8>, V3ProviderError>(
+                        )),
+                        Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                             b"event: response.in_progress\ndata: {\"type\":\"response.in_progress\"}\n\n".to_vec(),
-                        ),
+                        )),
                         Err(V3ProviderError::ResponseBody {
                             request_id: request.request_id().to_string(),
                             provider_id: request.provider_id().to_string(),
@@ -2195,9 +2195,9 @@ async fn responses_direct_debug_entrypoint_retries_post_frame_failure_before_fro
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(stream::iter([Ok::<Vec<u8>, V3ProviderError>(
+                Box::pin(stream::iter([Ok::<bytes::Bytes, V3ProviderError>(bytes::Bytes::from(
                     b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_recovered\",\"status\":\"in_progress\",\"output\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_recovered\",\"status\":\"completed\",\"output\":[{\"type\":\"output_text\",\"text\":\"done\"}]}}\n\n".to_vec(),
-                )])),
+                ))])),
             ))
         }
     }

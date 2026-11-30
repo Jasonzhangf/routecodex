@@ -1,4 +1,5 @@
 use super::*;
+use bytes::{Bytes, BytesMut};
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
     is_v3_provider_sse_transport_keepalive_frame,
@@ -439,7 +440,7 @@ fn apply_complete_response_hook(
 
 fn direct_sse_frames_have_business_content(
     provider_protocol: V3HubProviderWireProtocol,
-    frames: &[Vec<u8>],
+    frames: &[Bytes],
 ) -> bool {
     let mut facts = crate::hub_v1::V3ProviderAttemptBusinessContent::default();
     for frame in frames {
@@ -724,14 +725,15 @@ pub(crate) struct V3DirectSseFrameSegment {
 /// so their terminal events can be dropped while their content frames are kept.
 /// The committed stream already validated each chunk, so a chunk that is not
 /// valid UTF-8 is preserved verbatim as an opaque non-JSON segment.
-pub(crate) fn split_direct_sse_committed_chunks(
-    chunks: &[Vec<u8>],
+pub(crate) fn split_direct_sse_committed_chunks<T: AsRef<[u8]>>(
+    chunks: &[T],
 ) -> Vec<V3DirectSseFrameSegment> {
     let mut segments = Vec::new();
     for chunk in chunks {
+        let chunk = chunk.as_ref();
         let Ok(text) = std::str::from_utf8(chunk) else {
             segments.push(V3DirectSseFrameSegment {
-                bytes: chunk.clone(),
+                bytes: chunk.to_vec(),
                 value: None,
             });
             continue;
@@ -759,7 +761,7 @@ pub(crate) fn split_direct_sse_committed_chunks(
 /// uses this count to avoid synthesizing an undelivered item for content the
 /// client already received.
 #[cfg(test)]
-pub(crate) fn count_direct_sse_output_items(frames: &[Vec<u8>]) -> usize {
+pub(crate) fn count_direct_sse_output_items<T: AsRef<[u8]>>(frames: &[T]) -> usize {
     let mut highest: Option<u64> = None;
     for segment in split_direct_sse_committed_chunks(frames) {
         let Some(value) = segment.value.as_ref() else {
@@ -814,8 +816,8 @@ pub(crate) struct V3DirectSseGovernedFacts {
 /// provider observation is a bounded diagnostic (2 MiB) that also predates
 /// governance, so a harvested tool call never appears there and a long stream
 /// loses its terminal. The sealed frames are the governed client projection.
-pub(crate) fn inspect_direct_sse_governed_frames(
-    frames: &[Vec<u8>],
+pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
+    frames: &[T],
     observation: Option<&V3RuntimeStreamObservation>,
 ) -> V3DirectSseGovernedFacts {
     let mut facts = V3DirectSseGovernedFacts::default();
@@ -1038,11 +1040,11 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
     facts
 }
 
-fn materialize_direct_responses_terminal_usage(frame: &[u8]) -> Vec<u8> {
-    if crate::hub_v1::SseStreamTransducer::sniff_terminal_usage(frame).is_none() {
-        return frame.to_vec();
+fn materialize_direct_responses_terminal_usage(frame: Bytes) -> Bytes {
+    if crate::hub_v1::SseStreamTransducer::sniff_terminal_usage(&frame).is_none() {
+        return frame;
     }
-    rewrite_direct_sse_frame(frame, |mut value| {
+    rewrite_direct_sse_frame(&frame, |mut value| {
         if !matches!(
             value.get("type").and_then(serde_json::Value::as_str),
             Some("response.completed" | "response.done" | "response.incomplete")
@@ -1060,6 +1062,7 @@ fn materialize_direct_responses_terminal_usage(frame: &[u8]) -> Vec<u8> {
         *response = response_value;
         value
     })
+    .into()
 }
 
 #[cfg(test)]
@@ -1143,12 +1146,12 @@ fn record_direct_sse_provider_event_json_chunk(
         .record_provider_raw_sse_chunk(&chunk)
         .map_err(provider_sse_failure_source)?;
     let frames = semantic_state
-        .push_bytes(chunk)
+        .push_bytes(chunk.clone())
         .map_err(build_v3_sse_transport_error_source)?;
     if frames.is_empty() {
         return Ok(None);
     }
-    let mut accepted = Vec::new();
+    let mut accepted = None::<Bytes>;
     let mut disposition = V3SseFrameDisposition::Continue;
     for frame in frames {
         let provider_protocol = content_consumer
@@ -1164,18 +1167,18 @@ fn record_direct_sse_provider_event_json_chunk(
         if semantic_state.terminal_seen {
             if data.trim() == "[DONE]" && !semantic_state.done_seen {
                 semantic_state.done_seen = true;
-                let done_bytes = frame
+                let done_bytes: Bytes = frame
                     .frame()
-                    .raw_bytes()
-                    .map(ToOwned::to_owned)
+                    .raw_bytes_shared()
                     .unwrap_or_else(|| {
                         build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
                             .into_bytes()
+                            .into()
                     });
-                if accepted.is_empty() {
+                if accepted.is_none() {
                     // The closeout arrived in its own transport chunk; emit it
                     // as the protocol terminal frame directly.
-                    accepted.extend_from_slice(&done_bytes);
+                    accepted = Some(done_bytes);
                     if disposition == V3SseFrameDisposition::Continue {
                         disposition = V3SseFrameDisposition::LegalCloseout;
                     }
@@ -1252,19 +1255,33 @@ fn record_direct_sse_provider_event_json_chunk(
         if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
             && frame_disposition == V3SseFrameDisposition::SemanticTerminal
         {
-            projected = materialize_direct_responses_terminal_usage(&projected).into();
+            projected = materialize_direct_responses_terminal_usage(projected);
         }
-        accepted.extend_from_slice(projected.as_ref());
+        accepted = Some(match accepted.take() {
+            None => projected,
+            Some(first) => {
+                let base = chunk.as_ptr() as usize;
+                let start = first.as_ptr() as usize;
+                let next = projected.as_ptr() as usize;
+                if start >= base
+                    && next == start + first.len()
+                    && next + projected.len() <= base + chunk.len()
+                {
+                    chunk.slice(start - base..next + projected.len() - base)
+                } else {
+                    let mut combined = BytesMut::with_capacity(first.len() + projected.len());
+                    combined.extend_from_slice(&first);
+                    combined.extend_from_slice(&projected);
+                    combined.freeze()
+                }
+            }
+        });
         if frame_disposition == V3SseFrameDisposition::SemanticTerminal {
             semantic_state.terminal_seen = true;
             disposition = V3SseFrameDisposition::SemanticTerminal;
         }
     }
-    if accepted.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(V3SseAttemptFrame::new(accepted, disposition)))
-    }
+    Ok(accepted.map(|accepted| V3SseAttemptFrame::new(accepted, disposition)))
 }
 
 fn record_direct_sse_provider_event_json_frame(
@@ -2580,7 +2597,7 @@ mod refill_tests {
             .into_bytes(),
         ];
         assert_eq!(count_direct_sse_output_items(&frames), 2);
-        assert_eq!(count_direct_sse_output_items(&[]), 0);
+        assert_eq!(count_direct_sse_output_items(&[] as &[Vec<u8>]), 0);
         let terminal = vec![sse_frame(
             "response.completed",
             &json!({"type": "response.completed", "response": {"status": "completed"}}),

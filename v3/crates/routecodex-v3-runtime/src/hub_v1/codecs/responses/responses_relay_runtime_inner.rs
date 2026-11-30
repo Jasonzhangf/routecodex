@@ -291,8 +291,13 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             Some(expanded) => V3PlanExecutionTargetSource::Expanded(expanded),
             None => V3PlanExecutionTargetSource::OpaqueHit(resolved_target.opaque_hit),
         };
-        let mut failed_candidates = initial_request_local_excluded_candidates;
-        let mut request_local_busy_candidates = initial_relay_seeds.request_local_busy_candidates;
+        let mut failed_candidates =
+            crate::hub_v1::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
+                crate::hub_v1::skeleton::unified_attempt::V3SelectedWireDialect,
+            >::new(
+                initial_request_local_excluded_candidates,
+                initial_relay_seeds.request_local_busy_candidates,
+            );
         let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> =
             None;
         let mut initial_selected_target = initial_selected_target;
@@ -346,7 +351,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &provider_health,
                     active_keys.clone(),
                     &failed_candidates,
-                    &request_local_busy_candidates,
+                    &failed_candidates.busy_candidates,
                     v3_relay_provider_policy_now_epoch_ms()
                         .map_err(V3ResponsesRelayRuntimeError::Target)?,
                     deterministic_sample,
@@ -377,8 +382,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             };
         let initial_execution_mode = initial_plan.execution_mode;
         let retained_expanded = initial_plan.expanded;
-        failed_candidates = initial_plan.request_local_excluded_candidates;
-        request_local_busy_candidates = BTreeSet::new();
+        failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
         let mut initial_selected = Some((initial_plan.selected, initial_plan.protocol_decision));
         let mut req02 = req02;
         req02.previous.payload.0 = std::sync::Arc::new(execution_planned_request);
@@ -421,7 +425,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             provider_health: &provider_failure_health,
             deterministic_sample,
         };
-        let mut retry_backoff_step = 0usize;
         loop {
             let (selected, protocol_decision) = if let Some((selected, protocol_decision)) =
                 initial_selected.take()
@@ -445,7 +448,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &provider_health,
                         active_keys.clone(),
                     &failed_candidates,
-                    &request_local_busy_candidates,
+                    &failed_candidates.busy_candidates,
                     v3_relay_provider_policy_now_epoch_ms()
                         .map_err(V3ResponsesRelayRuntimeError::Target)?,
                     deterministic_sample,
@@ -461,8 +464,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     Ok((execution_planned_request, plan)) => {
                         req05.previous.previous.previous.payload.0 =
                             std::sync::Arc::new(execution_planned_request);
-                        failed_candidates = plan.request_local_excluded_candidates;
-                        request_local_busy_candidates = BTreeSet::new();
+                        failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates);
                         (plan.selected, plan.protocol_decision)
                     }
                     Err(stop) => {
@@ -487,16 +489,16 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     .map(routecodex_v3_target::V3ActiveKeyEpisode::new);
             }
             if !matches!(
-                crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
-                    &selected,
-                    &failed_candidates,
-                    &provider_health,
-                    v3_relay_provider_policy_now_epoch_ms()
-                        .map_err(V3ResponsesRelayRuntimeError::Target)?,
-                    &mut retry_backoff_step,
-                    attempt_budget.residence_deadline(),
-                )
-                .await,
+                failed_candidates
+                    .prepare_candidate(
+                        &selected,
+                        &provider_health,
+                        v3_relay_provider_policy_now_epoch_ms()
+                            .map_err(V3ResponsesRelayRuntimeError::Target)?,
+                        attempt_budget.residence_deadline(),
+                        None,
+                    )
+                    .await,
                 crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
             ) {
                 let (_, deadline_source) =
@@ -571,7 +573,9 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             expanded: retained_expanded.clone(),
                             protocol_candidate_keys,
                             request_local_excluded_candidates: failed_candidates.clone(),
-                            request_local_busy_candidates: request_local_busy_candidates.clone(),
+                            request_local_busy_candidates: failed_candidates
+                                .busy_candidates
+                                .clone(),
                             _route_policy_pending: route_policy_pending.clone(),
                             _route_policy_scope: route_policy_scope.clone(),
                         },
@@ -586,9 +590,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 });
             }
             let selected_target_provider_id = selected.candidate.provider_id.clone();
-            let selected_target_interface_id = selected.candidate.interface_id.clone();
-            let selected_target_auth_alias = selected.candidate.auth_alias.clone();
-            let selected_target_model_id = selected.candidate.model_id.clone();
             let provider_wire_protocol = handle_error_before_resp03!(
                 provider_wire_protocol_for_selected_candidate(&selected.candidate)
             );
@@ -734,10 +735,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &selected_target_provider_id,
                 )
             {
-                failed_candidates.insert(
-                    crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                        &selected.candidate,
-                    ),
+                failed_candidates.exclude_candidate(
+                    &selected,
                     routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
                 );
                 continue;
@@ -1132,15 +1131,13 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         &attempt_success_receipt,
                         &local_tool_output_ids.consumed_ids,
                     );
-                    handle_error_before_resp03!(provider_health
-                        .record_provider_success_with_business_recovery(
-                            &request_execution_control,
+                    handle_error_before_resp03!(failed_candidates
+                        .settle_success(
                             &attempt_success_receipt,
+                            &provider_health,
+                            &request_execution_control,
                             &failure_context.failure_session_scope,
-                            &selected_target_provider_id,
-                            &selected_target_interface_id,
-                            Some(&selected_target_auth_alias),
-                            Some(&selected_target_model_id),
+                            &selected,
                             v3_responses_relay_now_epoch_ms()?,
                         )
                         .map_err(|error| V3ResponsesRelayRuntimeError::ProviderHealth(
@@ -1201,7 +1198,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     commit_route_policy_if_present!();
                     if disposition == V3ChatProcessRefillDisposition::RequestRefill {
                         request_execution_control
-                            .store_refill_excluded_candidates(failed_candidates)
+                            .store_refill_excluded_candidates(failed_candidates.into_failures())
                             .map_err(|error| {
                                 V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
                             })?;
@@ -1420,15 +1417,13 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         &attempt_success_receipt,
                         &local_tool_output_ids.consumed_ids,
                     );
-                    handle_error_before_resp03!(provider_health
-                        .record_provider_success_with_business_recovery(
-                            &request_execution_control,
+                    handle_error_before_resp03!(failed_candidates
+                        .settle_success(
                             &attempt_success_receipt,
+                            &provider_health,
+                            &request_execution_control,
                             &failure_context.failure_session_scope,
-                            &selected_target_provider_id,
-                            &selected_target_interface_id,
-                            Some(&selected_target_auth_alias),
-                            Some(&selected_target_model_id),
+                            &selected,
                             v3_responses_relay_now_epoch_ms()?,
                         )
                         .map_err(|error| V3ResponsesRelayRuntimeError::ProviderHealth(
@@ -1518,7 +1513,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     commit_route_policy_if_present!();
                     if disposition == V3ChatProcessRefillDisposition::RequestRefill {
                         request_execution_control
-                            .store_refill_excluded_candidates(failed_candidates)
+                            .store_refill_excluded_candidates(failed_candidates.into_failures())
                             .map_err(|error| {
                                 V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
                             })?;

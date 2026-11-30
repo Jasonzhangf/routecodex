@@ -8,7 +8,6 @@ use routecodex_v3_oauth::{
     resolve_oauth_access_token_with_client, V3OAuthDeclaration, V3OAuthError, V3OAuthRefreshClient,
 };
 use routecodex_v3_sse::{
-    build_v3_sse_transport_in_01_raw_chunk,
     build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseIncrementalDecoder,
     SseTransportError, SseTransportLimits,
 };
@@ -185,7 +184,7 @@ async fn send_http_await_inner(
 struct SseState {
     source: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     decoder: SseIncrementalDecoder,
-    ready: VecDeque<Vec<u8>>,
+    ready: VecDeque<Bytes>,
     ended: bool,
     request_id: String,
     provider_id: String,
@@ -222,7 +221,7 @@ pub(crate) fn validated_sse_stream(
                     Ok(Some(frame)) => {
                         state.ready.push_back(
                             build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-                                .into_bytes(),
+                                .into_shared_bytes(),
                         );
                         Some((Ok(state.ready.pop_front().expect("trailing frame")), state))
                     }
@@ -257,15 +256,12 @@ pub(crate) fn validated_sse_stream(
             };
 
             match next {
-                Some(Ok(chunk)) => match state
-                    .decoder
-                    .push(build_v3_sse_transport_in_01_raw_chunk(&chunk))
-                {
+                Some(Ok(chunk)) => match state.decoder.push_bytes(chunk) {
                     Ok(frames) => {
                         for frame in frames {
                             state.ready.push_back(
                                 build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-                                    .into_bytes(),
+                                    .into_shared_bytes(),
                             );
                         }
                     }

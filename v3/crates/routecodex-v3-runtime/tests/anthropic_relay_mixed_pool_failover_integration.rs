@@ -11,6 +11,8 @@
 //! pool is fully usable at the Anthropic entry.
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
     in_flight_tracker::V3InFlightTracker, ResponsesTransport, V3ProviderError, V3ProviderResp14Raw,
@@ -172,7 +174,7 @@ impl ResponsesTransport for JsonChatCompletionSseStreamTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }

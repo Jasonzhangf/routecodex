@@ -96,7 +96,7 @@ pub(crate) fn captured_provider_response_for_dry_run(
                         name: "content-type".to_string(),
                         value: b"text/event-stream".to_vec(),
                     }],
-                    Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec())])),
+                    Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec().into())])),
                 )
             }),
         Some("json") => payload

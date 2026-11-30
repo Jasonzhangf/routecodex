@@ -25,13 +25,13 @@ async fn gemini_terminal_buffered_and_json_outcomes_match_despite_nonterminal_ta
                 let frames = candidates
                     .iter()
                     .map(
-                        |c| Ok(format!("data: {}\n\n", json!({"candidates":[c]})).into_bytes()),
+                        |c| Ok(format!("data: {}\n\n", json!({"candidates":[c]})).into_bytes().into()),
                     )
                     .chain([Ok(format!(
                         "data: {}\n\n",
                         json!({"candidates":[{"index":7,"finishReason":tail,"content":{"parts":[]}}]})
                     )
-                    .into_bytes())])
+                    .into_bytes().into())])
                     .collect::<Vec<_>>();
                 let buffered = materialize_gemini_provider_events(
                     Box::pin(stream::iter(frames)),
@@ -80,12 +80,15 @@ async fn gemini_terminal_unfinished_candidate_cannot_be_completed_by_defaults_or
                 candidate["finishReason"] = json!(reason);
             }
             let provider = Box::pin(stream::iter(vec![
-                Ok(format!("data: {}\n\n", json!({"candidates":[candidate]})).into_bytes()),
+                Ok(format!("data: {}\n\n", json!({"candidates":[candidate]}))
+                    .into_bytes()
+                    .into()),
                 Ok(format!(
                     "data: {}\n\n",
                     json!({"promptFeedback":{"blockReason":feedback}})
                 )
-                .into_bytes()),
+                .into_bytes()
+                .into()),
             ]));
             let result = materialize_gemini_provider_events(
                 provider,
@@ -108,8 +111,8 @@ async fn gemini_materialization_buffers_complete_attempt_and_requires_terminal()
     let first = serde_json::json!({"candidates":[{"index":0,"content":{"parts":[{"text":"before tool"}]}}]});
     let final_frame = serde_json::json!({"candidates":[{"index":0,"content":{"parts":[{"functionCall":{"name":"declared_name","args":{"input":"complete input","extra":[1,2,3]}}}]},"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":5}});
     let provider = Box::pin(stream::iter(vec![
-        Ok(format!("data: {first}\n\n").into_bytes()),
-        Ok(format!("data: {final_frame}\n\n").into_bytes()),
+        Ok(format!("data: {first}\n\n").into_bytes().into()),
+        Ok(format!("data: {final_frame}\n\n").into_bytes().into()),
     ]));
     let response = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Gemini,
@@ -126,9 +129,9 @@ async fn gemini_materialization_buffers_complete_attempt_and_requires_terminal()
         serde_json::json!([1, 2, 3])
     );
     assert_eq!(response["usageMetadata"]["totalTokenCount"], 5);
-    let provider = Box::pin(stream::iter(vec![Ok(
-        format!("data: {first}\n\n").into_bytes()
-    )]));
+    let provider = Box::pin(stream::iter(vec![Ok(format!("data: {first}\n\n")
+        .into_bytes()
+        .into())]));
     assert!(
         matches!(materialize_v3_provider_sse_as_canonical_response(V3HubProviderWireProtocol::Gemini, provider).await,
         Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(message)) if message.contains("without terminal"))
@@ -141,9 +144,9 @@ async fn gemini_materialization_preserves_later_candidate_after_first_terminal()
     let second = serde_json::json!({"candidates":[{"index":1,"content":{"role":"model","parts":[{"functionCall":{"name":"declared_name","args":{"left":17,"right":25}}}]}}]});
     let third = serde_json::json!({"candidates":[{"index":1,"finishReason":"STOP"}],"usageMetadata":{"totalTokenCount":5}});
     let provider = Box::pin(stream::iter(vec![
-        Ok(format!("data: {first}\n\n").into_bytes()),
-        Ok(format!("data: {second}\n\n").into_bytes()),
-        Ok(format!("data: {third}\n\n").into_bytes()),
+        Ok(format!("data: {first}\n\n").into_bytes().into()),
+        Ok(format!("data: {second}\n\n").into_bytes().into()),
+        Ok(format!("data: {third}\n\n").into_bytes().into()),
     ]));
     let response = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Gemini,
@@ -167,8 +170,8 @@ async fn gemini_materialization_propagates_late_error_after_first_terminal() {
     let first = serde_json::json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"committed candidate zero"}]},"finishReason":"STOP"}]});
     let late = serde_json::json!({"error":{"code":"late_provider_error","message":"typed late provider error"}});
     let provider = Box::pin(stream::iter(vec![
-        Ok(format!("data: {first}\n\n").into_bytes()),
-        Ok(format!("data: {late}\n\n").into_bytes()),
+        Ok(format!("data: {first}\n\n").into_bytes().into()),
+        Ok(format!("data: {late}\n\n").into_bytes().into()),
     ]));
     let error = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Gemini,
@@ -187,7 +190,7 @@ async fn gemini_materialization_propagates_late_error_after_first_terminal() {
 async fn gemini_materialization_propagates_late_transport_error_after_first_terminal() {
     let first = serde_json::json!({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"committed candidate zero"}]},"finishReason":"STOP"}]});
     let provider = Box::pin(stream::iter(vec![
-        Ok(format!("data: {first}\n\n").into_bytes()),
+        Ok(format!("data: {first}\n\n").into_bytes().into()),
         Err(
             routecodex_v3_provider_responses::V3ProviderError::ResponseBody {
                 request_id: "req-gemini-late-transport".to_owned(),
@@ -208,9 +211,9 @@ async fn gemini_materialization_propagates_late_transport_error_after_first_term
 #[tokio::test]
 async fn gemini_materialization_accepts_prompt_block_without_candidates() {
     let blocked = serde_json::json!({"promptFeedback":{"blockReason":"SAFETY"}});
-    let provider = Box::pin(stream::iter(vec![Ok(
-        format!("data: {blocked}\n\n").into_bytes()
-    )]));
+    let provider = Box::pin(stream::iter(vec![Ok(format!("data: {blocked}\n\n")
+        .into_bytes()
+        .into())]));
     let response = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Gemini,
         provider,
@@ -229,9 +232,9 @@ async fn gemini_materialization_accepts_prompt_block_without_candidates() {
 #[tokio::test]
 async fn gemini_materialization_retains_single_candidate_filter_terminal() {
     let filtered = serde_json::json!({"candidates":[{"index":0,"finishReason":"SAFETY"}],"usageMetadata":{"totalTokenCount":5}});
-    let provider = Box::pin(stream::iter(vec![Ok(
-        format!("data: {filtered}\n\n").into_bytes()
-    )]));
+    let provider = Box::pin(stream::iter(vec![Ok(format!("data: {filtered}\n\n")
+        .into_bytes()
+        .into())]));
     let response = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Gemini,
         provider,
@@ -304,7 +307,7 @@ async fn chat_materialization_applies_injected_typed_hook_before_reducer() {
             "data: [DONE]\n\n",
         )
         .as_bytes()
-        .to_vec(),
+        .to_vec().into(),
     )]));
     let mut hook = RewriteChatMaterializationHook { notifications: 0 };
 
@@ -334,7 +337,7 @@ async fn chat_materialization_stops_at_non_usage_frame_after_terminal() {
             "data: {\"id\":\"chatcmpl_stop\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":null}]}\n\n",
         )
         .as_bytes()
-        .to_vec(),
+        .to_vec().into(),
     )]));
     let mut hook = RewriteChatMaterializationHook { notifications: 0 };
 
@@ -357,7 +360,7 @@ async fn chat_materialization_stops_at_non_usage_frame_after_terminal() {
 async fn clean_eof_without_finish_reason_is_stop_without_tool_call() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"data: {\"id\":\"chatcmpl_eof\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n".to_vec(),
+        b"data: {\"id\":\"chatcmpl_eof\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n".to_vec().into(),
     )]));
 
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -378,7 +381,7 @@ async fn clean_eof_without_finish_reason_is_stop_without_tool_call() {
 async fn done_without_finish_reason_is_not_a_semantic_terminal() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"data: {\"id\":\"chatcmpl_done\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n".to_vec(),
+        b"data: {\"id\":\"chatcmpl_done\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n".to_vec().into(),
     )]));
 
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -402,7 +405,7 @@ async fn empty_chat_sse_reason_waits_for_real_terminal() {
         "data: {\"id\":\"chatcmpl_empty\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"\"}]}\n\n",
         "data: {\"id\":\"chatcmpl_empty\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n",
-    ).as_bytes().to_vec())]));
+    ).as_bytes().to_vec().into())]));
     let response = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -420,7 +423,7 @@ async fn blank_chat_sse_reason_waits_for_real_terminal() {
         "data: {\"id\":\"chatcmpl_blank\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"  \"}]}\n\n",
         "data: {\"id\":\"chatcmpl_blank\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n",
-    ).as_bytes().to_vec())]));
+    ).as_bytes().to_vec().into())]));
     let response = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -434,7 +437,7 @@ async fn blank_chat_sse_reason_waits_for_real_terminal() {
 #[tokio::test]
 async fn blank_chat_sse_reason_without_terminal_fails_as_incomplete_stream() {
     let observation = V3RuntimeStreamObservation::default();
-    let provider = Box::pin(stream::iter(vec![Ok(b"data: {\"id\":\"chatcmpl_blank\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"  \"}]}\n\ndata: [DONE]\n\n".to_vec())]));
+    let provider = Box::pin(stream::iter(vec![Ok(b"data: {\"id\":\"chatcmpl_blank\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"  \"}]}\n\ndata: [DONE]\n\n".to_vec().into())]));
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -450,7 +453,7 @@ async fn blank_chat_sse_reason_without_terminal_fails_as_incomplete_stream() {
 #[tokio::test]
 async fn empty_chat_sse_reason_without_terminal_fails_as_incomplete_stream() {
     let observation = V3RuntimeStreamObservation::default();
-    let provider = Box::pin(stream::iter(vec![Ok(b"data: {\"id\":\"chatcmpl_empty\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"\"}]}\n\ndata: [DONE]\n\n".to_vec())]));
+    let provider = Box::pin(stream::iter(vec![Ok(b"data: {\"id\":\"chatcmpl_empty\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"\"}]}\n\ndata: [DONE]\n\n".to_vec().into())]));
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -469,7 +472,7 @@ async fn nonstring_chat_sse_reason_fails_before_later_terminal() {
     let provider = Box::pin(stream::iter(vec![Ok(concat!(
         "data: {\"id\":\"chatcmpl_invalid\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":7}]}\n\n",
         "data: {\"id\":\"chatcmpl_invalid\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-    ).as_bytes().to_vec())]));
+    ).as_bytes().to_vec().into())]));
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -485,7 +488,7 @@ async fn nonstring_chat_sse_reason_fails_before_later_terminal() {
 #[tokio::test]
 async fn done_without_content_still_fails_closed() {
     let observation = V3RuntimeStreamObservation::default();
-    let provider = Box::pin(stream::iter(vec![Ok(b"data: [DONE]\n\n".to_vec())]));
+    let provider = Box::pin(stream::iter(vec![Ok(b"data: [DONE]\n\n".to_vec().into())]));
 
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
@@ -505,7 +508,7 @@ async fn done_without_content_still_fails_closed() {
 async fn clean_eof_with_complete_tool_call_is_not_a_semantic_terminal() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"data: {\"id\":\"chatcmpl_tool_eof\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n".to_vec(),
+        b"data: {\"id\":\"chatcmpl_tool_eof\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n".to_vec().into(),
     )]));
 
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -526,7 +529,7 @@ async fn clean_eof_with_complete_tool_call_is_not_a_semantic_terminal() {
 async fn provider_network_error_is_reported_as_provider_network_error() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"data: {\"id\":\"chatcmpl_network_error\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{\"index\":0,\"finish_reason\":\"network_error\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n".to_vec(),
+        b"data: {\"id\":\"chatcmpl_network_error\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{\"index\":0,\"finish_reason\":\"network_error\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n".to_vec().into(),
     )]));
 
     let error = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -551,7 +554,7 @@ async fn provider_network_error_is_reported_as_provider_network_error() {
 async fn provider_length_finish_reason_materializes_partial_success() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"data: {\"id\":\"chatcmpl_length\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl_length\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n".to_vec(),
+        b"data: {\"id\":\"chatcmpl_length\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl_length\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n".to_vec().into(),
     )]));
 
     let response = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -573,7 +576,8 @@ async fn provider_max_token_aliases_materialize_partial_success() {
             format!(
                 "data: {{\"id\":\"chatcmpl_max_tokens\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"partial\"}},\"finish_reason\":\"{finish_reason}\"}}]}}\n\n"
             )
-            .into_bytes(),
+            .into_bytes()
+            .into(),
         )]));
 
         let response = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -592,7 +596,7 @@ async fn provider_max_token_aliases_materialize_partial_success() {
 async fn provider_content_filter_finish_reason_survives_materialization() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"data: {\"id\":\"chatcmpl_filter\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n".to_vec(),
+        b"data: {\"id\":\"chatcmpl_filter\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n".to_vec().into(),
     )]));
 
     let response = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
@@ -609,7 +613,7 @@ async fn provider_content_filter_finish_reason_survives_materialization() {
 async fn responses_terminal_is_not_reopened_by_late_provider_read_error() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late_error\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\"}]}]}}\n\n".to_vec()),
+        Ok(b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late_error\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\"}]}]}}\n\n".to_vec().into()),
         Err(routecodex_v3_provider_responses::V3ProviderError::ResponseBody {
             request_id: "req-late-error".to_owned(),
             provider_id: "provider-late-error".to_owned(),
@@ -630,7 +634,7 @@ async fn responses_terminal_is_not_reopened_by_late_provider_read_error() {
 async fn anthropic_terminal_is_not_reopened_by_late_provider_read_error() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_late_error\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[]}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec()),
+        Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_late_error\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[]}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec().into()),
         Err(routecodex_v3_provider_responses::V3ProviderError::ResponseBody {
             request_id: "req-anthropic-late-error".to_owned(),
             provider_id: "provider-anthropic-late-error".to_owned(),
@@ -658,7 +662,7 @@ async fn anthropic_terminal_is_not_reopened_by_late_provider_read_error() {
 async fn anthropic_empty_complete_terminal_is_internal_502() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_empty_terminal\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[]}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec(),
+        b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_empty_terminal\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[]}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec().into(),
     )]));
 
     // The empty-attempt judgment is owned by the complete-attempt success
@@ -686,7 +690,7 @@ async fn anthropic_empty_complete_terminal_is_internal_502() {
 async fn chat_terminal_is_not_reopened_by_late_provider_read_error() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"data: {\"id\":\"chatcmpl_late_error\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl_late_error\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_vec()),
+        Ok(b"data: {\"id\":\"chatcmpl_late_error\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"chat-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl_late_error\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_vec().into()),
         Err(routecodex_v3_provider_responses::V3ProviderError::ResponseBody {
             request_id: "req-chat-late-error".to_owned(),
             provider_id: "provider-chat-late-error".to_owned(),

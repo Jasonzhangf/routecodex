@@ -31,7 +31,6 @@ use routecodex_v3_provider_responses::{
     V3ProviderSseStream,
 };
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 enum V3RelayAttemptCollectFailure {
@@ -1229,12 +1228,11 @@ where
     let active_keys = refill.active_keys.clone();
     // 统一 relay timing：internal = RouteCodex 处理，external = provider 等待；
     // 只写入 typed observability，不进入 payload。
-    let (
-        runtime_timing,
-        mut failed_candidates,
-        mut request_local_busy_candidates,
-        mut retry_selected,
-    ) = relay_handoff_entry_state(initial_handoff.as_ref());
+    let (runtime_timing, failed_candidates, request_local_busy_candidates, mut retry_selected) =
+        relay_handoff_entry_state(initial_handoff.as_ref());
+    let mut failed_candidates = super::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
+        super::skeleton::unified_attempt::V3SelectedWireDialect,
+    >::new(failed_candidates, request_local_busy_candidates);
     let transport_intent = if payload.get("stream").and_then(Value::as_bool) == Some(true)
         || (C::ENTRY_PROTOCOL == V3HubEntryProtocol::Gemini
             && endpoint_path.ends_with(":streamGenerateContent"))
@@ -1335,7 +1333,7 @@ where
                 &provider_health,
                 active_keys.clone(),
                 &failed_candidates,
-                &request_local_busy_candidates,
+                &failed_candidates.busy_candidates,
                 v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,
@@ -1363,8 +1361,7 @@ where
         };
     req02.previous.payload.0 = std::sync::Arc::new(execution_planned_request);
     let retained_expanded = initial_plan.expanded;
-    failed_candidates = initial_plan.request_local_excluded_candidates;
-    request_local_busy_candidates = BTreeSet::new();
+    failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
     let planned_execution_mode = initial_plan.execution_mode;
     let mut initial_admitted = Some(initial_plan.selected);
     let request_outcome = compile_v3_hub_relay_request_hooks()
@@ -1409,7 +1406,6 @@ where
         provider_health: &provider_health,
         deterministic_sample,
     };
-    let mut retry_backoff_step = 0usize;
     loop {
         let preferred_selected = retry_selected.take().map(|s| {
             crate::operation_runner::plan_execution::V3PreferredSelection::pending(
@@ -1432,7 +1428,7 @@ where
                         &provider_health,
                         active_keys.clone(),
                         &failed_candidates,
-                        &request_local_busy_candidates,
+                        &failed_candidates.busy_candidates,
                         v3_relay_provider_policy_now_epoch_ms()
                             .map_err(V3RelayCoreError::Target)?,
                         deterministic_sample,
@@ -1448,8 +1444,7 @@ where
                 Ok((execution_planned_request, plan)) => {
                     req05.previous.previous.previous.payload.0 =
                         std::sync::Arc::new(execution_planned_request);
-                    failed_candidates = plan.request_local_excluded_candidates;
-                    request_local_busy_candidates = BTreeSet::new();
+                    failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates);
                     plan.selected
                 }
                 Err(stop) => {
@@ -1476,15 +1471,15 @@ where
         }
         active_attempt_dispatched = false;
         if !matches!(
-            crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
-                &selected,
-                &failed_candidates,
-                &provider_health,
-                v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
-                &mut retry_backoff_step,
-                attempt_budget.residence_deadline(),
-            )
-            .await,
+            failed_candidates
+                .prepare_candidate(
+                    &selected,
+                    &provider_health,
+                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
+                    attempt_budget.residence_deadline(),
+                    None,
+                )
+                .await,
             crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
         ) {
             return Err(V3RelayCoreError::Target(
@@ -1656,10 +1651,8 @@ where
                 &selected_target_provider_id,
             )
         {
-            failed_candidates.insert(
-                crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                    &selected.candidate,
-                ),
+            failed_candidates.exclude_candidate(
+                &selected,
                 routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
             );
             continue;
@@ -1940,15 +1933,13 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
-                provider_health
-                    .record_provider_success_with_business_recovery(
-                        &request_execution_control,
+                failed_candidates
+                    .settle_success(
                         &attempt_success_receipt,
+                        &provider_health,
+                        &request_execution_control,
                         &failure_session_scope,
-                        &selected_target_provider_id,
-                        &selected_target_interface_id,
-                        Some(&selected_target_auth_alias),
-                        Some(&selected_target_model_id),
+                        &selected,
                         v3_relay_provider_policy_now_epoch_ms()
                             .map_err(V3RelayCoreError::Target)?,
                     )
@@ -2021,7 +2012,7 @@ where
                 let mut chunk_error = None;
                 while let Some(item) = stream.next().await {
                     match item {
-                        Ok(chunk) => chunks.push(chunk),
+                        Ok(chunk) => chunks.push(chunk.to_vec()),
                         Err(error) => {
                             chunk_error = Some(error);
                             break;
@@ -2142,15 +2133,13 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
-                provider_health
-                    .record_provider_success_with_business_recovery(
-                        &request_execution_control,
+                failed_candidates
+                    .settle_success(
                         &attempt_success_receipt,
+                        &provider_health,
+                        &request_execution_control,
                         &failure_session_scope,
-                        &selected_target_provider_id,
-                        &selected_target_interface_id,
-                        Some(&selected_target_auth_alias),
-                        Some(&selected_target_model_id),
+                        &selected,
                         v3_relay_provider_policy_now_epoch_ms()
                             .map_err(V3RelayCoreError::Target)?,
                     )
@@ -2408,15 +2397,13 @@ where
                         keys.accepted_success(episode)
                             .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                     }
-                    provider_health
-                        .record_provider_success_with_business_recovery(
-                            &request_execution_control,
+                    failed_candidates
+                        .settle_success(
                             &receipt,
+                            &provider_health,
+                            &request_execution_control,
                             &failure_session_scope,
-                            &selected_target_provider_id,
-                            &selected_target_interface_id,
-                            Some(&selected_target_auth_alias),
-                            Some(&selected_target_model_id),
+                            &selected,
                             v3_relay_provider_policy_now_epoch_ms()
                                 .map_err(V3RelayCoreError::Target)?,
                         )
@@ -2785,15 +2772,13 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
-                provider_health
-                    .record_provider_success_with_business_recovery(
-                        &request_execution_control,
+                failed_candidates
+                    .settle_success(
                         &attempt_success_receipt,
+                        &provider_health,
+                        &request_execution_control,
                         &failure_session_scope,
-                        &selected_target_provider_id,
-                        &selected_target_interface_id,
-                        Some(&selected_target_auth_alias),
-                        Some(&selected_target_model_id),
+                        &selected,
                         v3_relay_provider_policy_now_epoch_ms()
                             .map_err(V3RelayCoreError::Target)?,
                     )

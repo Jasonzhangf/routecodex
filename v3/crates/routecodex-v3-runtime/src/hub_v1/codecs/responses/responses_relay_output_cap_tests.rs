@@ -84,7 +84,7 @@ fn openai_chat_output_cap_aliases_project_incomplete_not_completed() {
 async fn responses_wire_output_cap_incomplete_stream_is_admitted_with_usage_observation() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(futures_util::stream::iter(vec![Ok(
-        b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n".to_vec(),
+        b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n".to_vec().into(),
     )]));
     let response =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)

@@ -1,10 +1,10 @@
+use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
     is_v3_provider_sse_keepalive_text, normalize_v3_provider_sse_json_data_for_event_name,
     parse_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome,
     V3RuntimeStreamObservation,
 };
-use crate::nodes::V3ProviderAttemptSseStream;
 use crate::shared_custom_tool_function_sse::{
     apply_custom_tool_function_sse_chunk_buffered, flush_custom_tool_function_sse_buffer,
 };
@@ -196,12 +196,14 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
                             &mut state.compatibility_buffer,
                             &chunk,
                         )
+                        .into()
                     } else if custom_tool_function_profile {
                         apply_custom_tool_function_sse_chunk_buffered(
                             &mut state.compatibility_buffer,
                             &mut state.custom_tool_function_sse_state,
                             &chunk,
                         )
+                        .into()
                     } else if state
                         .compatibility_profile
                         .as_deref()
@@ -211,6 +213,7 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
                             &mut state.compatibility_buffer,
                             &chunk,
                         )
+                        .into()
                     } else {
                         chunk.clone()
                     };
@@ -270,7 +273,7 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
                     };
                     if let Some(client_chunk) = buffered_client_chunk {
                         state.done = true;
-                        return Some((Ok(client_chunk), state));
+                        return Some((Ok(client_chunk.into()), state));
                     }
                     let decoder = std::mem::replace(
                         &mut state.decoder,

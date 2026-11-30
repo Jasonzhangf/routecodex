@@ -1,10 +1,17 @@
 use super::*;
 use crate::hub_v1::V3RuntimeStreamObservation;
-use futures_util::{stream, StreamExt};
+use futures_util::{stream, Stream, StreamExt};
 use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind};
 use routecodex_v3_provider_responses::V3ProviderResponseHeader;
 use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderResp14Raw, V3ProviderSseStream};
 use routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk;
+
+fn provider_sse_bytes<S>(source: S) -> V3ProviderSseStream
+where
+    S: Stream<Item = Result<Vec<u8>, V3ProviderError>> + Send + 'static,
+{
+    Box::pin(source.map(|item| item.map(Into::into)))
+}
 
 fn expect_ordinary_source<T>(result: V3DirectSourceResult<T>) -> V3Error01SourceRaised {
     match result {
@@ -32,7 +39,7 @@ async fn direct_sse_preserves_empty_successful_terminals() {
         (crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
          b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".as_slice()),
     ] {
-        let source: V3ProviderSseStream = Box::pin(stream::iter([Ok(wire.to_vec())]));
+        let source: V3ProviderSseStream = provider_sse_bytes(stream::iter([Ok(wire.to_vec())]));
         let mut accepted = guard_initial_direct_sse_provider_failure_with_timeout(
             "provider", source, std::time::Duration::from_secs(1), None, protocol,
         ).await.expect("empty successful terminal must remain representable");
@@ -83,7 +90,7 @@ async fn direct_sse_registered_response_metadata_extension_is_replayed_verbatim(
     )
     .as_bytes()
     .to_vec();
-    let source: V3ProviderSseStream = Box::pin(stream::iter([Ok(expected.clone())]));
+    let source: V3ProviderSseStream = provider_sse_bytes(stream::iter([Ok(expected.clone())]));
     let mut accepted = guard_initial_direct_sse_provider_failure_with_timeout(
         "devsail",
         source,
@@ -110,7 +117,7 @@ async fn direct_sse_unregistered_responses_event_alone_fails_without_fake_comple
         b"event: provider_private.websocket_timing\ndata: {\"type\":\"provider_private.websocket_timing\",\"elapsed_ms\":12}\n\n".as_slice(),
     ] {
         let source: V3ProviderSseStream =
-            Box::pin(stream::iter([Ok(frame.to_vec())]));
+            provider_sse_bytes(stream::iter([Ok(frame.to_vec())]));
         let error = expect_ordinary_source(
             guard_initial_direct_sse_provider_failure_with_timeout(
                 "provider",
@@ -127,7 +134,7 @@ async fn direct_sse_unregistered_responses_event_alone_fails_without_fake_comple
 
     // When paired with a deliverable output + completed terminal, unknown
     // non-error extension events do not block the stream.
-    let valid_with_unknown: V3ProviderSseStream = Box::pin(stream::iter([
+    let valid_with_unknown: V3ProviderSseStream = provider_sse_bytes(stream::iter([
         Ok(b"event: response.metadat\ndata: {\"type\":\"response.metadat\",\"sequence_number\":6}\n\n".to_vec()),
         Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n".to_vec()),
         Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec()),
@@ -148,7 +155,7 @@ async fn direct_sse_response_metadata_only_stream_does_not_fabricate_success() {
     // A metadata-only stream carries no client output and no terminal. It
     // must not manufacture a successful response: the precommit guard keeps
     // buffering and reports the explicit empty-stream failure.
-    let source: V3ProviderSseStream = Box::pin(stream::iter([Ok(
+    let source: V3ProviderSseStream = provider_sse_bytes(stream::iter([Ok(
         b"event: response.metadata\ndata: {\"type\":\"response.metadata\",\"sequence_number\":6,\"metadata\":{\"openai_chatgpt_moderation_metadata\":{}}}\n\n"
             .to_vec(),
     )]));
@@ -339,7 +346,7 @@ async fn direct_sse_response_failed_projects_provider_error_before_client_stream
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
             b"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"HTTP_429\",\"message\":\"provider quota exceeded\"}}}\n\n".to_vec(),
         )])),
     );
@@ -361,7 +368,7 @@ async fn direct_sse_response_cancelled_projects_provider_error_before_client_str
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
             b"event: response.cancelled\ndata: {\"type\":\"response.cancelled\",\"response\":{\"status\":\"cancelled\",\"error\":{\"code\":\"provider_cancelled\",\"message\":\"provider cancelled before commit\"}}}\n\n".to_vec(),
         )])),
     );
@@ -383,7 +390,7 @@ async fn direct_sse_created_then_failed_still_projects_provider_error_before_cli
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
             b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"insufficient_quota\",\"message\":\"quota stopped after created\"}}}\n\n".to_vec(),
         )])),
     );
@@ -404,7 +411,7 @@ async fn direct_sse_empty_output_item_then_failed_projects_error_before_client_c
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![
+        provider_sse_bytes(stream::iter(vec![
             Ok::<Vec<u8>, V3ProviderError>(
                 b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"status\":\"in_progress\",\"content\":[]}}\n\n".to_vec(),
             ),
@@ -429,7 +436,7 @@ async fn direct_sse_empty_output_item_then_eof_projects_error_before_client_comm
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
             b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"status\":\"in_progress\",\"content\":[]}}\n\n".to_vec(),
         )])),
     );
@@ -457,7 +464,7 @@ async fn direct_sse_devsail_response_metadata_stream_projects_complete_response(
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(concat!(
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(concat!(
             "event: response.created\n",
             "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_devsail\",\"status\":\"in_progress\"}}\n\n",
             "event: response.in_progress\n",
@@ -512,7 +519,7 @@ async fn direct_sse_first_non_failure_frame_replays_buffered_chunk() {
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(
             b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n".to_vec(),
         )])),
     );
@@ -540,7 +547,7 @@ async fn direct_sse_projection_starts_provider_attempt_before_provider_eof() {
             name: "content-type".to_string(),
             value: b"text/event-stream".to_vec(),
         }],
-        Box::pin(
+        provider_sse_bytes(
             stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(concat!(
                 "event: response.output_text.delta\n",
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n",
@@ -568,7 +575,7 @@ async fn direct_sse_projection_does_not_turn_missing_terminal_into_silent_eof() 
         b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec();
     let mut stream = observed_sse_client_stream_with_timeout(
         "provider".to_string(),
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(first)])),
+        provider_sse_bytes(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(first)])),
         V3RuntimeStreamObservation::default(),
         std::time::Duration::from_millis(100),
         None,
@@ -591,7 +598,7 @@ async fn direct_sse_projection_times_out_after_provider_stalls_between_frames() 
     let first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
     let mut stream = observed_sse_client_stream_with_timeout(
         "provider".to_string(),
-        Box::pin(
+        provider_sse_bytes(
             stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(first)])
                 .chain(futures_util::stream::pending()),
         ),
@@ -626,7 +633,9 @@ async fn direct_sse_projection_times_out_when_provider_only_sends_keepalives() {
     });
     let mut stream = observed_sse_client_stream_with_timeout(
         "provider".to_string(),
-        Box::pin(stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(first)]).chain(keepalives)),
+        provider_sse_bytes(
+            stream::iter(vec![Ok::<Vec<u8>, V3ProviderError>(first)]).chain(keepalives),
+        ),
         V3RuntimeStreamObservation::default(),
         std::time::Duration::from_millis(20),
         None,
@@ -713,7 +722,7 @@ async fn inbound_sse_usage_extraction_records_chat_usage_into_stream_observation
     let usage_observation = V3RuntimeStreamObservation::default();
     let mut client_stream = observed_sse_client_stream(
         provider_id.clone(),
-        Box::pin(stream),
+        provider_sse_bytes(stream),
         usage_observation.clone(),
         None,
         crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
@@ -737,7 +746,7 @@ async fn guard_initial_direct_sse_provider_failure_times_out_on_hung_provider() 
     // 正向：provider 返回 200 但 SSE 首帧挂起（连接保持、无数据）时必须
     // fail-fast 归一化为 transport Error01（provider_response_sse_first_event_timeout），
     // 进入错误链触发 reselect/Error06，而不是无限等待 -> 客户端超时/EOF。
-    let hung: V3ProviderSseStream = Box::pin(futures_util::stream::pending::<
+    let hung: V3ProviderSseStream = provider_sse_bytes(futures_util::stream::pending::<
         Result<Vec<u8>, V3ProviderError>,
     >());
     let result = guard_initial_direct_sse_provider_failure_with_timeout(
@@ -774,7 +783,7 @@ async fn guard_initial_direct_sse_provider_failure_does_not_extend_deadline_for_
             (),
         ))
     });
-    let stream: V3ProviderSseStream = Box::pin(keepalives);
+    let stream: V3ProviderSseStream = provider_sse_bytes(keepalives);
     let result = guard_initial_direct_sse_provider_failure_with_timeout(
         "keepalive-only-provider",
         stream,
@@ -797,7 +806,8 @@ async fn guard_initial_direct_sse_provider_failure_accepts_prompt_first_frame() 
         "delta": "hi"
     });
     let wire = format!("data: {}\n\n", delta).into_bytes();
-    let stream: V3ProviderSseStream = Box::pin(futures_util::stream::once(async move { Ok(wire) }));
+    let stream: V3ProviderSseStream =
+        provider_sse_bytes(futures_util::stream::once(async move { Ok(wire) }));
     let mut guarded = guard_initial_direct_sse_provider_failure_with_timeout(
         "prompt-provider",
         stream,
@@ -817,7 +827,7 @@ async fn direct_sse_guard_rejects_typed_responses_shape_before_client_commit() {
     let malformed =
         b"data: {\"type\":\"response.output_item.done\",\"item\":\"not-an-object\"}\n\n".to_vec();
     let stream: V3ProviderSseStream =
-        Box::pin(futures_util::stream::once(async move { Ok(malformed) }));
+        provider_sse_bytes(futures_util::stream::once(async move { Ok(malformed) }));
     let result = guard_initial_direct_sse_provider_failure_with_timeout(
         "malformed-provider",
         stream,
@@ -836,7 +846,7 @@ async fn direct_sse_guard_rejects_typed_responses_shape_before_client_commit() {
 async fn direct_sse_guard_accepts_structured_function_call_arguments_before_client_commit() {
     let compatible = b"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"apply_patch\",\"arguments\":{\"patch\":\"*** Begin Patch\"}}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"apply_patch\",\"arguments\":{\"patch\":\"*** Begin Patch\"}}]}}\n\n".to_vec();
     let stream: V3ProviderSseStream =
-        Box::pin(futures_util::stream::once(async move { Ok(compatible) }));
+        provider_sse_bytes(futures_util::stream::once(async move { Ok(compatible) }));
     let mut guarded = guard_initial_direct_sse_provider_failure_with_timeout(
         "structured-arguments-provider",
         stream,
@@ -856,7 +866,7 @@ async fn direct_sse_guard_rejects_untyped_cc_sol_frame_before_client_commit() {
 "
     .to_vec();
     let stream: V3ProviderSseStream =
-        Box::pin(futures_util::stream::once(async move { Ok(malformed) }));
+        provider_sse_bytes(futures_util::stream::once(async move { Ok(malformed) }));
     let result = guard_initial_direct_sse_provider_failure_with_timeout(
         "cc-sol",
         stream,
@@ -874,7 +884,7 @@ async fn direct_sse_guard_rejects_untyped_cc_sol_frame_before_client_commit() {
 async fn direct_sse_guard_uses_provider_protocol_for_openai_chat_first_frame() {
     let chat_chunk = b"data: {\"id\":\"chatcmpl_protocol\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n".to_vec();
     let stream: V3ProviderSseStream =
-        Box::pin(futures_util::stream::once(async move { Ok(chat_chunk) }));
+        provider_sse_bytes(futures_util::stream::once(async move { Ok(chat_chunk) }));
     let mut guarded = guard_initial_direct_sse_provider_failure_with_timeout(
         "chat-provider",
         stream,
@@ -891,7 +901,7 @@ async fn direct_sse_guard_uses_provider_protocol_for_openai_chat_first_frame() {
 async fn direct_sse_projection_keeps_post_first_frame_provider_error_on_live_stream() {
     let first =
         b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec();
-    let source: V3ProviderSseStream = Box::pin(futures_util::stream::iter(vec![
+    let source: V3ProviderSseStream = provider_sse_bytes(futures_util::stream::iter(vec![
         Ok(first),
         Err(V3ProviderError::ResponseBody {
             request_id: "req".to_string(),

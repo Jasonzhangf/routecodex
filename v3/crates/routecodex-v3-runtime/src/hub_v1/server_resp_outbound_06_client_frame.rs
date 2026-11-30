@@ -220,7 +220,7 @@ mod tests {
             .expect("valid Responses input must produce a committed stream");
         stream
             .map(|frame| {
-                let text = String::from_utf8(frame).expect("SSE frame must be UTF-8");
+                let text = String::from_utf8(frame.to_vec()).expect("SSE frame must be UTF-8");
                 let data = text
                     .lines()
                     .find_map(|line| line.strip_prefix("data: "))

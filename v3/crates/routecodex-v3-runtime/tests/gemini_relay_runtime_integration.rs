@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
@@ -597,7 +598,7 @@ impl ResponsesTransport for ControlledSseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -637,7 +638,7 @@ impl ResponsesTransport for RecoverySseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -668,7 +669,9 @@ impl ResponsesTransport for StaticSseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok))),
+            Box::pin(futures_util::stream::iter(
+                chunks.into_iter().map(|chunk| Ok(Bytes::from(chunk))),
+            )),
         ))
     }
 }
@@ -752,7 +755,7 @@ async fn sse_runtime_enters_response_chat_process_and_preserves_thought_signatur
     };
     let events = stream.collect::<Vec<_>>().await;
     assert_eq!(events.len(), 1);
-    let event = String::from_utf8(events.into_iter().next().unwrap()).unwrap();
+    let event = String::from_utf8(events.into_iter().next().unwrap().to_vec()).unwrap();
     let payload: Value = serde_json::from_str(event.trim_start_matches("data: ").trim()).unwrap();
     let part = &payload["candidates"][0]["content"]["parts"][0];
     assert_eq!(part["thought"], true);
@@ -842,10 +845,10 @@ async fn sse_runtime_commits_complete_attempt_only_after_provider_terminal() {
         V3GeminiRelayClientBody::Json(_) => panic!("expected SSE client body"),
     };
     let first = stream.next().await.expect("first Gemini SSE frame");
-    assert!(String::from_utf8(first).unwrap().contains("first"));
+    assert!(std::str::from_utf8(&first).unwrap().contains("first"));
     let remaining = stream.collect::<Vec<_>>().await;
     assert_eq!(remaining.len(), 1);
-    let terminal = String::from_utf8(remaining.into_iter().next().unwrap()).unwrap();
+    let terminal = String::from_utf8(remaining.into_iter().next().unwrap().to_vec()).unwrap();
     assert!(terminal.contains("\"finishReason\":\"STOP\""));
     assert!(!terminal.contains("[DONE]"));
 }
@@ -1316,9 +1319,7 @@ async fn broker_terminal_validation_does_not_hold_a_fresh_request() {
     };
     let committed = first_stream.collect::<Vec<_>>().await;
     assert_eq!(committed.len(), 1);
-    assert!(String::from_utf8(committed[0].clone())
-        .unwrap()
-        .contains("done"));
+    assert!(std::str::from_utf8(&committed[0]).unwrap().contains("done"));
 }
 
 #[tokio::test]

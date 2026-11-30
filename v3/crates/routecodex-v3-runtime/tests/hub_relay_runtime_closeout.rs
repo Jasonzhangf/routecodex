@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS;
@@ -122,7 +123,7 @@ impl ResponsesTransport for JsonThenSseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -184,7 +185,7 @@ impl ResponsesTransport for OpenAiChatContentFilterTransport {
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(stream),
+                Box::pin(stream.map(|item| item.map(Bytes::from))),
             ));
         }
         Ok(V3ProviderResp14Raw::from_json(
@@ -954,7 +955,7 @@ impl ResponsesTransport for CompletedTextSseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -986,7 +987,7 @@ impl ResponsesTransport for ContinuousNonTerminalSseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1336,7 +1337,7 @@ impl ResponsesTransport for ResponsesIncompleteExhaustionTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(frames)),
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1374,7 +1375,7 @@ impl ResponsesTransport for ResponsesOutputCapTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(frames)),
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1468,7 +1469,7 @@ impl ResponsesTransport for ResponsesDuplicateToolIdentityThenSuccessTransport {
                 request.provider_id().to_string(),
                 200,
                 headers,
-                Box::pin(futures_util::stream::iter([Ok(frame.into_bytes())])),
+                Box::pin(futures_util::stream::iter([Ok(Bytes::from(frame))])),
             ));
         }
         Ok(V3ProviderResp14Raw::from_json(
@@ -1731,9 +1732,9 @@ impl ResponsesTransport for ResponsesSseUnterminatedFramingTransport {
             }],
             // JSON 感知分帧：未闭合 JSON（缺 `}`）时空行不结束帧，流结束
             // 后仍是 UnterminatedFrame——transport 层 framing 错误。
-            Box::pin(futures_util::stream::iter([Ok(
-                b"data: {\"delta\":\"partial\"\n\n".to_vec(),
-            )])),
+            Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+                b"data: {\"delta\":\"partial\"\n\n",
+            ))])),
         ))
     }
 }
@@ -1754,9 +1755,9 @@ impl ResponsesTransport for ResponsesSseMalformedEventJsonTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter([Ok(
-                b"event: response.output_item.added\ndata: {\"item\":}\n\n".to_vec(),
-            )])),
+            Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+                b"event: response.output_item.added\ndata: {\"item\":}\n\n",
+            ))])),
         ))
     }
 }
@@ -1783,7 +1784,7 @@ impl ResponsesTransport for ResponsesSseTerminalMissingTransport {
                 "data: [DONE]\n\n",
             )
             .as_bytes()
-            .to_vec())])),
+            .to_vec().into())])),
         ))
     }
 }

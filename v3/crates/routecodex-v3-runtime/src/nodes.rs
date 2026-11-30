@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::pin::Pin;
-use std::task::{Context, Poll};
 
 pub(crate) use crate::execution_control::{
     V3AttemptBudget, V3AttemptStoreError, V3CommittedClientSseBuilder, V3SseAttemptFrame,
@@ -230,31 +229,9 @@ pub struct V3Execution11ProtocolDecision {
 
 pub type V3ClientSseStream =
     Pin<Box<dyn Stream<Item = Result<Vec<u8>, V3Error01SourceRaised>> + Send>>;
+#[cfg(test)]
 pub(crate) type V3ProviderAttemptSseInnerStream =
     Pin<Box<dyn Stream<Item = crate::shared_parts::V3DirectSourceResult<Vec<u8>>> + Send>>;
-pub(crate) struct V3ProviderAttemptSseStream {
-    inner: V3ProviderAttemptSseInnerStream,
-}
-
-impl V3ProviderAttemptSseStream {
-    pub(crate) fn new(inner: V3ProviderAttemptSseInnerStream) -> Self {
-        Self { inner }
-    }
-}
-
-impl Stream for V3ProviderAttemptSseStream {
-    type Item = crate::shared_parts::V3DirectSourceResult<Vec<u8>>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.inner).poll_next(cx)
-    }
-}
-
-impl fmt::Debug for V3ProviderAttemptSseStream {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("V3ProviderAttemptSseStream(<provider-attempt>)")
-    }
-}
 
 pub enum V3ClientBody {
     Json(Value),

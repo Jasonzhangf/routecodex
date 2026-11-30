@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use futures_util::Stream;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,6 +13,37 @@ use routecodex_v3_provider_responses::{
     V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthProbePermit, V3ProviderHealthStore,
 };
 use routecodex_v3_target::{V3ActiveKeyIdentity, V3Target10ConcreteProviderSelected};
+
+pub(crate) struct V3SharedProviderAttemptSseStream {
+    inner: Pin<Box<dyn Stream<Item = crate::shared_parts::V3DirectSourceResult<Bytes>> + Send>>,
+}
+
+impl V3SharedProviderAttemptSseStream {
+    pub(crate) fn new<S, B>(inner: S) -> Self
+    where
+        S: Stream<Item = crate::shared_parts::V3DirectSourceResult<B>> + Send + 'static,
+        B: Into<Bytes> + 'static,
+    {
+        use futures_util::StreamExt;
+        Self {
+            inner: Box::pin(inner.map(|item| item.map(Into::into))),
+        }
+    }
+}
+
+impl Stream for V3SharedProviderAttemptSseStream {
+    type Item = crate::shared_parts::V3DirectSourceResult<Bytes>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.inner.as_mut().poll_next(cx)
+    }
+}
+
+impl fmt::Debug for V3SharedProviderAttemptSseStream {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("V3SharedProviderAttemptSseStream(<provider-attempt>)")
+    }
+}
 
 const V3_COMMITTED_SSE_ATTEMPT_MAX_BYTES: usize = 64 * 1024 * 1024;
 const V3_COMMITTED_SSE_ATTEMPT_MAX_FRAMES: usize = 262_144;
@@ -40,13 +72,16 @@ pub(crate) enum V3SseFrameDisposition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct V3SseAttemptFrame {
-    pub(crate) bytes: Vec<u8>,
+    pub(crate) bytes: Bytes,
     pub(crate) disposition: V3SseFrameDisposition,
 }
 
 impl V3SseAttemptFrame {
-    pub(crate) fn new(bytes: Vec<u8>, disposition: V3SseFrameDisposition) -> Self {
-        Self { bytes, disposition }
+    pub(crate) fn new(bytes: impl Into<Bytes>, disposition: V3SseFrameDisposition) -> Self {
+        Self {
+            bytes: bytes.into(),
+            disposition,
+        }
     }
 }
 
@@ -708,14 +743,14 @@ impl Drop for V3AttemptReservation {
 /// code may consume or observe the replay, but cannot manufacture an empty or
 /// terminal-incomplete stream and call it committed.
 pub struct V3CommittedClientSseStream {
-    inner: Pin<Box<dyn Stream<Item = Vec<u8>> + Send>>,
+    inner: Pin<Box<dyn Stream<Item = Bytes> + Send>>,
     next_frame_index: usize,
     terminal_frame_index: usize,
     /// Complete committed business result of the sealed attempt, shared with
     /// the replay iterator instead of copied. Chat Process governance reads it
     /// to decide bounded refill from the governed result; the client stream
     /// keeps replaying exactly the same frames.
-    sealed_frames: Option<std::sync::Arc<Vec<Vec<u8>>>>,
+    sealed_frames: Option<std::sync::Arc<Vec<Bytes>>>,
 }
 
 /// Runtime-issued proof that one provider attempt reached a protocol-valid
@@ -754,13 +789,13 @@ impl V3AttemptSuccessReceipt {
 }
 
 struct V3ReservedCommittedSseReplay {
-    frames: std::sync::Arc<Vec<Vec<u8>>>,
+    frames: std::sync::Arc<Vec<Bytes>>,
     next: usize,
     _reservation: V3AttemptReservation,
 }
 
 impl Stream for V3ReservedCommittedSseReplay {
-    type Item = Vec<u8>;
+    type Item = Bytes;
 
     fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let item = self.frames.get(self.next).cloned();
@@ -778,7 +813,7 @@ impl fmt::Debug for V3CommittedClientSseStream {
 }
 
 impl Stream for V3CommittedClientSseStream {
-    type Item = Vec<u8>;
+    type Item = Bytes;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match self.inner.as_mut().poll_next(cx) {
@@ -815,7 +850,7 @@ impl V3CommittedClientSseStream {
 
     /// Every committed business frame of the sealed attempt, in order.
     ///
-    pub(crate) fn sealed_frames(&self) -> std::sync::Arc<Vec<Vec<u8>>> {
+    pub(crate) fn sealed_frames(&self) -> std::sync::Arc<Vec<Bytes>> {
         self.sealed_frames
             .clone()
             .unwrap_or_else(|| std::sync::Arc::new(Vec::new()))
@@ -843,7 +878,7 @@ impl V3ObservedCommittedSseStream {
 }
 
 impl Stream for V3ObservedCommittedSseStream {
-    type Item = Vec<u8>;
+    type Item = Bytes;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match Pin::new(&mut self.source).poll_next(cx) {
@@ -881,7 +916,7 @@ impl Drop for V3ObservedCommittedSseStream {
 /// of the protocol-validating projected stream is the only call site allowed
 /// to seal it into `V3CommittedClientSseStream`.
 pub(crate) struct V3CommittedClientSseBuilder {
-    frames: Vec<Vec<u8>>,
+    frames: Vec<Bytes>,
     byte_len: usize,
     terminal_frame_index: Option<usize>,
     limits: V3AttemptStoreLimits,
@@ -906,7 +941,8 @@ impl V3CommittedClientSseBuilder {
         })
     }
 
-    pub(crate) fn push(&mut self, frame: Vec<u8>) -> Result<(), V3AttemptStoreError> {
+    pub(crate) fn push(&mut self, frame: impl Into<Bytes>) -> Result<(), V3AttemptStoreError> {
+        let frame = frame.into();
         if frame.is_empty() {
             return Err(V3AttemptStoreError::InvalidAttemptState(
                 "provider response event codec produced an empty frame".to_string(),
@@ -945,7 +981,7 @@ impl V3CommittedClientSseBuilder {
         let mut new_bytes = 0usize;
         let mut rewritten = Vec::with_capacity(self.frames.len());
         for frame in std::mem::take(&mut self.frames) {
-            let frame = rewrite(frame);
+            let frame = Bytes::from(rewrite(frame.to_vec()));
             if frame.is_empty() {
                 return Err(V3AttemptStoreError::InvalidAttemptState(
                     "committed SSE frame rewrite produced an empty frame".to_string(),
@@ -982,7 +1018,12 @@ impl V3CommittedClientSseBuilder {
         E: From<V3AttemptStoreError>,
     {
         self.ensure_fully_buffered("whole-attempt response hook")?;
-        let Some((frames, terminal)) = rewrite(&self.frames)? else {
+        let materialized = self
+            .frames
+            .iter()
+            .map(|frame| frame.to_vec())
+            .collect::<Vec<_>>();
+        let Some((frames, terminal)) = rewrite(&materialized)? else {
             return Ok(());
         };
         self.adopt_rewritten_attempt(frames, terminal)
@@ -1021,12 +1062,12 @@ impl V3CommittedClientSseBuilder {
             self.reservation.bytes = bytes;
         }
         self.byte_len = bytes;
-        self.frames = frames;
+        self.frames = frames.into_iter().map(Bytes::from).collect();
         self.terminal_frame_index = Some(terminal);
         Ok(())
     }
 
-    pub(crate) fn frames(&self) -> &[Vec<u8>] {
+    pub(crate) fn frames(&self) -> &[Bytes] {
         &self.frames
     }
 

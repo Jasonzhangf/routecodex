@@ -322,7 +322,7 @@ async fn materialize_gemini_provider_events(
 }
 
 fn merge_first_chunk_back_into_provider_stream(
-    first_chunk: Result<Vec<u8>, routecodex_v3_provider_responses::V3ProviderError>,
+    first_chunk: Result<bytes::Bytes, routecodex_v3_provider_responses::V3ProviderError>,
     tail: routecodex_v3_provider_responses::V3ProviderSseStream,
 ) -> routecodex_v3_provider_responses::V3ProviderSseStream {
     use futures_util::stream;

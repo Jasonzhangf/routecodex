@@ -4717,6 +4717,7 @@ features:
   - routecodex-v3-runtime
   owner_files:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   resource_bindings:
@@ -4727,6 +4728,7 @@ features:
   - v3.runtime.responses_observability
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   forbidden_paths:
@@ -4877,12 +4879,14 @@ features:
   - routecodex-v3-runtime
   owner_files:
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_client_sse_collapse.rs
   - v3/crates/routecodex-v3-runtime/src/nodes.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_client_sse_collapse.rs
   - v3/crates/routecodex-v3-runtime/src/nodes.rs

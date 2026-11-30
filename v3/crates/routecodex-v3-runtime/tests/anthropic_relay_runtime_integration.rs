@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
@@ -126,7 +127,7 @@ data: {"type":"message_stop"}
     ]);
     let materialized = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Anthropic,
-        Box::pin(stream),
+        Box::pin(stream.map(|item| item.map(Bytes::from))),
     )
     .await
     .expect(
@@ -193,7 +194,7 @@ data: {"type":"message_stop"}
     ]);
     let sse_response = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Anthropic,
-        Box::pin(stream),
+        Box::pin(stream.map(|item| item.map(Bytes::from))),
     )
     .await
     .expect("provider refusal must remain representable output");
@@ -278,7 +279,7 @@ data: {"type":"message_stop"}
     ]);
     let sse_err = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Anthropic,
-        Box::pin(unknown_stream),
+        Box::pin(unknown_stream.map(|item| item.map(Bytes::from))),
     )
     .await
     .expect_err("unknown Anthropic SSE stop_reason must fail explicitly");
@@ -316,7 +317,7 @@ data: {"type":"message_stop"}
     ]);
     let sse_response = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Anthropic,
-        Box::pin(stream),
+        Box::pin(stream.map(|item| item.map(Bytes::from))),
     )
     .await
     .expect("contradictory optional stop_sequence with end_turn in SSE must warn and preserve deliverable text");
@@ -890,10 +891,11 @@ async fn sse_projection_accepts_live_data_only_text_delta_frames() {
         .to_vec()),
         Ok(b"data: [DONE]\n\n".to_vec()),
     ]);
-    let canonical_response =
-        materialize_v3_responses_provider_sse_as_canonical_response(Box::pin(stream))
-            .await
-            .unwrap();
+    let canonical_response = materialize_v3_responses_provider_sse_as_canonical_response(Box::pin(
+        stream.map(|item| item.map(Bytes::from)),
+    ))
+    .await
+    .unwrap();
     assert_eq!(canonical_response["output"][0]["type"], "message");
     assert_eq!(
         canonical_response["output"][0]["content"][0]["type"],
@@ -923,10 +925,11 @@ async fn structured_sse_contract_preserves_reasoning_tool_and_terminal_order() {
         Ok(b"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc_1\",\"delta\":\"{\\\"q\\\":\\\"beta\\\"}\"}\n\n".to_vec()),
         Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_sse_1\",\"status\":\"completed\"}}\n\n".to_vec()),
     ]);
-    let canonical_response =
-        materialize_v3_responses_provider_sse_as_canonical_response(Box::pin(stream))
-            .await
-            .unwrap();
+    let canonical_response = materialize_v3_responses_provider_sse_as_canonical_response(Box::pin(
+        stream.map(|item| item.map(Bytes::from)),
+    ))
+    .await
+    .unwrap();
     assert_eq!(canonical_response["output"].as_array().unwrap().len(), 2);
     let client_events = project_v3_responses_json_as_anthropic_events(&canonical_response).unwrap();
     let client = project_v3_anthropic_client_events(client_events);
@@ -995,7 +998,7 @@ data: {"type":"response.completed","response":{"id":"resp_thinking_sse","status"
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1029,7 +1032,7 @@ data: {"type":"response.reasoning_summary_text.delta","output_index":0,"item_id"
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1069,7 +1072,7 @@ data: {"type":"response.output_text.delta","delta":"progress"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }

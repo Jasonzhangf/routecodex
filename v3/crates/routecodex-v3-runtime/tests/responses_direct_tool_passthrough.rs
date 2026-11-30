@@ -111,8 +111,8 @@ impl ResponsesTransport for DirectMalformedSseAttemptTransport {
                     "data: {\"type\":\"response.output_text.delta\",\"response_id\":\"resp_failed_attempt_malformed\",\"delta\":\"partial\"}\n\n",
                 )
                 .as_bytes()
-                .to_vec()),
-                Ok(b"data: {malformed-json}\n\n".to_vec()),
+                .to_vec().into()),
+                Ok(bytes::Bytes::from_static(b"data: {malformed-json}\n\n")),
             ])),
         ))
     }
@@ -140,13 +140,13 @@ impl ResponsesTransport for DirectFailedTerminalSseAttemptTransport {
                     "data: {\"type\":\"response.output_text.delta\",\"response_id\":\"resp_failed_attempt_event\",\"delta\":\"partial\"}\n\n",
                 )
                 .as_bytes()
-                .to_vec()),
+                .to_vec().into()),
                 Ok(concat!(
                     "event: response.failed\n",
                     "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_failed_attempt_event\",\"status\":\"failed\",\"error\":{\"code\":\"HTTP_503\",\"message\":\"provider failed after delta\"}}}\n\n",
                 )
                 .as_bytes()
-                .to_vec()),
+                .to_vec().into()),
             ])),
         ))
     }
@@ -200,7 +200,7 @@ impl ResponsesTransport for DirectTerminalSseTransport {
                 "data: [DONE]\n\n",
             )
             .as_bytes()
-            .to_vec())])),
+            .to_vec().into())])),
         ))
     }
 }
@@ -393,7 +393,7 @@ async fn terminal_sse_success_seals_replay_without_blocking_a_fresh_request() {
     };
     let mut text = String::new();
     while let Some(chunk) = body.next().await {
-        text.push_str(&String::from_utf8(chunk).expect("UTF-8"));
+        text.push_str(std::str::from_utf8(&chunk).expect("UTF-8"));
     }
     assert!(text.contains("response.completed"), "{text}");
     assert!(text.contains("[DONE]"), "{text}");

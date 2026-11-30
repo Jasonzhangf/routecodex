@@ -1,6 +1,8 @@
 #![allow(clippy::manual_contains)]
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
     ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderHttpFailure,
@@ -486,24 +488,27 @@ impl ResponsesTransport for PartialClientDisconnectSseTransport {
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(futures_util::stream::iter([
-                    partial,
-                    Err(if self.typed_disconnect {
-                        V3ProviderError::ClientDisconnect {
-                            request_id,
-                            provider_id,
-                        }
-                    } else {
-                        // Counterexample: the pre-fix codec stringified the typed
-                        // disconnect, so the collector saw an ordinary transport
-                        // failure after partial business content.
-                        V3ProviderError::Transport {
-                            request_id,
-                            provider_id,
-                            reason: "client disconnected without typed handoff".to_string(),
-                        }
-                    }),
-                ])),
+                Box::pin(
+                    futures_util::stream::iter([
+                        partial,
+                        Err(if self.typed_disconnect {
+                            V3ProviderError::ClientDisconnect {
+                                request_id,
+                                provider_id,
+                            }
+                        } else {
+                            // Counterexample: the pre-fix codec stringified the typed
+                            // disconnect, so the collector saw an ordinary transport
+                            // failure after partial business content.
+                            V3ProviderError::Transport {
+                                request_id,
+                                provider_id,
+                                reason: "client disconnected without typed handoff".to_string(),
+                            }
+                        }),
+                    ])
+                    .map(|item| item.map(Bytes::from)),
+                ),
             ));
         }
         Ok(V3ProviderResp14Raw::from_sse(
@@ -521,7 +526,7 @@ data: [DONE]
 
 "#
                 .to_vec()),
-            ])),
+            ]).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -751,7 +756,7 @@ async fn partial_content_with_untyped_disconnect_cools_and_reselects_counterexam
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(
@@ -817,7 +822,7 @@ impl ResponsesTransport for ResponsesIncompleteThenChatSuccessTransport {
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(futures_util::stream::iter(frames)),
+                Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
             ));
         }
         let frames = vec![
@@ -837,7 +842,7 @@ impl ResponsesTransport for ResponsesIncompleteThenChatSuccessTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(frames)),
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -904,7 +909,7 @@ impl ResponsesTransport for IncompleteWireThenChatSuccessTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(frames)),
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -952,7 +957,7 @@ impl ResponsesTransport for AnthropicOutputCapThroughChatEntryTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(frames)),
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -982,7 +987,9 @@ impl ResponsesTransport for PostCommitRecoverySseTransport {
                 request.provider_id().to_string(),
                 200,
                 vec![],
-                Box::pin(futures_util::stream::iter([first, failure])),
+                Box::pin(
+                    futures_util::stream::iter([first, failure]).map(|item| item.map(Bytes::from)),
+                ),
             ));
         }
         let stream = futures_util::stream::iter([Ok::<Vec<u8>, V3ProviderError>(
@@ -998,7 +1005,7 @@ data: [DONE]
             provider_id,
             200,
             vec![],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1047,7 +1054,7 @@ data: [DONE]
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            Some((Ok(chunk), chunks))
+            Some((Ok(Bytes::from(chunk)), chunks))
         });
         Ok(V3ProviderResp14Raw::from_sse(
             request.request_id().to_string(),
@@ -1100,7 +1107,7 @@ async fn responses_provider_incomplete_projects_chat_length_usage_and_done() {
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(text.contains("primary-partial-must-not-commit"), "{text}");
@@ -1149,7 +1156,7 @@ async fn responses_provider_usage_respects_chat_client_opt_out() {
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(text.contains("\"finish_reason\":\"length\""), "{text}");
@@ -1230,7 +1237,7 @@ async fn responses_provider_empty_incomplete_reselects_and_delivers_healthy_seco
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     let frames: Vec<Value> = text
@@ -1294,7 +1301,7 @@ async fn openai_chat_provider_incomplete_preserves_original_attempt() {
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(!text.contains("secondary-after-incomplete"), "{text}");
@@ -1345,7 +1352,7 @@ async fn anthropic_provider_refusal_preserves_original_attempt() {
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(!text.contains("secondary-after-incomplete"), "{text}");
@@ -1405,7 +1412,7 @@ async fn anthropic_provider_output_cap_through_chat_entry_commits_partial_output
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(text.contains("capped-partial-output"), "{text}");
@@ -1448,7 +1455,7 @@ async fn post_first_frame_provider_failure_hands_off_without_client_error_event(
     let frames = stream.collect::<Vec<_>>().await;
     let text = frames
         .into_iter()
-        .map(|frame| String::from_utf8(frame).unwrap())
+        .map(|frame| String::from_utf8(frame.to_vec()).unwrap())
         .collect::<String>();
     let provider_ids = transport.provider_ids.lock().unwrap().clone();
     assert!(
@@ -1528,7 +1535,7 @@ async fn chat_relay_progressing_sse_completes_past_request_timeout() {
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(String::from_utf8)
+        .map(|frame| String::from_utf8(frame.to_vec()))
         .collect::<Result<String, _>>()
         .unwrap();
     assert!(text.contains("primary-progress"), "{text}");
@@ -1806,7 +1813,7 @@ impl ResponsesTransport for SseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1843,7 +1850,7 @@ async fn sse_runtime_preserves_split_frames_tool_delta_terminal_and_done_order()
     let events = stream.collect::<Vec<_>>().await;
     let events = events
         .into_iter()
-        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(events.len(), 4);
     assert_eq!(
@@ -1918,7 +1925,7 @@ data: [DONE]
     let events = stream.collect::<Vec<_>>().await;
     let events = events
         .into_iter()
-        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(events.len(), 3);
     let reasoning_payload: Value =
@@ -1980,7 +1987,7 @@ data: [DONE]
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(|bytes| String::from_utf8(bytes).unwrap())
+        .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(events.len(), 4);
     let terminal: Value =
@@ -2040,7 +2047,9 @@ impl ResponsesTransport for StaticSseTransport {
             request.provider_id().to_string(),
             200,
             vec![],
-            Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok))),
+            Box::pin(futures_util::stream::iter(
+                chunks.into_iter().map(|chunk| Ok(Bytes::from(chunk))),
+            )),
         ))
     }
 }
@@ -2071,7 +2080,9 @@ data: [DONE]
             provider_id,
             200,
             vec![],
-            Box::pin(futures_util::stream::iter([terminal, failure])),
+            Box::pin(
+                futures_util::stream::iter([terminal, failure]).map(|item| item.map(Bytes::from)),
+            ),
         ))
     }
 }
@@ -2091,7 +2102,7 @@ impl ResponsesTransport for ControlledSseTransport {
             request.provider_id().to_string(),
             200,
             vec![],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -2127,7 +2138,7 @@ impl ResponsesTransport for RecoverySseTransport {
             request.provider_id().to_string(),
             200,
             vec![],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -2324,14 +2335,14 @@ async fn sse_done_before_terminal_fails_and_terminal_without_done_succeeds() {
     );
     let done_frames = items
         .iter()
-        .filter(|chunk| chunk.as_slice() == b"data: [DONE]\n\n")
+        .filter(|chunk| chunk.as_ref() == b"data: [DONE]\n\n")
         .count();
     assert_eq!(
         done_frames, 1,
         "gateway must append exactly one client [DONE]: {items:?}"
     );
     assert_eq!(
-        items.last().map(Vec::as_slice),
+        items.last().map(Bytes::as_ref),
         Some(b"data: [DONE]\n\n".as_slice()),
         "the single [DONE] must be the final client frame: {items:?}"
     );
@@ -3023,7 +3034,7 @@ data: [DONE]
     let committed = successful_stream.collect::<Vec<_>>().await;
     let committed_text = committed
         .into_iter()
-        .map(|frame| String::from_utf8(frame).unwrap())
+        .map(|frame| String::from_utf8(frame.to_vec()).unwrap())
         .collect::<String>();
     assert!(committed_text.contains("done"), "{committed_text}");
     assert!(committed_text.contains("[DONE]"), "{committed_text}");
@@ -3190,7 +3201,7 @@ data: [DONE]
         .collect::<Vec<_>>()
         .await
         .into_iter()
-        .map(|frame| String::from_utf8(frame).unwrap())
+        .map(|frame| String::from_utf8(frame.to_vec()).unwrap())
         .collect::<String>();
     assert!(first_text.contains("done"), "{first_text}");
 }
@@ -3900,7 +3911,9 @@ impl ResponsesTransport for AnthropicSseTransport {
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok))),
+            Box::pin(futures_util::stream::iter(
+                chunks.into_iter().map(|chunk| Ok(Bytes::from(chunk))),
+            )),
         ))
     }
 }

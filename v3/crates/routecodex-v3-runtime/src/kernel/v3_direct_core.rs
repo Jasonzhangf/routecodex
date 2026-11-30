@@ -8,10 +8,7 @@
 //   -> client frame，失败走统一 failure policy 循环。
 // 协议差异全部收敛在 `V3DirectProtocolCodec`。
 
-pub async fn execute_v3_direct_runtime_kernel_core<
-    C,
-    T: ResponsesTransport + ?Sized + 'static,
->(
+pub async fn execute_v3_direct_runtime_kernel_core<C, T: ResponsesTransport + ?Sized + 'static>(
     control: C::Control,
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -202,9 +199,10 @@ where
                 manifest,
                 C::server_id(&standardized),
             ),
-            is_compaction: request_is_compaction || C::endpoint(&standardized)
-                .trim_end_matches('/')
-                .ends_with("/responses/compact"),
+            is_compaction: request_is_compaction
+                || C::endpoint(&standardized)
+                    .trim_end_matches('/')
+                    .ends_with("/responses/compact"),
             now_epoch_ms,
         },
     );
@@ -245,14 +243,14 @@ where
         crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::OpaqueHit(
             resolved_target.opaque_hit,
         );
-    let mut failed_candidates = BTreeMap::new();
-    let mut request_local_busy_candidates = BTreeSet::new();
+    let mut failed_candidates = crate::hub_v1::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
+        crate::hub_v1::skeleton::unified_attempt::V3SelectedWireDialect,
+    >::new(BTreeMap::new(), BTreeSet::new());
     let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
     let mut active_episode = None::<V3ActiveKeyEpisode>;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut send_attempts = 0usize;
-    let mut retry_backoff_step = 0usize;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut provider_response_snapshot = None;
@@ -290,7 +288,7 @@ where
             &provider_health,
             active_keys.clone(),
             &failed_candidates,
-            &request_local_busy_candidates,
+            &failed_candidates.busy_candidates,
             now_epoch_ms,
             0,
             allow_exhaustion_rescue_probe,
@@ -363,8 +361,7 @@ where
             }
         };
         *C::body_mut(&mut standardized) = planned_request;
-        failed_candidates = plan.request_local_excluded_candidates;
-        request_local_busy_candidates = BTreeSet::new();
+        failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates);
         let expanded = plan.expanded;
         target_source =
             crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::Expanded(
@@ -372,15 +369,15 @@ where
             );
         let selected = plan.selected;
         if !matches!(
-            crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
-                &selected,
-                &failed_candidates,
-                &provider_health,
-                now_epoch_ms,
-                &mut retry_backoff_step,
-                attempt_budget.residence_deadline(),
-            )
-            .await,
+            failed_candidates
+                .prepare_candidate(
+                    &selected,
+                    &provider_health,
+                    now_epoch_ms,
+                    attempt_budget.residence_deadline(),
+                    None,
+                )
+                .await,
             crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
         ) {
             let mut observability = build_v3_direct_runtime_observability(
@@ -408,7 +405,10 @@ where
         if active_episode.as_ref().map(|episode| &episode.selection)
             != selected.active_selection.as_ref()
         {
-            active_episode = selected.active_selection.clone().map(V3ActiveKeyEpisode::new);
+            active_episode = selected
+                .active_selection
+                .clone()
+                .map(V3ActiveKeyEpisode::new);
         }
         let decision = plan.protocol_decision;
         if expands_target {
@@ -445,7 +445,7 @@ where
                 decision.target,
                 expanded.clone(),
                 failed_candidates.clone(),
-                request_local_busy_candidates.clone(),
+                failed_candidates.busy_candidates.clone(),
                 route_policy_pending.clone(),
                 route_policy_scope.clone(),
                 trace,
@@ -700,53 +700,65 @@ where
         };
         trace.push("V3Transport13ResponsesHttpRequest");
         provider_request_snapshot = Some(transport_request.provider_request_projection());
-        if !request_is_compaction && provider_health.provider_blocked_until_compact(
-            &direct_failure_session_scope, &selected.candidate.provider_id,
-        ) {
-            failed_candidates.insert(
-                candidate_key(&selected.candidate),
+        if !request_is_compaction
+            && provider_health.provider_blocked_until_compact(
+                &direct_failure_session_scope,
+                &selected.candidate.provider_id,
+            )
+        {
+            failed_candidates.exclude_candidate(
+                &selected,
                 routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
             );
             continue;
         }
         match crate::provider_failure_runtime_policy::prepare_selected_dispatch(
-            C::policy_target(&policy), Some(&expanded), active_keys.as_deref(), active_episode.as_mut(),
-            &request_execution_control, &provider_health, &direct_failure_session_scope, &mut failed_candidates,
+            C::policy_target(&policy),
+            Some(&expanded),
+            active_keys.as_deref(),
+            active_episode.as_mut(),
+            &request_execution_control,
+            &provider_health,
+            &direct_failure_session_scope,
+            &mut failed_candidates,
             now_epoch_ms.saturating_add(active_dispatch_clock.elapsed().as_millis() as u64),
         ) {
             Ok(true) => {}
             Ok(false) => continue,
-            Err(error) => return direct_runtime_helpers_stream::source_failure_output(
-                runtime_source("V3ProviderHealthStateMutated", error), None, trace,
-                &crate::hooks::register_responses_direct_hooks(),
-            ),
+            Err(error) => {
+                return direct_runtime_helpers_stream::source_failure_output(
+                    runtime_source("V3ProviderHealthStateMutated", error),
+                    None,
+                    trace,
+                    &crate::hooks::register_responses_direct_hooks(),
+                )
+            }
         }
-        send_attempts =
-            match attempt_budget.admit_transport_attempt() {
-                Ok(attempts) => attempts,
-                Err(error) => {
-                    if let Err(release_error) = C::release_after_error(
-                        &control,
-                        manifest,
-                        C::server_id(&standardized),
-                        &standardized,
-                        C::request_id(&standardized),
-                        &mut trace,
-                    ) {
-                        return error_output(
-                            release_error,
-                            trace,
-                            &crate::hooks::register_responses_direct_hooks(),
-                        );
-                    }
-                    return direct_runtime_helpers_stream::source_failure_output(
-                        direct_runtime_helpers_stream::direct_attempt_budget_error_source(error),
-                        last_external_http.clone(),
+        send_attempts = match attempt_budget.admit_transport_attempt() {
+            Ok(attempts) => attempts,
+            Err(error) => {
+                if let Err(release_error) = C::release_after_error(
+                    &control,
+                    manifest,
+                    C::server_id(&standardized),
+                    &standardized,
+                    C::request_id(&standardized),
+                    &mut trace,
+                ) {
+                    return error_output(
+                        release_error,
                         trace,
                         &crate::hooks::register_responses_direct_hooks(),
                     );
                 }
-            };
+                return direct_runtime_helpers_stream::source_failure_output(
+                    direct_runtime_helpers_stream::direct_attempt_budget_error_source(error),
+                    last_external_http.clone(),
+                    trace,
+                    &crate::hooks::register_responses_direct_hooks(),
+                );
+            }
+        };
         runtime_timing.start_external_nonfatal(C::request_id(&standardized), "direct_send");
         last_external_http = None;
         request_execution_control.begin_actual_send();
@@ -1729,7 +1741,7 @@ where
             );
         }
         if provider_status < 400 {
-            if let Err(error) = record_v3_direct_provider_success(
+            if let Err(error) = failed_candidates.settle_success(
                 &attempt_success_receipt,
                 &provider_health,
                 &request_execution_control,
@@ -1738,7 +1750,7 @@ where
                 now_epoch_ms,
             ) {
                 return direct_runtime_helpers_stream::source_failure_output(
-                    error,
+                    runtime_source("V3ProviderHealthStateMutated", error),
                     last_external_http.clone(),
                     trace,
                     &crate::hooks::register_responses_direct_hooks(),
@@ -1779,10 +1791,8 @@ where
                 None => None,
             };
         } else {
-            runtime_timing.finish_external_nonfatal(
-                C::request_id(&standardized),
-                "direct_complete",
-            );
+            runtime_timing
+                .finish_external_nonfatal(C::request_id(&standardized), "direct_complete");
             observability.timing = runtime_timing
                 .finish_runtime_nonfatal(C::request_id(&standardized), "direct_complete");
         }
