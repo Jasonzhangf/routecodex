@@ -25,6 +25,9 @@ const copied = [
   ".github/workflows/test.yml",
   "v3/crates/routecodex-v3-server/src/lib.rs",
   "v3/crates/routecodex-v3-server/src/frame_builders.rs",
+  "v3/crates/routecodex-v3-server/src/frames/http_json.rs",
+  "v3/crates/routecodex-v3-server/src/frames/sse_frames.rs",
+  "v3/crates/routecodex-v3-server/src/frames/ws_frames.rs",
   "v3/crates/routecodex-v3-server/src/session_admission.rs",
   "v3/crates/routecodex-v3-server/tests/multi_listener_server.rs",
   "v3/crates/routecodex-v3-config/src/lib.rs",
@@ -65,7 +68,7 @@ const cases = [
   },
   {
     name: "error SSE receives success keepalive",
-    path: "v3/crates/routecodex-v3-server/src/frame_builders.rs",
+    path: "v3/crates/routecodex-v3-server/src/frames/http_json.rs",
     mutate: (source) =>
       source.replaceAll(
         "v3_client_sse_body(stream, None)",
