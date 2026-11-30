@@ -19,43 +19,112 @@ const state = {
   environment: null,
   environmentError: null,
   cooldownPool: null,
+  cooldownPoolError: null,
+  cooldownLoaded: false,
   activeKeys: null,
+  activeKeysError: null,
+  activeKeysLoaded: false,
   sparkHistory: [],
 };
 
-async function load() {
-  await Promise.all([loadOverview(), loadEnvironment(), loadCooldownAndKeys()]);
-  renderDashboard();
-  refreshGlobalPulse();
+let overviewSeq = 0;
+let environmentSeq = 0;
+let cooldownSeq = 0;
+let activeKeysSeq = 0;
+let overviewInFlight = false;
+let environmentInFlight = false;
+let cooldownInFlight = false;
+let activeKeysInFlight = false;
+
+function load(force = false) {
+  const overviewPromise = triggerOverview(force);
+  const environmentPromise = triggerEnvironment(force);
+  void triggerCooldownPool(force);
+  void triggerActiveKeys(force);
+  // Only await overview/environment so slow or stalled observability calls never block auto-refresh ticks.
+  return Promise.allSettled([overviewPromise, environmentPromise]);
 }
 
-async function loadOverview() {
+async function triggerOverview(force = false) {
+  if (!force && overviewInFlight) return;
+  overviewInFlight = true;
+  const seq = ++overviewSeq;
   try {
-    state.overview = await api("/api/overview");
-    const total = Number(state.overview?.traffic?.total_requests || 0);
+    const overview = await api("/api/overview");
+    if (seq !== overviewSeq) return;
+    state.overview = overview;
+    const total = Number(overview?.traffic?.total_requests || 0);
     state.sparkHistory = [...state.sparkHistory.slice(-11), total];
+    renderDashboard();
+    refreshGlobalPulse();
   } catch (error) {
-    showStatus("err", `overview failed: ${error.message}`);
+    if (seq === overviewSeq) showStatus("err", `overview failed: ${error.message}`);
+  } finally {
+    if (seq === overviewSeq) overviewInFlight = false;
   }
 }
 
-async function loadEnvironment() {
+async function triggerEnvironment(force = false) {
+  if (!force && environmentInFlight) return;
+  environmentInFlight = true;
+  const seq = ++environmentSeq;
   try {
-    state.environment = await api("/api/environment");
+    const env = await api("/api/environment");
+    if (seq !== environmentSeq) return;
+    state.environment = env;
     state.environmentError = null;
   } catch (error) {
+    if (seq !== environmentSeq) return;
     state.environment = null;
     state.environmentError = error.message;
+  } finally {
+    if (seq === environmentSeq) environmentInFlight = false;
+  }
+  if (seq === environmentSeq && state.overview) renderDashboard();
+}
+
+async function triggerCooldownPool(force = false) {
+  if (!force && cooldownInFlight) return;
+  cooldownInFlight = true;
+  const seq = ++cooldownSeq;
+  try {
+    const cd = await api("/api/observability/cooldown-pool");
+    if (seq !== cooldownSeq) return;
+    state.cooldownPool = cd;
+    state.cooldownPoolError = null;
+  } catch (error) {
+    if (seq !== cooldownSeq) return;
+    state.cooldownPool = null;
+    state.cooldownPoolError = error?.message || "cooldown pool unavailable";
+  } finally {
+    if (seq === cooldownSeq) {
+      state.cooldownLoaded = true;
+      cooldownInFlight = false;
+      renderDashboardCooldowns();
+    }
   }
 }
 
-async function loadCooldownAndKeys() {
-  const [cd, ak] = await Promise.all([
-    api("/api/observability/cooldown-pool").catch(() => null),
-    api("/api/routes/active-keys").catch(() => null),
-  ]);
-  state.cooldownPool = cd;
-  state.activeKeys = ak;
+async function triggerActiveKeys(force = false) {
+  if (!force && activeKeysInFlight) return;
+  activeKeysInFlight = true;
+  const seq = ++activeKeysSeq;
+  try {
+    const ak = await api("/api/routes/active-keys");
+    if (seq !== activeKeysSeq) return;
+    state.activeKeys = ak;
+    state.activeKeysError = null;
+  } catch (error) {
+    if (seq !== activeKeysSeq) return;
+    state.activeKeys = null;
+    state.activeKeysError = error?.message || "active-key queue state unavailable";
+  } finally {
+    if (seq === activeKeysSeq) {
+      state.activeKeysLoaded = true;
+      activeKeysInFlight = false;
+      renderDashboardCooldowns();
+    }
+  }
 }
 
 function renderDashboard() {
@@ -287,8 +356,27 @@ function renderPorts(data) {
   );
 }
 
+function safeText(value, fallback = "") {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return fallback;
+}
+
+function finiteScore(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 function renderScoreBar(scoreMilli) {
-  const score = Number.isFinite(Number(scoreMilli)) ? Math.max(10, Math.min(150, Number(scoreMilli))) : 100;
+  const numeric = finiteScore(scoreMilli);
+  if (numeric === null) {
+    return el("span", "muted", "score n/a");
+  }
+  const score = Math.max(10, Math.min(150, numeric));
   const wrap = el("span", "score-cell");
   const track = el("span", "score-bar-track");
   const fill = el("span", `score-bar-fill ${score < 50 ? "bad" : score < 85 ? "warn" : ""}`);
@@ -310,16 +398,48 @@ function renderDashboardCooldowns() {
   }
   const pools = Array.isArray(state.activeKeys?.pools) ? state.activeKeys.pools : [];
   const healthItems = [];
+  let missingScoreCount = 0;
   for (const pool of pools) {
-    for (const item of pool.health || []) {
-      const score = Number(item.score_milli ?? 100);
-      if (item.eligible === false || score < 100) {
-        healthItems.push({ pool_id: pool.pool_id, ...item });
+    if (!pool || typeof pool !== "object") continue;
+    const serverId = safeText(pool.server_id);
+    const routingGroupId = safeText(pool.routing_group_id);
+    const poolId = safeText(pool.pool_id);
+    for (const item of Array.isArray(pool.health) ? pool.health : []) {
+      if (!item || typeof item !== "object") continue;
+      const score = finiteScore(item.score_milli);
+      const hasScore = score !== null;
+      if (!hasScore) missingScoreCount += 1;
+      if (item.eligible === false || (score != null && score < 100) || !hasScore) {
+        healthItems.push({
+          ...item,
+          server_id: serverId,
+          routing_group_id: routingGroupId,
+          pool_id: poolId,
+        });
       }
     }
   }
+  const queueErrors = Array.isArray(state.activeKeys?.errors) ? state.activeKeys.errors : [];
+  const unavailableMessages = [];
+  if (state.cooldownPoolError) unavailableMessages.push(`Cooldown pool unavailable: ${state.cooldownPoolError}`);
+  if (state.activeKeysError) unavailableMessages.push(`Active-key queue state unavailable: ${state.activeKeysError}`);
+  if (missingScoreCount > 0) unavailableMessages.push(`Score unavailable for ${missingScoreCount} active-key member(s).`);
+  for (const err of queueErrors) {
+    if (!err || typeof err !== "object") continue;
+    unavailableMessages.push(`Listener ${safeText(err.server_id, "unknown")} queue unavailable (${safeText(err.status, "error")}): ${safeText(err.error, "control error")}`);
+  }
+  const pendingMessages = [];
+  if (!state.cooldownLoaded) pendingMessages.push("Loading cooldown pool…");
+  if (!state.activeKeysLoaded) pendingMessages.push("Loading active-key queue state…");
+  const statusMessages = [...unavailableMessages, ...pendingMessages];
+  if (!cooldownEntries.length && !healthItems.length && !statusMessages.length) {
+    panel.replaceChildren(el("div", "muted", "No active cooldowns or degraded active-key members reported."));
+    return;
+  }
   if (!cooldownEntries.length && !healthItems.length) {
-    panel.replaceChildren(el("div", "muted", "All providers and keys are healthy (0 active cooldowns, score_milli 100/150)."));
+    const host = el("div", "stack");
+    for (const msg of statusMessages) host.appendChild(el("div", "muted", msg));
+    panel.replaceChildren(host);
     return;
   }
   const table = el("table", "request-table responsive-table");
@@ -349,22 +469,34 @@ function renderDashboardCooldowns() {
   }
   for (const item of healthItems) {
     const tr = el("tr");
-    const idTd = el("td", "mono", `${item.provider_id || "—"} / ${item.auth_alias || "—"} (${item.model_id || "—"})`);
+    const idTd = el("td", "mono", `${safeText(item.provider_id, "—")} / ${safeText(item.auth_alias, "—")} (${safeText(item.model_id, "—")})`);
     idTd.dataset.label = "Identity";
-    const poolTd = el("td", "mono", item.pool_id || "—");
+    const poolLabelParts = [];
+    if (item.server_id) poolLabelParts.push(item.server_id);
+    if (item.routing_group_id && item.routing_group_id !== item.server_id) poolLabelParts.push(item.routing_group_id);
+    if (item.pool_id) poolLabelParts.push(item.pool_id);
+    const poolTd = el("td", "mono", poolLabelParts.join(" / ") || "—");
     poolTd.dataset.label = "Port / Pool";
     const statusTd = el("td");
     statusTd.dataset.label = "Status";
-    statusTd.appendChild(badge(item.eligible === false ? "warn" : "ok"));
+    const hasScore = finiteScore(item.score_milli) !== null;
+    statusTd.appendChild(badge(item.eligible === false || !hasScore ? "warn" : "ok"));
     const scoreTd = el("td");
     scoreTd.dataset.label = "score_milli";
     scoreTd.appendChild(renderScoreBar(item.score_milli));
-    const reasonTd = el("td", "muted", item.reason || "degraded weight");
+    const reasonTd = el("td", "muted", safeText(item.reason) || (!hasScore ? "score unavailable" : "degraded weight"));
     reasonTd.dataset.label = "Remaining / Reason";
     tr.append(idTd, poolTd, statusTd, scoreTd, reasonTd);
     tbody.appendChild(tr);
   }
   table.append(thead, tbody);
+  if (statusMessages.length) {
+    const wrap = el("div", "stack");
+    for (const msg of statusMessages) wrap.appendChild(el("div", "muted", msg));
+    wrap.appendChild(table);
+    panel.replaceChildren(wrap);
+    return;
+  }
   panel.replaceChildren(table);
 }
 
@@ -412,6 +544,6 @@ function renderRevisions(data) {
   panel.appendChild(list);
 }
 
-document.getElementById("refresh-btn").addEventListener("click", load);
-startAutoRefresh(load);
-load();
+document.getElementById("refresh-btn").addEventListener("click", () => load(true));
+startAutoRefresh(() => load(false));
+load(true);

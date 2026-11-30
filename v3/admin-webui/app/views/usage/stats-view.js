@@ -1,6 +1,6 @@
 // Provider usage aggregation, KPI cards, and timeseries bar chart.
 import { el, fmtCompact } from "../../core.js";
-import { renderBarChart } from "../../charts.js";
+import { renderBarChart, renderDonut } from "../../charts.js";
 import { handlers, state } from "./context.js";
 
 export function renderStats(stats, facets) {
@@ -11,7 +11,7 @@ export function renderStats(stats, facets) {
     const cls = item.error || failed > 0 ? "status-error" : item.active ? "status-active" : "status-success";
     const row = el("tr", cls);
     row.append(
-      selectionCell(String(port), null, () => selectPort(port), "port", document.getElementById("port-filter").value === port),
+      handlers.selectionCell(String(port), null, () => handlers.selectPort(port), "port", document.getElementById("port-filter").value === port),
       numberCell(item.total), numberCell(item.active), numberCell(item.success), numberCell(item.error), numberCell(failed), numberCell(item.cancelled)
     );
     return row;
@@ -27,16 +27,16 @@ export function renderStats(stats, facets) {
   // One row per (status, origin): the single "502 | 1699" row is exactly what
   // made operators read our own transport failures as provider rejections.
   // Semantic error details stay in the drawer.
-  const errorRows = errorOriginRows(facets);
+  const errorRows = handlers.errorOriginRows(facets);
   errorBody.replaceChildren(...errorRows.map((item) => {
     const row = el("tr", "status-error");
     row.style.cursor = "pointer";
     row.title = item.origin
       ? `Filter requests by status code "${item.code}" from the ${item.origin} origin`
       : `Filter requests by status code "${item.code}"`;
-    wireRowAction(row, () => drilldownErrorStatus(item.code, item.origin));
+    handlers.wireRowAction(row, () => drilldownErrorStatus(item.code, item.origin));
     const originCell = document.createElement("td");
-    originCell.appendChild(errorOriginBadge(item.origin));
+    originCell.appendChild(handlers.errorOriginBadge(item.origin));
     row.append(el("td", null, item.code), originCell, numberCell(item.count));
     return row;
   }));
@@ -66,7 +66,7 @@ export function renderProviderUsage() {
       const selected = providerId != null && state.providerSel.has(providerId);
       const row = el("tr", "provider-usage-row");
       row.append(
-        selectionCell(label, null, () => handlers.selectProvider(providerId), "provider", selected),
+        handlers.selectionCell(label, null, () => handlers.selectProvider(providerId), "provider", selected),
         numberCell(item.request_count),
         numberCell(item.failed_attempt_count),
         usageNumberCell(item.reported_effective_input_tokens),
@@ -77,7 +77,7 @@ export function renderProviderUsage() {
         el("td", "num", item.cache_hit_rate_percent == null ? "—" : `${Number(item.cache_hit_rate_percent).toFixed(1)}%`)
       );
       const actions = el("td", null);
-      actions.appendChild(selectionButton(selected ? "Clear" : "Filter", () => handlers.selectProvider(providerId), "provider", selected));
+      actions.appendChild(handlers.selectionButton(selected ? "Clear" : "Filter", () => handlers.selectProvider(providerId), "provider", selected));
       row.appendChild(actions);
       return row;
     }));
@@ -162,11 +162,11 @@ export function renderTimeseries() {
 // page number and their own server total.
 
 export function renderAll() {
-  renderTimeHint();
+  handlers.renderTimeHint();
   handlers.renderTabCounts();
   handlers.renderRequests();
   handlers.renderPagination();
-  renderSelectionSummary();
+  handlers.renderSelectionSummary();
 }
 
 export function renderStatistics() {

@@ -4,7 +4,7 @@
 
 Source: `docs/architecture/v3-mainline-call-map.yml`
 
-Generated view: 96 functional paths, 574 caller edges.
+Generated view: 96 functional paths, 577 caller edges.
 
 This page renders the V3 mainline edge truth as top-down caller graphs. Each functional path is grouped by implementation module and each edge shows both the function call and the contract-node transition.
 
@@ -39,7 +39,7 @@ flowchart TD
   module_v3_scripts["v3/scripts"]
   module_v3_vendor["v3/vendor"]
   module_pending -->|9 edges / 4 paths| module_pending
-  module_routecodex_v3_admin -->|19 edges / 8 paths| module_routecodex_v3_admin
+  module_routecodex_v3_admin -->|22 edges / 9 paths| module_routecodex_v3_admin
   module_routecodex_v3_admin -->|1 edges / 1 paths| module_v3_config
   module_routecodex_v3_admin -->|2 edges / 2 paths| module_v3_debug
   module_routecodex_v3_admin -->|2 edges / 1 paths| module_v3_server
@@ -99,7 +99,7 @@ flowchart TD
 | From module | To module | Edges | Functional paths |
 | --- | --- | ---: | --- |
 | pending | pending | 9 | `v3.operation_runner.dagpipe.error`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.responses_chat_sse_typed_tree` |
-| routecodex-v3-admin | routecodex-v3-admin | 19 | `v3.admin.control_plane_admission`<br/>`v3.admin.environment_projection`<br/>`v3.admin.observability_status_projection`<br/>`v3.admin.provider_authoring_write`<br/>`v3.admin.provider_candidate_probe`<br/>`v3.admin.provider_patrol_plan_authoring`<br/>`v3.admin.provider_patrol_run`<br/>`v3.admin.provider_usage_query` |
+| routecodex-v3-admin | routecodex-v3-admin | 22 | `v3.active_key_selection_control`<br/>`v3.admin.control_plane_admission`<br/>`v3.admin.environment_projection`<br/>`v3.admin.observability_status_projection`<br/>`v3.admin.provider_authoring_write`<br/>`v3.admin.provider_candidate_probe`<br/>`v3.admin.provider_patrol_plan_authoring`<br/>`v3.admin.provider_patrol_run`<br/>`v3.admin.provider_usage_query` |
 | routecodex-v3-admin | v3-config | 1 | `v3.active_key_selection_control` |
 | routecodex-v3-admin | v3-debug | 2 | `v3.admin.provider_usage_query`<br/>`v3.server.internal_observability_projection` |
 | routecodex-v3-admin | v3-server | 2 | `v3.active_key_selection_control` |
@@ -197,47 +197,56 @@ Owner feature: `v3.virtual_router_target_interpreter`
 ```mermaid
 flowchart TD
   subgraph c_0_v3_active_key_selection_control_m_routecodex_v3_admin["routecodex-v3-admin"]
-    c_0_v3_active_key_selection_control_0["routecodex-v3-admin<br/>forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small>"]
+    c_0_v3_active_key_selection_control_0["routecodex-v3-admin<br/>release_active_key<br/><small>routecodex-v3-admin/src/api/routes.rs</small>"]
+    c_0_v3_active_key_selection_control_1["routecodex-v3-admin<br/>forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small>"]
+    c_0_v3_active_key_selection_control_2["routecodex-v3-admin<br/>send_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small>"]
+    c_0_v3_active_key_selection_control_3["routecodex-v3-admin<br/>aggregate_active_keys<br/><small>routecodex-v3-admin/src/api/routes.rs</small>"]
   end
   subgraph c_0_v3_active_key_selection_control_m_v3_config["v3-config"]
-    c_0_v3_active_key_selection_control_7["v3-config<br/>V3ActiveKeyControlPaths::with_write_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small>"]
-    c_0_v3_active_key_selection_control_8["v3-config<br/>V3ActiveKeyControlPaths::read_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small>"]
+    c_0_v3_active_key_selection_control_10["v3-config<br/>V3ActiveKeyControlPaths::with_write_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small>"]
+    c_0_v3_active_key_selection_control_11["v3-config<br/>V3ActiveKeyControlPaths::read_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small>"]
   end
   subgraph c_0_v3_active_key_selection_control_m_v3_lifecycle["v3-lifecycle"]
-    c_0_v3_active_key_selection_control_10["v3-lifecycle<br/>run_managed_control_loop<br/><small>routecodex-v3-lifecycle/src/control_plane.rs</small>"]
+    c_0_v3_active_key_selection_control_13["v3-lifecycle<br/>run_managed_control_loop<br/><small>routecodex-v3-lifecycle/src/control_plane.rs</small>"]
   end
   subgraph c_0_v3_active_key_selection_control_m_v3_server["v3-server"]
-    c_0_v3_active_key_selection_control_1["v3-server<br/>active_keys_status<br/><small>routecodex-v3-server/src/lib.rs</small>"]
-    c_0_v3_active_key_selection_control_2["v3-server<br/>active_keys_release<br/><small>routecodex-v3-server/src/lib.rs</small>"]
-    c_0_v3_active_key_selection_control_3["v3-server<br/>start_active_key_control_companion<br/><small>routecodex-v3-server/src/lib.rs</small>"]
-    c_0_v3_active_key_selection_control_4["v3-server<br/>publish_startup_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small>"]
-    c_0_v3_active_key_selection_control_5["v3-server<br/>ActiveKeyControlOwner::close_until<br/><small>routecodex-v3-server/src/lib.rs</small>"]
-    c_0_v3_active_key_selection_control_6["v3-server<br/>remove_owned_record_until<br/><small>routecodex-v3-server/src/active_key_control.rs</small>"]
-    c_0_v3_active_key_selection_control_9["v3-server<br/>V3ServerAggregateHandle::shutdown_listener_ports<br/><small>routecodex-v3-server/src/lib.rs</small>"]
-    c_0_v3_active_key_selection_control_11["v3-server<br/>ActiveKeyControlOwner::drop<br/><small>routecodex-v3-server/src/lib.rs</small>"]
-    c_0_v3_active_key_selection_control_12["v3-server<br/>try_remove_owned_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small>"]
+    c_0_v3_active_key_selection_control_4["v3-server<br/>active_keys_status<br/><small>routecodex-v3-server/src/lib.rs</small>"]
+    c_0_v3_active_key_selection_control_5["v3-server<br/>active_keys_release<br/><small>routecodex-v3-server/src/lib.rs</small>"]
+    c_0_v3_active_key_selection_control_6["v3-server<br/>start_active_key_control_companion<br/><small>routecodex-v3-server/src/lib.rs</small>"]
+    c_0_v3_active_key_selection_control_7["v3-server<br/>publish_startup_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small>"]
+    c_0_v3_active_key_selection_control_8["v3-server<br/>ActiveKeyControlOwner::close_until<br/><small>routecodex-v3-server/src/lib.rs</small>"]
+    c_0_v3_active_key_selection_control_9["v3-server<br/>remove_owned_record_until<br/><small>routecodex-v3-server/src/active_key_control.rs</small>"]
+    c_0_v3_active_key_selection_control_12["v3-server<br/>V3ServerAggregateHandle::shutdown_listener_ports<br/><small>routecodex-v3-server/src/lib.rs</small>"]
+    c_0_v3_active_key_selection_control_14["v3-server<br/>ActiveKeyControlOwner::drop<br/><small>routecodex-v3-server/src/lib.rs</small>"]
+    c_0_v3_active_key_selection_control_15["v3-server<br/>try_remove_owned_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small>"]
   end
-  c_0_v3_active_key_selection_control_0 -->|v3-active-control-status-http<br/>V3AdminSelectionControlForwarded → V3ServerActiveKeysStatus| c_0_v3_active_key_selection_control_1
-  c_0_v3_active_key_selection_control_0 -->|v3-active-control-release-http<br/>V3AdminSelectionControlForwarded → V3ServerActiveKeysRelease| c_0_v3_active_key_selection_control_2
-  c_0_v3_active_key_selection_control_3 -->|v3-active-control-companion-publish<br/>V3ServerActiveKeyControlBound → V3ServerActiveKeyControlPublished| c_0_v3_active_key_selection_control_4
-  c_0_v3_active_key_selection_control_5 -->|v3-active-control-owner-close<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_6
-  c_0_v3_active_key_selection_control_4 -->|v3-active-control-storage-publish<br/>V3ServerActiveKeyControlBound → V3ServerActiveKeyControlPublished| c_0_v3_active_key_selection_control_7
-  c_0_v3_active_key_selection_control_6 -->|v3-active-control-storage-remove<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_7
-  c_0_v3_active_key_selection_control_0 -->|v3-active-control-storage-read<br/>V3ServerActiveKeyControlPublished → V3AdminSelectionControlForwarded| c_0_v3_active_key_selection_control_8
-  c_0_v3_active_key_selection_control_9 -->|v3-active-control-partial-release<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_5
-  c_0_v3_active_key_selection_control_10 -->|v3-active-control-managed-release<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_9
-  c_0_v3_active_key_selection_control_11 -->|v3-active-control-drop-try<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_12
+  c_0_v3_active_key_selection_control_0 -->|v3-active-control-release-dispatch<br/>V3AdminSelectionControlRequested → V3AdminSelectionControlForwarded| c_0_v3_active_key_selection_control_1
+  c_0_v3_active_key_selection_control_1 -->|v3-active-control-scoped-forward<br/>V3AdminSelectionControlRequested → V3AdminSelectionControlForwarded| c_0_v3_active_key_selection_control_2
+  c_0_v3_active_key_selection_control_3 -->|v3-active-control-aggregate-fanout<br/>V3AdminSelectionControlRequested → V3AdminSelectionControlForwarded| c_0_v3_active_key_selection_control_2
+  c_0_v3_active_key_selection_control_2 -->|v3-active-control-status-http<br/>V3AdminSelectionControlForwarded → V3ServerActiveKeysStatus| c_0_v3_active_key_selection_control_4
+  c_0_v3_active_key_selection_control_2 -->|v3-active-control-release-http<br/>V3AdminSelectionControlForwarded → V3ServerActiveKeysRelease| c_0_v3_active_key_selection_control_5
+  c_0_v3_active_key_selection_control_6 -->|v3-active-control-companion-publish<br/>V3ServerActiveKeyControlBound → V3ServerActiveKeyControlPublished| c_0_v3_active_key_selection_control_7
+  c_0_v3_active_key_selection_control_8 -->|v3-active-control-owner-close<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_9
+  c_0_v3_active_key_selection_control_7 -->|v3-active-control-storage-publish<br/>V3ServerActiveKeyControlBound → V3ServerActiveKeyControlPublished| c_0_v3_active_key_selection_control_10
+  c_0_v3_active_key_selection_control_9 -->|v3-active-control-storage-remove<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_10
+  c_0_v3_active_key_selection_control_2 -->|v3-active-control-storage-read<br/>V3ServerActiveKeyControlPublished → V3AdminSelectionControlForwarded| c_0_v3_active_key_selection_control_11
+  c_0_v3_active_key_selection_control_12 -->|v3-active-control-partial-release<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_8
+  c_0_v3_active_key_selection_control_13 -->|v3-active-control-managed-release<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_12
+  c_0_v3_active_key_selection_control_14 -->|v3-active-control-drop-try<br/>V3ServerActiveKeyControlPublished → V3ServerActiveKeyControlClosed| c_0_v3_active_key_selection_control_15
 ```
 
 | Step | Node edge | Status | Caller | Callee | Owner |
 | --- | --- | --- | --- | --- | --- |
-| `v3-active-control-status-http` | `V3AdminSelectionControlForwarded` → `V3ServerActiveKeysStatus` | anchored | forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | active_keys_status<br/><small>routecodex-v3-server/src/lib.rs</small> | `v3.admin_observability_aggregation` |
-| `v3-active-control-release-http` | `V3AdminSelectionControlForwarded` → `V3ServerActiveKeysRelease` | anchored | forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | active_keys_release<br/><small>routecodex-v3-server/src/lib.rs</small> | `v3.admin_observability_aggregation` |
+| `v3-active-control-release-dispatch` | `V3AdminSelectionControlRequested` → `V3AdminSelectionControlForwarded` | anchored | release_active_key<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | `v3.admin_observability_aggregation` |
+| `v3-active-control-scoped-forward` | `V3AdminSelectionControlRequested` → `V3AdminSelectionControlForwarded` | anchored | forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | send_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | `v3.admin_observability_aggregation` |
+| `v3-active-control-aggregate-fanout` | `V3AdminSelectionControlRequested` → `V3AdminSelectionControlForwarded` | anchored | aggregate_active_keys<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | send_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | `v3.admin_observability_aggregation` |
+| `v3-active-control-status-http` | `V3AdminSelectionControlForwarded` → `V3ServerActiveKeysStatus` | anchored | send_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | active_keys_status<br/><small>routecodex-v3-server/src/lib.rs</small> | `v3.admin_observability_aggregation` |
+| `v3-active-control-release-http` | `V3AdminSelectionControlForwarded` → `V3ServerActiveKeysRelease` | anchored | send_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | active_keys_release<br/><small>routecodex-v3-server/src/lib.rs</small> | `v3.admin_observability_aggregation` |
 | `v3-active-control-companion-publish` | `V3ServerActiveKeyControlBound` → `V3ServerActiveKeyControlPublished` | anchored | start_active_key_control_companion<br/><small>routecodex-v3-server/src/lib.rs</small> | publish_startup_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small> | `v3.config_server_full_function` |
 | `v3-active-control-owner-close` | `V3ServerActiveKeyControlPublished` → `V3ServerActiveKeyControlClosed` | anchored | ActiveKeyControlOwner::close_until<br/><small>routecodex-v3-server/src/lib.rs</small> | remove_owned_record_until<br/><small>routecodex-v3-server/src/active_key_control.rs</small> | `v3.config_server_full_function` |
 | `v3-active-control-storage-publish` | `V3ServerActiveKeyControlBound` → `V3ServerActiveKeyControlPublished` | anchored | publish_startup_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small> | V3ActiveKeyControlPaths::with_write_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small> | `v3.config_interpreter_contract` |
 | `v3-active-control-storage-remove` | `V3ServerActiveKeyControlPublished` → `V3ServerActiveKeyControlClosed` | anchored | remove_owned_record_until<br/><small>routecodex-v3-server/src/active_key_control.rs</small> | V3ActiveKeyControlPaths::with_write_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small> | `v3.config_interpreter_contract` |
-| `v3-active-control-storage-read` | `V3ServerActiveKeyControlPublished` → `V3AdminSelectionControlForwarded` | anchored | forward_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | V3ActiveKeyControlPaths::read_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small> | `v3.config_interpreter_contract` |
+| `v3-active-control-storage-read` | `V3ServerActiveKeyControlPublished` → `V3AdminSelectionControlForwarded` | anchored | send_selection_control<br/><small>routecodex-v3-admin/src/api/routes.rs</small> | V3ActiveKeyControlPaths::read_until<br/><small>routecodex-v3-config/src/active_key_control_storage.rs</small> | `v3.config_interpreter_contract` |
 | `v3-active-control-partial-release` | `V3ServerActiveKeyControlPublished` → `V3ServerActiveKeyControlClosed` | anchored | V3ServerAggregateHandle::shutdown_listener_ports<br/><small>routecodex-v3-server/src/lib.rs</small> | ActiveKeyControlOwner::close_until<br/><small>routecodex-v3-server/src/lib.rs</small> | `v3.config_server_full_function` |
 | `v3-active-control-managed-release` | `V3ServerActiveKeyControlPublished` → `V3ServerActiveKeyControlClosed` | anchored | run_managed_control_loop<br/><small>routecodex-v3-lifecycle/src/control_plane.rs</small> | V3ServerAggregateHandle::shutdown_listener_ports<br/><small>routecodex-v3-server/src/lib.rs</small> | `v3.managed_server_lifecycle` |
 | `v3-active-control-drop-try` | `V3ServerActiveKeyControlPublished` → `V3ServerActiveKeyControlClosed` | anchored | ActiveKeyControlOwner::drop<br/><small>routecodex-v3-server/src/lib.rs</small> | try_remove_owned_record<br/><small>routecodex-v3-server/src/active_key_control.rs</small> | `v3.config_server_full_function` |

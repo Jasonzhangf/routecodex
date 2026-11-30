@@ -127,7 +127,8 @@ function renderActiveKeys(pool, index) {
   const modes = policy ? [["active_queue", "Sequential"], ["round_robin", "Round robin"], ["sticky", "Session sticky"]]
     : [[strategy, `Legacy (${strategy})`], ["active_queue", "Sequential with active keys"], ["round_robin", "Round robin with active keys"], ["sticky", "Session sticky with active keys"]];
   const cached = state.queues.get(state.activeServer);
-  const runtime = cached?.data?.pools?.find(item => item.pool_id === pool.name && item.routing_group_id === state.activeServer);
+  const pools = Array.isArray(cached?.data?.pools) ? cached.data.pools : [];
+  const runtime = pools.find(item => item && typeof item === "object" && item.pool_id === pool.name && item.routing_group_id === state.activeServer);
   const members = policy?.members || [];
   const queue = runtime ? `<p class="hint">Runtime strategy: ${escapeHtml(runtime.strategy)}. Configured aliases: ${escapeHtml((runtime.configured_members || []).map(item => `${item.provider}/${item.alias}`).join(", ") || "none")}.</p>
     <h4>Current queue</h4><ol>${(runtime.order || []).map(member => `<li class="mono">${escapeHtml(identityLabel(member))}</li>`).join("") || "<li>No queued members</li>"}</ol>
@@ -161,7 +162,8 @@ async function loadQueue(serverId = state.activeServer) {
 
 async function releaseKey(pool, heldIndex) {
   const serverId = state.activeServer;
-  const runtime = state.queues.get(serverId)?.data?.pools?.find(item => item.pool_id === pool.name && item.routing_group_id === serverId);
+  const pools = Array.isArray(state.queues.get(serverId)?.data?.pools) ? state.queues.get(serverId).data.pools : [];
+  const runtime = pools.find(item => item && typeof item === "object" && item.pool_id === pool.name && item.routing_group_id === serverId);
   const member = runtime?.held?.[heldIndex];
   if (!member || state.queueBusy) return;
   state.queueBusy = true; renderRoutes();

@@ -10,12 +10,13 @@ import {
 import { initCooldownAddForm, loadCooldown, tickCooldowns } from "./cooldown-view.js";
 import { closeDetailModal, openRequestDetail, renderDetailCooldown, startDetailCountdown, stopDetailCountdown } from "./attempt-modal.js";
 import {
-  activePagination, applyAbsoluteTime, clearAbsoluteTime, copyCSV, copyFilteredTSV, copyTSV,
+  activePagination, applyAbsoluteTime, clearAbsoluteTime, copyFilteredTSV, copyTSV,
   exportCSV, exportFilteredCSV, renderFacetFilters, renderPagination, renderRequests,
   renderSelection, renderSelectionSummary, renderTabCounts, renderTimeHint,
-  resetSelectionAndPage, selectPort, selectProvider, setSortMode,
+  resetSelectionAndPage, selectPort, selectProvider, selectionButton, selectionCell,
+  setSortMode, wireRowAction,
 } from "./requests-view.js";
-import { drilldownErrorStatus, renderAll, renderProviderUsage, renderStatistics, renderStats } from "./stats-view.js";
+import { drilldownErrorStatus, renderAll, renderProviderUsage, renderStatistics, renderStats, renderTimeseries } from "./stats-view.js";
 
 initShell("usage", {
   title: "Usage",
@@ -51,6 +52,10 @@ handlers.drilldownErrorStatus = drilldownErrorStatus;
 handlers.activeRange = activeRange;
 handlers.buildQueryParams = buildQueryParams;
 handlers.applyAttemptViewParams = applyAttemptViewParams;
+handlers.renderTimeseries = renderTimeseries;
+handlers.wireRowAction = wireRowAction;
+handlers.selectionButton = selectionButton;
+handlers.selectionCell = selectionCell;
 
 export function load() {
   if (state.view === "statistics") return loadStatistics();

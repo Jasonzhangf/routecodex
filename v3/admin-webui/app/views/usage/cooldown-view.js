@@ -1,5 +1,5 @@
 // Runtime cooldown pool panel and manual cooldown actions.
-import { api, badge, el, fmtMs, showStatus } from "../../core.js";
+import { api, badge, el, fmtMs, showStatus, timeText } from "../../core.js";
 import { handlers, setUsageNotice, state } from "./context.js";
 
 // ---------- cooldown panel ----------

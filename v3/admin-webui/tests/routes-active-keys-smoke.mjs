@@ -52,4 +52,6 @@ node("route-tree").handlers.click({ target: { closest() { return { dataset: { ac
 assert.equal(vm.runInContext("state.servers[0].pools[0].active_keys", context), null);
 assert.equal(vm.runInContext("state.servers[0].pools[0].selection.strategy", context), "priority", "removal uses an explicit legacy selection");
 assert.equal(calls.length, beforeRemovalReload, "local policy edits do not call a probe or control endpoint");
+vm.runInContext('state.queues.set("test", { data: { pools: [null, { routing_group_id: "test", pool_id: "default", strategy: "active_queue", configured_members: [], order: [], held: [], health: [] }] } }); renderRoutes();', context);
+assert.match(node("route-tree").innerHTML, /Runtime strategy: active_queue/, "null pool entries must not crash routes view");
 console.log("routes active-key behavior smoke passed");
