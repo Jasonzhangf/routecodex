@@ -128,6 +128,125 @@ impl ByteCount {
                 expect_file_data_obj = false;
                 expect_media_data_value = false;
                 expect_media_url_obj = false;
+                if starts_with_escaped_json_container(content)
+                    && is_valid_escaped_json_container_no_alloc(content)
+                {
+                    self.ascii += 2;
+                    self.add_escaped_json_excluding_media(content);
+                } else {
+                    for &ch in &bytes[str_start..idx] {
+                        self.add_byte(ch);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_escaped_json_excluding_media(&mut self, bytes: &[u8]) {
+        let mut idx = 0usize;
+        let mut expect_inline_data_obj = false;
+        let mut inline_data_brace_depth = 0usize;
+        let mut expect_file_data_obj = false;
+        let mut file_data_brace_depth = 0usize;
+        let mut expect_media_data_value = false;
+        let mut expect_media_url_obj = false;
+        let mut media_url_brace_depth = 0usize;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            // In a 1-level escaped JSON string, an inner quote is `\"`.
+            if !(b == b'\\' && bytes.get(idx + 1) == Some(&b'"')) {
+                if b == b'{' {
+                    if expect_inline_data_obj && inline_data_brace_depth == 0 {
+                        inline_data_brace_depth = 1;
+                        expect_inline_data_obj = false;
+                    } else if inline_data_brace_depth > 0 {
+                        inline_data_brace_depth += 1;
+                    }
+                    if expect_file_data_obj && file_data_brace_depth == 0 {
+                        file_data_brace_depth = 1;
+                        expect_file_data_obj = false;
+                    } else if file_data_brace_depth > 0 {
+                        file_data_brace_depth += 1;
+                    }
+                    if expect_media_url_obj && media_url_brace_depth == 0 {
+                        media_url_brace_depth = 1;
+                        expect_media_url_obj = false;
+                    } else if media_url_brace_depth > 0 {
+                        media_url_brace_depth += 1;
+                    }
+                } else if b == b'}' {
+                    if inline_data_brace_depth > 0 {
+                        inline_data_brace_depth -= 1;
+                    }
+                    if file_data_brace_depth > 0 {
+                        file_data_brace_depth -= 1;
+                    }
+                    if media_url_brace_depth > 0 {
+                        media_url_brace_depth -= 1;
+                    }
+                } else if !is_rfc8259_ws(b) && b != b':' {
+                    expect_inline_data_obj = false;
+                    expect_file_data_obj = false;
+                    expect_media_data_value = false;
+                    expect_media_url_obj = false;
+                }
+                self.add_byte(b);
+                idx += 1;
+                continue;
+            }
+            let str_start = idx;
+            idx += 2; // skip `\"`
+            let content_start = idx;
+            while idx < bytes.len() {
+                if bytes[idx] == b'\\' {
+                    if bytes.get(idx + 1) == Some(&b'"') {
+                        break;
+                    }
+                    // Escaped backslash `\\` followed by escaped char: skip `\\` pair.
+                    if bytes.get(idx + 1) == Some(&b'\\') {
+                        idx = (idx + 4).min(bytes.len());
+                        continue;
+                    }
+                    idx = (idx + 2).min(bytes.len());
+                    continue;
+                }
+                idx += 1;
+            }
+            let content_end = idx;
+            if bytes.get(idx) == Some(&b'\\') && bytes.get(idx + 1) == Some(&b'"') {
+                idx += 2;
+            }
+            let content = &bytes[content_start..content_end];
+            let mut lookahead = idx;
+            while lookahead < bytes.len() && is_rfc8259_ws(bytes[lookahead]) {
+                lookahead += 1;
+            }
+            let is_key = lookahead < bytes.len() && bytes[lookahead] == b':';
+            if is_key {
+                let mut key_buf = [0u8; 16];
+                let key_bytes = decode_escaped_json_key_prefix(content, &mut key_buf);
+                expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
+                expect_file_data_obj = key_bytes == b"fileData" || key_bytes == b"file_data";
+                expect_media_url_obj = key_bytes == b"image_url"
+                    || key_bytes == b"video_url"
+                    || key_bytes == b"audio_url";
+                expect_media_data_value = (inline_data_brace_depth > 0 && key_bytes == b"data")
+                    || (file_data_brace_depth > 0
+                        && (key_bytes == b"fileUri" || key_bytes == b"file_uri"))
+                    || (media_url_brace_depth > 0 && key_bytes == b"url")
+                    || expect_media_url_obj;
+                for &ch in &bytes[str_start..idx] {
+                    self.add_byte(ch);
+                }
+            } else if expect_media_data_value || is_escaped_data_media_uri_bytes(content) {
+                expect_media_data_value = false;
+                expect_media_url_obj = false;
+                self.ascii += 4; // enclosing `\"...\"`
+            } else {
+                expect_inline_data_obj = false;
+                expect_file_data_obj = false;
+                expect_media_data_value = false;
+                expect_media_url_obj = false;
                 for &ch in &bytes[str_start..idx] {
                     self.add_byte(ch);
                 }
@@ -147,6 +266,141 @@ impl ByteCount {
     fn tokens(&self) -> u64 {
         (self.ascii / 4 + self.non_ascii / 2) as u64
     }
+}
+
+#[inline]
+fn starts_with_escaped_json_container(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < bytes.len() && is_rfc8259_ws(bytes[i]) {
+        i += 1;
+    }
+    matches!(bytes.get(i), Some(b'[' | b'{'))
+}
+
+#[inline]
+fn decode_escaped_json_key_prefix<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a [u8] {
+    // Unescape 1 level (`\\` -> `\`, `\/` -> `/`, etc.) then decode JSON string prefix.
+    let mut tmp = [0u8; 32];
+    let mut tmp_len = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() && tmp_len < tmp.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'\\' => {
+                    tmp[tmp_len] = b'\\';
+                    tmp_len += 1;
+                    i += 2;
+                    continue;
+                }
+                b'/' => {
+                    tmp[tmp_len] = b'/';
+                    tmp_len += 1;
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        tmp[tmp_len] = bytes[i];
+        tmp_len += 1;
+        i += 1;
+    }
+    decode_json_string_prefix(&tmp[..tmp_len], out)
+}
+
+#[inline]
+fn is_escaped_data_media_uri_bytes(bytes: &[u8]) -> bool {
+    let mut prefix = [0u8; 12];
+    let head = decode_escaped_json_key_prefix(bytes, &mut prefix);
+    starts_with_ignore_ascii_case(head, b"data:image/")
+        || starts_with_ignore_ascii_case(head, b"data:video/")
+        || starts_with_ignore_ascii_case(head, b"data:audio/")
+}
+
+#[inline]
+fn is_valid_escaped_json_container_no_alloc(bytes: &[u8]) -> bool {
+    // Quick stack-only check for 1-level escaped JSON container (`\"` is quote, `\\` is backslash).
+    // Requires balanced `{}`/`[]` and at least one `\"` key/string.
+    const MAX_DEPTH: usize = 512;
+    let mut stack = [0u64; 8];
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() && is_rfc8259_ws(bytes[i]) {
+        i += 1;
+    }
+    if !matches!(bytes.get(i), Some(b'[' | b'{')) {
+        return false;
+    }
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && bytes.get(i + 1) == Some(&b'"') {
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    if bytes.get(i + 1) == Some(&b'"') {
+                        i += 2;
+                        break;
+                    }
+                    if bytes.get(i + 1) == Some(&b'\\') {
+                        i += 4;
+                        continue;
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match b {
+            b'{' => {
+                if depth >= MAX_DEPTH {
+                    return false;
+                }
+                stack_push_bit(&mut stack, depth, true);
+                depth += 1;
+            }
+            b'[' => {
+                if depth >= MAX_DEPTH {
+                    return false;
+                }
+                stack_push_bit(&mut stack, depth, false);
+                depth += 1;
+            }
+            b'}' => {
+                if depth == 0 || !stack_top_is_object(&stack, depth) {
+                    return false;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            b']' => {
+                if depth == 0 || stack_top_is_object(&stack, depth) {
+                    return false;
+                }
+                depth -= 1;
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if depth != 0 {
+        return false;
+    }
+    while i < bytes.len() {
+        if !is_rfc8259_ws(bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 #[inline]

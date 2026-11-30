@@ -2106,6 +2106,20 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             }),
             json!({
                 "model": "gpt-5.6-sol",
+                "input": serde_json::to_string(&json!([
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": serde_json::to_string(&json!([
+                            { "type": "input_text", "text": "Inspect" },
+                            { "type": "input_image", "image_url": format!("data:image/png;base64,{large_payload}") }
+                        ])).unwrap()
+                    }
+                ])).unwrap(),
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
                 "messages": [
                     { "role": "user", "content": format!(r#"[{{"fileData":{{"mimeType":"image/png","fileUri":"https://example.test/{large_payload}"}}}}]"#) }
                 ],
