@@ -507,7 +507,9 @@ fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract(
     let frame = record_direct_sse_provider_event_json_chunk(
         br#"data: {"type":"response.done","response":{"status":"completed"}}
 
-"#.as_slice().into(),
+"#
+        .as_slice()
+        .into(),
         &observation,
         &mut consumer,
         &mut semantic_state,

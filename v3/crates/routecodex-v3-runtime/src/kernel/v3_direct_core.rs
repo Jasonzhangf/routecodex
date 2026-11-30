@@ -222,14 +222,6 @@ where
                 &crate::hooks::register_responses_direct_hooks(),
             );
         }
-        Err(crate::operation_runner::V3ResolveTargetOperatorError::Runner(error)) => {
-            return direct_runtime_helpers_stream::source_failure_output(
-                runtime_source("V3Router07OpaqueTargetHitOnce", error),
-                None,
-                trace,
-                &crate::hooks::register_responses_direct_hooks(),
-            );
-        }
     };
     *C::body_mut(&mut standardized) = resolved_request;
     let route_policy_pending = resolved_target.route_policy_pending;

@@ -263,14 +263,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     &hook_registry,
                 );
             }
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::Runner(error)) => {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3Router07OpaqueTargetHitOnce", error),
-                    None,
-                    trace,
-                    &hook_registry,
-                );
-            }
         };
         standardized.body = resolved_request;
         route_policy_pending = resolved_target.route_policy_pending;

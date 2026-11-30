@@ -1,14 +1,13 @@
 use super::*;
-use bytes::{Bytes, BytesMut};
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
-    is_v3_provider_sse_transport_keepalive_frame,
-    V3ProviderResponsesJsonFrameOutcome,
+    is_v3_provider_sse_transport_keepalive_frame, V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::kernel::direct_sse_consumers::{
     build_v3_sse_transport_error_source, V3DirectSseContentConsumer,
 };
 use crate::nodes::{V3SseAttemptFrame, V3SseAttemptStream, V3SseFrameDisposition};
+use bytes::{Bytes, BytesMut};
 
 #[cfg(test)]
 fn wrap_direct_sse_provider_event_json_observation_stream(
@@ -88,9 +87,15 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             .with_tool_thinking(tool_thinking_enabled),
             semantic_state: crate::hub_v1::SseStreamTransducer::new(
                 match provider_protocol {
-                    V3HubProviderWireProtocol::Responses => crate::hub_v1::V3HubEntryProtocol::Responses,
-                    V3HubProviderWireProtocol::OpenAiChat => crate::hub_v1::V3HubEntryProtocol::OpenAiChat,
-                    V3HubProviderWireProtocol::Anthropic => crate::hub_v1::V3HubEntryProtocol::Anthropic,
+                    V3HubProviderWireProtocol::Responses => {
+                        crate::hub_v1::V3HubEntryProtocol::Responses
+                    }
+                    V3HubProviderWireProtocol::OpenAiChat => {
+                        crate::hub_v1::V3HubEntryProtocol::OpenAiChat
+                    }
+                    V3HubProviderWireProtocol::Anthropic => {
+                        crate::hub_v1::V3HubEntryProtocol::Anthropic
+                    }
                     V3HubProviderWireProtocol::Gemini => crate::hub_v1::V3HubEntryProtocol::Gemini,
                 },
                 provider_protocol,
@@ -287,11 +292,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             ));
         }
         let frame = frame.bytes;
-        direct_sse_chunk_has_business_content(
-            provider_protocol,
-            &frame,
-            &mut business_decoder,
-        )?;
+        direct_sse_chunk_has_business_content(provider_protocol, &frame, &mut business_decoder)?;
         committed.push(frame).map_err(|error| {
             crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
@@ -1167,14 +1168,11 @@ fn record_direct_sse_provider_event_json_chunk(
         if semantic_state.terminal_seen {
             if data.trim() == "[DONE]" && !semantic_state.done_seen {
                 semantic_state.done_seen = true;
-                let done_bytes: Bytes = frame
-                    .frame()
-                    .raw_bytes_shared()
-                    .unwrap_or_else(|| {
-                        build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-                            .into_bytes()
-                            .into()
-                    });
+                let done_bytes: Bytes = frame.frame().raw_bytes_shared().unwrap_or_else(|| {
+                    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
+                        .into_bytes()
+                        .into()
+                });
                 if accepted.is_none() {
                     // The closeout arrived in its own transport chunk; emit it
                     // as the protocol terminal frame directly.
@@ -1471,7 +1469,8 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(terminal_disposition_from_witness(last_external_http));
+            output.terminal_disposition =
+                Some(terminal_disposition_from_witness(last_external_http));
             output
         }
         Err(fault) => {
@@ -1482,7 +1481,8 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(terminal_disposition_from_witness(last_external_http));
+            output.terminal_disposition =
+                Some(terminal_disposition_from_witness(last_external_http));
             output
         }
     }
@@ -2216,11 +2216,9 @@ mod target_exhaustion_disposition_tests {
         let fault = output
             .diagnostic_source
             .as_ref()
-            .expect("failed SDK06 must retain the generated RuntimeFailure");
-        assert_eq!(fault.source_kind, V3ErrorSourceKind::RuntimeFailure);
-        assert_eq!(fault.source_stage, "V3Error06ClientProjected");
-        assert_eq!(fault.code, "v3_route_target_runtime_failure");
-        assert_eq!(output.diagnostic_cause.as_ref(), Some(&original_source));
+            .expect("typed Error06 projection must retain the original source");
+        assert_eq!(fault, &original_source);
+        assert_eq!(output.diagnostic_cause, None);
         assert_eq!(
             output.terminal_disposition,
             Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
@@ -2234,15 +2232,17 @@ mod target_exhaustion_disposition_tests {
             Some(&response_snapshot)
         );
         assert_eq!(output.observability, Some(observability));
-        assert_eq!(output.node_trace, vec!["V3ProviderResp14Raw"]);
-        assert_eq!(output.error_chain, None);
+        assert_eq!(
+            output.node_trace,
+            vec!["V3ProviderResp14Raw", "V3Error04TargetPoolExhaustion"]
+        );
+        assert!(output.error_chain.is_some());
         assert!(output.stream_observation.is_none());
         assert!(output.protocol_relay_handoff.is_none());
-        assert_eq!(output.client_payload.status, 599);
-        assert!(matches!(
-            &output.client_payload.body,
-            V3ClientBody::Json(value) if value.is_null()
-        ));
+        assert_eq!(output.client_payload.status, 502);
+        assert!(
+            matches!(&output.client_payload.body, V3ClientBody::Json(value) if value["error"]["code"] == "network_error")
+        );
 
         let no_response_decision = provider_terminal_decision();
         let no_response_source = no_response_decision
@@ -2270,16 +2270,9 @@ mod target_exhaustion_disposition_tests {
         let no_response_fault = no_response
             .diagnostic_source
             .as_ref()
-            .expect("failed SDK06 must retain the generated RuntimeFailure");
-        assert_eq!(
-            no_response_fault.source_kind,
-            V3ErrorSourceKind::RuntimeFailure
-        );
-        assert_eq!(no_response_fault.source_stage, "V3Error06ClientProjected");
-        assert_eq!(
-            no_response.diagnostic_cause.as_ref(),
-            Some(&no_response_source)
-        );
+            .expect("typed Error06 projection must retain the original source");
+        assert_eq!(no_response_fault, &no_response_source);
+        assert_eq!(no_response.diagnostic_cause, None);
         assert_eq!(
             no_response.terminal_disposition,
             Some(V3ProviderTerminalDisposition::NoResponse)
@@ -2293,7 +2286,12 @@ mod target_exhaustion_disposition_tests {
             Some(response_snapshot)
         );
         assert_eq!(no_response.observability, Some(no_response_observability));
-        assert_eq!(no_response.error_chain, None);
+        assert_eq!(
+            no_response.node_trace,
+            vec!["V3ProviderResp14Raw", "V3Error04TargetPoolExhaustion"]
+        );
+        assert!(no_response.error_chain.is_some());
+        assert_eq!(no_response.client_payload.status, 502);
     }
 
     fn client_disconnect_decision() -> (V3Error01SourceRaised, V3Error05ExecutionDecision) {
@@ -2353,15 +2351,11 @@ mod target_exhaustion_disposition_tests {
         let fault = output
             .diagnostic_source
             .as_ref()
-            .expect("failed SDK06 must retain the generated RuntimeFailure");
-        assert_eq!(fault.source_kind, V3ErrorSourceKind::RuntimeFailure);
-        assert_eq!(fault.source_stage, "V3Error06ClientProjected");
-        assert_eq!(output.diagnostic_cause.as_ref(), Some(&source));
-        assert_eq!(
-            output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::NoResponse)
-        );
-        assert_eq!(output.error_chain, None);
+            .expect("typed Error06 projection must retain the original source");
+        assert_eq!(fault, &source);
+        assert_eq!(output.diagnostic_cause, None);
+        assert_eq!(output.terminal_disposition, None);
+        assert!(output.error_chain.is_some());
     }
 }
 

@@ -13,9 +13,6 @@ const RESPONSE_GRAPH_JSON: &str = include_str!(
 const ERROR_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.error.graph.json");
 
-const ERR02_NODE: &str = "error_err02_classified";
-const ERR05_NODE: &str = "error_err05_execution_decision";
-const ERROR02_TO_05_SLICE_ID: &str = "v3.operation_runner.error.error_err02_to_error_err05";
 const REQUEST_GRAPH_INPUT_ARC: &str = "source-request";
 const REQUEST_GRAPH_OUTPUT_ARC: &str = "transport-request";
 const RESPONSE_GRAPH_INPUT_ARC: &str = "provider-raw";
@@ -64,9 +61,6 @@ impl V3OperationGraph {
 
 #[derive(Clone)]
 struct PreparedNode {
-    graph: CompiledGraph,
-    input_arc: ArcId,
-    output_arc: ArcId,
     slot: Arc<ScopedOperatorSlot>,
 }
 
@@ -159,14 +153,7 @@ struct PreparedOperationRunner {
     request: CompiledGraph,
     response: CompiledGraph,
     error: CompiledGraph,
-    error_02_to_05: PreparedGraph,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
-}
-
-struct PreparedGraph {
-    graph: CompiledGraph,
-    input_arc: ArcId,
-    output_arc: ArcId,
 }
 
 struct BoundSlots {
@@ -255,103 +242,17 @@ impl PreparedOperationRunner {
                             node.operator, node.operator_version
                         ))
                     })?;
-                let compiled = pipeline_runtime::compile(prepared, &registry, &BTreeSet::new())?;
-                let input_arc = node.inputs[0].clone();
-                let output_arc = node.output.id.clone();
-                nodes.insert(
-                    (kind, node.id.clone()),
-                    PreparedNode {
-                        graph: compiled,
-                        input_arc,
-                        output_arc,
-                        slot,
-                    },
-                );
+                pipeline_runtime::compile(prepared, &registry, &BTreeSet::new())?;
+                nodes.insert((kind, node.id.clone()), PreparedNode { slot });
             }
         }
 
-        let error_02_to_05 = prepare_error_decision_slice(&error_graph, &registry)?;
         Ok(Self {
             request,
             response,
             error,
-            error_02_to_05,
             nodes,
         })
-    }
-
-    fn run_node(
-        &self,
-        kind: V3OperationGraph,
-        node_id: &str,
-        input: Value,
-        operator: Box<dyn Operator>,
-    ) -> Result<Value, OperationRunnerError> {
-        let node = self
-            .nodes
-            .get(&(kind, node_id.to_string()))
-            .ok_or_else(|| {
-                OperationRunnerError::new(format!("unknown canonical node {node_id}"))
-            })?;
-        let execution_id = next_execution_id(kind, node_id);
-        node.slot.bind(&execution_id, operator)?;
-        let identity = graph_identity(&node.graph, execution_id.clone());
-        let result = Runtime::new(BTreeSet::new()).run(
-            &node.graph,
-            identity,
-            HashMap::from([(node.input_arc.clone(), input)]),
-            &Cancellation::default(),
-        );
-        node.slot.clear(&execution_id);
-        result
-            .map_err(OperationRunnerError::from)?
-            .outputs
-            .get(&node.output_arc)
-            .map(|output| output.payload.clone())
-            .ok_or_else(|| {
-                OperationRunnerError::new("operator did not produce its declared output")
-            })
-    }
-
-    fn run_error_02_to_05(
-        &self,
-        input: Value,
-        operators: Vec<Box<dyn Operator>>,
-    ) -> Result<Value, OperationRunnerError> {
-        let execution_id = next_execution_id(V3OperationGraph::Error, "error02_to_05");
-        let mut bound_slots = BoundSlots {
-            execution_id: execution_id.clone(),
-            slots: Vec::new(),
-        };
-        for operator in operators {
-            let node_id = operator_node_id(operator.name()).ok_or_else(|| {
-                OperationRunnerError::new(format!(
-                    "operator `{}` is not a canonical Error02-05 node",
-                    operator.name()
-                ))
-            })?;
-            let node = self
-                .nodes
-                .get(&(V3OperationGraph::Error, node_id.to_string()))
-                .ok_or_else(|| {
-                    OperationRunnerError::new(format!("unknown canonical node {node_id}"))
-                })?;
-            node.slot.bind(&execution_id, operator)?;
-            bound_slots.slots.push(Arc::clone(&node.slot));
-        }
-        let identity = graph_identity(&self.error_02_to_05.graph, execution_id.clone());
-        let result = Runtime::new(BTreeSet::new()).run(
-            &self.error_02_to_05.graph,
-            identity,
-            HashMap::from([(self.error_02_to_05.input_arc.clone(), input)]),
-            &Cancellation::default(),
-        );
-        result
-            .map_err(OperationRunnerError::from)?
-            .outputs
-            .get(&self.error_02_to_05.output_arc)
-            .map(|output| output.payload.clone())
-            .ok_or_else(|| OperationRunnerError::new("Error02-05 slice omitted its output"))
     }
 
     fn node_id_for_operator(
@@ -522,57 +423,6 @@ fn prepare_node_slice(
     })
 }
 
-fn prepare_error_decision_slice(
-    graph: &Graph,
-    registry: &Registry,
-) -> Result<PreparedGraph, OperationRunnerError> {
-    let start = graph
-        .nodes
-        .iter()
-        .position(|node| node.id == ERR02_NODE)
-        .ok_or_else(|| OperationRunnerError::new("error graph omitted Error02"))?;
-    let end = graph
-        .nodes
-        .iter()
-        .position(|node| node.id == ERR05_NODE)
-        .ok_or_else(|| OperationRunnerError::new("error graph omitted Error05"))?;
-    if start > end {
-        return Err(OperationRunnerError::new(
-            "error graph does not order Error02 before Error05",
-        ));
-    }
-    let selected: BTreeSet<String> = graph.nodes[start..=end]
-        .iter()
-        .map(|node| node.id.clone())
-        .collect();
-    let first = &graph.nodes[start];
-    let input = graph
-        .inputs
-        .iter()
-        .chain(graph.nodes.iter().map(|node| &node.output))
-        .find(|arc| first.inputs.iter().any(|id| id == &arc.id))
-        .cloned()
-        .ok_or_else(|| OperationRunnerError::new("Error02 input ARC has no producer"))?;
-    let slice = Graph {
-        id: ERROR02_TO_05_SLICE_ID.to_string(),
-        version: graph.version.clone(),
-        inputs: vec![input.clone()],
-        nodes: graph.nodes[start..=end].to_vec(),
-        edges: graph
-            .edges
-            .iter()
-            .filter(|edge| selected.contains(&edge.from) && selected.contains(&edge.to))
-            .cloned()
-            .collect(),
-        outputs: vec![graph.nodes[end].output.id.clone()],
-    };
-    Ok(PreparedGraph {
-        graph: pipeline_runtime::compile(slice, registry, &BTreeSet::new())?,
-        input_arc: input.id,
-        output_arc: graph.nodes[end].output.id.clone(),
-    })
-}
-
 fn operator_name(name: &str) -> Result<&'static str, OperationRunnerError> {
     OPERATOR_NAMES
         .iter()
@@ -611,16 +461,6 @@ fn next_execution_id(kind: V3OperationGraph, node_id: &str) -> String {
     )
 }
 
-fn operator_node_id(name: &str) -> Option<&'static str> {
-    match name {
-        "routecodex.v3.error.err02_classified" => Some(ERR02_NODE),
-        "routecodex.v3.error.err03_target_local_action" => Some("error_err03_target_local_action"),
-        "routecodex.v3.error.err04_target_exhaustion" => Some("error_err04_target_exhaustion"),
-        "routecodex.v3.error.err05_execution_decision" => Some(ERR05_NODE),
-        _ => None,
-    }
-}
-
 fn precompiled_runner() -> Result<&'static PreparedOperationRunner, OperationRunnerError> {
     static RUNNER: OnceLock<Result<PreparedOperationRunner, OperationRunnerError>> =
         OnceLock::new();
@@ -628,22 +468,6 @@ fn precompiled_runner() -> Result<&'static PreparedOperationRunner, OperationRun
         .get_or_init(PreparedOperationRunner::compile)
         .as_ref()
         .map_err(Clone::clone)
-}
-
-pub(crate) fn run_precompiled_node(
-    kind: V3OperationGraph,
-    node_id: &str,
-    input: Value,
-    operator: impl Operator + 'static,
-) -> Result<Value, OperationRunnerError> {
-    precompiled_runner()?.run_node(kind, node_id, input, Box::new(operator))
-}
-
-pub(crate) fn run_precompiled_error_02_to_05(
-    input: Value,
-    operators: Vec<Box<dyn Operator>>,
-) -> Result<Value, OperationRunnerError> {
-    precompiled_runner()?.run_error_02_to_05(input, operators)
 }
 
 pub fn run_precompiled_request_graph(

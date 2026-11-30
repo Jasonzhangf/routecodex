@@ -110,6 +110,17 @@ pub(crate) struct FieldWalker {
 }
 
 impl FieldWalker {
+    pub(crate) fn accepts_chat_to_provider_field(&self, key: &str) -> bool {
+        self.profile.accepts_top_level(key)
+    }
+
+    pub(crate) fn declared_moves<'a>(
+        &'a self,
+        group: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        self.profile.moves_for(group)
+    }
+
     pub(crate) fn compile(
         profile: FieldProfile,
         registry: FieldOperatorRegistry,

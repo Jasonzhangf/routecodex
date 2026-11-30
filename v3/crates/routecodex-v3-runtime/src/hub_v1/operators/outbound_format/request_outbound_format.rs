@@ -214,48 +214,14 @@ fn build_v3_openai_responses_request_from_projected_chat_canonical(
         "input".to_string(),
         build_responses_input_from_chat_messages(messages)?,
     );
-    for key in [
-        "tools",
-        "tool_choice",
-        "routecodex_chat_extension",
-        "instructions",
-        "temperature",
-        "top_p",
-        "top_k",
-        "max_output_tokens",
-        "max_completion_tokens",
-        "max_tokens",
-        "top_logprobs",
-        "logprobs",
-        "stream",
-        "parallel_tool_calls",
-        "user",
-        "logit_bias",
-        "seed",
-        "response_format",
-        "include",
-        "reasoning",
-        "thinking",
-        "metadata",
-        "safety_identifier",
-        "moderation",
-        "stream_options",
-        "stop",
-        "service_tier",
-        "prompt_cache_key",
-        "prompt_cache_retention",
-        "store",
-        "background",
-        "conversation",
-        "max_tool_calls",
-        "prompt",
-        "text",
-        "truncation",
-        "web_search_options",
-    ] {
-        if let Some(value) = projected_source.get(key) {
-            responses_payload.insert(key.to_string(), value.clone());
-        }
+    let walker = crate::operation_runner::field_walker::chat_to_provider_walker("responses")?;
+    for (key, value) in projected_source
+        .as_object()
+        .into_iter()
+        .flat_map(|source| source.iter())
+        .filter(|(key, _)| walker.accepts_chat_to_provider_field(key))
+    {
+        responses_payload.insert(key.clone(), value.clone());
     }
     Ok((
         normalize_responses_payload_for_provider_standard(&Value::Object(responses_payload))?,

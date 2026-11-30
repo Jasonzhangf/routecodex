@@ -22,74 +22,18 @@ pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod precompiled;
 mod resolve_target;
-macro_rules! define_graph_callback_operator {
-    ($name:ident, $operator_name:expr) => {
-        pub(crate) struct $name<F> {
-            callback: std::sync::Mutex<Option<F>>,
-        }
-
-        impl<F> $name<F> {
-            pub(crate) fn new(callback: F) -> Self {
-                Self {
-                    callback: std::sync::Mutex::new(Some(callback)),
-                }
-            }
-        }
-
-        impl<F> pipeline_runtime::Operator for $name<F>
-        where
-            F: FnOnce(serde_json::Value) -> Result<serde_json::Value, String> + Send,
-        {
-            fn name(&self) -> &'static str {
-                $operator_name
-            }
-
-            fn version(&self) -> &'static str {
-                "1"
-            }
-
-            fn input_type(&self) -> pipeline_runtime::ValueType {
-                pipeline_runtime::ValueType::Object
-            }
-
-            fn output_type(&self) -> pipeline_runtime::ValueType {
-                pipeline_runtime::ValueType::Object
-            }
-
-            fn execute(
-                &self,
-                payload: serde_json::Value,
-                _: &pipeline_runtime::OperatorContext,
-            ) -> Result<serde_json::Value, String> {
-                let callback = self
-                    .callback
-                    .lock()
-                    .map_err(|_| format!("{} operator lock poisoned", $operator_name))?
-                    .take()
-                    .ok_or_else(|| format!("{} operator already consumed", $operator_name))?;
-                callback(payload)
-            }
-        }
-    };
-}
-pub(crate) use define_graph_callback_operator;
-
-mod single_node;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators,
     run_v3_error_02_to_05_decision_operators_with_target_recovery,
     run_v3_error_06_terminal_projection_operator,
 };
-pub(crate) use operators::CaptureClientJsonOperator;
-pub(crate) use operators::ProjectStandardProviderRequestGraphOperator;
-use operators::ProjectStandardProviderRequestOperator;
+use operators::CaptureClientJsonOperator;
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err05_execution_decision,
     run_v3_err01_source_raised_operator, run_v3_err02_classified_operator,
     run_v3_error_04_target_exhaustion_operator, V3Err01SourceInput,
 };
-pub(crate) use plan_execution::PlanExecutionGraphOperator;
-pub(crate) use precompiled::run_precompiled_error_02_to_05;
+pub(crate) use precompiled::closure_graph_op;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
@@ -97,10 +41,8 @@ pub use precompiled::{
 };
 pub(crate) use resolve_target::{
     run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
-    ResolveTargetGraphOperator, V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError,
-    V3ResolveTargetSideOutput,
+    V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
 };
-pub(crate) use single_node::run_v3_single_node_operator;
 
 const REQUEST_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.request.graph.json");
@@ -110,13 +52,14 @@ const FIELD_PROFILES_YAML: &str = include_str!(
 const CANONICAL_REQUEST_GRAPH_ID: &str = "v3.operation_runner.request";
 const CANONICAL_REQUEST_GRAPH_VERSION: &str = "1";
 const CAPTURE_NODE_ID: &str = "capture_client_json";
-const PROJECT_STANDARD_NODE_ID: &str = "project_standard_provider_request";
 const SOURCE_REQUEST_ARC: &str = "source-request";
 const CLIENT_JSON_ARC: &str = "client-json";
 #[cfg(test)]
 const GOVERNED_REQUEST_ARC: &str = "governed-request";
 #[cfg(test)]
 const STANDARD_PROVIDER_REQUEST_ARC: &str = "standard-provider-request";
+#[cfg(test)]
+const PROJECT_STANDARD_NODE_ID: &str = "project_standard_provider_request";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationRunnerError {
@@ -124,7 +67,7 @@ pub struct OperationRunnerError {
 }
 
 impl OperationRunnerError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }
@@ -399,6 +342,57 @@ fn validate_single_node_arc_schemas(
     Ok(node.clone())
 }
 
+struct SingleNodeSlice {
+    graph: Graph,
+    input_id: String,
+    output_id: String,
+}
+
+fn extract_single_node_slice(
+    source: &Value,
+    node_id: &str,
+) -> Result<SingleNodeSlice, OperationRunnerError> {
+    let nodes = source["nodes"]
+        .as_array()
+        .ok_or_else(|| OperationRunnerError::new("canonical graph has no nodes"))?;
+    let node = nodes
+        .iter()
+        .find(|node| node["id"].as_str() == Some(node_id))
+        .ok_or_else(|| OperationRunnerError::new(format!("unknown canonical node {node_id}")))?;
+    let input_id = node["inputs"]
+        .as_array()
+        .filter(|inputs| inputs.len() == 1)
+        .and_then(|inputs| inputs[0].as_str())
+        .ok_or_else(|| OperationRunnerError::new("single-node entry requires one data input"))?;
+    let input_contract = source["inputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(nodes.iter().map(|node| &node["output"]))
+        .find(|arc| arc["id"].as_str() == Some(input_id))
+        .ok_or_else(|| OperationRunnerError::new("canonical input ARC has no producer"))?;
+    let output_id = node["output"]["id"]
+        .as_str()
+        .ok_or_else(|| OperationRunnerError::new("canonical node has no output ARC"))?;
+    let graph_id = source["id"]
+        .as_str()
+        .ok_or_else(|| OperationRunnerError::new("canonical graph has no id"))?;
+    let slice = serde_json::json!({
+        "id": format!("{graph_id}.{node_id}"),
+        "version": source["version"],
+        "inputs": [input_contract],
+        "nodes": [node],
+        "edges": [],
+        "outputs": [output_id],
+    });
+    let graph = pipeline_runtime::parse_graph_json(&slice.to_string())?;
+    Ok(SingleNodeSlice {
+        graph,
+        input_id: input_id.to_string(),
+        output_id: output_id.to_string(),
+    })
+}
+
 fn request_capture_graph_slice_from_sources(
     graph_source: &str,
     field_profiles_source: &str,
@@ -429,7 +423,7 @@ fn request_capture_graph_slice_from_sources(
             )));
         }
     }
-    let slice = single_node::extract_single_node_slice(&graph, CAPTURE_NODE_ID)?;
+    let slice = extract_single_node_slice(&graph, CAPTURE_NODE_ID)?;
     if slice.input_id != SOURCE_REQUEST_ARC || slice.output_id != CLIENT_JSON_ARC {
         return Err(OperationRunnerError::new(
             "capture delivery slice must map `source-request` -> `client-json`",
@@ -452,7 +446,7 @@ fn request_project_standard_graph_slice_from_sources(
         ValueType::Object,
         &registry,
     )?;
-    let slice = single_node::extract_single_node_slice(&graph, PROJECT_STANDARD_NODE_ID)?;
+    let slice = extract_single_node_slice(&graph, PROJECT_STANDARD_NODE_ID)?;
     if slice.input_id != GOVERNED_REQUEST_ARC || slice.output_id != STANDARD_PROVIDER_REQUEST_ARC {
         return Err(OperationRunnerError::new(
             "standard projection slice must map `governed-request` -> `standard-provider-request`",
@@ -523,34 +517,14 @@ pub(crate) fn execute_v3_operation_runner_request_project_standard_provider_requ
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
     selected_target: routecodex_v3_target::V3TargetCandidate,
 ) -> Result<crate::hub_v1::V3HubReqOutbound07StandardProjection, OperationRunnerError> {
-    let side_output = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let operator = ProjectStandardProviderRequestOperator::new(
+    crate::hub_v1::project_v3_operation_runner_standard_provider_request(
+        &payload,
         entry_protocol,
         transport_intent,
         provider_protocol,
-        selected_target,
-        side_output.clone(),
-    );
-    let payload = run_v3_single_node_operator(
-        V3OperationGraph::Request,
-        PROJECT_STANDARD_NODE_ID,
-        payload,
-        operator,
-    )?;
-    let side_output = side_output
-        .lock()
-        .map_err(|_| {
-            OperationRunnerError::new("standard projection side-output holder is poisoned")
-        })?
-        .take()
-        .ok_or_else(|| {
-            OperationRunnerError::new("standard projection operator omitted typed side output")
-        })?;
-    Ok(crate::hub_v1::V3HubReqOutbound07StandardProjection {
-        payload,
-        drops: side_output.drops,
-        namespace_registry: side_output.namespace_registry,
-    })
+        &selected_target,
+    )
+    .map_err(OperationRunnerError::new)
 }
 
 #[cfg(test)]

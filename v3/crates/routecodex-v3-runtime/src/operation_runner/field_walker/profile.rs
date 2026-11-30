@@ -18,7 +18,18 @@ pub(crate) struct FieldProfile {
     pub(crate) direction: FieldDirection,
     pub(super) rules: Vec<Rule>,
     inventory: BTreeSet<String>,
+    allowed_top_level: BTreeSet<String>,
+    field_moves: Vec<DeclaredMove>,
     opaque_paths: BTreeSet<String>,
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct DeclaredMove {
+    group: String,
+    source_path: String,
+    destination_path: String,
+    collision_policy: String,
+    operator: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -127,6 +138,25 @@ fn lookup<'a>(root: &'a Value, path: &str, rule_path: &str, pointer: &str) -> Op
 }
 
 impl FieldProfile {
+    pub(crate) fn accepts_top_level(&self, key: &str) -> bool {
+        self.allowed_top_level.contains(key)
+    }
+
+    pub(super) fn moves_for<'a>(
+        &'a self,
+        group: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
+        self.field_moves
+            .iter()
+            .filter(move |movement| movement.group == group)
+            .map(|movement| {
+                (
+                    movement.source_path.as_str(),
+                    movement.destination_path.as_str(),
+                )
+            })
+    }
+
     /// Source inventory is supplied separately; profile rows never authorize paths.
     pub(crate) fn from_yaml(
         source: &str,
@@ -194,11 +224,29 @@ impl FieldProfile {
             .filter(|row| row["protocol"].as_str() == Some(protocol))
             .filter_map(|row| row["path"].as_str().map(str::to_owned))
             .collect();
+        let allowed_top_level = manifest["field_walker"]["request_field_whitelists"][protocol]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let field_moves = manifest["field_walker"]["field_moves"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["protocol"].as_str() == Some(protocol))
+            .map(|row| {
+                serde_json::from_value(row.clone()).map_err(|error| ProfileError(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             protocol: protocol.into(),
             direction,
             rules,
             inventory,
+            allowed_top_level,
+            field_moves,
             opaque_paths,
         })
     }
@@ -313,6 +361,27 @@ impl FieldProfile {
                 return Err(ProfileError(format!(
                     "container and descendant both consume: {}",
                     parent.path
+                )));
+            }
+        }
+        let mut move_sources = BTreeSet::new();
+        for movement in &self.field_moves {
+            if movement.group.is_empty()
+                || movement.source_path.is_empty()
+                || movement.destination_path.is_empty()
+                || movement.collision_policy != "source_overwrites"
+                || movement.operator != "routecodex.v3.field.declared_field_move@1"
+                || registry.get(&movement.operator).is_none()
+            {
+                return Err(ProfileError(format!(
+                    "invalid declared field move: {} -> {}",
+                    movement.source_path, movement.destination_path
+                )));
+            }
+            if !move_sources.insert((&movement.group, &movement.source_path)) {
+                return Err(ProfileError(format!(
+                    "duplicate declared field move: {}",
+                    movement.source_path
                 )));
             }
         }

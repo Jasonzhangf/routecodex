@@ -2,62 +2,10 @@ use super::{
     build_v3_provider_transport_request_from_parts, V3ProviderReqOutbound08WirePayload,
     V3ProviderWireTransportContext,
 };
-use crate::operation_runner::{run_v3_single_node_operator, V3OperationGraph};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use routecodex_v3_provider_responses::{
     V3ProviderRequestHeader, V3Transport13ResponsesHttpRequest,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.operation.construct_transport_request";
-
-crate::operation_runner::define_graph_callback_operator!(
-    ConstructTransportRequestGraphOperator,
-    OPERATOR_NAME
-);
-const OPERATOR_VERSION: &str = "1";
-
-struct ConstructTransportRequestOperator {
-    protocol: super::V3HubProviderWireProtocol,
-    context: V3ProviderWireTransportContext,
-    provider_headers: Vec<V3ProviderRequestHeader>,
-    transport_output: Arc<Mutex<Option<V3Transport13ResponsesHttpRequest>>>,
-}
-
-impl Operator for ConstructTransportRequestOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, body: Value, _context: &OperatorContext) -> Result<Value, String> {
-        let request = build_v3_provider_transport_request_from_parts(
-            self.protocol,
-            self.context.clone(),
-            body,
-            self.provider_headers.clone(),
-        )?;
-        let output = request.provider_request_projection();
-        *self
-            .transport_output
-            .lock()
-            .map_err(|_| "provider transport side-output holder is poisoned".to_string())? =
-            Some(request);
-        Ok(output)
-    }
-}
 
 #[derive(Debug)]
 pub struct V3ProviderReqOutbound09TransportRequest {
@@ -102,25 +50,7 @@ pub fn build_v3_provider_req_outbound_09_transport_from_wire(
         .ok_or_else(|| "provider transport requires typed Provider12 wire output".to_string())?;
     let context = V3ProviderWireTransportContext::from_wire(wire);
     let input_body = wire.body().clone();
-    let transport_output = Arc::new(Mutex::new(None));
-    run_v3_single_node_operator(
-        V3OperationGraph::Request,
-        "construct_transport_request",
-        input_body,
-        ConstructTransportRequestOperator {
-            protocol,
-            context,
-            provider_headers,
-            transport_output: transport_output.clone(),
-        },
-    )
-    .map_err(|error| error.to_string())?;
-    let transport = transport_output
-        .lock()
-        .map_err(|_| "provider transport side-output holder is poisoned".to_string())?
-        .take()
-        .ok_or_else(|| "provider transport operator omitted typed side output".to_string())?;
-    Ok(transport)
+    build_v3_provider_transport_request_from_parts(protocol, context, input_body, provider_headers)
 }
 
 #[cfg(test)]
@@ -378,22 +308,18 @@ mod tests {
         );
         let wire = req08.provider_wire().unwrap();
         let context = V3ProviderWireTransportContext::from_wire(wire);
-        let transport_output = Arc::new(Mutex::new(None));
-        let output = run_v3_single_node_operator(
-            V3OperationGraph::Request,
-            "construct_transport_request",
+        let transport = build_v3_provider_transport_request_from_parts(
+            req08.provider_protocol(),
+            context,
             json!({"not": "the captured wire body"}),
-            ConstructTransportRequestOperator {
-                protocol: req08.provider_protocol(),
-                context,
-                provider_headers: Vec::new(),
-                transport_output: transport_output.clone(),
-            },
+            Vec::new(),
         )
-        .expect("the SDK input, not a hidden wire body, is transport truth");
-        let transport = transport_output.lock().unwrap().take().unwrap();
+        .expect("the explicit input body is transport truth");
         assert_eq!(transport.body(), &json!({"not": "the captured wire body"}));
-        assert_eq!(output["body"], *transport.body());
+        assert_eq!(
+            transport.provider_request_projection()["body"],
+            *transport.body()
+        );
         assert!(req08.provider_wire().is_some());
     }
 

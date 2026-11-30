@@ -1,119 +1,37 @@
-use crate::operation_runner::{
-    run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
-};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
+use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_02_classified_from_v3_error_01,
     build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy,
     V3Error01SourceRaised, V3Error02Classified,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.error.err02_classified";
-const OPERATOR_VERSION: &str = "1";
-const NODE_ID: &str = "error_err02_classified";
-
-pub(crate) struct Err02ClassifiedOperator {
-    source: Arc<Mutex<Option<V3Error01SourceRaised>>>,
-    provider_global_policy: Option<(Option<u64>, String)>,
-    side_output: Arc<Mutex<Option<Result<V3Error02Classified, String>>>>,
-}
-
-impl Err02ClassifiedOperator {
-    pub(crate) fn new(
-        source: V3Error01SourceRaised,
-        provider_global_policy: Option<(Option<u64>, String)>,
-        side_output: Arc<Mutex<Option<Result<V3Error02Classified, String>>>>,
-    ) -> Self {
-        Self {
-            source: Arc::new(Mutex::new(Some(source))),
-            provider_global_policy,
-            side_output,
-        }
-    }
-
-    fn classify(&self) -> Result<V3Error02Classified, String> {
-        let source = self
-            .source
-            .lock()
-            .map_err(|_| "Err02 typed source holder is poisoned".to_string())?
-            .take()
-            .ok_or_else(|| "Err02 typed source was already consumed".to_string())?;
-        if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
-            && source.internal_error.is_some()
-        {
-            return Err(
-                "ProviderFailure cannot carry a RouteCodex internal error code".to_string(),
-            );
-        }
-        Ok(match &self.provider_global_policy {
-            Some((cooldown_ms, semantic_signature)) => {
-                build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy(
-                    source,
-                    *cooldown_ms,
-                    semantic_signature.clone(),
-                )
-            }
-            None => build_v3_error_02_classified_from_v3_error_01(source),
-        })
-    }
-}
-
-impl Operator for Err02ClassifiedOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, _input: Value, _: &OperatorContext) -> Result<Value, String> {
-        let typed = self.classify();
-        let output = match &typed {
-            Ok(classified) => serde_json::to_value(classified)
-                .map_err(|error| format!("serialize Err02 classified: {error}")),
-            Err(error) => Err(error.clone()),
-        };
-        *self
-            .side_output
-            .lock()
-            .map_err(|_| "Err02 side-output holder is poisoned".to_string())? = Some(typed);
-        output
-    }
-}
 
 pub(crate) fn run_v3_err02_classified_operator(
     source_projection: Value,
     source: V3Error01SourceRaised,
     provider_global_policy: Option<(Option<u64>, String)>,
 ) -> Result<(Value, V3Error02Classified), OperationRunnerError> {
-    let side_output = Arc::new(Mutex::new(None));
-    let operator =
-        Err02ClassifiedOperator::new(source, provider_global_policy, Arc::clone(&side_output));
-    let payload = run_v3_single_node_operator(
-        V3OperationGraph::Error,
-        NODE_ID,
-        source_projection,
-        operator,
-    )?;
-    let typed_output = side_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Err02 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| {
-            OperationRunnerError::new("Err02 completed without typed classified output")
-        })?;
-    let typed_output = typed_output.map_err(OperationRunnerError::new)?;
+    let _source_projection = source_projection;
+    if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
+        && source.internal_error.is_some()
+    {
+        return Err(OperationRunnerError::new(
+            "ProviderFailure cannot carry a RouteCodex internal error code",
+        ));
+    }
+    let typed_output = match provider_global_policy {
+        Some((cooldown_ms, semantic_signature)) => {
+            build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy(
+                source,
+                cooldown_ms,
+                semantic_signature,
+            )
+        }
+        None => build_v3_error_02_classified_from_v3_error_01(source),
+    };
+    let payload = serde_json::to_value(&typed_output).map_err(|error| {
+        OperationRunnerError::new(format!("serialize Err02 classified: {error}"))
+    })?;
     Ok((payload, typed_output))
 }
 

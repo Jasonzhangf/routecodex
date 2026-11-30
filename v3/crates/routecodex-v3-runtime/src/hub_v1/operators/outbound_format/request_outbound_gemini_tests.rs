@@ -2,6 +2,22 @@ use super::*;
 
 #[test]
 fn gemini_table_consumer_generation_config_scalars_follow_field_map() {
+    let walker = crate::operation_runner::field_walker::chat_to_provider_walker("gemini")
+        .expect("Gemini field profile must compile");
+    assert_eq!(
+        walker
+            .declared_moves("generation_config_fields")
+            .find_map(|(source, target)| { (source == "request.temperature").then_some(target) }),
+        Some("request.generationConfig.temperature")
+    );
+    assert_eq!(
+        walker
+            .declared_moves("thinking_config_fields")
+            .find_map(|(source, target)| {
+                (source == "request.reasoning_budget_tokens").then_some(target)
+            }),
+        Some("request.generationConfig.thinkingConfig.thinkingBudget")
+    );
     let temperature = crate::protocol_tables::map_field(
         "gemini",
         "temperature",

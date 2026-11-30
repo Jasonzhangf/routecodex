@@ -552,6 +552,60 @@ field_walker:
   owner: routecodex-v3-runtime
   registry_owner: v3.operation_runner.field_operator_library
   schema_registry_owner: v3.operation_runner.arc_schema_registry
+  request_field_whitelists:
+    gemini:
+      - temperature
+      - top_p
+      - top_k
+      - max_completion_tokens
+      - stop
+      - frequency_penalty
+      - presence_penalty
+      - logprobs
+      - top_logprobs
+      - seed
+      - reasoning_include_thoughts
+      - reasoning_budget_tokens
+      - reasoning_effort
+    responses:
+      - model
+      - tools
+      - tool_choice
+      - routecodex_chat_extension
+      - instructions
+      - temperature
+      - top_p
+      - top_k
+      - max_output_tokens
+      - max_completion_tokens
+      - max_tokens
+      - top_logprobs
+      - logprobs
+      - stream
+      - parallel_tool_calls
+      - user
+      - logit_bias
+      - seed
+      - response_format
+      - include
+      - reasoning
+      - thinking
+      - metadata
+      - safety_identifier
+      - moderation
+      - stream_options
+      - stop
+      - service_tier
+      - prompt_cache_key
+      - prompt_cache_retention
+      - store
+      - background
+      - conversation
+      - max_tool_calls
+      - prompt
+      - text
+      - truncation
+      - web_search_options
   traversal: one exhaustive walk per direction, including nested object members and array items
   container_rule: container paths consume ownership of their child paths once; a leaf path is never consumed by both its container operator and a second leaf operator
   shape_contract:
@@ -694,6 +748,79 @@ field_walker:
     unrepresentable_response: preserve original path, value, and encoding in chat_extension_opaque_record; response provenance stores only its typed reference for client inverse projection
     external_status: preserve real external status
     local_projection_or_wire: never mutates provider health
+  field_moves:
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.temperature
+      destination_path: request.generationConfig.temperature
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.top_p
+      destination_path: request.generationConfig.topP
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.top_k
+      destination_path: request.generationConfig.topK
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.max_completion_tokens
+      destination_path: request.generationConfig.maxOutputTokens
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.stop
+      destination_path: request.generationConfig.stopSequences
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.frequency_penalty
+      destination_path: request.generationConfig.frequencyPenalty
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.presence_penalty
+      destination_path: request.generationConfig.presencePenalty
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.logprobs
+      destination_path: request.generationConfig.responseLogprobs
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.top_logprobs
+      destination_path: request.generationConfig.logprobs
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: generation_config_fields
+      source_path: request.seed
+      destination_path: request.generationConfig.seed
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: thinking_config_fields
+      source_path: request.reasoning_include_thoughts
+      destination_path: request.generationConfig.thinkingConfig.includeThoughts
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
+    - protocol: gemini
+      group: thinking_config_fields
+      source_path: request.reasoning_budget_tokens
+      destination_path: request.generationConfig.thinkingConfig.thinkingBudget
+      collision_policy: source_overwrites
+      operator: routecodex.v3.field.declared_field_move@1
 directions:
   - id: client_request_to_chat
     consumer_operator: routecodex.v3.field.lossless_preserve@1

@@ -1,158 +1,15 @@
-use crate::operation_runner::{
-    run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
-};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
+use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    build_v3_error_01_source_raised_internal, build_v3_internal_error_envelope,
-    V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorLink, V3InternalErrorCode,
-    V3InternalErrorEnvelope,
+    build_v3_error_01_source_raised_internal, V3Error01SourceRaised, V3ErrorSourceKind,
+    V3ExternalErrorLink, V3InternalErrorCode,
 };
-use serde::Serialize;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.error.err01_source_raised";
-const OPERATOR_VERSION: &str = "1";
-const NODE_ID: &str = "error_err01_source_raised";
 
 pub(crate) enum V3Err01SourceInput {
     Plain,
     Internal(V3InternalErrorCode),
     External(V3ExternalErrorLink),
-}
-
-#[derive(Serialize)]
-struct Err01SourceFailureProjection<'a> {
-    source_kind: &'a V3ErrorSourceKind,
-    source_stage: &'static str,
-    code: &'a str,
-    message: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    internal_error: Option<V3InternalErrorEnvelope>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    external_error: Option<&'a V3ExternalErrorLink>,
-}
-
-fn source_failure_projection(
-    source_kind: &V3ErrorSourceKind,
-    source_stage: &'static str,
-    code: &str,
-    message: &str,
-    source_input: &V3Err01SourceInput,
-) -> Result<Value, String> {
-    let (internal_error, external_error) = match source_input {
-        V3Err01SourceInput::Plain => (None, None),
-        V3Err01SourceInput::Internal(internal_code) => (
-            Some(build_v3_internal_error_envelope(
-                *internal_code,
-                source_stage,
-            )),
-            None,
-        ),
-        V3Err01SourceInput::External(external_error) => (None, Some(external_error)),
-    };
-    serde_json::to_value(Err01SourceFailureProjection {
-        source_kind,
-        source_stage,
-        code,
-        message,
-        internal_error,
-        external_error,
-    })
-    .map_err(|error| format!("serialize Err01 source failure projection: {error}"))
-}
-
-pub(crate) struct Err01SourceRaisedOperator {
-    source_kind: V3ErrorSourceKind,
-    source_stage: &'static str,
-    code: String,
-    message: String,
-    source_input: V3Err01SourceInput,
-    side_output: Arc<Mutex<Option<Result<V3Error01SourceRaised, String>>>>,
-}
-
-impl Err01SourceRaisedOperator {
-    fn new(
-        source_kind: V3ErrorSourceKind,
-        source_stage: &'static str,
-        code: impl Into<String>,
-        message: impl Into<String>,
-        source_input: V3Err01SourceInput,
-        side_output: Arc<Mutex<Option<Result<V3Error01SourceRaised, String>>>>,
-    ) -> Self {
-        Self {
-            source_kind,
-            source_stage,
-            code: code.into(),
-            message: message.into(),
-            source_input,
-            side_output,
-        }
-    }
-
-    fn raise(&self) -> Result<V3Error01SourceRaised, String> {
-        match &self.source_input {
-            V3Err01SourceInput::Plain => Ok(build_v3_error_01_source_raised(
-                self.source_kind.clone(),
-                self.source_stage,
-                self.code.clone(),
-                self.message.clone(),
-            )),
-            V3Err01SourceInput::Internal(internal_code) => {
-                Ok(build_v3_error_01_source_raised_internal(
-                    self.source_kind.clone(),
-                    self.source_stage,
-                    self.code.clone(),
-                    self.message.clone(),
-                    *internal_code,
-                ))
-            }
-            V3Err01SourceInput::External(external_error) => {
-                Ok(build_v3_error_01_source_raised_external(
-                    self.source_kind.clone(),
-                    self.source_stage,
-                    self.code.clone(),
-                    self.message.clone(),
-                    external_error.clone(),
-                ))
-            }
-        }
-    }
-}
-
-impl Operator for Err01SourceRaisedOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, _input: Value, _: &OperatorContext) -> Result<Value, String> {
-        #[cfg(test)]
-        super::ERR01_EXECUTIONS.with(|count| count.set(count.get() + 1));
-        let typed = self.raise();
-        let output = match &typed {
-            Ok(source) => serde_json::to_value(source)
-                .map_err(|error| format!("serialize Err01 source raised: {error}")),
-            Err(error) => Err(error.clone()),
-        };
-        *self
-            .side_output
-            .lock()
-            .map_err(|_| "Err01 side-output holder is poisoned".to_string())? = Some(typed);
-        output
-    }
 }
 
 pub(crate) fn run_v3_err01_source_raised_operator(
@@ -162,29 +19,32 @@ pub(crate) fn run_v3_err01_source_raised_operator(
     message: impl Into<String>,
     source_input: V3Err01SourceInput,
 ) -> Result<(Value, V3Error01SourceRaised), OperationRunnerError> {
+    #[cfg(test)]
+    super::ERR01_EXECUTIONS.with(|count| count.set(count.get() + 1));
     let code = code.into();
     let message = message.into();
-    let source_failure =
-        source_failure_projection(&source_kind, source_stage, &code, &message, &source_input)
-            .map_err(OperationRunnerError::new)?;
-    let side_output = Arc::new(Mutex::new(None));
-    let operator = Err01SourceRaisedOperator::new(
-        source_kind,
-        source_stage,
-        code,
-        message,
-        source_input,
-        Arc::clone(&side_output),
-    );
-    let payload =
-        run_v3_single_node_operator(V3OperationGraph::Error, NODE_ID, source_failure, operator);
-    let payload = payload?;
-    let typed_output = side_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Err01 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Err01 completed without typed source output"))?;
-    let typed_output = typed_output.map_err(OperationRunnerError::new)?;
+    let typed_output = match source_input {
+        V3Err01SourceInput::Plain => {
+            build_v3_error_01_source_raised(source_kind, source_stage, code, message)
+        }
+        V3Err01SourceInput::Internal(internal_code) => build_v3_error_01_source_raised_internal(
+            source_kind,
+            source_stage,
+            code,
+            message,
+            internal_code,
+        ),
+        V3Err01SourceInput::External(external_error) => build_v3_error_01_source_raised_external(
+            source_kind,
+            source_stage,
+            code,
+            message,
+            external_error,
+        ),
+    };
+    let payload = serde_json::to_value(&typed_output).map_err(|error| {
+        OperationRunnerError::new(format!("serialize Err01 source raised: {error}"))
+    })?;
     Ok((payload, typed_output))
 }
 

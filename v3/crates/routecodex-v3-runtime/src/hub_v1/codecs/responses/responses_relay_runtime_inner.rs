@@ -282,9 +282,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         0,
                     ));
                 }
-                Err(crate::operation_runner::V3ResolveTargetOperatorError::Runner(error)) => {
-                    return Err(V3ResponsesRelayRuntimeError::Target(error.to_string()));
-                }
             };
         route_policy_pending = resolved_target.route_policy_pending;
         let target_source = match initial_expanded.clone() {

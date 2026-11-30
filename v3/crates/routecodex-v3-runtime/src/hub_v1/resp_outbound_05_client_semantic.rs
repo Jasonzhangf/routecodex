@@ -1,62 +1,12 @@
 use super::V3HubRespChatProcess03Governed;
-use crate::operation_runner::{
-    run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
-};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
+use crate::operation_runner::OperationRunnerError;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.operation.inverse_project_client_response";
-const OPERATOR_VERSION: &str = "1";
-const INVERSE_PROJECT_CLIENT_RESPONSE_NODE_ID: &str = "inverse_project_client_response";
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3HubRespOutbound05ClientSemantic {
     pub(crate) previous: V3HubRespChatProcess03Governed,
     pub(crate) client_payload: Arc<Value>,
-}
-
-pub(crate) struct InverseProjectClientResponseOperator<F> {
-    projector: Mutex<Option<F>>,
-}
-
-impl<F> InverseProjectClientResponseOperator<F> {
-    pub(crate) fn new(projector: F) -> Self {
-        Self {
-            projector: Mutex::new(Some(projector)),
-        }
-    }
-}
-
-impl<F> Operator for InverseProjectClientResponseOperator<F>
-where
-    F: FnOnce(Value) -> Result<Value, String> + Send,
-{
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, payload: Value, _: &OperatorContext) -> Result<Value, String> {
-        let projector = self
-            .projector
-            .lock()
-            .map_err(|_| "inverse projector holder is poisoned".to_string())?
-            .take()
-            .ok_or_else(|| "inverse projector was already consumed".to_string())?;
-        projector(payload)
-    }
 }
 
 impl V3HubRespOutbound05ClientSemantic {
@@ -73,14 +23,8 @@ pub fn try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_p
 where
     F: FnOnce(Value) -> Result<Value, String> + Send + 'static,
 {
-    let client_payload = run_v3_single_node_operator(
-        V3OperationGraph::Response,
-        INVERSE_PROJECT_CLIENT_RESPONSE_NODE_ID,
-        input.provider_payload().clone(),
-        InverseProjectClientResponseOperator {
-            projector: Mutex::new(Some(projector)),
-        },
-    )?;
+    let client_payload =
+        projector(input.provider_payload().clone()).map_err(OperationRunnerError::new)?;
     Ok(V3HubRespOutbound05ClientSemantic {
         previous: input,
         client_payload: Arc::new(client_payload),
@@ -101,20 +45,6 @@ pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_wit
         previous: input,
         client_payload: Arc::new(client_payload),
     }
-}
-
-/// Direct typed Responses SSE semantic tree -> Resp05 client semantic projection.
-pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
-    input: V3HubRespChatProcess03Governed,
-    tree: &super::responses_sse_tree::V3ResponsesJsonDocument,
-    project_fn: impl FnOnce(&Value) -> Value,
-) -> V3HubRespOutbound05ClientSemantic {
-    let normalized = tree.to_normalized_value();
-    let client_payload = project_fn(&normalized);
-    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-        input,
-        client_payload,
-    )
 }
 
 #[cfg(test)]

@@ -137,15 +137,15 @@ edges:
     owner_feature_id: v3.provider_action_gate
     caller_symbol: execute_v3_relay_runtime_core
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+    callee_symbol: V3UnifiedAttemptSkeleton::settle_success
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - step_id: v3-provider-action-gate-38
     from: V3ProviderActionSuccessObserved
     to: V3ProviderActionSuccessRecorded
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_relay_runtime_core
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    caller_symbol: V3UnifiedAttemptSkeleton::settle_success
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
     callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
     callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
   - step_id: v3-provider-action-gate-46

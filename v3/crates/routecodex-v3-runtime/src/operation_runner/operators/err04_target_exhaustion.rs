@@ -1,106 +1,9 @@
-use crate::operation_runner::{
-    run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
-};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
+use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_04_target_exhaustion_decision_with_target_recovery, V3Error03TargetLocalAction,
     V3Error04TargetExhaustionDecision,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.error.err04_target_exhaustion";
-const OPERATOR_VERSION: &str = "1";
-const NODE_ID: &str = "error_err04_target_exhaustion";
-
-pub(crate) struct V3Error04TargetExhaustionOperator {
-    local_action: Arc<Mutex<Option<V3Error03TargetLocalAction>>>,
-    route_pool_remaining_after_exclusion: usize,
-    default_pool_available: bool,
-    same_provider_retry_available: bool,
-    target_recovery_pending: bool,
-    side_output: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
-}
-
-impl V3Error04TargetExhaustionOperator {
-    pub(crate) fn new(
-        local_action: V3Error03TargetLocalAction,
-        route_pool_remaining_after_exclusion: usize,
-        default_pool_available: bool,
-        same_provider_retry_available: bool,
-        target_recovery_pending: bool,
-        side_output: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
-    ) -> Self {
-        Self {
-            local_action: Arc::new(Mutex::new(Some(local_action))),
-            route_pool_remaining_after_exclusion,
-            default_pool_available,
-            same_provider_retry_available,
-            target_recovery_pending,
-            side_output,
-        }
-    }
-
-    pub(crate) fn from_shared_input(
-        local_action: Arc<Mutex<Option<V3Error03TargetLocalAction>>>,
-        route_pool_remaining_after_exclusion: usize,
-        default_pool_available: bool,
-        same_provider_retry_available: bool,
-        target_recovery_pending: bool,
-        side_output: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
-    ) -> Self {
-        Self {
-            local_action,
-            route_pool_remaining_after_exclusion,
-            default_pool_available,
-            same_provider_retry_available,
-            target_recovery_pending,
-            side_output,
-        }
-    }
-}
-
-impl Operator for V3Error04TargetExhaustionOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, _input: Value, _context: &OperatorContext) -> Result<Value, String> {
-        let local_action = self
-            .local_action
-            .lock()
-            .map_err(|_| "Error04 local_action input holder is poisoned".to_string())?
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| "Error04 local_action input was not produced".to_string())?;
-        let result = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
-            local_action,
-            self.route_pool_remaining_after_exclusion,
-            self.default_pool_available,
-            self.same_provider_retry_available,
-            self.target_recovery_pending,
-        );
-        let projection = serde_json::to_value(&result).map_err(|error| error.to_string())?;
-        let mut holder = self
-            .side_output
-            .lock()
-            .map_err(|_| "Error04 side-output holder is poisoned".to_string())?;
-        *holder = Some(result);
-        Ok(projection)
-    }
-}
 
 pub(crate) fn run_v3_error_04_target_exhaustion_operator(
     input: Value,
@@ -127,25 +30,16 @@ pub(crate) fn run_v3_error_04_target_exhaustion_operator_with_target_recovery(
     same_provider_retry_available: bool,
     target_recovery_pending: bool,
 ) -> Result<(Value, V3Error04TargetExhaustionDecision), OperationRunnerError> {
-    let side_output = Arc::new(Mutex::new(None));
-    let output = run_v3_single_node_operator(
-        V3OperationGraph::Error,
-        NODE_ID,
-        input,
-        V3Error04TargetExhaustionOperator::new(
-            local_action,
-            route_pool_remaining_after_exclusion,
-            default_pool_available,
-            same_provider_retry_available,
-            target_recovery_pending,
-            Arc::clone(&side_output),
-        ),
-    )?;
-    let typed = side_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Error04 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Error04 produced no typed result"))?;
+    let _upstream_projection = input;
+    let typed = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
+        local_action,
+        route_pool_remaining_after_exclusion,
+        default_pool_available,
+        same_provider_retry_available,
+        target_recovery_pending,
+    );
+    let output = serde_json::to_value(&typed)
+        .map_err(|error| OperationRunnerError::new(error.to_string()))?;
     Ok((output, typed))
 }
 

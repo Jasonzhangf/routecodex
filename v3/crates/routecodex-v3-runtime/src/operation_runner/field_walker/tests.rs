@@ -28,6 +28,49 @@ field_walker:
 "#
 }
 
+#[test]
+fn production_outbound_profiles_own_the_responses_allowlist_and_gemini_moves() {
+    let responses = chat_to_provider_walker("responses").expect("Responses profile compiles");
+    assert!(responses.accepts_chat_to_provider_field("tool_choice"));
+    assert!(responses.accepts_chat_to_provider_field("reasoning"));
+    assert!(!responses.accepts_chat_to_provider_field("future_business_field"));
+
+    let gemini = chat_to_provider_walker("gemini").expect("Gemini profile compiles");
+    for (source, destination) in [
+        (
+            "request.temperature",
+            "request.generationConfig.temperature",
+        ),
+        ("request.top_p", "request.generationConfig.topP"),
+        ("request.top_k", "request.generationConfig.topK"),
+        (
+            "request.max_completion_tokens",
+            "request.generationConfig.maxOutputTokens",
+        ),
+        (
+            "request.reasoning_budget_tokens",
+            "request.generationConfig.thinkingConfig.thinkingBudget",
+        ),
+        (
+            "request.reasoning_include_thoughts",
+            "request.generationConfig.thinkingConfig.includeThoughts",
+        ),
+    ] {
+        let group = if source.contains("reasoning_") {
+            "thinking_config_fields"
+        } else {
+            "generation_config_fields"
+        };
+        assert_eq!(
+            gemini
+                .declared_moves(group)
+                .find_map(|(actual, target)| (actual == source).then_some(target)),
+            Some(destination),
+            "missing declared move for {source}"
+        );
+    }
+}
+
 fn compile(source: &str, paths: &[&str], protocol: &str, direction: FieldDirection) -> FieldWalker {
     FieldWalker::compile(
         FieldProfile::from_yaml(source, inventory(paths), protocol, direction)

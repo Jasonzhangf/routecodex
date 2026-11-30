@@ -3,15 +3,10 @@ use super::{
     project_v3_anthropic_message_as_responses_response_with_context,
     ProviderRespCompat02ProviderCompat, V3AnthropicResponsesProjectionContext,
     V3HubProviderWireProtocol, V3HubResponseNormalizedKind, V3HubTransportIntent,
-    V3ProviderCompatProfileId, V3ProviderRespInbound01Raw, V3ProviderRespInbound01RawContext,
+    V3ProviderRespInbound01Raw, V3ProviderRespInbound01RawContext,
 };
-use crate::operation_runner::{run_v3_single_node_operator, V3OperationGraph};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.operation.normalize_provider_response";
-const OPERATOR_VERSION: &str = "1";
+use std::sync::Arc;
 
 crate::operation_runner::define_graph_callback_operator!(
     NormalizeProviderResponseGraphOperator,
@@ -36,61 +31,6 @@ pub struct V3HubRespInbound02Normalized {
 struct NormalizeProviderResponseOutput {
     normalized_kind: V3HubResponseNormalizedKind,
     semantic_protocol: V3HubProviderWireProtocol,
-}
-
-struct NormalizeProviderResponseOperator {
-    raw_context: V3ProviderRespInbound01RawContext,
-    profile: V3ProviderCompatProfileId,
-    projection_context: Option<V3AnthropicResponsesProjectionContext>,
-    request_id: Option<String>,
-    output: Arc<Mutex<Option<NormalizeProviderResponseOutput>>>,
-}
-
-impl Operator for NormalizeProviderResponseOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, payload: Value, _: &OperatorContext) -> Result<Value, String> {
-        let raw = build_v3_provider_resp_inbound_01_raw_with_compat_profile(
-            payload,
-            self.raw_context.clone(),
-        );
-        let compat = ProviderRespCompat02ProviderCompat {
-            previous: raw,
-            profile: self.profile.clone(),
-        };
-        let mut normalized =
-            normalize_provider_response_with_context(compat, self.projection_context.as_ref())?;
-        if self.raw_context.provider_protocol == V3HubProviderWireProtocol::Gemini {
-            if let Some(request_id) = self.request_id.as_deref() {
-                normalized.normalize_gemini_business_response(request_id)?;
-            }
-        }
-        let output = NormalizeProviderResponseOutput {
-            normalized_kind: normalized.normalized_kind(),
-            semantic_protocol: normalized.semantic_protocol(),
-        };
-        let payload = normalized.provider_payload().as_ref().clone();
-        *self
-            .output
-            .lock()
-            .map_err(|_| "response normalization output holder is poisoned".to_string())? =
-            Some(output);
-        Ok(payload)
-    }
 }
 
 pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(
@@ -128,7 +68,6 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
     } else {
         None
     };
-    let output = Arc::new(Mutex::new(None));
     let raw_context = V3ProviderRespInbound01RawContext {
         entry_protocol: input.raw().entry_protocol,
         provider_protocol: input.raw().provider_protocol,
@@ -148,25 +87,26 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
         .get("stop_reason")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let payload = run_v3_single_node_operator(
-        V3OperationGraph::Response,
-        "normalize_provider_response",
+    let raw = build_v3_provider_resp_inbound_01_raw_with_compat_profile(
         input.raw().payload.0.as_ref().clone(),
-        NormalizeProviderResponseOperator {
-            raw_context,
-            profile,
-            projection_context,
-            request_id: request_id.map(str::to_string),
-            output: Arc::clone(&output),
-        },
-    )
-    .map_err(|error| error.message)?;
-    let output = output
-        .lock()
-        .map_err(|_| "response normalization output holder is poisoned".to_string())?
-        .take()
-        .ok_or_else(|| "response normalization operator produced no typed output".to_string())?;
-    input.raw_mut().payload.0 = Arc::new(payload);
+        raw_context,
+    );
+    let compat = ProviderRespCompat02ProviderCompat {
+        previous: raw,
+        profile,
+    };
+    let mut normalized =
+        normalize_provider_response_with_context(compat, projection_context.as_ref())?;
+    if input.raw().provider_protocol == V3HubProviderWireProtocol::Gemini {
+        if let Some(request_id) = request_id {
+            normalized.normalize_gemini_business_response(request_id)?;
+        }
+    }
+    let output = NormalizeProviderResponseOutput {
+        normalized_kind: normalized.normalized_kind(),
+        semantic_protocol: normalized.semantic_protocol(),
+    };
+    input.raw_mut().payload.0 = normalized.provider_payload().clone();
     let source_terminal_reason = source_terminal_reason.or_else(|| {
         (input.raw().provider_protocol == V3HubProviderWireProtocol::Gemini)
             .then(|| {
