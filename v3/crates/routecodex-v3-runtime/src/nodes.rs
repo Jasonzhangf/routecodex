@@ -2035,6 +2035,12 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                 facts.current_turn_input_tokens
             );
             assert!(
+                facts.input_tokens < threshold,
+                "input_tokens={} should stay below {}",
+                facts.input_tokens,
+                threshold
+            );
+            assert!(
                 facts.current_turn_input_tokens < threshold,
                 "current_turn_input_tokens={} should stay below {}",
                 facts.current_turn_input_tokens,
@@ -2051,37 +2057,59 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             );
         }
 
-        // Nested function_call_output.output with escaped stringified media must also exclude media bytes.
-        let nested_media_output = format!(
-            r#"[{{"type":"input_image","image_url":"data:image\/png;base64,{large_payload}"}}]"#
-        );
-        let nested_req = json!({
-            "model": "gpt-5.6-sol",
-            "input": [
-                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
-                { "type": "function_call_output", "call_id": "call_1", "output": nested_media_output }
-            ],
-            "tools": []
-        });
-        let nested_facts = build_v3_router_request_facts_for_entry(
-            &nested_req,
-            "responses",
-            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        );
-        assert!(
-            nested_facts.current_turn_input_tokens < threshold,
-            "nested function_call_output media triggered threshold: {}",
-            nested_facts.current_turn_input_tokens
-        );
-        assert!(
-            !nested_facts
-                .route_classification
-                .candidates
-                .iter()
-                .any(|c| c == "longcontext"),
-            "nested stringified media triggered longcontext: {:?}",
-            nested_facts.route_classification.candidates
-        );
+        // Nested function_call_output.output with \u002f escaped stringified media
+        // and inlineData bare base64, plus input_text.text stringified media.
+        let nested_cases = [
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
+                    { "type": "function_call_output", "call_id": "call_1", "output": format!(r#"[{{"type":"input_image","image_url":"data:image\u002fpng;base64,{large_payload}"}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
+                    { "type": "function_call_output", "call_id": "call_2", "output": format!(r#"[{{"inlineData":{{"mimeType":"image/png","data":"{large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": format!(r#"[{{"type":"input_video","video_url":"data:video\u002fmp4;base64,{large_payload}"}}]"#) }] }
+                ],
+                "tools": []
+            }),
+        ];
+        for nested_req in nested_cases {
+            let nested_facts = build_v3_router_request_facts_for_entry(
+                &nested_req,
+                "responses",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                nested_facts.input_tokens < threshold,
+                "nested media inflated input_tokens={}",
+                nested_facts.input_tokens
+            );
+            assert!(
+                nested_facts.current_turn_input_tokens < threshold,
+                "nested media triggered threshold: {}",
+                nested_facts.current_turn_input_tokens
+            );
+            assert!(
+                !nested_facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "nested stringified media triggered longcontext: {:?}",
+                nested_facts.route_classification.candidates
+            );
+        }
 
         // Control: equally large ordinary text MUST trigger longcontext.
         let large_text_req = json!({

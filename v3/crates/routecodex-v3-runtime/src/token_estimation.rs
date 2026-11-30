@@ -27,9 +27,26 @@ impl ByteCount {
         }
         let bytes = text.as_bytes();
         let mut idx = 0usize;
+        let mut expect_inline_data_obj = false;
+        let mut inline_data_brace_depth = 0usize;
+        let mut expect_media_data_value = false;
         while idx < bytes.len() {
-            if bytes[idx] != b'"' {
-                self.add_byte(bytes[idx]);
+            let b = bytes[idx];
+            if b != b'"' {
+                if b == b'{' {
+                    if expect_inline_data_obj && inline_data_brace_depth == 0 {
+                        inline_data_brace_depth = 1;
+                        expect_inline_data_obj = false;
+                    } else if inline_data_brace_depth > 0 {
+                        inline_data_brace_depth += 1;
+                    }
+                } else if b == b'}' && inline_data_brace_depth > 0 {
+                    inline_data_brace_depth -= 1;
+                } else if !b.is_ascii_whitespace() && b != b':' {
+                    expect_inline_data_obj = false;
+                    expect_media_data_value = false;
+                }
+                self.add_byte(b);
                 idx += 1;
                 continue;
             }
@@ -51,12 +68,27 @@ impl ByteCount {
                 idx += 1;
             }
             let content = &bytes[content_start..content_end];
-            if is_data_media_uri_bytes(content) {
+            // Check if this string is followed by ':' (a JSON object key).
+            let mut lookahead = idx;
+            while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
+                lookahead += 1;
+            }
+            let is_key = lookahead < bytes.len() && bytes[lookahead] == b':';
+            if is_key {
+                expect_inline_data_obj = content == b"inlineData" || content == b"inline_data";
+                expect_media_data_value = inline_data_brace_depth > 0 && content == b"data";
+                for &ch in &bytes[str_start..idx] {
+                    self.add_byte(ch);
+                }
+            } else if expect_media_data_value || is_data_media_uri_bytes(content) {
+                expect_media_data_value = false;
                 // Keep only the enclosing quotes so structure token count stays intact.
                 self.ascii += 2;
             } else {
-                for &b in &bytes[str_start..idx] {
-                    self.add_byte(b);
+                expect_inline_data_obj = false;
+                expect_media_data_value = false;
+                for &ch in &bytes[str_start..idx] {
+                    self.add_byte(ch);
                 }
             }
         }
@@ -77,15 +109,42 @@ impl ByteCount {
 }
 
 #[inline]
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[inline]
 fn is_data_media_uri_bytes(bytes: &[u8]) -> bool {
     let trimmed = trim_ascii_start(bytes);
-    // Decode at most 12 logical prefix bytes on the stack to handle JSON escapes like `\/`
-    // without allocating.
+    // Decode at most 12 logical prefix bytes on the stack to handle JSON escapes
+    // (`\/`, `\\`, `\"`, `\uXXXX`) without heap allocation.
     let mut prefix = [0u8; 12];
     let mut out_len = 0usize;
     let mut i = 0usize;
     while i < trimmed.len() && out_len < prefix.len() {
         if trimmed[i] == b'\\' && i + 1 < trimmed.len() {
+            if trimmed[i + 1] == b'u' && i + 5 < trimmed.len() {
+                if let (Some(h0), Some(h1), Some(h2), Some(h3)) = (
+                    decode_hex_nibble(trimmed[i + 2]),
+                    decode_hex_nibble(trimmed[i + 3]),
+                    decode_hex_nibble(trimmed[i + 4]),
+                    decode_hex_nibble(trimmed[i + 5]),
+                ) {
+                    let cp =
+                        ((h0 as u16) << 12) | ((h1 as u16) << 8) | ((h2 as u16) << 4) | (h3 as u16);
+                    if cp <= 0x7f {
+                        prefix[out_len] = cp as u8;
+                        out_len += 1;
+                        i += 6;
+                        continue;
+                    }
+                }
+            }
             let escaped = match trimmed[i + 1] {
                 b'/' => Some(b'/'),
                 b'\\' => Some(b'\\'),
@@ -208,19 +267,48 @@ pub(crate) fn estimate_v3_request_tokens(body: &Value) -> u64 {
 
 pub(crate) fn estimate_v3_current_turn_tokens(body: &Value) -> u64 {
     let mut count = ByteCount::default();
-    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+    let semantic_input = body
+        .get("semantics")
+        .and_then(|semantics| semantics.get("responses"))
+        .and_then(|responses| responses.get("context"))
+        .and_then(|context| context.get("input"))
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty());
+
+    if let Some(messages) = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    {
         let start = current_chat_start(messages);
         for message in &messages[start..] {
             count_message(message, &mut count);
         }
-    } else if let Some(input) = body.get("input").and_then(Value::as_array) {
+    } else if let Some(input) = body
+        .get("input")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    {
         let start = current_responses_start(input);
         for item in &input[start..] {
             count_responses_context(item, &mut count);
         }
-    } else if let Some(input) = body.get("input").and_then(Value::as_str) {
+    } else if let Some(input) = body
+        .get("input")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
         count.add_text_excluding_json_media(input);
-    } else if let Some(contents) = body.get("contents").and_then(Value::as_array) {
+    } else if let Some(input) = semantic_input {
+        let start = current_responses_start(input);
+        for item in &input[start..] {
+            count_responses_context(item, &mut count);
+        }
+    } else if let Some(contents) = body
+        .get("contents")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    {
         let start = current_gemini_start(contents);
         for content in &contents[start..] {
             if let Some(role) = content.get("role").and_then(Value::as_str) {
@@ -252,14 +340,26 @@ fn count_request_extras(body: &Value, count: &mut ByteCount) {
     }
 }
 
+fn is_chat_user_turn(item: &Value) -> bool {
+    if item.get("role").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    if let Some(parts) = item.get("content").and_then(Value::as_array) {
+        let has_tool_result = parts
+            .iter()
+            .any(|part| part.get("type").and_then(Value::as_str) == Some("tool_result"));
+        if has_tool_result {
+            return false;
+        }
+    }
+    true
+}
+
 fn current_chat_start(items: &[Value]) -> usize {
-    let Some(mut start) = items
-        .iter()
-        .rposition(|item| item.get("role").and_then(Value::as_str) == Some("user"))
-    else {
+    let Some(mut start) = items.iter().rposition(is_chat_user_turn) else {
         return 0;
     };
-    while start > 0 && items[start - 1].get("role").and_then(Value::as_str) == Some("user") {
+    while start > 0 && is_chat_user_turn(&items[start - 1]) {
         start -= 1;
     }
     start
@@ -387,9 +487,9 @@ fn count_content(value: &Value, count: &mut ByteCount) {
                 return;
             }
             if let Some(text) = map.get("text").and_then(Value::as_str) {
-                count.add_text(text);
+                count.add_text_excluding_json_media(text);
             } else if let Some(content) = map.get("content").and_then(Value::as_str) {
-                count.add_text(content);
+                count.add_text_excluding_json_media(content);
             } else {
                 count_structured(value, count);
             }
@@ -491,5 +591,30 @@ mod tests {
             ) > 0
         );
         assert!(estimate_v3_current_turn_tokens(&json!({"prompt":"hello"})) > 0);
+    }
+
+    #[test]
+    fn p5_ws2_token_semantic_only_and_anthropic_tool_result_preserve_current_turn() {
+        let semantic_only = json!({
+            "semantics": {
+                "responses": {
+                    "context": {
+                        "input": [
+                            {"role": "user", "content": "x".repeat(800_000)}
+                        ]
+                    }
+                }
+            }
+        });
+        assert!(estimate_v3_current_turn_tokens(&semantic_only) >= 180_000);
+
+        let anthropic_tool_continuation = json!({
+            "messages": [
+                {"role": "user", "content": "y".repeat(800_000)},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}
+            ]
+        });
+        assert!(estimate_v3_current_turn_tokens(&anthropic_tool_continuation) >= 180_000);
     }
 }
