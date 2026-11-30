@@ -157,31 +157,20 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                     .take()
                     .ok_or_else(|| "resp01 missing".to_string())?;
                 resp01.payload = super::V3HubResponsePayload(std::sync::Arc::new(payload));
-                let profile = guard.profile.clone();
-                let compat_payload =
-                    match super::provider_resp_compat_02_provider_compat::apply_v3_provider_resp_compat(
-                        &resp01,
-                        &profile,
+                resp01.compatibility_profile = guard.profile.clone();
+                let compat =
+                    match super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
+                        resp01,
                     ) {
                         Ok(value) => value,
                         Err(err) => {
                             let msg = err.reason.clone();
-                            guard.typed_error = Some(V3ResponsesRelayRuntimeError::from(
-                                super::classify_v3_provider_compat_error(
-                                    "response",
-                                    &profile,
-                                    err.reason,
-                                ),
-                            ));
+                            guard.typed_error = Some(V3ResponsesRelayRuntimeError::from(err));
                             return Err(msg);
                         }
                     };
-                resp01.payload =
-                    super::V3HubResponsePayload(std::sync::Arc::new(compat_payload.clone()));
-                guard.compat = Some(super::ProviderRespCompat02ProviderCompat {
-                    previous: resp01,
-                    profile,
-                });
+                let compat_payload = compat.previous.payload.0.as_ref().clone();
+                guard.compat = Some(compat);
                 guard.trace.push("ProviderRespCompat02ProviderCompat");
                 Ok(compat_payload)
             },
