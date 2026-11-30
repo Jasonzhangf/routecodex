@@ -1766,5 +1766,87 @@ fn v3_direct_client_transport_label(payload: &V3Resp15ClientPayload) -> &str {
     }
 }
 
+pub(crate) enum V3DirectPolicyStepOutcome {
+    Retry(Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>),
+    Return(V3ResponsesDirectRuntimeOutput),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_v3_direct_policy_result(
+    policy_result: V3DirectProviderFailurePolicyResult,
+    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
+    entry_protocol: &str,
+    transport_label: &str,
+    provider_failure_event_sink: Option<&V3RuntimeProviderFailureEventSink>,
+    provider_failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
+    attempts: usize,
+    last_external_http: Option<V3ExternalHttpWitness>,
+    trace: &[&'static str],
+    provider_request_snapshot: Option<serde_json::Value>,
+    provider_response_snapshot: Option<serde_json::Value>,
+    non_provider_source: Result<
+        V3Error01SourceRaised,
+        crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+    >,
+    hook_registry: &V3HookRegistry,
+) -> V3DirectPolicyStepOutcome {
+    if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
+        provider_failure_events.push(diagnostic);
+    }
+    if let Some(event) = policy_result.event.clone() {
+        provider_failure_events.push(event.clone());
+        publish_v3_direct_provider_failure_event(
+            provider_failure_event_sink,
+            selected,
+            entry_protocol,
+            transport_label,
+            event.external_error_status,
+            provider_failure_events,
+            &event,
+            attempts,
+        );
+    }
+    match &policy_result.decision.action {
+        V3Error05ExecutionAction::ReevaluateTarget => V3DirectPolicyStepOutcome::Retry(None),
+        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
+            V3DirectPolicyStepOutcome::Retry(policy_result.retry_selected.map(|selected| *selected))
+        }
+        V3Error05ExecutionAction::ProjectTerminal => {
+            let mut observability = build_v3_direct_runtime_observability(
+                selected,
+                entry_protocol,
+                transport_label,
+                policy_result.event.as_ref().map(|event| event.status),
+                "failed",
+                provider_failure_events.clone(),
+            );
+            observability.attempts = Some(attempts);
+            V3DirectPolicyStepOutcome::Return(direct_runtime_helpers_stream::provider_terminal_output(
+                policy_result.decision,
+                last_external_http,
+                trace.to_vec(),
+                Some(observability),
+                provider_request_snapshot,
+                provider_response_snapshot,
+            ))
+        }
+        V3Error05ExecutionAction::ClientDisconnected => V3DirectPolicyStepOutcome::Return(
+            direct_runtime_helpers_stream::client_disconnect_terminal_output(
+                policy_result.decision,
+                trace.to_vec(),
+                None,
+            ),
+        ),
+        V3Error05ExecutionAction::RejectNonProviderError => V3DirectPolicyStepOutcome::Return(
+            direct_runtime_helpers_stream::source_failure_output(
+                non_provider_source,
+                last_external_http,
+                trace.to_vec(),
+                hook_registry,
+            ),
+        ),
+    }
+}
+
 include!("direct_runtime_helpers_stream.rs");
 include!("direct_response_thinking_compat.rs");
