@@ -2255,33 +2255,59 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             );
         }
 
-        // Gemini user prompt -> model functionCall -> short user functionResponse must keep
-        // the earlier user prompt in current_turn_input_tokens and trigger longcontext.
-        let gemini_tool_followup = json!({
+        // Gemini user prompt -> model functionCall -> short user tool-output followup must keep
+        // the earlier user prompt in current_turn_input_tokens and trigger longcontext, while
+        // a genuine new user turn resets current_turn_input_tokens below threshold.
+        for followup_part in [
+            json!({ "functionResponse": { "name": "lookup", "response": { "ok": true } } }),
+            json!({ "type": "tool_output", "text": "ok" }),
+            json!({ "type": "functionResponse", "text": "ok" }),
+        ] {
+            let gemini_tool_followup = json!({
+                "contents": [
+                    { "role": "user", "parts": [{ "text": large_payload }] },
+                    { "role": "model", "parts": [{ "functionCall": { "name": "lookup", "args": {} } }] },
+                    { "role": "user", "parts": [followup_part] }
+                ]
+            });
+            let gemini_facts = build_v3_router_request_facts_for_entry(
+                &gemini_tool_followup,
+                "gemini",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                gemini_facts.current_turn_input_tokens >= threshold,
+                "gemini tool followup should retain prompt tokens: {}",
+                gemini_facts.current_turn_input_tokens
+            );
+            assert!(
+                gemini_facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "gemini tool followup should route to longcontext: {:?}",
+                gemini_facts.route_classification.candidates
+            );
+        }
+
+        let gemini_new_user = json!({
             "contents": [
                 { "role": "user", "parts": [{ "text": large_payload }] },
-                { "role": "model", "parts": [{ "functionCall": { "name": "lookup", "args": {} } }] },
-                { "role": "user", "parts": [{ "functionResponse": { "name": "lookup", "response": { "ok": true } } }] }
+                { "role": "model", "parts": [{ "text": "ok" }] },
+                { "role": "user", "parts": [{ "text": "short new turn" }] }
             ]
         });
-        let gemini_facts = build_v3_router_request_facts_for_entry(
-            &gemini_tool_followup,
+        let gemini_new_facts = build_v3_router_request_facts_for_entry(
+            &gemini_new_user,
             "gemini",
             TEST_LONGCONTEXT_THRESHOLD_TOKENS,
         );
-        assert!(
-            gemini_facts.current_turn_input_tokens >= threshold,
-            "gemini functionResponse followup should retain prompt tokens: {}",
-            gemini_facts.current_turn_input_tokens
-        );
-        assert!(
-            gemini_facts
-                .route_classification
-                .candidates
-                .iter()
-                .any(|c| c == "longcontext"),
-            "gemini functionResponse followup should route to longcontext: {:?}",
-            gemini_facts.route_classification.candidates
-        );
+        assert!(gemini_new_facts.current_turn_input_tokens < threshold);
+        assert!(!gemini_new_facts
+            .route_classification
+            .candidates
+            .iter()
+            .any(|c| c == "longcontext"));
     }
 }

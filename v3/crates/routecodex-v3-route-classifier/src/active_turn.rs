@@ -630,6 +630,21 @@ fn project_chat_parts(value: Option<&Value>, tool_output: bool) -> Vec<TurnPart>
     }
 }
 
+#[inline]
+fn is_tool_output_part_obj(obj: &serde_json::Map<String, Value>) -> bool {
+    if obj.get("functionResponse").is_some() || obj.get("function_response").is_some() {
+        return true;
+    }
+    obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+        let trimmed = t.trim();
+        trimmed.eq_ignore_ascii_case("tool_result")
+            || trimmed.eq_ignore_ascii_case("tool_output")
+            || trimmed.eq_ignore_ascii_case("function_call_output")
+            || trimmed.eq_ignore_ascii_case("function_response")
+            || trimmed.eq_ignore_ascii_case("functionresponse")
+    })
+}
+
 fn project_chat_part(value: &Value) -> TurnPart {
     let mut part = TurnPart::default();
     if let Some(obj) = value.as_object() {
@@ -639,9 +654,6 @@ fn project_chat_part(value: &Value) -> TurnPart {
             .map(|value| value.trim().to_ascii_lowercase())
             .unwrap_or_default();
         let function_call = obj.get("functionCall").or_else(|| obj.get("function_call"));
-        let function_response = obj
-            .get("functionResponse")
-            .or_else(|| obj.get("function_response"));
         if type_value.contains("image") {
             part.kind = TurnPartKind::Image;
             part.has_image = true;
@@ -657,15 +669,7 @@ fn project_chat_part(value: &Value) -> TurnPart {
         {
             part.kind = TurnPartKind::ToolCall;
         }
-        if matches!(
-            type_value.as_str(),
-            "tool_result"
-                | "tool_output"
-                | "function_call_output"
-                | "function_response"
-                | "functionresponse"
-        ) || function_response.is_some()
-        {
+        if is_tool_output_part_obj(obj) {
             part.kind = TurnPartKind::ToolOutput;
         }
         if part.kind == TurnPartKind::Text || part.kind == TurnPartKind::Other {
@@ -968,16 +972,9 @@ pub fn is_gemini_user_entry(content: &Value) -> bool {
     let Some(parts) = content.get("parts").and_then(Value::as_array) else {
         return true;
     };
-    !parts.iter().any(|part| {
-        part.get("functionResponse").is_some()
-            || part.get("function_response").is_some()
-            || part.get("type").and_then(Value::as_str).is_some_and(|t| {
-                t.trim().eq_ignore_ascii_case("function_response")
-                    || t.trim().eq_ignore_ascii_case("tool_result")
-                    || t.trim().eq_ignore_ascii_case("function_call_output")
-                    || t.trim().eq_ignore_ascii_case("tool_call_output")
-            })
-    })
+    !parts
+        .iter()
+        .any(|part| part.as_object().is_some_and(is_tool_output_part_obj))
 }
 
 fn project_gemini_entries(contents: &[Value]) -> Vec<GeminiTurnEntry> {

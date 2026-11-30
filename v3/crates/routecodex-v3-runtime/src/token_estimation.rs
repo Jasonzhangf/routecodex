@@ -1188,5 +1188,19 @@ mod tests {
             });
             assert!(estimate_v3_current_turn_tokens(&non_user_turn) >= 180_000);
         }
+
+        let mut key_buf = [0u8; 16];
+        assert_eq!(
+            decode_json_exact_key_cursor(b"image_url", false, &mut key_buf),
+            Some(&b"image_url"[..])
+        );
+        assert_eq!(
+            decode_json_exact_key_cursor("image_urlé".as_bytes(), false, &mut key_buf),
+            None
+        );
+        assert_eq!(
+            decode_json_exact_key_cursor(br#"image_url\u00e9"#, false, &mut key_buf),
+            None
+        );
     }
 }
