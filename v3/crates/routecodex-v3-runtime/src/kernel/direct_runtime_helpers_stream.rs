@@ -1,7 +1,7 @@
 use super::*;
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
-    is_v3_provider_sse_transport_keepalive_data, is_v3_provider_sse_transport_keepalive_frame,
+    is_v3_provider_sse_transport_keepalive_frame,
     V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::kernel::direct_sse_consumers::{
@@ -58,7 +58,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
         stream_observation: V3RuntimeStreamObservation,
         runtime_timing: V3RuntimeTimingState,
         content_consumer: V3DirectSseContentConsumer,
-        semantic_state: V3DirectSseSemanticState,
+        semantic_state: crate::hub_v1::SseStreamTransducer,
         done: bool,
     }
 
@@ -87,7 +87,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             .with_typed_hooks(typed_hooks)
             .with_custom_tool_function_binding(custom_tool_function_binding)
             .with_tool_thinking(tool_thinking_enabled),
-            semantic_state: V3DirectSseSemanticState::new(),
+            semantic_state: crate::hub_v1::SseStreamTransducer::default(),
             done: false,
         },
         move |mut state| async move {
@@ -197,22 +197,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             }
         },
     ))
-}
-
-struct V3DirectSseSemanticState {
-    done_seen: bool,
-    terminal_seen: bool,
-    pending_closeout: Option<Vec<u8>>,
-}
-
-impl V3DirectSseSemanticState {
-    fn new() -> Self {
-        Self {
-            done_seen: false,
-            terminal_seen: false,
-            pending_closeout: None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -676,59 +660,11 @@ fn direct_sse_output_text_key(event: &serde_json::Value) -> (usize, usize) {
     )
 }
 
-/// Split one committed SSE chunk into complete event segments.
-///
-/// SSE accepts LF, CRLF and CR line endings, and an event ends at a blank line.
-/// Keep each segment verbatim so callers can preserve non-JSON frames and the
-/// untouched prefix byte-for-byte. A trailing incomplete segment is returned
-/// unchanged, matching the previous `split_inclusive` behaviour.
-fn split_direct_sse_segments(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut segments = Vec::new();
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let Some(end) = direct_sse_segment_end(bytes, start) else {
-            break;
-        };
-        segments.push(&text[start..end]);
-        start = end;
-    }
-    if start < bytes.len() {
-        segments.push(&text[start..]);
-    }
-    segments
-}
-
-/// Return the byte offset just past the blank line that ends a segment.
-fn direct_sse_segment_end(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut index = from;
-    let mut previous_line_end = None;
-    while index < bytes.len() {
-        let terminator_len = match bytes[index] {
-            b'\n' => 1,
-            b'\r' if bytes.get(index + 1) == Some(&b'\n') => 2,
-            b'\r' if bytes.get(index + 1).is_none() => break,
-            b'\r' => 1,
-            _ => {
-                index += 1;
-                continue;
-            }
-        };
-        if previous_line_end == Some(index) {
-            return Some(index + terminator_len);
-        }
-        previous_line_end = Some(index + terminator_len);
-        index += terminator_len;
-    }
-    None
-}
-
 pub(crate) fn parse_direct_sse_json_frames(frame: &[u8]) -> Vec<serde_json::Value> {
     let Ok(text) = std::str::from_utf8(frame) else {
         return Vec::new();
     };
-    split_direct_sse_segments(text)
-        .into_iter()
+    routecodex_v3_sse::split_sse_text_segments(text)
         .filter_map(|segment| parse_direct_sse_json_segment(segment).map(|(value, _)| value))
         .collect()
 }
@@ -741,7 +677,7 @@ fn rewrite_direct_sse_frame(
         return frame.to_vec();
     };
     let mut output = String::with_capacity(text.len());
-    for segment in split_direct_sse_segments(text) {
+    for segment in routecodex_v3_sse::split_sse_text_segments(text) {
         if let Some((value, prefix)) = parse_direct_sse_json_segment(segment) {
             let line_ending = if segment.contains("\r\n") {
                 "\r\n"
@@ -797,7 +733,7 @@ pub(crate) fn split_direct_sse_committed_chunks(
             });
             continue;
         };
-        for segment in split_direct_sse_segments(text) {
+        for segment in routecodex_v3_sse::split_sse_text_segments(text) {
             if segment.is_empty() {
                 continue;
             }
@@ -1046,7 +982,7 @@ pub(crate) struct V3DirectSseProviderFacts {
 pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderFacts {
     let mut facts = V3DirectSseProviderFacts::default();
     let mut output_items = Vec::new();
-    for segment in split_direct_sse_segments(raw) {
+    for segment in routecodex_v3_sse::split_sse_text_segments(raw) {
         let Some((value, _)) = parse_direct_sse_json_segment(segment) else {
             continue;
         };
@@ -1100,6 +1036,9 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
 }
 
 fn materialize_direct_responses_terminal_usage(frame: &[u8]) -> Vec<u8> {
+    if crate::hub_v1::SseStreamTransducer::sniff_terminal_usage(frame).is_none() {
+        return frame.to_vec();
+    }
     rewrite_direct_sse_frame(frame, |mut value| {
         if !matches!(
             value.get("type").and_then(serde_json::Value::as_str),
@@ -1196,7 +1135,7 @@ fn record_direct_sse_provider_event_json_chunk(
     decoder: &mut SseIncrementalDecoder,
     stream_observation: &V3RuntimeStreamObservation,
     content_consumer: &mut V3DirectSseContentConsumer,
-    semantic_state: &mut V3DirectSseSemanticState,
+    semantic_state: &mut crate::hub_v1::SseStreamTransducer,
 ) -> crate::shared_parts::V3DirectSourceResult<Option<V3SseAttemptFrame>> {
     stream_observation
         .record_provider_raw_sse_chunk(chunk)
@@ -1213,14 +1152,10 @@ fn record_direct_sse_provider_event_json_chunk(
         let provider_protocol = content_consumer
             .provider_protocol
             .ok_or_else(|| provider_sse_failure_source("provider protocol is missing"))?;
-        let is_transport_keepalive =
-            if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses {
-                is_v3_provider_sse_transport_keepalive_frame(frame.frame().fields())
-            } else {
-                let data = collect_v3_provider_sse_json_data(frame.frame().fields());
-                is_v3_provider_sse_transport_keepalive_data(&data)
-            };
-        if is_transport_keepalive {
+        if crate::hub_v1::SseStreamTransducer::is_transport_keepalive(
+            provider_protocol,
+            frame.frame().fields(),
+        ) {
             continue;
         }
         let data = collect_v3_provider_sse_json_data(frame.frame().fields());
@@ -1303,28 +1238,17 @@ fn record_direct_sse_provider_event_json_chunk(
                 .record_semantic_terminal(crate::hub_v1::V3RuntimeSemanticTerminal::Success)
                 .map_err(provider_sse_failure_source)?;
         }
-        let original =
-            build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame).into_bytes();
-        let mut projected = process_sse_object_frame(&frame, content_consumer)
-            .map_err(|error| provider_sse_failure_source(error.to_string()))?
-            .into_bytes();
+        let mut projected = crate::hub_v1::SseStreamTransducer::project_frame(
+            &frame,
+            content_consumer,
+        )
+        .map_err(|error| provider_sse_failure_source(error.to_string()))?;
         if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
             && frame_disposition == V3SseFrameDisposition::SemanticTerminal
         {
-            projected = materialize_direct_responses_terminal_usage(&projected);
+            projected = materialize_direct_responses_terminal_usage(&projected).into();
         }
-        if projected == original {
-            accepted.extend_from_slice(
-                frame
-                    .frame()
-                    .raw_bytes()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or(original)
-                    .as_slice(),
-            );
-        } else {
-            accepted.extend_from_slice(&projected);
-        }
+        accepted.extend_from_slice(projected.as_ref());
         if frame_disposition == V3SseFrameDisposition::SemanticTerminal {
             semantic_state.terminal_seen = true;
             disposition = V3SseFrameDisposition::SemanticTerminal;

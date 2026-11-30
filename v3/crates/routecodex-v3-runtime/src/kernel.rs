@@ -9,7 +9,6 @@ use crate::nodes::*;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
 use crate::shared_parts::V3ProviderAttemptBody;
-use crate::sse_object_pipeline::process_sse_object_frame;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_config::V3Config05ManifestPublished;

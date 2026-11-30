@@ -504,7 +504,7 @@ fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract(
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     let frame = record_direct_sse_provider_event_json_chunk(
         br#"data: {"type":"response.done","response":{"status":"completed"}}
 
@@ -532,7 +532,7 @@ fn direct_sse_observation_retains_provider_raw_bytes_for_capture() {
         ..Default::default()
     };
     let chunk = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"raw\"}\n\n";
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     record_direct_sse_provider_event_json_chunk(
         chunk,
         &mut decoder,
@@ -555,7 +555,7 @@ fn direct_sse_keepalive_objects_are_not_forwarded_to_client() {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     for chunk in [
         &br#"data: {"type":"keepalive"}
 
@@ -595,7 +595,7 @@ fn direct_sse_keepalive_object_before_completed_is_consumed() {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     let chunk = b"data: {\"type\":\"keepalive\"}\n\n\
 data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_keepalive_direct\",\"status\":\"completed\",\"output\":[]}}\n\n";
     let frame = record_direct_sse_provider_event_json_chunk(

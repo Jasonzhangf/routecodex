@@ -315,7 +315,10 @@ fn sse_chunk_has_non_keepalive_frame(
         return true;
     };
     for frame in frames {
-        if crate::hub_v1::is_v3_provider_sse_transport_keepalive_frame(frame.frame().fields()) {
+        if crate::hub_v1::SseStreamTransducer::is_transport_keepalive(
+            crate::hub_v1::V3HubProviderWireProtocol::Responses,
+            frame.frame().fields(),
+        ) {
             continue;
         }
         let data = crate::hub_v1::collect_v3_provider_sse_json_data(frame.frame().fields());

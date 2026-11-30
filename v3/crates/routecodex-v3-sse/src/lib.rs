@@ -7,6 +7,9 @@
 use std::time::Duration;
 use thiserror::Error;
 
+mod frame_splitter;
+pub use frame_splitter::{split_sse_text_segments, SseBytesFrames, SseFrameSplitter};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SseTransportLimits {
     pub max_frame_bytes: usize,
@@ -213,7 +216,7 @@ pub struct SseTransportIn02DecodedFrame {
     /// Exact bytes consumed for this frame, when the frame came from the
     /// incremental decoder. Synthetic field-built frames intentionally have
     /// no raw provenance and must use the canonical encoder.
-    raw_bytes: Option<Vec<u8>>,
+    raw_bytes: Option<bytes::Bytes>,
     /// 原始帧字节是否全部为合法 UTF-8。framing 层仍按 U+FFFD 修复保留帧结构
     /// （既有 transport 契约），但语义消费层必须能区分“合法 UTF-8 的 JSON
     /// 载荷错误”（codec 归属）与“帧字节本身非法 UTF-8”（transport 归属）。
@@ -236,6 +239,11 @@ impl SseTransportIn02DecodedFrame {
     pub fn raw_bytes(&self) -> Option<&[u8]> {
         self.raw_bytes.as_deref()
     }
+
+    /// Shared raw provenance; cloning this handle does not copy the payload.
+    pub fn raw_bytes_shared(&self) -> Option<bytes::Bytes> {
+        self.raw_bytes.clone()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,17 +260,25 @@ impl SseTransportIn03ValidatedFrameStream {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SseTransportOut04EncodedChunk(Vec<u8>);
+pub struct SseTransportOut04EncodedChunk(bytes::Bytes);
 
 pub type V3SseTransportOut04EncodedChunk = SseTransportOut04EncodedChunk;
 
 impl SseTransportOut04EncodedChunk {
+    pub fn from_shared_bytes(bytes: bytes::Bytes) -> Self {
+        Self(bytes)
+    }
+
+    pub fn into_shared_bytes(self) -> bytes::Bytes {
+        self.0
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
-        self.0
+        self.0.to_vec()
     }
 }
 
@@ -297,21 +313,13 @@ fn sse_frame_json_is_closed(bytes: &[u8]) -> bool {
 
 #[derive(Debug)]
 pub struct SseIncrementalDecoder {
-    limits: SseTransportLimits,
-    buffer: Vec<u8>,
-    scan_index: usize,
-    line_start: usize,
-    frame_start: usize,
+    splitter: SseFrameSplitter,
 }
 
 impl SseIncrementalDecoder {
     pub fn new(limits: SseTransportLimits) -> Self {
         Self {
-            limits,
-            buffer: Vec::new(),
-            scan_index: 0,
-            line_start: 0,
-            frame_start: 0,
+            splitter: SseFrameSplitter::new(limits),
         }
     }
 
@@ -319,96 +327,43 @@ impl SseIncrementalDecoder {
         &mut self,
         raw_chunk: SseTransportIn01RawChunk<'_>,
     ) -> Result<Vec<SseTransportIn03ValidatedFrameStream>, SseTransportError> {
-        let mut frames = Vec::new();
-        for byte in raw_chunk.bytes {
-            self.buffer.push(*byte);
-            if self.buffer.len() > self.limits.max_buffer_bytes {
-                return Err(SseTransportError::BufferLimitExceeded {
-                    limit: self.limits.max_buffer_bytes,
-                });
-            }
-            loop {
-                let mut frame_end = None;
-                while self.scan_index < self.buffer.len() {
-                    let ending_len = match self.buffer[self.scan_index] {
-                        b'\n' => 1,
-                        b'\r' if self.buffer.get(self.scan_index + 1) == Some(&b'\n') => 2,
-                        b'\r' if self.buffer.get(self.scan_index + 1).is_none() => break,
-                        b'\r' => 1,
-                        _ => {
-                            self.scan_index += 1;
-                            continue;
-                        }
-                    };
-                    if self.scan_index == self.line_start {
-                        // 空行：SSE 帧结束候选。但部分 upstream 把超长 JSON
-                        // 单行发出且字符串值内含原始换行/空行（未按 SSE 规范
-                        // 折成多 data 行）——若当前帧的 JSON 未闭合（引号/括号
-                        // 不平衡，转义感知），该空行是字符串值的一部分，不能
-                        // 当作帧分隔，否则 JSON 被截断（serde 报 expected ':'/
-                        // expected ',' or '}'）。JSON 闭合后才允许帧结束。
-                        if !sse_frame_json_is_closed(
-                            &self.buffer[self.frame_start..self.scan_index],
-                        ) {
-                            self.scan_index += ending_len;
-                            self.line_start = self.scan_index;
-                            continue;
-                        }
-                        frame_end = Some(self.scan_index + ending_len);
-                        break;
-                    }
-                    self.scan_index += ending_len;
-                    self.line_start = self.scan_index;
-                }
-                let Some(end) = frame_end else { break };
-                if end > self.limits.max_frame_bytes {
-                    return Err(SseTransportError::FrameLimitExceeded {
-                        limit: self.limits.max_frame_bytes,
-                    });
-                }
-                let raw = self.buffer.drain(..end).collect::<Vec<_>>();
-                self.scan_index = 0;
-                self.line_start = 0;
-                self.frame_start = 0;
-                frames.push(build_sse_transport_in_03_from_sse_transport_in_02(
-                    build_sse_transport_in_02_from_sse_transport_in_01(&raw, self.limits)?,
-                )?);
-            }
-            if self.buffer.len() > self.limits.max_frame_bytes {
-                return Err(SseTransportError::FrameLimitExceeded {
-                    limit: self.limits.max_frame_bytes,
-                });
-            }
-        }
-        Ok(frames)
+        self.push_bytes(bytes::Bytes::copy_from_slice(raw_chunk.bytes))
+    }
+
+    pub fn push_bytes(
+        &mut self,
+        chunk: bytes::Bytes,
+    ) -> Result<Vec<SseTransportIn03ValidatedFrameStream>, SseTransportError> {
+        let limits = self.splitter.limits();
+        self.splitter
+            .push(chunk)?
+            .into_iter()
+            .map(|raw| {
+                build_sse_transport_in_03_from_sse_transport_in_02(
+                    build_sse_transport_in_02_from_sse_transport_in_01(raw, limits)?,
+                )
+            })
+            .collect()
     }
 
     pub fn remaining_bytes(&self) -> &[u8] {
-        &self.buffer
+        self.splitter.remaining_bytes()
     }
 
     pub fn finish(self) -> Result<(), SseTransportError> {
-        if self.buffer.is_empty() {
-            Ok(())
-        } else {
-            Err(SseTransportError::UnterminatedFrame)
-        }
+        self.splitter.finish()
     }
 
     pub fn finish_with_trailing_frame(
         self,
     ) -> Result<Option<SseTransportIn03ValidatedFrameStream>, SseTransportError> {
-        if self.buffer.is_empty() {
-            return Ok(None);
+        let limits = self.splitter.limits();
+        match self.splitter.into_trailing_frame() {
+            None => Ok(None),
+            Some(trailing) => Ok(Some(build_sse_transport_in_03_from_sse_transport_in_02(
+                build_sse_transport_in_02_from_sse_transport_in_01(trailing, limits)?,
+            )?)),
         }
-        if self.buffer.len() > self.limits.max_frame_bytes {
-            return Err(SseTransportError::FrameLimitExceeded {
-                limit: self.limits.max_frame_bytes,
-            });
-        }
-        Ok(Some(build_sse_transport_in_03_from_sse_transport_in_02(
-            build_sse_transport_in_02_from_sse_transport_in_01(&self.buffer, self.limits)?,
-        )?))
     }
 }
 
@@ -434,7 +389,7 @@ pub fn build_sse_transport_out_04_from_sse_transport_in_03(
         output.push(b'\n');
     }
     output.push(b'\n');
-    SseTransportOut04EncodedChunk(output)
+    SseTransportOut04EncodedChunk(output.into())
 }
 
 pub fn build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(
@@ -474,7 +429,7 @@ pub fn build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
 pub fn build_sse_transport_out_04_keepalive_comment(
     comment: &str,
 ) -> SseTransportOut04EncodedChunk {
-    SseTransportOut04EncodedChunk(format!(":{}\n\n", comment).into_bytes())
+    SseTransportOut04EncodedChunk(format!(":{}\n\n", comment).into_bytes().into())
 }
 
 pub fn build_v3_sse_transport_out_04_keepalive_comment(
@@ -484,13 +439,13 @@ pub fn build_v3_sse_transport_out_04_keepalive_comment(
 }
 
 fn build_sse_transport_in_02_from_sse_transport_in_01(
-    raw: &[u8],
+    raw: bytes::Bytes,
     _limits: SseTransportLimits,
 ) -> Result<SseTransportIn02DecodedFrame, SseTransportError> {
     // 容忍流内非法 UTF-8 字节（upstream 可能在 reasoning 文本等字段携带
     // 编码噪声）：按 U+FFFD 替换后继续解析帧结构（\n 分隔保留），不整体
     // 拒绝请求；JSON 语义错误仍在后续 classify 层 fail-fast。
-    let text = String::from_utf8_lossy(raw);
+    let text = String::from_utf8_lossy(&raw);
     let body = text.trim_end_matches(['\r', '\n']);
     let mut fields = Vec::new();
     let mut pending_blank = false;
@@ -527,10 +482,11 @@ fn build_sse_transport_in_02_from_sse_transport_in_01(
         }
         pending_blank = false;
     }
+    let raw_utf8_valid = std::str::from_utf8(&raw).is_ok();
     Ok(SseTransportIn02DecodedFrame {
         fields,
-        raw_bytes: Some(raw.to_vec()),
-        raw_utf8_valid: std::str::from_utf8(raw).is_ok(),
+        raw_bytes: Some(raw),
+        raw_utf8_valid,
     })
 }
 
