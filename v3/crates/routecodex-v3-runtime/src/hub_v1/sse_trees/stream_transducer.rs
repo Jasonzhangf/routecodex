@@ -96,17 +96,19 @@ impl SseStreamTransducer {
     pub(crate) fn sniff_terminal_usage(frame: &[u8]) -> Option<serde_json::Value> {
         let text = std::str::from_utf8(frame).ok()?;
         for segment in routecodex_v3_sse::split_sse_text_segments(text) {
-            let Some(data) = segment
+            let data = segment
                 .lines()
-                .find_map(|line| line.strip_prefix("data:"))
-                .map(str::trim)
-            else {
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(|line| line.strip_prefix(' ').unwrap_or(line))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if data.is_empty() {
                 continue;
-            };
-            if data == "[DONE]" {
+            }
+            if data.trim() == "[DONE]" {
                 return Some(serde_json::Value::Null);
             }
-            let event = serde_json::from_str::<serde_json::Value>(data).ok()?;
+            let event = serde_json::from_str::<serde_json::Value>(&data).ok()?;
             let event_type = event.get("type").and_then(serde_json::Value::as_str);
             let terminal = event_type.is_some_and(|event_type| {
                 matches!(
@@ -119,7 +121,24 @@ impl SseStreamTransducer {
             }) || event
                 .get("choices")
                 .and_then(serde_json::Value::as_array)
-                .is_some_and(|choices| choices.is_empty());
+                .is_some_and(|choices| {
+                    choices.is_empty()
+                        || choices.iter().any(|choice| {
+                            choice
+                                .get("finish_reason")
+                                .is_some_and(|reason| !reason.is_null())
+                        })
+                })
+                || event
+                    .get("candidates")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|candidates| {
+                        candidates.iter().any(|candidate| {
+                            candidate
+                                .get("finishReason")
+                                .is_some_and(|reason| !reason.is_null())
+                        })
+                    });
             if terminal {
                 // A terminal without provider usage still needs the Runtime's
                 // required counters materialized. `Null` records the terminal
@@ -128,6 +147,7 @@ impl SseStreamTransducer {
                     event
                         .pointer("/response/usage")
                         .or_else(|| event.get("usage"))
+                        .or_else(|| event.get("usageMetadata"))
                         .filter(|usage| !usage.is_null())
                         .cloned()
                         .unwrap_or(serde_json::Value::Null),

@@ -103,6 +103,34 @@ fn p5_ws1_sse_same_wire_terminal_usage_sniff() {
 }
 
 #[test]
+fn p5_ws1_sse_terminal_usage_supports_multiline_and_all_wire_protocols() {
+    for (terminal, expected) in [
+        (
+            "event: response.completed\r\ndata: {\"type\":\"response.completed\",\r\ndata: \"response\":{\"usage\":{\"total_tokens\":5}}}\r\n\r\n",
+            serde_json::json!({"total_tokens":5}),
+        ),
+        (
+            "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"total_tokens\":7}}\n\n",
+            serde_json::json!({"total_tokens":7}),
+        ),
+        (
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n",
+            serde_json::json!({"output_tokens":9}),
+        ),
+        (
+            "data: {\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"totalTokenCount\":11}}\n\n",
+            serde_json::json!({"totalTokenCount":11}),
+        ),
+    ] {
+        assert_eq!(SseStreamTransducer::sniff_terminal_usage(terminal.as_bytes()), Some(expected));
+    }
+    assert!(SseStreamTransducer::sniff_terminal_usage(
+        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ongoing\"}]}}]}\n\n"
+    )
+    .is_none());
+}
+
+#[test]
 fn p5_ws1_sse_wire_selection_and_shared_bytes() {
     use V3HubProviderWireProtocol::*;
     for (entry, protocol) in [
