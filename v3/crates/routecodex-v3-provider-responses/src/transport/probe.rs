@@ -27,6 +27,7 @@ impl ProviderResponsesTransport {
             timeout,
             sse_first_frame_timeout_ms,
             cancellation,
+            compatibility_profile,
             ..
         } = request.kind
         else {
@@ -49,6 +50,7 @@ impl ProviderResponsesTransport {
                 sse_first_frame_timeout_ms,
                 None,
                 cancellation.clone(),
+                compatibility_profile.as_deref(),
             )
             .await?;
         let status = response.status().as_u16();

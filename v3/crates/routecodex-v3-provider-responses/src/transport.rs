@@ -267,6 +267,19 @@ impl V3Transport13ResponsesRequest {
         }
     }
 
+    pub fn compatibility_profile(&self) -> Option<&str> {
+        match &self.kind {
+            V3Transport13ResponsesRequestKind::Http {
+                compatibility_profile,
+                ..
+            }
+            | V3Transport13ResponsesRequestKind::WebSocketV2 {
+                compatibility_profile,
+                ..
+            } => compatibility_profile.as_deref(),
+        }
+    }
+
     pub fn provider_request_projection(&self) -> Value {
         let stream_intent = match self.stream_intent() {
             V3ResponsesStreamIntent::Json => "json",
@@ -281,6 +294,7 @@ impl V3Transport13ResponsesRequest {
                     self.url(),
                     self.stream_intent(),
                     self.provider_headers(),
+                    self.compatibility_profile(),
                 ),
                 "body": self.body(),
                 "streamIntent": stream_intent
@@ -294,6 +308,22 @@ impl V3Transport13ResponsesRequest {
                 "streamIntent": stream_intent
             }),
         }
+    }
+
+    pub fn with_compatibility_profile(mut self, value: Option<String>) -> Self {
+        match &mut self.kind {
+            V3Transport13ResponsesRequestKind::Http {
+                compatibility_profile,
+                ..
+            }
+            | V3Transport13ResponsesRequestKind::WebSocketV2 {
+                compatibility_profile,
+                ..
+            } => {
+                *compatibility_profile = value;
+            }
+        }
+        self
     }
 
     pub fn with_cancellation(mut self, value: V3ProviderCancellation) -> Self {
@@ -336,10 +366,19 @@ fn provider_request_headers(
     Value::Object(headers)
 }
 
+fn is_claude_cli_compat_profile(profile: Option<&str>) -> bool {
+    profile.is_some_and(|value| {
+        let value = value.trim();
+        value.eq_ignore_ascii_case("anthropic:claude-cli")
+            || value.eq_ignore_ascii_case("anthropic:claude-code")
+    })
+}
+
 fn provider_request_headers_for_url(
     url: &str,
     stream_intent: V3ResponsesStreamIntent,
     provider_headers: &[V3ProviderRequestHeader],
+    compatibility_profile: Option<&str>,
 ) -> Value {
     let mut headers = match provider_request_headers(stream_intent, &[]) {
         Value::Object(headers) => headers,
@@ -351,11 +390,17 @@ fn provider_request_headers_for_url(
         .trim_end_matches('/')
         .ends_with("/v1/messages")
     {
-        for header in default_anthropic_messages_compat_headers() {
-            headers.insert(
-                header.name.to_string(),
-                Value::String(header.value.to_string()),
-            );
+        headers.insert(
+            "anthropic-version".to_string(),
+            Value::String("2023-06-01".to_string()),
+        );
+        if is_claude_cli_compat_profile(compatibility_profile) {
+            for header in default_anthropic_messages_compat_headers() {
+                headers.insert(
+                    header.name.to_string(),
+                    Value::String(header.value.to_string()),
+                );
+            }
         }
     }
     let provider_headers = match provider_request_headers(stream_intent, provider_headers) {
@@ -378,10 +423,25 @@ fn apply_anthropic_messages_compat_headers(
     mut builder: reqwest::RequestBuilder,
     secret: &str,
     provider_headers: &[V3ProviderRequestHeader],
+    claude_cli_profile: bool,
 ) -> reqwest::RequestBuilder {
-    builder = builder.header("x-api-key", secret);
-    for header in default_anthropic_messages_compat_headers() {
-        builder = builder.header(header.name, header.value);
+    let has_header = |name: &str| {
+        provider_headers
+            .iter()
+            .any(|header| header.name().eq_ignore_ascii_case(name))
+    };
+    if !has_header("x-api-key") {
+        builder = builder.header("x-api-key", secret);
+    }
+    if !has_header("anthropic-version") {
+        builder = builder.header("anthropic-version", "2023-06-01");
+    }
+    if claude_cli_profile {
+        for header in default_anthropic_messages_compat_headers() {
+            if !has_header(&header.name) {
+                builder = builder.header(header.name, header.value);
+            }
+        }
     }
     for header in provider_headers {
         builder = builder.header(header.name(), header.value());
@@ -391,7 +451,6 @@ fn apply_anthropic_messages_compat_headers(
 
 fn default_anthropic_messages_compat_headers() -> Vec<V3ProviderRequestHeader> {
     vec![
-        V3ProviderRequestHeader::new("anthropic-version", "2023-06-01"),
         V3ProviderRequestHeader::new("anthropic-beta", CLAUDE_CODE_ANTHROPIC_BETA),
         V3ProviderRequestHeader::new("anthropic-dangerous-direct-browser-access", "true"),
         V3ProviderRequestHeader::new("x-app", "cli"),
@@ -1157,6 +1216,7 @@ impl ProviderResponsesTransport {
         sse_first_frame_timeout_ms: Option<u64>,
         attempt_control: Option<&V3ProviderTransportAttemptControl>,
         cancellation: Option<V3ProviderCancellation>,
+        compatibility_profile: Option<&str>,
     ) -> Result<reqwest::Response, V3ProviderError> {
         ensure_not_cancelled(request_id, provider_id, cancellation.as_ref())?;
         let timeout = deadline
@@ -1208,7 +1268,12 @@ impl ProviderResponsesTransport {
             setup_timeout
         };
         if anthropic_messages {
-            request = apply_anthropic_messages_compat_headers(request, &secret, &provider_headers);
+            request = apply_anthropic_messages_compat_headers(
+                request,
+                &secret,
+                &provider_headers,
+                is_claude_cli_compat_profile(compatibility_profile),
+            );
         } else {
             for header in &provider_headers {
                 request = request.header(header.name(), header.value());
@@ -1259,6 +1324,7 @@ impl ProviderResponsesTransport {
                 sse_first_frame_timeout_ms,
                 attempt_control,
                 cancellation.clone(),
+                compatibility_profile.as_deref(),
             )
             .await?;
         let status = response.status().as_u16();

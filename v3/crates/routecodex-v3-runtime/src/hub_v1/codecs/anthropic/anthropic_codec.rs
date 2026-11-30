@@ -14,7 +14,6 @@ use super::anthropic_request_field_projection::{
 use super::client_metadata_projection::unsupported_client_metadata_paths;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::OnceLock;
 
 #[path = "anthropic_codec/message_encoding.rs"]
 mod message_encoding;
@@ -46,8 +45,6 @@ use responses_to_anthropic::{
     responses_tools_for_anthropic_wire_with_drops,
 };
 
-const CLAUDE_CODE_SYSTEM_PROMPT_MD: &str =
-    include_str!("../../assets/claude_code_system_prompt.md");
 const ANTHROPIC_REQUEST_EXTENSION: &str = "anthropic_request";
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
@@ -458,10 +455,6 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         object.get("model").cloned().unwrap_or(Value::Null),
     );
     let anthropic_system_blocks = anthropic_request_system_extension(object)?;
-    let claude_code_system = object
-        .get("model")
-        .and_then(Value::as_str)
-        .and_then(claude_code_system_prompt_for_model);
     let mut system_parts = Vec::new();
     if let Some(system) = object
         .get("instructions")
@@ -477,8 +470,6 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     };
     if let Some(system) = anthropic_system_blocks {
         output.insert("system".to_string(), system.to_owned());
-    } else if let Some(system) = claude_code_system {
-        output.insert("system".to_string(), system);
     } else if !system_parts.is_empty() {
         output.insert(
             "system".to_string(),
@@ -593,60 +584,6 @@ fn consume_mapped_gemini_request_root_fields(input: &mut Value) {
     if let Some(stream) = stream {
         row.entry("stream").or_insert(stream);
     }
-}
-
-fn claude_code_system_prompt_for_model(model: &str) -> Option<Value> {
-    if !model.trim().starts_with("claude-") {
-        return None;
-    }
-    Some(Value::Array(claude_code_system_prompt_blocks().to_vec()))
-}
-
-fn claude_code_system_prompt_blocks() -> &'static [Value] {
-    static BLOCKS: OnceLock<Vec<Value>> = OnceLock::new();
-    BLOCKS
-        .get_or_init(|| {
-            parse_claude_code_system_prompt_blocks(CLAUDE_CODE_SYSTEM_PROMPT_MD)
-                .expect("Claude Code Anthropic system prompt markdown must parse")
-        })
-        .as_slice()
-}
-
-fn parse_claude_code_system_prompt_blocks(content: &str) -> Result<Vec<Value>, String> {
-    let mut blocks = Vec::new();
-    let mut lines = content.lines();
-    while let Some(line) = lines.next() {
-        let marker = line.trim();
-        let Some(marker_tail) = marker.strip_prefix("<!-- routecodex-system-block:") else {
-            continue;
-        };
-        if !marker_tail.ends_with("-->") {
-            return Err("system block marker is unterminated".to_string());
-        }
-        let cache_control_ephemeral = marker_tail.contains("cache_control=ephemeral");
-        let mut text_lines = Vec::new();
-        loop {
-            let Some(next_line) = lines.next() else {
-                return Err("system block is missing closing marker".to_string());
-            };
-            if next_line.trim() == "<!-- /routecodex-system-block -->" {
-                break;
-            }
-            text_lines.push(next_line);
-        }
-        let text = text_lines.join("\n");
-        let mut entry = Map::new();
-        entry.insert("type".to_string(), Value::String("text".to_string()));
-        entry.insert("text".to_string(), Value::String(text));
-        if cache_control_ephemeral {
-            entry.insert("cache_control".to_string(), json!({"type":"ephemeral"}));
-        }
-        blocks.push(Value::Object(entry));
-    }
-    if blocks.is_empty() {
-        return Err("no routecodex-system-block entries found".to_string());
-    }
-    Ok(blocks)
 }
 
 fn responses_request_chat_extension(

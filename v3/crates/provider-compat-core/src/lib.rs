@@ -276,6 +276,28 @@ fn run_req_outbound_stage3_compat_inner(
         return Ok(build_compat_result(payload, None));
     }
 
+    if is_anthropic_claude_cli_profile(profile_id) {
+        if provider_protocol_matches(
+            adapter_context.provider_protocol.as_ref(),
+            "anthropic-messages",
+        ) {
+            if let Some(root) = payload.as_object_mut() {
+                if !root.get("system").is_some_and(Value::is_array) {
+                    root.insert(
+                        "system".to_string(),
+                        Value::Array(claude_code_system_prompt_blocks().to_vec()),
+                    );
+                }
+            }
+            return Ok(CompatResult {
+                payload,
+                applied_profile: Some(profile_id.to_string()),
+                native_applied: true,
+            });
+        }
+        return Ok(build_compat_result(payload, None));
+    }
+
     if is_minimax_profile(profile_id) {
         if provider_protocol_matches(
             adapter_context.provider_protocol.as_ref(),
@@ -544,6 +566,55 @@ fn validate_provider_payload_boundary(payload: &Value) -> Result<(), String> {
 
 fn profile_matches(profile: &str, expected: &str) -> bool {
     profile.trim().eq_ignore_ascii_case(expected)
+}
+
+fn is_anthropic_claude_cli_profile(profile: &str) -> bool {
+    profile_matches(profile, "anthropic:claude-cli")
+        || profile_matches(profile, "anthropic:claude-code")
+}
+
+fn claude_code_system_prompt_blocks() -> &'static [Value] {
+    const CLAUDE_CODE_SYSTEM_PROMPT_MD: &str =
+        include_str!("../../routecodex-v3-runtime/src/hub_v1/assets/claude_code_system_prompt.md");
+    static BLOCKS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    BLOCKS
+        .get_or_init(|| {
+            let mut blocks = Vec::new();
+            let mut lines = CLAUDE_CODE_SYSTEM_PROMPT_MD.lines();
+            while let Some(line) = lines.next() {
+                let marker = line.trim();
+                let Some(marker_tail) = marker.strip_prefix("<!-- routecodex-system-block:") else {
+                    continue;
+                };
+                if !marker_tail.ends_with("-->") {
+                    panic!("system block marker is unterminated");
+                }
+                let cache_control_ephemeral = marker_tail.contains("cache_control=ephemeral");
+                let mut text_lines = Vec::new();
+                loop {
+                    let next_line = lines
+                        .next()
+                        .expect("system block is missing closing marker");
+                    if next_line.trim() == "<!-- /routecodex-system-block -->" {
+                        break;
+                    }
+                    text_lines.push(next_line);
+                }
+                let mut entry = Map::new();
+                entry.insert("type".to_string(), Value::String("text".to_string()));
+                entry.insert("text".to_string(), Value::String(text_lines.join("\n")));
+                if cache_control_ephemeral {
+                    entry.insert("cache_control".to_string(), json!({"type":"ephemeral"}));
+                }
+                blocks.push(Value::Object(entry));
+            }
+            assert!(
+                !blocks.is_empty(),
+                "no routecodex-system-block entries found"
+            );
+            blocks
+        })
+        .as_slice()
 }
 
 fn is_minimax_profile(profile: &str) -> bool {

@@ -155,6 +155,7 @@ pub(crate) fn build_v3_provider_transport_request_from_parts(
                 target.concurrency_acquire_timeout_ms,
                 target.sse_first_frame_timeout_ms,
             )
+            .map(|request| request.with_compatibility_profile(target.compatibility_profile))
             .map_err(|error| error.to_string())
         }
         V3HubProviderWireProtocol::Anthropic => {
@@ -171,6 +172,7 @@ pub(crate) fn build_v3_provider_transport_request_from_parts(
                 target.concurrency_acquire_timeout_ms,
                 target.sse_first_frame_timeout_ms,
             )
+            .map(|request| request.with_compatibility_profile(target.compatibility_profile))
             .map_err(|error| error.to_string())
         }
         V3HubProviderWireProtocol::Gemini => {

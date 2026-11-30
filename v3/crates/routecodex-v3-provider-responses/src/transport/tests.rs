@@ -404,7 +404,8 @@ async fn anthropic_messages_http_transport_sends_claude_code_compat_headers() {
         V3ResponsesStreamIntent::Json,
         json!({"model":"claude-fable-5","messages":[],"stream":false}),
     )
-    .unwrap();
+    .unwrap()
+    .with_compatibility_profile(Some("anthropic:claude-cli".into()));
     let transport = ProviderResponsesTransport::default();
     transport.send(request).await.unwrap();
     std::env::remove_var(auth_env);
@@ -424,6 +425,54 @@ async fn anthropic_messages_http_transport_sends_claude_code_compat_headers() {
     assert!(raw_headers.contains("x-stainless-runtime: node"));
     assert!(raw_headers.contains("x-stainless-retry-count: 0"));
     assert!(raw_headers.contains("x-stainless-timeout: 300"));
+}
+
+#[tokio::test]
+async fn anthropic_messages_without_claude_cli_profile_skips_claude_cli_headers() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_server = Arc::clone(&captured);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = stream.read(&mut buf).await.unwrap();
+        *captured_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body = r#"{"id":"msg_1","type":"message","role":"assistant","content":[]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let auth_env = "RCCV3_TEST_PLAIN_ANTHROPIC_HEADERS_KEY";
+    std::env::set_var(auth_env, "sk-test-plain-anthropic");
+    let request = build_v3_transport_13_responses_http_request_from_parts(
+        "req-plain-anthropic-headers",
+        "anthropic-plain",
+        format!("http://{addr}/anthropic/v1/messages"),
+        V3ProviderAuthHandle {
+            alias: "key1".into(),
+            secret: V3ProviderAuthSecretHandle::Environment(auth_env.into()),
+        },
+        V3ResponsesStreamIntent::Json,
+        json!({"model":"claude-fable-5","messages":[],"stream":false}),
+    )
+    .unwrap();
+    let transport = ProviderResponsesTransport::default();
+    transport.send(request).await.unwrap();
+    std::env::remove_var(auth_env);
+    server.await.unwrap();
+
+    let raw_headers = captured.lock().unwrap().to_ascii_lowercase();
+    assert!(raw_headers.contains("x-api-key: sk-test-plain-anthropic"));
+    assert!(raw_headers.contains("anthropic-version: 2023-06-01"));
+    assert!(!raw_headers.contains("claude-cli/"));
+    assert!(!raw_headers.contains("x-app: cli"));
+    assert!(!raw_headers.contains("x-stainless-"));
 }
 
 #[tokio::test]

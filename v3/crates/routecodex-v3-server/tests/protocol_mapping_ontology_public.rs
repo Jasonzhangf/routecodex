@@ -4244,8 +4244,28 @@ targets = [
     );
 
     let mut authoring = parse_v3_config_02_authoring(&source).unwrap();
-    // Adopt shipped internal.toml Error policies (including xingchiapi_transport_connection_closed)
+    // Adopt shipped internal.toml Error policies plus explicit test-scoped xingchiapi policy
     authoring.error = routecodex_v3_config::internal::v3_internal_user_config_authoring().error;
+    let extra_error = parse_v3_config_02_authoring(
+        r#"version = 3
+[route_groups]
+[[error.provider_error_action_policy]]
+policy_id = "xingchiapi_transport_connection_closed"
+scope = { provider_id = "xingchiapi" }
+match = { http_status = 502, provider_code = "provider_transport_error", content_contains_any = ["connection closed before message completed"] }
+path = [
+  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
+  { step = "cooldown", scope = "auth_key", duration_ms = 5000, failure_threshold = 3 },
+  { step = "project", reason_code = "xingchiapi_transport_connection_closed" },
+]
+"#,
+    )
+    .unwrap()
+    .error;
+    authoring
+        .error
+        .provider_error_action_policy
+        .extend(extra_error.provider_error_action_policy);
     let mut manifest = compile_v3_config_05_manifest(authoring).unwrap();
     manifest.debug.codex_samples = true;
 

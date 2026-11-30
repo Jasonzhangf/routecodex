@@ -30,26 +30,6 @@ provider_error_default_path = [
 ]
 
 [[error.provider_error_action_policy]]
-policy_id = "cc_anthropic_response_body_decode"
-scope = { provider_id = "cc-anthropic" }
-match = { http_status = 502, content_contains_any = ["error decoding response body"] }
-path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
-  { step = "cooldown", scope = "provider_model", duration_ms = 5000 },
-  { step = "project", reason_code = "cc_anthropic_response_body_decode" },
-]
-
-[[error.provider_error_action_policy]]
-policy_id = "xingchiapi_transport_connection_closed"
-scope = { provider_id = "xingchiapi" }
-match = { http_status = 502, provider_code = "provider_transport_error", content_contains_any = ["connection closed before message completed"] }
-path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
-  { step = "cooldown", scope = "auth_key", duration_ms = 5000, failure_threshold = 3 },
-  { step = "project", reason_code = "xingchiapi_transport_connection_closed" },
-]
-
-[[error.provider_error_action_policy]]
 policy_id = "account_http_401_two_errors"
 match = { http_status = 401 }
 path = [
@@ -65,23 +45,6 @@ path = [
   { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
   { step = "cooldown", scope = "auth_key", duration_ms = 5000 },
   { step = "project", reason_code = "provider_account_http_403" },
-]
-
-[[error.provider_error_action_policy]]
-policy_id = "glmrelay_openai_cpu_overloaded_200"
-scope = { provider_id = "glmrelay_openai" }
-match = { http_status = 200, content_contains_any = ["system cpu overloaded"] }
-path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 2, backoff_ms = 1000 },
-  { step = "project", reason_code = "provider_system_cpu_overloaded", public_code = "upstream_overloaded" },
-]
-
-[[error.provider_error_action_policy]]
-policy_id = "glmrelay_openai_invalid_field_type_200"
-scope = { provider_id = "glmrelay_openai" }
-match = { http_status = 200, content_contains_any = ["Type invalid, should be set"] }
-path = [
-  { step = "project", reason_code = "provider_invalid_field_type", public_code = "provider_invalid_field_type" },
 ]
 
 [route_groups.routecodex_v3_4444]

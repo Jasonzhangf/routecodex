@@ -22,10 +22,12 @@ use routecodex_v3_error::{
     V3ProviderTerminalDisposition, V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    ReqwestResponsesTransport, ResponsesTransport, V3ProviderAvailabilityProjection,
-    V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureRecord, V3ProviderResp14Raw,
-    V3ProviderResponseBodyKind, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
+    ReqwestResponsesTransport, ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError,
+    V3ProviderFailureRecord, V3ProviderResp14Raw, V3ProviderResponseBodyKind,
+    V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
 };
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderAvailabilityProjection;
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk,
     build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField, SseIncrementalDecoder,
