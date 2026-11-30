@@ -2072,7 +2072,7 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                 "model": "gpt-5.6-sol",
                 "input": [
                     { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
-                    { "type": "function_call_output", "call_id": "call_2", "output": format!(r#"[{{"inlineData":{{"mimeType":"image/png","data":"{large_payload}"}}}}]"#) }
+                    { "type": "function_call_output", "call_id": "call_2", "output": format!(r#"[{{"inline\u0044ata":{{"mimeType":"image/png","\u0064ata":"{large_payload}"}}}}]"#) }
                 ],
                 "tools": []
             }),
@@ -2121,6 +2121,11 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             &large_text_req,
             "responses",
             TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(
+            large_text_facts.input_tokens >= threshold,
+            "large ordinary text should meet total threshold: {}",
+            large_text_facts.input_tokens
         );
         assert!(
             large_text_facts.current_turn_input_tokens >= threshold,

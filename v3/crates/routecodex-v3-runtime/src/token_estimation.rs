@@ -75,8 +75,10 @@ impl ByteCount {
             }
             let is_key = lookahead < bytes.len() && bytes[lookahead] == b':';
             if is_key {
-                expect_inline_data_obj = content == b"inlineData" || content == b"inline_data";
-                expect_media_data_value = inline_data_brace_depth > 0 && content == b"data";
+                let mut key_buf = [0u8; 16];
+                let key_bytes = decode_json_string_prefix(content, &mut key_buf);
+                expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
+                expect_media_data_value = inline_data_brace_depth > 0 && key_bytes == b"data";
                 for &ch in &bytes[str_start..idx] {
                     self.add_byte(ch);
                 }
@@ -119,50 +121,53 @@ fn decode_hex_nibble(byte: u8) -> Option<u8> {
 }
 
 #[inline]
-fn is_data_media_uri_bytes(bytes: &[u8]) -> bool {
-    let trimmed = trim_ascii_start(bytes);
-    // Decode at most 12 logical prefix bytes on the stack to handle JSON escapes
-    // (`\/`, `\\`, `\"`, `\uXXXX`) without heap allocation.
-    let mut prefix = [0u8; 12];
+fn decode_json_string_prefix<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a [u8] {
     let mut out_len = 0usize;
     let mut i = 0usize;
-    while i < trimmed.len() && out_len < prefix.len() {
-        if trimmed[i] == b'\\' && i + 1 < trimmed.len() {
-            if trimmed[i + 1] == b'u' && i + 5 < trimmed.len() {
+    while i < bytes.len() && out_len < out.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'u' && i + 5 < bytes.len() {
                 if let (Some(h0), Some(h1), Some(h2), Some(h3)) = (
-                    decode_hex_nibble(trimmed[i + 2]),
-                    decode_hex_nibble(trimmed[i + 3]),
-                    decode_hex_nibble(trimmed[i + 4]),
-                    decode_hex_nibble(trimmed[i + 5]),
+                    decode_hex_nibble(bytes[i + 2]),
+                    decode_hex_nibble(bytes[i + 3]),
+                    decode_hex_nibble(bytes[i + 4]),
+                    decode_hex_nibble(bytes[i + 5]),
                 ) {
                     let cp =
                         ((h0 as u16) << 12) | ((h1 as u16) << 8) | ((h2 as u16) << 4) | (h3 as u16);
                     if cp <= 0x7f {
-                        prefix[out_len] = cp as u8;
+                        out[out_len] = cp as u8;
                         out_len += 1;
                         i += 6;
                         continue;
                     }
                 }
             }
-            let escaped = match trimmed[i + 1] {
+            let escaped = match bytes[i + 1] {
                 b'/' => Some(b'/'),
                 b'\\' => Some(b'\\'),
                 b'"' => Some(b'"'),
                 _ => None,
             };
             if let Some(ch) = escaped {
-                prefix[out_len] = ch;
+                out[out_len] = ch;
                 out_len += 1;
                 i += 2;
                 continue;
             }
         }
-        prefix[out_len] = trimmed[i];
+        out[out_len] = bytes[i];
         out_len += 1;
         i += 1;
     }
-    let head = &prefix[..out_len];
+    &out[..out_len]
+}
+
+#[inline]
+fn is_data_media_uri_bytes(bytes: &[u8]) -> bool {
+    let trimmed = trim_ascii_start(bytes);
+    let mut prefix = [0u8; 12];
+    let head = decode_json_string_prefix(trimmed, &mut prefix);
     starts_with_ignore_ascii_case(head, b"data:image/")
         || starts_with_ignore_ascii_case(head, b"data:video/")
         || starts_with_ignore_ascii_case(head, b"data:audio/")
@@ -296,7 +301,7 @@ pub(crate) fn estimate_v3_current_turn_tokens(body: &Value) -> u64 {
     } else if let Some(input) = body
         .get("input")
         .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
+        .filter(|text| !text.trim().is_empty())
     {
         count.add_text_excluding_json_media(input);
     } else if let Some(input) = semantic_input {
@@ -365,14 +370,21 @@ fn current_chat_start(items: &[Value]) -> usize {
     start
 }
 
+fn is_responses_user_turn(item: &Value) -> bool {
+    if let Some(role) = item.get("role").and_then(Value::as_str) {
+        return role == "user";
+    }
+    matches!(
+        item.get("type").and_then(Value::as_str),
+        Some("input_text" | "input_image" | "input_audio" | "input_video")
+    )
+}
+
 fn current_responses_start(items: &[Value]) -> usize {
-    let Some(mut start) = items
-        .iter()
-        .rposition(|item| item.get("role").and_then(Value::as_str) == Some("user"))
-    else {
+    let Some(mut start) = items.iter().rposition(is_responses_user_turn) else {
         return 0;
     };
-    while start > 0 && items[start - 1].get("role").and_then(Value::as_str) == Some("user") {
+    while start > 0 && is_responses_user_turn(&items[start - 1]) {
         start -= 1;
     }
     start
@@ -595,8 +607,14 @@ mod tests {
 
     #[test]
     fn p5_ws2_token_semantic_only_and_anthropic_tool_result_preserve_current_turn() {
-        let semantic_only = json!({
-            "semantics": {
+        for base in [
+            json!({}),
+            json!({"input": []}),
+            json!({"input": ""}),
+            json!({"input": "   "}),
+        ] {
+            let mut semantic_only = base;
+            semantic_only["semantics"] = json!({
                 "responses": {
                     "context": {
                         "input": [
@@ -604,9 +622,9 @@ mod tests {
                         ]
                     }
                 }
-            }
-        });
-        assert!(estimate_v3_current_turn_tokens(&semantic_only) >= 180_000);
+            });
+            assert!(estimate_v3_current_turn_tokens(&semantic_only) >= 180_000);
+        }
 
         let anthropic_tool_continuation = json!({
             "messages": [
@@ -616,5 +634,15 @@ mod tests {
             ]
         });
         assert!(estimate_v3_current_turn_tokens(&anthropic_tool_continuation) >= 180_000);
+
+        let roleless_current_turn = json!({
+            "input": [
+                {"role": "user", "content": "z".repeat(800_000)},
+                {"role": "assistant", "content": "ok"},
+                {"type": "input_text", "text": "short"}
+            ]
+        });
+        assert!(estimate_v3_request_tokens(&roleless_current_turn) >= 180_000);
+        assert!(estimate_v3_current_turn_tokens(&roleless_current_turn) < 100);
     }
 }
