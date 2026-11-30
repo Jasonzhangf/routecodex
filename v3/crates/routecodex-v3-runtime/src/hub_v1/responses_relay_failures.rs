@@ -509,7 +509,10 @@ fn terminal_failure_source(
             routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
             "V3Error01SourceRaised",
             "err01_source_operator_sdk_failure",
-            format!("{external_code}: {} ({error})", failure.policy_error_message),
+            format!(
+                "{external_code}: {} ({error})",
+                failure.policy_error_message
+            ),
         )
     })
 }
