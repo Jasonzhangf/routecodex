@@ -118,42 +118,6 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
         typed_error: Option<V3ResponsesRelayRuntimeError>,
     }
 
-    struct GraphNodeOp<F> {
-        name: &'static str,
-        execute_fn: std::sync::Mutex<Option<F>>,
-    }
-
-    impl<F> pipeline_runtime::Operator for GraphNodeOp<F>
-    where
-        F: FnOnce(Value) -> Result<Value, String> + Send,
-    {
-        fn name(&self) -> &'static str {
-            self.name
-        }
-        fn version(&self) -> &'static str {
-            "1"
-        }
-        fn input_type(&self) -> pipeline_runtime::ValueType {
-            pipeline_runtime::ValueType::Object
-        }
-        fn output_type(&self) -> pipeline_runtime::ValueType {
-            pipeline_runtime::ValueType::Object
-        }
-        fn execute(
-            &self,
-            payload: Value,
-            _: &pipeline_runtime::OperatorContext,
-        ) -> Result<Value, String> {
-            let fn_once = self
-                .execute_fn
-                .lock()
-                .map_err(|_| "response graph operator lock poisoned".to_string())?
-                .take()
-                .ok_or_else(|| "response graph operator already consumed".to_string())?;
-            fn_once(payload)
-        }
-    }
-
     let state = std::sync::Arc::new(std::sync::Mutex::new(SharedResponseState {
         provider_protocol: input.provider_protocol,
         source_provider_protocol: input.source_provider_protocol,
@@ -182,9 +146,9 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
     let s5 = std::sync::Arc::clone(&state);
 
     let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
-        Box::new(GraphNodeOp {
-            name: "routecodex.v3.operation.adjust_provider_private_response",
-            execute_fn: std::sync::Mutex::new(Some(move |payload: Value| {
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.adjust_provider_private_response",
+            move |payload: Value| {
                 let mut guard = s1
                     .lock()
                     .map_err(|_| "response state poisoned".to_string())?;
@@ -220,11 +184,11 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 });
                 guard.trace.push("ProviderRespCompat02ProviderCompat");
                 Ok(compat_payload)
-            })),
-        }),
-        Box::new(GraphNodeOp {
-            name: "routecodex.v3.operation.normalize_provider_response",
-            execute_fn: std::sync::Mutex::new(Some(move |_payload: Value| {
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.normalize_provider_response",
+            move |_payload: Value| {
                 let mut guard = s2
                     .lock()
                     .map_err(|_| "response state poisoned".to_string())?;
@@ -291,11 +255,11 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 guard.resp02 = Some(resp02);
                 guard.trace.push("V3HubRespInbound02Normalized");
                 Ok(out_payload)
-            })),
-        }),
-        Box::new(GraphNodeOp {
-            name: "routecodex.v3.operation.govern_chat_response",
-            execute_fn: std::sync::Mutex::new(Some(move |_payload: Value| {
+            },
+        ),
+        crate::operation_runner::closure_graph_op(
+            "routecodex.v3.operation.govern_chat_response",
+            move |_payload: Value| {
                 let mut guard = s3
                     .lock()
                     .map_err(|_| "response state poisoned".to_string())?;
@@ -338,11 +302,10 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 let out_payload = resp03.provider_payload().clone();
                 guard.resp03 = Some(resp03);
                 Ok(out_payload)
-            })),
-        }),
-        Box::new(GraphNodeOp {
-            name: "routecodex.v3.operation.inverse_project_client_response",
-            execute_fn: std::sync::Mutex::new(Some(move |payload: Value| {
+            },
+        ),
+        Box::new(crate::hub_v1::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator::new(
+            move |payload: Value| {
                 let mut guard = s4
                     .lock()
                     .map_err(|_| "response state poisoned".to_string())?;
@@ -359,11 +322,10 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 );
                 guard.trace.push("V3HubRespOutbound05ClientSemantic");
                 Ok(projected)
-            })),
-        }),
-        Box::new(GraphNodeOp {
-            name: "routecodex.v3.operation.frame_committed_client_response",
-            execute_fn: std::sync::Mutex::new(Some(move |mut payload: Value| {
+            },
+        )),
+        Box::new(crate::hub_v1::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
+            move |mut payload: Value| {
                 let mut guard = s5
                     .lock()
                     .map_err(|_| "response state poisoned".to_string())?;
@@ -380,8 +342,8 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 );
                 guard.trace.push("V3ServerRespOutbound06ClientFrame");
                 Ok(payload)
-            })),
-        }),
+            },
+        )),
     ];
 
     let graph_result = crate::operation_runner::run_precompiled_response_graph(

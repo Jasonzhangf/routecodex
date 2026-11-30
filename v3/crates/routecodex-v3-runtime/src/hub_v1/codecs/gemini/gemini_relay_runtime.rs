@@ -840,8 +840,7 @@ fn project_json_response_with_source(
                 Ok(out)
             },
         ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.inverse_project_client_response",
+        Box::new(crate::hub_v1::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator::new(
             move |mut payload| {
                 let mut g = s4
                     .lock()
@@ -880,9 +879,8 @@ fn project_json_response_with_source(
                 g.trace.push("V3HubRespOutbound05ClientSemantic");
                 Ok(projected)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.frame_committed_client_response",
+        )),
+        Box::new(crate::hub_v1::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
             move |payload| {
                 let mut g = s5
                     .lock()
@@ -894,7 +892,7 @@ fn project_json_response_with_source(
                 g.trace.push("V3ServerRespOutbound06ClientFrame");
                 Ok(payload)
             },
-        ),
+        )),
     ];
 
     let graph_result =

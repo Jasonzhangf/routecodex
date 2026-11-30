@@ -50,8 +50,16 @@ pub(crate) fn try_build_v3_server_resp_outbound_06_with_framer_and_memory_raw_ca
     })
 }
 
-struct FrameCommittedClientResponseJsonOperator<F> {
+pub(crate) struct FrameCommittedClientResponseJsonOperator<F> {
     frame_json: Mutex<Option<F>>,
+}
+
+impl<F> FrameCommittedClientResponseJsonOperator<F> {
+    pub(crate) fn new(frame_json: F) -> Self {
+        Self {
+            frame_json: Mutex::new(Some(frame_json)),
+        }
+    }
 }
 
 impl<F> Operator for FrameCommittedClientResponseJsonOperator<F>
