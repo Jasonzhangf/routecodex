@@ -799,7 +799,7 @@ pub fn is_responses_user_entry(value: &Value) -> bool {
     if let Some(role) = value.get("role").and_then(Value::as_str) {
         return role.trim().eq_ignore_ascii_case("user");
     }
-    if type_trimmed.eq_ignore_ascii_case("output_text") {
+    if value.get("type").and_then(Value::as_str) == Some("output_text") {
         return false;
     }
     type_trimmed.eq_ignore_ascii_case("input_text")

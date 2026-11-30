@@ -21,7 +21,9 @@ impl ByteCount {
 
     fn add_text_excluding_json_media(&mut self, text: &str) {
         let trimmed = text.trim();
-        if !(trimmed.starts_with('[') || trimmed.starts_with('{')) {
+        if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
+            || serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_err()
+        {
             self.add_text(text);
             return;
         }

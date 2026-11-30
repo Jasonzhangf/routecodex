@@ -2132,35 +2132,41 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             );
         }
 
-        // Control: equally large ordinary text MUST trigger longcontext.
-        let large_text_req = json!({
-            "model": "gpt-5.6-sol",
-            "input": large_payload,
-            "tools": []
-        });
-        let large_text_facts = build_v3_router_request_facts_for_entry(
-            &large_text_req,
-            "responses",
-            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        );
-        assert!(
-            large_text_facts.input_tokens >= threshold,
-            "large ordinary text should meet total threshold: {}",
-            large_text_facts.input_tokens
-        );
-        assert!(
-            large_text_facts.current_turn_input_tokens >= threshold,
-            "large ordinary text should meet threshold: {}",
-            large_text_facts.current_turn_input_tokens
-        );
-        assert!(
-            large_text_facts
-                .route_classification
-                .candidates
-                .iter()
-                .any(|c| c == "longcontext"),
-            "large ordinary text must trigger longcontext: {:?}",
-            large_text_facts.route_classification.candidates
-        );
+        // Control: equally large ordinary text (including bracket-prefixed prose with quoted media keys)
+        // MUST trigger longcontext.
+        for ordinary_text in [
+            large_payload.clone(),
+            format!(r#"[Migration note] replace "image_url": "{large_payload}""#),
+        ] {
+            let large_text_req = json!({
+                "model": "gpt-5.6-sol",
+                "input": ordinary_text,
+                "tools": []
+            });
+            let large_text_facts = build_v3_router_request_facts_for_entry(
+                &large_text_req,
+                "responses",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                large_text_facts.input_tokens >= threshold,
+                "large ordinary text should meet total threshold: {}",
+                large_text_facts.input_tokens
+            );
+            assert!(
+                large_text_facts.current_turn_input_tokens >= threshold,
+                "large ordinary text should meet threshold: {}",
+                large_text_facts.current_turn_input_tokens
+            );
+            assert!(
+                large_text_facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "large ordinary text must trigger longcontext: {:?}",
+                large_text_facts.route_classification.candidates
+            );
+        }
     }
 }
