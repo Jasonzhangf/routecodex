@@ -1829,7 +1829,7 @@ features:
   - A provider model may declare a timezone-aligned availability window with guarded edges; outside it the candidate is excluded from Target10 selection as a hard admission input with an availability_inactive diagnostic, never as a fallback tier, and the exclusion never mutates provider health
   - One shared admission basis decides selection, the direct send gate, remaining-candidate accounting and recovery probes, so a candidate that Target10 admitted is never refused at send and a window-inactive sibling never counts as an alternative or inflates the single-candidate automatic-cooldown exemption
   - A recovery or periodic probe is never sent outside the target model's declared availability window, and a pool whose every candidate is outside its window reaches exhaustion without waiting for the window
-  - Legacy pool-level sticky.rs is retired. A pool selection strategy of sticky without active_keys creates no session binding and uses priority-tiered smooth-weighted-round-robin (SWRR). Session affinity is owned only by active_keys.rs when active_keys is configured with strategy = "sticky", within the existing eligible priority tier.
+  - Legacy pool-level sticky.rs is retired. A pool selection strategy of sticky without active_keys creates no session binding and uses priority ordering in Virtual Router with deterministic weighted sampling in Target10. Session affinity is owned only by active_keys.rs when active_keys is configured with strategy = "sticky", within the existing eligible priority tier.
   required_gates:
   - npm run test:v3-p5-router-target
   - npm run test:v3-active-key-selection

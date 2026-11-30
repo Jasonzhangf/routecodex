@@ -2,8 +2,6 @@
 use serde_json::Value;
 use std::io::Write;
 
-use crate::nodes::detect_v3_media_kind;
-
 #[derive(Default)]
 struct ByteCount {
     ascii: usize,
@@ -21,9 +19,125 @@ impl ByteCount {
         }
     }
 
+    fn add_text_excluding_json_media(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if !(trimmed.starts_with('[') || trimmed.starts_with('{')) {
+            self.add_text(text);
+            return;
+        }
+        let bytes = text.as_bytes();
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            if bytes[idx] != b'"' {
+                self.add_byte(bytes[idx]);
+                idx += 1;
+                continue;
+            }
+            let str_start = idx;
+            idx += 1;
+            let content_start = idx;
+            while idx < bytes.len() {
+                if bytes[idx] == b'\\' {
+                    idx = (idx + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[idx] == b'"' {
+                    break;
+                }
+                idx += 1;
+            }
+            let content_end = idx;
+            if idx < bytes.len() && bytes[idx] == b'"' {
+                idx += 1;
+            }
+            let content = &bytes[content_start..content_end];
+            if is_data_media_uri_bytes(content) {
+                // Keep only the enclosing quotes so structure token count stays intact.
+                self.ascii += 2;
+            } else {
+                for &b in &bytes[str_start..idx] {
+                    self.add_byte(b);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn add_byte(&mut self, byte: u8) {
+        if byte.is_ascii() {
+            self.ascii += 1;
+        } else {
+            self.non_ascii += 1;
+        }
+    }
+
     fn tokens(&self) -> u64 {
         (self.ascii / 4 + self.non_ascii / 2) as u64
     }
+}
+
+#[inline]
+fn is_data_media_uri_bytes(bytes: &[u8]) -> bool {
+    let trimmed = trim_ascii_start(bytes);
+    starts_with_ignore_ascii_case(trimmed, b"data:image/")
+        || starts_with_ignore_ascii_case(trimmed, b"data:video/")
+        || starts_with_ignore_ascii_case(trimmed, b"data:audio/")
+}
+
+#[inline]
+fn trim_ascii_start(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+#[inline]
+fn starts_with_ignore_ascii_case(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+#[inline]
+fn is_media_object(map: &serde_json::Map<String, Value>) -> bool {
+    if map.contains_key("inlineData")
+        || map.contains_key("inline_data")
+        || map.contains_key("fileData")
+        || map.contains_key("file_data")
+    {
+        return true;
+    }
+    if let Some(kind) = map.get("type").and_then(Value::as_str) {
+        if kind.eq_ignore_ascii_case("input_image")
+            || kind.eq_ignore_ascii_case("image_url")
+            || kind.eq_ignore_ascii_case("input_video")
+            || kind.eq_ignore_ascii_case("video_url")
+            || kind.eq_ignore_ascii_case("input_audio")
+            || kind.eq_ignore_ascii_case("audio_url")
+            || kind.eq_ignore_ascii_case("image")
+            || kind.eq_ignore_ascii_case("video")
+            || kind.eq_ignore_ascii_case("audio")
+        {
+            return true;
+        }
+    }
+    for key in ["image_url", "video_url", "audio_url", "url", "data"] {
+        if let Some(value) = map.get(key) {
+            if let Some(text) = value.as_str() {
+                if is_data_media_uri_bytes(text.as_bytes()) {
+                    return true;
+                }
+            } else if let Some(inner_url) = value.get("url").and_then(Value::as_str) {
+                if is_data_media_uri_bytes(inner_url.as_bytes()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 pub(crate) fn estimate_v3_request_tokens(body: &Value) -> u64 {
@@ -48,7 +162,10 @@ pub(crate) fn estimate_v3_request_tokens(body: &Value) -> u64 {
         count_responses_context(input, &mut responses);
     }
     if let Some(input) = body
-        .pointer("/semantics/responses/context/input")
+        .get("semantics")
+        .and_then(|semantics| semantics.get("responses"))
+        .and_then(|responses| responses.get("context"))
+        .and_then(|context| context.get("input"))
         .and_then(Value::as_array)
     {
         let mut semantic = ByteCount::default();
@@ -77,7 +194,7 @@ pub(crate) fn estimate_v3_current_turn_tokens(body: &Value) -> u64 {
             count_responses_context(item, &mut count);
         }
     } else if let Some(input) = body.get("input").and_then(Value::as_str) {
-        count.add_text(input);
+        count.add_text_excluding_json_media(input);
     } else if let Some(contents) = body.get("contents").and_then(Value::as_array) {
         let start = current_gemini_start(contents);
         for content in &contents[start..] {
@@ -169,7 +286,7 @@ fn count_message(message: &Value, count: &mut ByteCount) {
 fn count_responses_context(value: &Value, count: &mut ByteCount) {
     match value {
         Value::Object(map) => {
-            if detect_v3_media_kind(map).is_some() {
+            if is_media_object(map) {
                 if let Some(kind) = map.get("type").and_then(Value::as_str) {
                     count.add_text(kind);
                 }
@@ -225,7 +342,10 @@ fn count_responses_context(value: &Value, count: &mut ByteCount) {
                 count_responses_context(item, count);
             }
         }
-        _ => count_content(value, count),
+        _ => match value {
+            Value::String(text) => count.add_text_excluding_json_media(text),
+            _ => count_content(value, count),
+        },
     }
 }
 
@@ -238,12 +358,7 @@ fn count_content(value: &Value, count: &mut ByteCount) {
             }
         }
         Value::Object(map) => {
-            if detect_v3_media_kind(map).is_some()
-                || map.contains_key("inlineData")
-                || map.contains_key("inline_data")
-                || map.contains_key("fileData")
-                || map.contains_key("file_data")
-            {
+            if is_media_object(map) {
                 return;
             }
             if let Some(text) = map.get("text").and_then(Value::as_str) {
@@ -276,7 +391,7 @@ fn count_structured(value: &Value, count: &mut ByteCount) {
             }
         }
         Value::Object(map) => {
-            if detect_v3_media_kind(map).is_some() {
+            if is_media_object(map) {
                 return;
             }
             for (key, value) in map {
