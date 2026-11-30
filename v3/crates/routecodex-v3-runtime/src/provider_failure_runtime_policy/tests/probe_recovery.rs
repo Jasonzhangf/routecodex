@@ -93,7 +93,7 @@ async fn managed_probe_lifecycle_witness(status: Option<u16>, newer_generation: 
         entry_kind: "responses",
         endpoint_path: "/v1/responses",
         body: &json!({"model":"client-responses","input":"test"}),
-        request_local_excluded_candidates: &BTreeSet::new(),
+        request_local_excluded_candidates: &std::collections::BTreeMap::new(),
         provider_health: &health,
         now_ms,
         deterministic_sample: 0,
@@ -293,10 +293,10 @@ async fn managed_probe_lifecycle_witness(status: Option<u16>, newer_generation: 
         );
     } else if status.is_some() {
         assert!(
-            !health
+            health
                 .availability(&provider_id, Some("key1"), Some("gpt-test"), now_ms + 1)
                 .available,
-            "an early probe success must not bypass the committed one-hour minimum"
+            "a probe success must immediately recover cooldown"
         );
     } else {
         let entries = health.store.cooldown_entries(now_ms);
@@ -414,8 +414,8 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
         "a matching business success resets the post-commit SSE failure streak"
     );
     assert!(
-        !success.available,
-        "a matching business success must preserve the committed one-hour cooldown"
+        success.available,
+        "a matching business success must immediately recover the committed one-hour cooldown"
     );
 
     let projection =
@@ -429,8 +429,8 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
             v3_relay_provider_policy_now_epoch_ms().expect("current epoch"),
         );
     assert!(
-        !projection.available,
-        "the exact identity must remain blocked until qualified post-minimum recovery"
+        projection.available,
+        "the exact identity must be immediately routable after business success"
     );
 
     for _ in 0..1 {
@@ -455,8 +455,8 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
             v3_relay_provider_policy_now_epoch_ms().expect("current epoch"),
         );
     assert!(
-        !after_post_success_failures.available,
-        "the reset streak is below threshold, but the previously committed cooldown remains active"
+        after_post_success_failures.available,
+        "business success clears the committed cooldown and resets the streak below threshold"
     );
 }
 

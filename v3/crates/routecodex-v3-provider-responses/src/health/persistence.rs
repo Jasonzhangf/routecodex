@@ -310,9 +310,19 @@ pub(super) fn start_provider_health_persistence(
 )> {
     let path = persistence_path?;
     prune_stale_provider_cooldown_scope_files(&path, prune_scope_suffix.as_deref());
-    let mut coordinator = match V3ProviderCooldownCoordinator::load(path) {
+    let mut coordinator = match V3ProviderCooldownCoordinator::load(path.clone()) {
         Ok(coordinator) => coordinator,
         Err(error) => {
+            if path.is_file() {
+                let corrupt_path = path.with_extension("json.corrupt");
+                if let Err(copy_error) = std::fs::copy(&path, &corrupt_path) {
+                    eprintln!(
+                        "[RouteCodexV3] WARN: failed to copy corrupt cooldown state {} -> {}: {copy_error}",
+                        path.display(),
+                        corrupt_path.display()
+                    );
+                }
+            }
             return Some((
                 disabled_persistence_writer(format!(
                     "provider cooldown persistence load failed: {error}"

@@ -93,7 +93,15 @@ export function syncCooldownAddState() {
 }
 
 export function renderCooldownListener(listener) {
-  const entries = Array.isArray(listener.entries) ? listener.entries : [];
+  const rawEntries = Array.isArray(listener.entries) ? listener.entries : [];
+  const entries = [...rawEntries].sort((a, b) => {
+    const aRem = a.remaining_ms != null ? Number(a.remaining_ms) : Number.POSITIVE_INFINITY;
+    const bRem = b.remaining_ms != null ? Number(b.remaining_ms) : Number.POSITIVE_INFINITY;
+    if (aRem !== bRem) return aRem - bRem;
+    const aStreak = a.failure_streak ?? a.failure_count ?? 0;
+    const bStreak = b.failure_streak ?? b.failure_count ?? 0;
+    return Number(aStreak) - Number(bStreak);
+  });
   const section = el("section", "cooldown-listener");
   const header = el("header", "cooldown-listener-head");
   header.appendChild(el("h4", "cooldown-listener-id", `${listener.server_id ?? "unknown"} :${listener.port ?? "—"}`));
@@ -102,13 +110,14 @@ export function renderCooldownListener(listener) {
 
   const table = el("table", "cooldown-table");
   const columns = [
+    ["Revival", "num col-revival"],
     ["Provider", "col-provider"],
     ["Auth", "col-auth"],
     ["Model", "col-model"],
     ["Kind", "col-kind"],
     ["State", "col-state"],
     ["Remaining", "num col-remaining"],
-    ["Failures", "num"],
+    ["Streak", "num"],
     ["Reason", "col-reason"],
     ["Actions", "col-actions"],
   ];
@@ -126,15 +135,17 @@ export function renderCooldownListener(listener) {
     row.appendChild(cell);
     tbody.appendChild(row);
   } else {
-    for (const entry of entries) tbody.appendChild(cooldownRow(listener, entry));
+    entries.forEach((entry, index) => tbody.appendChild(cooldownRow(listener, entry, index + 1)));
   }
   table.appendChild(tbody);
   section.appendChild(table);
   return section;
 }
 
-export function cooldownRow(listener, entry) {
+export function cooldownRow(listener, entry, revivalRank = null) {
   const tr = el("tr");
+  const rankText = revivalRank != null ? `#${revivalRank}` : "—";
+  tr.appendChild(el("td", "num col-revival mono", rankText));
   const providerId = entry.provider_id ?? "unknown";
   const interfaceId = entry.interface_id ?? "default";
   const authAlias = entry.auth_alias || null;
@@ -168,7 +179,8 @@ export function cooldownRow(listener, entry) {
     remainingCell.appendChild(el("span", "muted", "unknown"));
   }
   tr.appendChild(remainingCell);
-  tr.appendChild(el("td", "num", entry.failure_count != null ? String(entry.failure_count) : "—"));
+  const streakValue = entry.failure_streak ?? entry.failure_count;
+  tr.appendChild(el("td", "num", streakValue != null ? String(streakValue) : "—"));
   tr.appendChild(el("td", "col-reason", entry.reason ?? "—"));
 
   const actionsCell = el("td", "col-actions");

@@ -6,11 +6,14 @@ async fn transient_terminal_projection_releases_action_admission() {
     let scope = "transient_terminal_projection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -106,11 +109,14 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -200,11 +206,14 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -255,7 +264,7 @@ targets = [
     // evidence: it is recorded, never projected to the client.
     assert_eq!(
         result.terminal_disposition,
-        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(upstream))
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(upstream))
     );
 }
 
@@ -291,7 +300,7 @@ fn final_provider_http_projection_requires_a_complete_matching_exhausted_respons
             true,
             Some(witness.clone())
         ),
-        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(ref value)
+        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(ref value)
             if value == &witness
     ));
     assert!(matches!(
@@ -300,7 +309,7 @@ fn final_provider_http_projection_requires_a_complete_matching_exhausted_respons
             false,
             Some(witness.clone())
         ),
-        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
+        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_)
     ));
     let different_status =
         routecodex_v3_error::V3ExternalHttpWitness::new(502, vec![], b"bad gateway".to_vec());
@@ -310,7 +319,7 @@ fn final_provider_http_projection_requires_a_complete_matching_exhausted_respons
             true,
             Some(different_status)
         ),
-        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
+        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_)
     ));
     let incomplete = witness.clone().with_body_read_failure("body read failed");
     assert!(matches!(
@@ -339,7 +348,7 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
     let scope = "final_provider_http_projection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -365,7 +374,10 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
         br#"{"error":{"type":"unavailable"}}"#.to_vec(),
     );
     let mut last_external_http = Some(upstream.clone());
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,
@@ -400,7 +412,7 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
 
     assert_eq!(
         result.terminal_disposition,
-        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(upstream))
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(upstream))
     );
     assert!(result.terminal_projection.is_some());
     assert_eq!(result.event.health_record.state, "last_candidate_terminal");

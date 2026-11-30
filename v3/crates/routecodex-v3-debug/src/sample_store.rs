@@ -373,11 +373,13 @@ impl V3CodexSampleStore {
         }
         fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         // 样本含敏感请求/错误载荷：目录 0700、文件 0600（不依赖 umask）。
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
         let path = dir.join(file_name);
         let payload = merge_provider_snapshot_attempts(&path, file_name, payload)?;
         let file = fs::File::create(&path).map_err(|error| error.to_string())?;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
         let mut file = BufWriter::new(file);
         serde_json::to_writer_pretty(&mut file, &payload).map_err(|error| error.to_string())?;
         file.write_all(b"\n").map_err(|error| error.to_string())?;

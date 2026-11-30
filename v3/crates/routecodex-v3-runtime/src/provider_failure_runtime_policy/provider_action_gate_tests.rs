@@ -28,11 +28,14 @@ targets = [
     )
     .expect("unmatched-transient manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,

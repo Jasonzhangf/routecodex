@@ -1775,3 +1775,58 @@ async fn json_intent_preserves_sse_first_frame_elapsed_budget_over_short_request
         }
     }
 }
+
+#[tokio::test]
+async fn http_2xx_unknown_content_type_sniffs_json_and_sse_prefixes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for (raw_resp, expect_sse) in [
+        (
+            b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n  {\"id\":\"resp_sniff_1\",\"choices\":[]}"
+                .as_slice(),
+            false,
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\ndata: {\"type\":\"response.completed\"}\n\n"
+                .as_slice(),
+            true,
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let resp_bytes = raw_resp.to_vec();
+        let upstream = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 2048];
+            let _ = stream.read(&mut buf).await.unwrap();
+            stream.write_all(&resp_bytes).await.unwrap();
+        });
+        let request = build_v3_transport_13_responses_http_request_from_parts_with_timeout(
+            "req-sniff-2xx",
+            "prov-sniff",
+            format!("http://{addr}/v1/responses"),
+            V3ProviderAuthHandle {
+                alias: "key1".into(),
+                secret: V3ProviderAuthSecretHandle::ApiKey("secret".into()),
+            },
+            if expect_sse {
+                V3ResponsesStreamIntent::Sse
+            } else {
+                V3ResponsesStreamIntent::Json
+            },
+            json!({"model": "test", "input": "hi"}),
+            Vec::new(),
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
+        let raw = ProviderResponsesTransport::default()
+            .send(request)
+            .await
+            .expect("2xx JSON/SSE with non-standard content-type must sniff and succeed");
+        upstream.await.unwrap();
+        assert_eq!(
+            matches!(raw.into_body(), crate::V3ProviderResponseBody::Sse(_)),
+            expect_sse
+        );
+    }
+}

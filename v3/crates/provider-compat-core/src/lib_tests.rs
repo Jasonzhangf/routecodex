@@ -654,3 +654,41 @@ fn custom_tool_function_profile_dispatches_request_and_response_mapping() {
     assert_eq!(response.payload["output"][0]["name"], "apply_patch");
     assert_eq!(response.payload["output"][0]["input"], "patch");
 }
+
+#[test]
+fn glm_response_compat_preserves_content_merges_tool_calls_and_keeps_terminal_reason() {
+    let input = ReqOutboundCompatInput {
+        payload: json!({
+            "id": "chatcmpl_glm_1",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "content_filter",
+                "message": {
+                    "role": "assistant",
+                    "content": "existing visible text",
+                    "reasoning_content": "<invoke name=\"lookup\"><parameter name=\"q\">hello</parameter></invoke>",
+                    "tool_calls": [{
+                        "id": "call_native_0",
+                        "type": "function",
+                        "function": {"name": "native_fn", "arguments": "{}"}
+                    }]
+                }
+            }]
+        }),
+        adapter_context: AdapterContext {
+            compatibility_profile: Some("chat:glm".to_string()),
+            provider_protocol: Some("openai-chat".to_string()),
+            ..Default::default()
+        },
+        explicit_profile: None,
+    };
+
+    let result = run_resp_inbound_stage3_compat(input).unwrap();
+    let choice = &result.payload["choices"][0];
+    assert_eq!(choice["message"]["content"], "existing visible text");
+    assert_eq!(choice["finish_reason"], "content_filter");
+    let tool_calls = choice["message"]["tool_calls"].as_array().unwrap();
+    assert_eq!(tool_calls.len(), 2, "must merge native and harvested tool_calls: {tool_calls:?}");
+    assert_eq!(tool_calls[0]["id"], "call_native_0");
+    assert_eq!(tool_calls[1]["function"]["name"], "lookup");
+}

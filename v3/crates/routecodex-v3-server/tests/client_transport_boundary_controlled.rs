@@ -410,8 +410,8 @@ async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
     let elapsed = started.elapsed();
     stop_controlled_entry(entry).await;
     assert!(
-        elapsed < Duration::from_millis(1500),
-        "provider failure must not wait for the retired recovery budget"
+        elapsed < Duration::from_secs(6),
+        "provider failure must complete within bounded 3-attempt backoff without waiting for the retired recovery budget"
     );
     let received = String::from_utf8(received).unwrap();
     let frames: Vec<Value> = received
@@ -420,12 +420,8 @@ async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
         .map(|data| serde_json::from_str(data).unwrap())
         .collect();
     assert!(
-        frames.is_empty() && !frames.contains(&expected),
-        "final provider error must not be projected to SSE client for {prompt}: {frames:?}"
-    );
-    assert!(
-        aborted,
-        "final provider error must terminate the SSE transport without projecting an error frame"
+        frames.contains(&expected),
+        "final provider HTTP error must be projected to SSE client before any business frame for {prompt}: {frames:?}"
     );
 }
 
@@ -627,8 +623,8 @@ async fn exec_preparation_waits_for_real_provider_timeout_without_fabricated_ter
         .expect("exec preparation must never wait forever for an in-flight response");
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_millis(2500),
-        "exec preparation must honor the provider timeout without waiting for the retired recovery budget, waited {elapsed:?}"
+        elapsed < Duration::from_secs(6),
+        "exec preparation must honor the provider timeout within bounded 3-attempt backoff without waiting for the retired recovery budget, waited {elapsed:?}"
     );
 
     let mut received = Vec::new();

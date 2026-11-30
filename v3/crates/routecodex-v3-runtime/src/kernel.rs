@@ -322,6 +322,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut send_attempts = 0usize;
+    let mut retry_backoff_step = 0usize;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut active_episode = None::<V3ActiveKeyEpisode>;
@@ -529,9 +530,46 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             now_epoch_ms,
         );
         if !selected_available {
-            failed_candidates.insert(candidate_key(&selected.candidate));
+            failed_candidates.insert(
+                candidate_key(&selected.candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
             retry_selected = None;
             continue;
+        }
+        if !matches!(
+            crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
+                &selected,
+                &failed_candidates,
+                &provider_health,
+                now_epoch_ms,
+                &mut retry_backoff_step,
+                attempt_budget.residence_deadline(),
+            )
+            .await,
+            crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
+        ) {
+            let mut observability = build_v3_direct_runtime_observability(
+                &selected,
+                "responses",
+                "json",
+                last_external_http.as_ref().map(|w| w.status()),
+                "failed",
+                provider_failure_events,
+            );
+            observability.attempts = Some(total_attempts(&accumulator, send_attempts));
+            if let Ok(summary) = runtime_timing.finish_runtime() {
+                observability.timing = Some(summary);
+            }
+            return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                runtime_source("V3AttemptBudget", "residence_deadline_exceeded"),
+                last_external_http,
+                trace,
+                &hook_registry,
+                Some(observability),
+                None,
+                None,
+            );
         }
         let decision = match planned_decision.map(Ok).unwrap_or_else(|| {
             build_v3_execution_11_protocol_decision_from_v3_target_10(
@@ -851,7 +889,10 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 &policy.target.candidate.provider_id,
             )
         {
-            failed_candidates.insert(candidate_key(&policy.target.candidate));
+            failed_candidates.insert(
+                candidate_key(&policy.target.candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
             continue;
         }
         match crate::provider_failure_runtime_policy::prepare_selected_dispatch(

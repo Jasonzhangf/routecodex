@@ -3,6 +3,7 @@ use super::*;
 use crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault;
 use routecodex_v3_error::V3Error01SourceRaised;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -367,7 +368,7 @@ impl V3ProviderFailureDirective {
 
 pub(crate) struct V3ResponsesRelayProviderRetryState<'state> {
     pub(crate) last_external_http: &'state mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
-    pub(crate) failed_candidates: &'state mut BTreeSet<String>,
+    pub(crate) failed_candidates: &'state mut BTreeMap<String, u8>,
     pub(crate) retry_selected:
         &'state mut Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     pub(crate) provider_failure_events: &'state mut Vec<V3RuntimeProviderFailureObservation>,

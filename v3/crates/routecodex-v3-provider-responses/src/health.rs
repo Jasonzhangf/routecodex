@@ -1399,9 +1399,6 @@ impl V3ProviderHealthStore {
         };
         if probe.active_probe != Some(permit.acquisition_id)
             || probe.blocked_until_ms != permit.business_cooldown_until_ms
-            || probe
-                .blocked_until_ms
-                .is_some_and(|deadline| deadline > now_ms)
         {
             return Ok(false);
         }
@@ -1963,17 +1960,6 @@ impl V3ProviderHealthStore {
         key: &V3ProviderCooldownProbeKey,
         now_ms: u64,
     ) -> V3ProviderKeyHealthProjection {
-        let committed_lock = state
-            .adaptive_history
-            .get(key)
-            .and_then(|history| history.rate_limit_episode.as_ref())
-            .is_some_and(|episode| {
-                episode.probe_required
-                    || episode.active_short_cooldown(now_ms).is_some()
-                    || episode
-                        .not_before_ms
-                        .is_some_and(|not_before| now_ms < not_before)
-            });
         let history = state.adaptive_history.entry(key.clone()).or_default();
         history.attempts = 0;
         history.failures = 0;
@@ -1984,14 +1970,21 @@ impl V3ProviderHealthStore {
         history.success_streak = history.success_streak.saturating_add(1);
         history.last_success_at_ms = Some(now_ms);
         history.score_generation = history.score_generation.saturating_add(1);
-        if !committed_lock {
-            history.rate_limit_episode = None;
-        } else if let Some(episode) = history.rate_limit_episode.as_mut() {
-            episode.failure_count = 0;
-            episode.failure_streak_is_http_403 = false;
-            episode.last_failure_at_ms = None;
-            episode.reset_429_observations();
-        }
+        history.rate_limit_episode = None;
+        state.provider_cooldown_probes.remove(key);
+        state.auth_key_cooldowns.remove(key);
+        let identity = provider_key_label(
+            &key.provider_id,
+            &key.interface_id,
+            key.auth_alias.as_deref(),
+            key.model_id.as_deref(),
+        );
+        state
+            .cooldowns
+            .retain(|scope_key, _| scope_key.provider_runtime_identity != identity);
+        state
+            .consecutive_failures
+            .retain(|scope_key, _| scope_key.provider_runtime_identity != identity);
         key_health_projection(state, key, now_ms)
     }
 

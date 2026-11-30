@@ -1345,17 +1345,20 @@ impl ProviderResponsesTransport {
             .with_sse_first_frame_timeout_ms(sse_first_frame_timeout_ms));
         }
 
-        Err(V3ProviderError::UnexpectedContentType {
+        sniff_2xx_unknown_content_type_response(
+            response,
             request_id,
             provider_id,
-            expected: match stream_intent {
-                V3ResponsesStreamIntent::Json => "JSON",
-                V3ResponsesStreamIntent::Sse => "SSE",
-            },
-            content_type: response_content_type,
             status,
             headers,
-        })
+            response_content_type,
+            stream_intent,
+            cancellation,
+            deadline,
+            compatibility_profile,
+            sse_first_frame_timeout_ms,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1520,7 +1523,7 @@ impl ProviderResponsesTransport {
                 *connection = None;
                 return Err(error);
             }
-            if event_type != "response.completed" {
+            if !matches!(event_type, "response.completed" | "response.incomplete") {
                 continue;
             }
 
@@ -1531,7 +1534,7 @@ impl ProviderResponsesTransport {
                     return Err(websocket_protocol_error(
                         &request_id,
                         &provider_id,
-                        "response.completed is missing response",
+                        format!("{event_type} is missing response"),
                     ));
                 }
             };
@@ -1895,6 +1898,123 @@ async fn read_json_disguised_as_sse_or_stream(
             .with_sse_first_frame_timeout_ms(sse_first_frame_timeout_ms)
             .with_sse_first_frame_elapsed_ms(elapsed_ms),
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sniff_2xx_unknown_content_type_response(
+    response: reqwest::Response,
+    request_id: String,
+    provider_id: String,
+    status: u16,
+    headers: Vec<V3ProviderResponseHeader>,
+    response_content_type: Option<String>,
+    stream_intent: V3ResponsesStreamIntent,
+    cancellation: Option<V3ProviderCancellation>,
+    deadline: Option<Instant>,
+    compatibility_profile: Option<String>,
+    sse_first_frame_timeout_ms: Option<u64>,
+) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+    let sniff_started = Instant::now();
+    let sse_first_frame_budget = Duration::from_millis(
+        sse_first_frame_timeout_ms
+            .unwrap_or_else(routecodex_v3_config::default_provider_sse_first_frame_timeout_ms),
+    );
+    let sse_prefix_limit = routecodex_v3_sse::SseTransportLimits::default().max_buffer_bytes;
+    let sniff_deadline = match deadline {
+        Some(req_deadline) => Some(req_deadline.min(sniff_started + sse_first_frame_budget)),
+        None => Some(sniff_started + sse_first_frame_budget),
+    };
+    let mut byte_stream = Box::pin(response.bytes_stream());
+    let mut prefetched = Vec::<Bytes>::new();
+    let mut prefetched_bytes = 0usize;
+    let mut trimmed_prefix = Vec::<u8>::new();
+
+    while let Some(chunk) = next_stream_chunk_with_budget(
+        &mut byte_stream,
+        &request_id,
+        &provider_id,
+        status,
+        &headers,
+        cancellation.as_ref(),
+        sniff_deadline,
+    )
+    .await?
+    {
+        if !chunk.is_empty() {
+            prefetched_bytes = prefetched_bytes.saturating_add(chunk.len());
+            if trimmed_prefix.is_empty() {
+                if let Some(pos) = chunk.iter().position(|byte| !byte.is_ascii_whitespace()) {
+                    trimmed_prefix.extend_from_slice(&chunk[pos..]);
+                }
+            } else {
+                trimmed_prefix.extend_from_slice(&chunk);
+            }
+            prefetched.push(chunk);
+            if trimmed_prefix.len() >= 6 || prefetched_bytes > sse_prefix_limit {
+                break;
+            }
+        }
+    }
+
+    let is_json = matches!(trimmed_prefix.first(), Some(b'{') | Some(b'['));
+    if is_json {
+        let mut body = Vec::new();
+        for chunk in prefetched {
+            body.extend_from_slice(&chunk);
+        }
+        while let Some(chunk) = next_stream_chunk_with_budget(
+            &mut byte_stream,
+            &request_id,
+            &provider_id,
+            status,
+            &headers,
+            cancellation.as_ref(),
+            deadline,
+        )
+        .await?
+        {
+            body.extend_from_slice(&chunk);
+        }
+        return Ok(
+            V3ProviderResp14Raw::from_json(request_id, provider_id, status, headers, body)
+                .with_compatibility_profile(compatibility_profile)
+                .with_sse_first_frame_timeout_ms(sse_first_frame_timeout_ms),
+        );
+    }
+
+    let is_sse = trimmed_prefix.starts_with(b"data:")
+        || trimmed_prefix.starts_with(b"event:")
+        || trimmed_prefix.starts_with(b"id:")
+        || trimmed_prefix.starts_with(b"retry:")
+        || trimmed_prefix.starts_with(b":");
+    if is_sse {
+        let elapsed_ms = sniff_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let replayed = stream::iter(prefetched.into_iter().map(Ok)).chain(byte_stream);
+        let stream = validated_sse_stream(
+            replayed,
+            request_id.clone(),
+            provider_id.clone(),
+            cancellation,
+        );
+        return Ok(
+            V3ProviderResp14Raw::from_sse(request_id, provider_id, status, headers, stream)
+                .with_compatibility_profile(compatibility_profile)
+                .with_sse_first_frame_timeout_ms(sse_first_frame_timeout_ms)
+                .with_sse_first_frame_elapsed_ms(elapsed_ms),
+        );
+    }
+
+    Err(V3ProviderError::UnexpectedContentType {
+        request_id,
+        provider_id,
+        expected: match stream_intent {
+            V3ResponsesStreamIntent::Json => "JSON",
+            V3ResponsesStreamIntent::Sse => "SSE",
+        },
+        content_type: response_content_type,
+        status,
+        headers,
+    })
 }
 /// 上游模型发现（WebUI onboarding）使用的合成 request id；只出现在错误变体里。
 pub(crate) const DISCOVERY_REQUEST_ID: &str = "admin-discover";

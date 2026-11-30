@@ -359,33 +359,6 @@ fn complete_provider_probe_success_at_generation(
         }
     }
 
-    if let Some(blocked_until_ms) = state
-        .provider_cooldown_probes
-        .get(key)
-        .and_then(|probe| probe.blocked_until_ms)
-        .filter(|blocked_until_ms| now_ms < *blocked_until_ms)
-    {
-        if let Some(probe) = state.provider_cooldown_probes.get_mut(key) {
-            probe.next_probe_at_ms = Some(
-                probe
-                    .next_probe_at_ms
-                    .unwrap_or(blocked_until_ms)
-                    .max(blocked_until_ms),
-            );
-        }
-        return Ok(false);
-    }
-
-    if state
-        .adaptive_history
-        .get(key)
-        .and_then(|history| history.rate_limit_episode.as_ref())
-        .and_then(|episode| episode.not_before_ms)
-        .is_some_and(|not_before_ms| now_ms < not_before_ms)
-    {
-        return Ok(false);
-    }
-
     if !rate_limit::accept_qualified_probe_success(
         state,
         key,

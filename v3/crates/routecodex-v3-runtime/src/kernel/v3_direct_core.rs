@@ -245,13 +245,14 @@ where
         crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::OpaqueHit(
             resolved_target.opaque_hit,
         );
-    let mut failed_candidates = BTreeSet::new();
+    let mut failed_candidates = BTreeMap::new();
     let mut request_local_busy_candidates = BTreeSet::new();
     let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
     let mut active_episode = None::<V3ActiveKeyEpisode>;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut send_attempts = 0usize;
+    let mut retry_backoff_step = 0usize;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut provider_response_snapshot = None;
@@ -370,6 +371,40 @@ where
                 expanded.clone(),
             );
         let selected = plan.selected;
+        if !matches!(
+            crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
+                &selected,
+                &failed_candidates,
+                &provider_health,
+                now_epoch_ms,
+                &mut retry_backoff_step,
+                attempt_budget.residence_deadline(),
+            )
+            .await,
+            crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
+        ) {
+            let mut observability = build_v3_direct_runtime_observability(
+                &selected,
+                C::ENTRY_PROTOCOL,
+                "json",
+                last_external_http.as_ref().map(|w| w.status()),
+                "failed",
+                provider_failure_events,
+            );
+            observability.attempts = Some(total_attempts(&accumulator, send_attempts));
+            if let Ok(summary) = runtime_timing.finish_runtime() {
+                observability.timing = Some(summary);
+            }
+            return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                runtime_source("V3AttemptBudget", "residence_deadline_exceeded"),
+                last_external_http,
+                trace,
+                &crate::hooks::register_responses_direct_hooks(),
+                Some(observability),
+                None,
+                None,
+            );
+        }
         if active_episode.as_ref().map(|episode| &episode.selection)
             != selected.active_selection.as_ref()
         {
@@ -698,7 +733,10 @@ where
         if !request_is_compaction && provider_health.provider_blocked_until_compact(
             &direct_failure_session_scope, &selected.candidate.provider_id,
         ) {
-            failed_candidates.insert(candidate_key(&selected.candidate));
+            failed_candidates.insert(
+                candidate_key(&selected.candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
             continue;
         }
         match crate::provider_failure_runtime_policy::prepare_selected_dispatch(

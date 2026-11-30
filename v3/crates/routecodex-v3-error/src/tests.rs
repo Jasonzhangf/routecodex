@@ -328,7 +328,7 @@ fn provider_terminal_keeps_real_429_evidence_internal() {
             exhausted_provider_error_05("provider_transport_failed"),
             Some(witness),
         ),
-        V3ProviderTerminalDisposition::ExternalHttp(V3ExternalHttpWitness::new(
+        V3ProviderTerminalDisposition::ProjectExternalHttp(V3ExternalHttpWitness::new(
             429,
             vec![("retry-after".to_string(), b"7".to_vec())],
             body,

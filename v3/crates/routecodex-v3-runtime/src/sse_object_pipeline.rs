@@ -173,14 +173,18 @@ pub(crate) fn process_sse_object_frame<C: SseObjectConsumer>(
         return Ok(build_sse_transport_out_04_from_sse_transport_in_03(frame));
     }
     let mut fields = Vec::new();
+    let mut emitted_data = false;
     for field in frame.frame().fields() {
         match field {
             SseField::Named { name, .. } if name == "data" => {
-                if let Some(data_json) = object.normalized_data_json() {
-                    fields.push(SseField::Named {
-                        name: "data".to_owned(),
-                        value: data_json,
-                    });
+                if !emitted_data {
+                    emitted_data = true;
+                    if let Some(data_json) = object.normalized_data_json() {
+                        fields.push(SseField::Named {
+                            name: "data".to_owned(),
+                            value: data_json,
+                        });
+                    }
                 }
             }
             other => fields.push(other.clone()),
@@ -250,5 +254,25 @@ mod tests {
         }
         let error = process_sse_object_frame(&generic_frame(), &mut RewriteEvent).unwrap_err();
         assert!(error.to_string().contains("changed the event name"));
+    }
+
+    #[test]
+    fn multiline_data_frame_folds_into_single_data_line_on_rewrite() {
+        let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
+        let frame = decoder
+            .push(build_v3_sse_transport_in_01_raw_chunk(
+                b"event: generic\ndata: {\"kind\":\ndata: \"value\"}\n\n",
+            ))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let output = process_sse_object_frame(&frame, &mut RewriteGenericObject).unwrap();
+        let text = String::from_utf8(output.into_bytes()).unwrap();
+        assert_eq!(
+            text.matches("data:").count(),
+            1,
+            "multi-line data: must fold into a single data: line on rewrite, got: {text}"
+        );
+        assert!(text.contains("\"rewritten\":true"));
     }
 }

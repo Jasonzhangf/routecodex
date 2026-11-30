@@ -1864,20 +1864,41 @@ fn apply_glm_response_compat(payload: Value) -> Value {
             next_choices.push(choice.clone());
             continue;
         }
-        let tool_calls: Vec<Value> = calls
+        let mut harvested_tool_calls: Vec<Value> = calls
             .into_iter()
             .enumerate()
             .map(|(idx, call)| chat_tool_call_from_parsed(call, idx + 1))
             .collect();
         let mut next_choice = choice_obj.clone();
         let mut next_message = message.clone();
-        next_message.insert("tool_calls".to_string(), Value::Array(tool_calls));
-        next_message.insert("content".to_string(), Value::Null);
+        let mut merged_tool_calls = message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        merged_tool_calls.append(&mut harvested_tool_calls);
+        next_message.insert("tool_calls".to_string(), Value::Array(merged_tool_calls));
+        let has_non_empty_content = match message.get("content") {
+            Some(Value::String(text)) => !text.trim().is_empty(),
+            Some(Value::Array(items)) => !items.is_empty(),
+            Some(Value::Null) | None => false,
+            Some(_) => true,
+        };
+        if !has_non_empty_content {
+            next_message.insert("content".to_string(), Value::Null);
+        }
         next_choice.insert("message".to_string(), Value::Object(next_message));
-        next_choice.insert(
-            "finish_reason".to_string(),
-            Value::String("tool_calls".to_string()),
-        );
+        let should_set_tool_calls_reason = match choice_obj.get("finish_reason") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(reason)) => reason.is_empty() || reason == "stop",
+            _ => false,
+        };
+        if should_set_tool_calls_reason {
+            next_choice.insert(
+                "finish_reason".to_string(),
+                Value::String("tool_calls".to_string()),
+            );
+        }
         next_choices.push(Value::Object(next_choice));
         changed = true;
     }

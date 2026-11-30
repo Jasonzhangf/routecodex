@@ -267,7 +267,7 @@ async fn responses_tool_search_output_anthropic_json_relay_preserves_tool_roundt
         None,
         None,
         None,
-        BTreeSet::new(),
+        std::collections::BTreeMap::new(),
         V3ResponsesRelayRuntimeSeeds::default(),
     )
     .await

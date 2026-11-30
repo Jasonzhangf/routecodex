@@ -81,7 +81,7 @@ async fn responses_probe_terminal_clears_cooldown(scope: &str, body: &'static st
         entry_kind: "responses",
         endpoint_path: "/v1/responses",
         body: &json!({"model":"client-responses","input":"hello"}),
-        request_local_excluded_candidates: &BTreeSet::new(),
+        request_local_excluded_candidates: &std::collections::BTreeMap::new(),
         provider_health: &health,
         now_ms: 20_001,
         deterministic_sample: 0,

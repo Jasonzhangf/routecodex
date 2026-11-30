@@ -28,10 +28,11 @@ fn v3_direct_selected_available_for_send(
     expanded: Option<&routecodex_v3_target::V3Target09CandidateSetExpanded>,
     session_availability: &impl V3ProviderAvailabilityReader,
     provider_health: &V3ProviderFailureRuntimeHealth,
-    failed_candidates: &BTreeSet<String>,
+    failed_candidates: &BTreeMap<String, u8>,
     now_epoch_ms: u64,
 ) -> bool {
     let selected_key = candidate_key(&selected.candidate);
+    let selected_attempts = failed_candidates.get(&selected_key).copied().unwrap_or(0);
     // The send gate must use the same admission basis as Target10 selection,
     // otherwise a candidate admitted there is refused here and the failure
     // policy cools a provider that was never contacted.
@@ -46,7 +47,7 @@ fn v3_direct_selected_available_for_send(
         now_epoch_ms,
     );
     let selected_available_in_session = selected_projection.available
-        || (!failed_candidates.contains(&selected_key)
+        || (selected_attempts < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
             && routecodex_v3_target::V3TargetInterpreter::ignores_single_candidate_automatic_cooldown(
                 admitted_candidate_count,
                 &selected_projection.blocked_scopes,
@@ -59,7 +60,8 @@ fn v3_direct_selected_available_for_send(
                     candidate,
                     now_epoch_ms,
                 )
-                && !failed_candidates.contains(&key)
+                && failed_candidates.get(&key).copied().unwrap_or(0)
+                    < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
                 && session_availability
                     .availability_for_interface(
                         &candidate.provider_id,
@@ -80,7 +82,7 @@ fn v3_direct_selected_available_for_send(
     );
     let cooled_fallback_eligible = expanded.is_some_and(|_| admitted_candidate_count > 1)
         && !session_alternative_available
-        && !failed_candidates.contains(&selected_key)
+        && selected_attempts < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
         && (global_projection.available
             || (routecodex_v3_target::V3TargetInterpreter::ignores_single_candidate_automatic_cooldown(
                 1,
@@ -173,7 +175,7 @@ pub(crate) struct DirectPolicyFailure {
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyState<'state> {
-    failed_candidates: &'state mut BTreeSet<String>,
+    failed_candidates: &'state mut BTreeMap<String, u8>,
     trace: &'state mut Vec<&'static str>,
 }
 
@@ -714,7 +716,7 @@ targets = [
                 Some(&expanded),
                 &CooledA,
                 &provider_health,
-                &BTreeSet::new(),
+                &BTreeMap::new(),
                 now_ms,
             ),
             "the only admitted candidate must be sent even though it is cooled"
@@ -853,7 +855,7 @@ targets = [
                 Some(&expanded),
                 &CooledAOnly,
                 &provider_health,
-                &BTreeSet::new(),
+                &BTreeMap::new(),
                 now_ms,
             ),
             "a multi-candidate pool must not exempt a cooled provider from the send gate"
@@ -989,14 +991,17 @@ targets = [
                 Some(&expanded),
                 &AllCooled,
                 &provider_health,
-                &BTreeSet::new(),
+                &BTreeMap::new(),
                 now_ms,
             ),
             "when every candidate in a multi-candidate pool is only in automatic cooldown, untried cooled candidate must be admitted"
         );
 
-        let mut failed = BTreeSet::new();
-        failed.insert(candidate_key(&selected.candidate));
+        let mut failed = BTreeMap::new();
+        failed.insert(
+            candidate_key(&selected.candidate),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        );
         assert!(
             !v3_direct_selected_available_for_send(
                 &selected,
@@ -1155,9 +1160,7 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
             feedback.durability_error,
         );
     let failed_key = candidate_key(&selected.candidate);
-    // The legacy policy has already applied health feedback. Its exclusion is
-    // provisional only for this explicit active episode.
-    state.failed_candidates.remove(&failed_key);
+    let prior_count = state.failed_candidates.remove(&failed_key);
     let now_epoch_ms = v3_direct_selection_now_ms(context.provider_health).map_err(|error| {
         direct_policy_failure(&original_source, "V3Target10ConcreteProviderSelected", error)
     })?;
@@ -1187,7 +1190,14 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
     active_keys.close_failure(episode).map_err(|error| {
         direct_policy_failure(&original_source, "V3ActiveKeyEpisodeClosed", error)
     })?;
-    state.failed_candidates.insert(failed_key);
+    if let Some(count) = prior_count {
+        state.failed_candidates.insert(failed_key, count);
+    } else {
+        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
+            state.failed_candidates,
+            failed_key,
+        );
+    }
     // Target must make the next active selection with its typed context.
     result.retry_selected = None;
     Ok(result)
@@ -1301,7 +1311,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         .and_then(|error| error.status)
         .filter(|external_status| *external_status >= 400)
         .unwrap_or(status);
-    let rate_limited = observed_status == 429;
+    let _rate_limited = observed_status == 429;
     let is_response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(&source);
     let provider_http_status = source
@@ -1348,88 +1358,32 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             ))
         }
     };
-    let request_local_excluded = BTreeSet::from([failed_key.clone()]);
-    // Only the exact failed identity is excluded for the rest of this request.
-    // Health policy remains separate, and untried sibling keys stay available.
-    state
-        .failed_candidates
-        .extend(request_local_excluded.iter().cloned());
+    crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
+        state.failed_candidates,
+        failed_key.clone(),
+    );
     if session_turn_limit_rejected {
-        state.failed_candidates.extend(expanded_candidates.into_iter().flatten()
+        for candidate in expanded_candidates.into_iter().flatten()
             .filter(|candidate| candidate.provider_id == selected.candidate.provider_id)
-            .map(candidate_key));
+        {
+            state.failed_candidates.insert(
+                candidate_key(candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
+        }
     }
     let mut failed_with_current = state.failed_candidates.clone();
     if ordinary_request {
-        failed_with_current.extend(expanded_candidates.into_iter().flatten()
+        for candidate in expanded_candidates.into_iter().flatten()
             .filter(|candidate| context.provider_health.provider_blocked_until_compact(
                 context.failure_session_scope,
                 &candidate.provider_id,
             ))
-            .map(candidate_key));
-    }
-    let mut remaining = expanded_candidates.map_or(0, |expanded_candidates| {
-        remaining_available_candidates(
-            expanded_candidates,
-            context.availability,
-            &failed_with_current,
-            failure_now_ms,
-        )
-    });
-    let mut next_provider_key = expanded_candidates.and_then(|expanded_candidates| {
-        first_remaining_available_candidate_key(
-            expanded_candidates,
-            context.availability,
-            &failed_with_current,
-            failure_now_ms,
-        )
-    });
-    if remaining == 0 {
-        if let Some(candidates) = expanded_candidates {
-            if candidates.len() > 1 {
-                remaining = candidates
-                    .iter()
-                    .filter(|candidate| {
-                        let key = candidate_key(candidate);
-                        !failed_with_current.contains(&key)
-                            && routecodex_v3_target::V3TargetInterpreter::candidate_admitted(
-                                candidate,
-                                failure_now_ms,
-                            )
-                            && context
-                                .provider_health
-                                .availability_for_interface(
-                                    &candidate.provider_id,
-                                    &candidate.interface_id,
-                                    Some(&candidate.auth_alias),
-                                    Some(&candidate.model_id),
-                                    failure_now_ms,
-                                )
-                                .available
-                    })
-                    .count();
-                if next_provider_key.is_none() {
-                    next_provider_key = candidates.iter().find_map(|candidate| {
-                        let key = candidate_key(candidate);
-                        (!failed_with_current.contains(&key)
-                            && routecodex_v3_target::V3TargetInterpreter::candidate_admitted(
-                                candidate,
-                                failure_now_ms,
-                            )
-                            && context
-                                .provider_health
-                                .availability_for_interface(
-                                    &candidate.provider_id,
-                                    &candidate.interface_id,
-                                    Some(&candidate.auth_alias),
-                                    Some(&candidate.model_id),
-                                    failure_now_ms,
-                                )
-                                .available)
-                            .then_some(key)
-                    });
-                }
-            }
+        {
+            failed_with_current.insert(
+                candidate_key(candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
         }
     }
     let occurrence_observation = context
@@ -1446,7 +1400,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
                 failure_now_ms,
             )
         });
-    let rate_limit_alternative = if rate_limited && occurrence_observation.is_none() {
+    let unified_alternative = if occurrence_observation.is_none() {
         context.expanded.and_then(|expanded| {
             crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global(
                 &routecodex_v3_target::V3TargetInterpreter::default(),
@@ -1464,23 +1418,25 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     } else {
         None
     };
-    if let Some(observed) = occurrence_observation {
+    let (remaining, next_provider_key, retry_alternative) = if let Some(observed) = occurrence_observation {
         let identities = observed
             .iter()
             .flat_map(|entry| entry.identities.iter())
             .collect::<BTreeSet<_>>();
-        remaining = identities.len();
-        next_provider_key = identities.first().map(|identity| {
+        let rem = identities.len();
+        let next_key = identities.first().map(|identity| {
             crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key_parts_for_interface(
                 &identity.provider_id, &identity.interface_id, Some(&identity.auth_alias), Some(&identity.model_id),
             )
         });
-    } else if rate_limited {
-        remaining = usize::from(rate_limit_alternative.is_some());
-        next_provider_key = rate_limit_alternative
+        (rem, next_key, None)
+    } else {
+        let rem = usize::from(unified_alternative.is_some());
+        let next_key = unified_alternative
             .as_ref()
             .map(|alternative| candidate_key(&alternative.candidate));
-    }
+        (rem, next_key, unified_alternative)
+    };
     let final_eligible = remaining == 0 && next_provider_key.is_none();
     let trial_failed = match context.recovery_control.filter(|_| !session_turn_limit_rejected) {
         Some(control) => context.provider_health.settle_business_recovery_failure(
@@ -1596,7 +1552,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         return Ok(V3DirectProviderFailurePolicyResult {
             business_trial_failed: trial_failed,
             decision,
-            retry_selected: rate_limit_alternative.map(Box::new),
+            retry_selected: retry_alternative.map(Box::new),
             event,
             durability_diagnostic: None,
             // Candidate-scoped request/provider compatibility failures are

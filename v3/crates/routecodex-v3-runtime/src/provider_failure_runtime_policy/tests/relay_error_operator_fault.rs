@@ -286,7 +286,7 @@ fn target_resolution_failure_carries_canonical_error01_into_error06() {
     let scope = "target_origin_error_slice";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let resolution = resolve_target(&manifest, "missing-server", &BTreeSet::new(), &health);
+    let resolution = resolve_target(&manifest, "missing-server", &std::collections::BTreeMap::new(), &health);
     let V3RelayProviderTargetResolution::Failed(failure) = resolution else {
         panic!("missing server must produce a target-resolution failure");
     };
@@ -397,7 +397,7 @@ fn policy_error02_to_05_sdk_rejection_preserves_original_source() {
     let scope = "h2_policy_error02_to_05_rejection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -426,7 +426,7 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
     let scope = "h2_terminal_error06_rejection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeSet::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };

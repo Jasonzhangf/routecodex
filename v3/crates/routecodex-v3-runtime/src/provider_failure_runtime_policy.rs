@@ -463,8 +463,117 @@ pub(crate) struct V3RelayProviderFailurePolicyContext<'ctx> {
     pub(crate) deterministic_sample: u64,
 }
 
+pub(crate) const V3_RETRY_BACKOFF_SCHEDULE_MS: [u64; 6] = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
+
+pub(crate) fn record_candidate_attempt_failure(
+    failed_candidates: &mut BTreeMap<String, u8>,
+    candidate_key: String,
+) -> u8 {
+    let count = failed_candidates.entry(candidate_key).or_insert(0);
+    *count = count.saturating_add(1);
+    *count
+}
+
+pub(crate) fn candidate_attempt_counts_for_target(
+    expanded: &V3Target09CandidateSetExpanded,
+    failed_candidates: &BTreeMap<String, u8>,
+) -> BTreeMap<routecodex_v3_target::V3ActiveKeyIdentity, u8> {
+    expanded
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            let count = failed_candidates
+                .get(&v3_relay_provider_candidate_key(candidate))
+                .copied()
+                .unwrap_or(0);
+            (count > 0).then(|| (candidate.active_key_identity(), count))
+        })
+        .collect()
+}
+
+pub(crate) enum V3RetryBackoffOutcome {
+    Ready,
+    ClientDisconnected,
+    ResidenceDeadlineExceeded,
+}
+
+pub(crate) async fn wait_before_retry_switch(
+    next_attempt_count: u8,
+    next_in_cooldown_pool: bool,
+    backoff_step: &mut usize,
+    residence_deadline: std::time::Instant,
+    cancel: Option<std::pin::Pin<&mut (dyn Future<Output = ()> + Send)>>,
+) -> V3RetryBackoffOutcome {
+    if next_attempt_count == 0 && !next_in_cooldown_pool {
+        return V3RetryBackoffOutcome::Ready;
+    }
+    let now = std::time::Instant::now();
+    if now >= residence_deadline {
+        return V3RetryBackoffOutcome::ResidenceDeadlineExceeded;
+    }
+    let delay_ms = V3_RETRY_BACKOFF_SCHEDULE_MS[(*backoff_step).min(V3_RETRY_BACKOFF_SCHEDULE_MS.len() - 1)];
+    *backoff_step = backoff_step.saturating_add(1);
+    let target = now + Duration::from_millis(delay_ms);
+    let sleep_until = target.min(residence_deadline);
+    let hit_deadline = target > residence_deadline;
+    match cancel {
+        Some(cancel_fut) => {
+            tokio::select! {
+                _ = cancel_fut => V3RetryBackoffOutcome::ClientDisconnected,
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(sleep_until)) => {
+                    if hit_deadline {
+                        V3RetryBackoffOutcome::ResidenceDeadlineExceeded
+                    } else {
+                        V3RetryBackoffOutcome::Ready
+                    }
+                }
+            }
+        }
+        None => {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(sleep_until)).await;
+            if hit_deadline {
+                V3RetryBackoffOutcome::ResidenceDeadlineExceeded
+            } else {
+                V3RetryBackoffOutcome::Ready
+            }
+        }
+    }
+}
+
+pub(crate) async fn wait_before_candidate_attempt(
+    selected: &V3Target10ConcreteProviderSelected,
+    failed_candidates: &BTreeMap<String, u8>,
+    provider_health: &V3ProviderFailureRuntimeHealth,
+    now_ms: u64,
+    backoff_step: &mut usize,
+    residence_deadline: std::time::Instant,
+) -> V3RetryBackoffOutcome {
+    if failed_candidates.is_empty() {
+        return V3RetryBackoffOutcome::Ready;
+    }
+    let key = v3_relay_provider_candidate_key(&selected.candidate);
+    let next_attempt_count = failed_candidates.get(&key).copied().unwrap_or(0);
+    let next_in_cooldown_pool = !provider_health
+        .availability_for_interface(
+            &selected.candidate.provider_id,
+            &selected.candidate.interface_id,
+            Some(&selected.candidate.auth_alias),
+            Some(&selected.candidate.model_id),
+            now_ms,
+        )
+        .available;
+    wait_before_retry_switch(
+        next_attempt_count,
+        next_in_cooldown_pool,
+        backoff_step,
+        residence_deadline,
+        None,
+    )
+    .await
+}
+
 pub(crate) struct V3RelayProviderFailurePolicyState<'state> {
-    pub(crate) failed_candidates: &'state mut BTreeSet<String>,
+    pub(crate) failed_candidates: &'state mut BTreeMap<String, u8>,
     pub(crate) trace: &'state mut Vec<&'static str>,
     pub(crate) last_external_http: &'state mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
 }
@@ -476,7 +585,7 @@ pub(crate) struct V3RelayProviderTargetResolutionInput<'input> {
     pub(crate) entry_kind: &'input str,
     pub(crate) endpoint_path: &'input str,
     pub(crate) body: &'input Value,
-    pub(crate) request_local_excluded_candidates: &'input BTreeSet<String>,
+    pub(crate) request_local_excluded_candidates: &'input BTreeMap<String, u8>,
     pub(crate) failure_session_scope: &'input V3ProviderFailureSessionScope,
     pub(crate) provider_health: &'input V3ProviderFailureRuntimeHealth,
     pub(crate) now_ms: u64,
@@ -517,7 +626,7 @@ pub(crate) fn observe_v3_target_successors(
     expanded: &V3Target09CandidateSetExpanded,
     session: &dyn V3ProviderAvailabilityReader,
     health: &V3ProviderFailureRuntimeHealth,
-    failed: &BTreeSet<String>,
+    failed: &BTreeMap<String, u8>,
     scope: &V3ProviderFailureSessionScope,
     keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     now_ms: u64,
@@ -528,11 +637,13 @@ pub(crate) fn observe_v3_target_successors(
             !health.provider_blocked_until_compact(scope, &candidate.provider_id)
         });
     }
-    let excluded = expanded
-        .candidates
+    let attempt_counts = candidate_attempt_counts_for_target(&expanded, failed);
+    let excluded: BTreeSet<_> = attempt_counts
         .iter()
-        .filter(|candidate| failed.contains(&v3_relay_provider_candidate_key(candidate)))
-        .map(V3TargetCandidate::active_key_identity)
+        .filter_map(|(id, count)| {
+            (*count >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)
+                .then_some(id.clone())
+        })
         .collect();
     let active = keys.map(|state| V3ActiveKeySelectionContext {
         listener_id: scope.server_id(),
@@ -545,11 +656,11 @@ pub(crate) fn observe_v3_target_successors(
         global: health,
         excluded: failed,
     };
-    V3TargetInterpreter::default().observe_eligible_occurrences(
+    V3TargetInterpreter::default().observe_eligible_occurrences_with_attempts(
         &expanded,
         &reader,
         now_ms,
-        &excluded,
+        &attempt_counts,
         scope.server_id(),
         active.as_ref(),
     )
@@ -621,7 +732,7 @@ pub(crate) fn prepare_selected_dispatch(
     control: &crate::execution_control::V3RequestExecutionControl,
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
-    exclusions: &mut BTreeSet<String>,
+    exclusions: &mut BTreeMap<String, u8>,
     now_ms: u64,
 ) -> Result<bool, String> {
     let started = std::time::Instant::now();
@@ -633,7 +744,10 @@ pub(crate) fn prepare_selected_dispatch(
         selection_invalidation(selected, expanded, keys, health, session, now_ms)
     }) {
         if failed_retry || reason == V3SelectionInvalidation::HealthUnavailable {
-            exclusions.insert(v3_relay_provider_candidate_key(candidate));
+            exclusions.insert(
+                v3_relay_provider_candidate_key(candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
         }
         return Ok(false);
     }
@@ -643,7 +757,8 @@ pub(crate) fn prepare_selected_dispatch(
         expanded.candidates.iter().any(|other| {
             let key = v3_relay_provider_candidate_key(other);
             key != selected_key
-                && !exclusions.contains(&key)
+                && exclusions.get(&key).copied().unwrap_or(0)
+                    < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
                 && V3TargetInterpreter::candidate_admitted(other, now_ms)
                 && reader
                     .availability_for_interface(
@@ -657,7 +772,8 @@ pub(crate) fn prepare_selected_dispatch(
         })
     });
     let allow_cooled_fallback_probe = !session_alternative_available
-        && !exclusions.contains(&selected_key)
+        && exclusions.get(&selected_key).copied().unwrap_or(0)
+            < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
         && expanded.is_some_and(|expanded| {
             V3TargetInterpreter::admitted_candidate_count(expanded, now_ms) > 1
         });
@@ -670,7 +786,10 @@ pub(crate) fn prepare_selected_dispatch(
         now_ms,
         allow_cooled_fallback_probe,
     )? {
-        exclusions.insert(selected_key);
+        exclusions.insert(
+            selected_key,
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        );
         return Ok(false);
     }
     if selected.route.estimated_history_turns.is_some()
@@ -687,7 +806,10 @@ pub(crate) fn prepare_selected_dispatch(
         if let Some(episode) = episode.as_deref_mut() {
             episode.cancel();
         }
-        exclusions.insert(v3_relay_provider_candidate_key(candidate));
+        exclusions.insert(
+            v3_relay_provider_candidate_key(candidate),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        );
         return Ok(false);
     }
     let ready = begin_v3_active_dispatch(
@@ -698,7 +820,10 @@ pub(crate) fn prepare_selected_dispatch(
         now_ms.saturating_add(started.elapsed().as_millis() as u64),
     )?;
     if !ready && failed_retry {
-        exclusions.insert(v3_relay_provider_candidate_key(candidate));
+        exclusions.insert(
+            v3_relay_provider_candidate_key(candidate),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        );
     }
     Ok(ready)
 }
@@ -762,7 +887,7 @@ pub(crate) fn select_v3_target_with_session_then_global(
     failure_session_scope: &V3ProviderFailureSessionScope,
     session_availability: &dyn V3ProviderAvailabilityReader,
     global_availability: &V3ProviderFailureRuntimeHealth,
-    request_local_excluded_candidates: &BTreeSet<String>,
+    request_local_excluded_candidates: &BTreeMap<String, u8>,
     now_ms: u64,
     deterministic_sample: u64,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
@@ -773,36 +898,22 @@ pub(crate) fn select_v3_target_with_session_then_global(
                 .provider_blocked_until_compact(failure_session_scope, &candidate.provider_id)
         });
     }
+    let attempt_counts =
+        candidate_attempt_counts_for_target(&expanded, request_local_excluded_candidates);
     let reader = V3SessionGlobalSchedulingReader {
         session: session_availability,
         global: global_availability,
         excluded: request_local_excluded_candidates,
     };
-    if let Some(active) = active {
-        return target.select_available_with_health_active(
-            expanded,
-            &reader,
-            now_ms,
-            deterministic_sample,
-            active,
-        );
-    }
-    // Sticky selection needs a session that outlives one request. A request
-    // without a client session header keeps its existing pool strategy.
-    let Some(sticky) = sticky_scope_for(failure_session_scope) else {
-        return target.select_available_with_health(
-            expanded,
-            &reader,
-            now_ms,
-            deterministic_sample,
-        );
-    };
-    target.select_available_with_health_sticky(
+    let sticky = sticky_scope_for(failure_session_scope);
+    target.select_available_with_health_attempts(
         expanded,
         &reader,
         now_ms,
         deterministic_sample,
-        &sticky,
+        sticky.as_ref(),
+        active,
+        &attempt_counts,
     )
 }
 
@@ -816,7 +927,7 @@ fn active_selection_invalidation(
     now_ms: u64,
 ) -> Option<V3SelectionInvalidation> {
     let session_reader = health.session_bound_availability(session);
-    let excluded = BTreeSet::new();
+    let excluded = BTreeMap::new();
     let reader = V3SessionGlobalSchedulingReader {
         session: &session_reader,
         global: health,
@@ -886,7 +997,7 @@ fn sticky_scope_for(
 struct V3SessionGlobalSchedulingReader<'health> {
     session: &'health dyn V3ProviderAvailabilityReader,
     global: &'health V3ProviderFailureRuntimeHealth,
-    excluded: &'health BTreeSet<String>,
+    excluded: &'health BTreeMap<String, u8>,
 }
 
 impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
@@ -921,14 +1032,17 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
             Some(model_id),
             now_ms,
         );
-        let excluded_candidate =
-            self.excluded
-                .contains(&v3_relay_provider_candidate_key_parts_for_interface(
-                    provider_id,
-                    interface_id,
-                    Some(auth_alias),
-                    Some(model_id),
-                ));
+        let excluded_candidate = self
+            .excluded
+            .get(&v3_relay_provider_candidate_key_parts_for_interface(
+                provider_id,
+                interface_id,
+                Some(auth_alias),
+                Some(model_id),
+            ))
+            .copied()
+            .unwrap_or(0)
+            >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
         projection.blocked_scopes.extend(session.blocked_scopes);
         if excluded_candidate {
             projection
@@ -974,12 +1088,15 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
         // sibling models through a second prefix rule.
         let excluded_candidate = self
             .excluded
-            .contains(&v3_relay_provider_candidate_key_parts(
+            .get(&v3_relay_provider_candidate_key_parts(
                 provider_id,
                 None,
                 Some(auth_alias),
                 Some(model_id),
-            ));
+            ))
+            .copied()
+            .unwrap_or(0)
+            >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
         projection.blocked_scopes.extend(session.blocked_scopes);
         if excluded_candidate {
             projection
@@ -996,7 +1113,6 @@ pub struct V3ProviderFailureRuntimeHealth {
     store: V3ProviderHealthStore,
     action_gate: V3ProviderActionGate,
     probe_owner: std::sync::Arc<std::sync::Mutex<Option<V3ManagedProbeSender>>>,
-    precool: std::sync::Arc<std::sync::Mutex<BTreeMap<V3PrecoolIdentity, V3DeferredHealthAction>>>,
     observation_clock: Option<Arc<dyn V3ProviderHealthObservationClock>>,
     turn_limits: Arc<std::sync::Mutex<V3ConversationTurnLimits>>,
 }
@@ -1202,21 +1318,13 @@ impl V3ProviderAvailabilityReader for V3SessionGlobalAvailabilityReader {
         model_id: Option<&str>,
         now_ms: u64,
     ) -> V3ProviderAvailabilityProjection {
-        let mut projection = self.session.availability_for_interface(
+        self.session.availability_for_interface(
             provider_id,
             interface_id,
             auth_alias,
             model_id,
             self.health.observation_now_ms(now_ms),
-        );
-        self.health.apply_precool_availability(
-            &mut projection,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        );
-        projection
+        )
     }
 
     fn availability(
@@ -1238,7 +1346,6 @@ impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
         Self {
             store,
             probe_owner: Default::default(),
-            precool: Default::default(),
             observation_clock: None,
             turn_limits: Default::default(),
             action_gate: V3ProviderActionGate::default(),
@@ -1255,21 +1362,13 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
         model_id: Option<&str>,
         now_ms: u64,
     ) -> V3ProviderAvailabilityProjection {
-        let mut projection = self.store.availability_for_interface(
+        self.store.availability_for_interface(
             provider_id,
             interface_id,
             auth_alias,
             model_id,
             self.observation_now_ms(now_ms),
-        );
-        self.apply_precool_availability(
-            &mut projection,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        );
-        projection
+        )
     }
 
     fn availability(
@@ -1286,7 +1385,7 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
 async fn reselect_from_captured_target_plan(
     context: &V3RelayProviderFailurePolicyContext<'_>,
     selected: &V3Target10ConcreteProviderSelected,
-    request_local_excluded_candidates: &BTreeSet<String>,
+    request_local_excluded_candidates: &BTreeMap<String, u8>,
     now_ms: u64,
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
 ) -> V3RelayProviderSuccessorObservation {
@@ -1568,20 +1667,25 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         || (!(is_real_http_failure && status == 403)
             && is_health_neutral_request_compat_failure(source_stage, error_type.as_deref()));
     let mut excluded_with_failed = state.failed_candidates.clone();
-    excluded_with_failed.insert(candidate_key.clone());
+    record_candidate_attempt_failure(&mut excluded_with_failed, candidate_key.clone());
     if session_turn_limit_rejected {
         if let Some(expanded) = context.captured_target_09 {
-            excluded_with_failed.extend(
-                expanded
-                    .candidates
-                    .iter()
-                    .filter(|candidate| candidate.provider_id == selected.candidate.provider_id)
-                    .map(v3_relay_provider_candidate_key),
-            );
+            for candidate in expanded
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.provider_id == selected.candidate.provider_id)
+            {
+                excluded_with_failed.insert(
+                    v3_relay_provider_candidate_key(candidate),
+                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+                );
+            }
         }
-        state
-            .failed_candidates
-            .extend(excluded_with_failed.iter().cloned());
+        state.failed_candidates.extend(
+            excluded_with_failed
+                .iter()
+                .map(|(k, v)| (k.clone(), *v)),
+        );
     }
     let resolution = reselect_from_captured_target_plan(
         context,
@@ -1713,7 +1817,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             candidate,
             default_pool,
         } => {
-            state.failed_candidates.insert(candidate_key.clone());
+            record_candidate_attempt_failure(state.failed_candidates, candidate_key.clone());
             let (projection, decision) = build_v3_relay_provider_error_05_decision(
                 &selected,
                 attempt_source_projection.clone(),
@@ -1759,15 +1863,19 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     let route_resolution_proved_no_alternative = match resolution {
         V3RelayProviderTargetResolution::Selected(alternative) => {
             let alternative_key = v3_relay_provider_candidate_key(&alternative.candidate);
-            if alternative_key == candidate_key
-                || state.failed_candidates.contains(&alternative_key)
+            if state
+                .failed_candidates
+                .get(&alternative_key)
+                .copied()
+                .unwrap_or(0)
+                >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
             {
                 return Err(v3_relay_provider_policy_ordinary_error(format!(
-                    "provider failure reselection returned an already failed candidate: {alternative_key}"
+                    "provider failure reselection returned an exhausted candidate: {alternative_key}"
                 )));
             }
             {
-                state.failed_candidates.insert(candidate_key.clone());
+                record_candidate_attempt_failure(state.failed_candidates, candidate_key.clone());
                 let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
                     &selected,
                     attempt_source_projection.clone(),
@@ -1864,7 +1972,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         }
     };
     if is_request_local_compat_failure {
-        state.failed_candidates.insert(candidate_key);
+        record_candidate_attempt_failure(state.failed_candidates, candidate_key);
         let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
             &selected,
             attempt_source_projection.clone(),
@@ -1912,7 +2020,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 .to_string(),
         ));
     }
-    state.failed_candidates.insert(candidate_key);
+    record_candidate_attempt_failure(state.failed_candidates, candidate_key);
     let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
         &selected,
         attempt_source_projection,

@@ -1219,6 +1219,7 @@ where
         provider_health: &provider_health,
         deterministic_sample,
     };
+    let mut retry_backoff_step = 0usize;
     loop {
         let preferred_selected = retry_selected.take().map(|s| {
             crate::operation_runner::plan_execution::V3PreferredSelection::pending(
@@ -1284,6 +1285,24 @@ where
                 .map(routecodex_v3_target::V3ActiveKeyEpisode::new);
         }
         active_attempt_dispatched = false;
+        if !matches!(
+            crate::provider_failure_runtime_policy::wait_before_candidate_attempt(
+                &selected,
+                &failed_candidates,
+                &provider_health,
+                v3_relay_provider_policy_now_epoch_ms()
+                    .map_err(V3RelayCoreError::Target)?,
+                &mut retry_backoff_step,
+                attempt_budget.residence_deadline(),
+            )
+            .await,
+            crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
+        ) {
+            return Err(V3RelayCoreError::Target(
+                "residence_deadline_exceeded: residence deadline exceeded during retry backoff"
+                    .to_string(),
+            ));
+        }
         let selected_target_provider_id = selected.candidate.provider_id.clone();
         let selected_target_interface_id = selected.candidate.interface_id.clone();
         let selected_target_auth_alias = selected.candidate.auth_alias.clone();
@@ -1452,6 +1471,7 @@ where
                 crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
                     &selected.candidate,
                 ),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
             );
             continue;
         }

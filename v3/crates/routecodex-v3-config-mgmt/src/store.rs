@@ -89,16 +89,16 @@ impl RevisionStore {
         };
         let decoded: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))?;
-        let revisions = decoded
-            .get("revisions")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| serde_json::from_value::<ConfigRevision>(item.clone()).ok())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let revisions = match decoded.get("revisions").and_then(serde_json::Value::as_array) {
+            Some(items) => items
+                .iter()
+                .map(|item| {
+                    serde_json::from_value::<ConfigRevision>(item.clone())
+                        .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            None => Vec::new(),
+        };
         Ok(revisions)
     }
 
@@ -132,11 +132,7 @@ impl RevisionStore {
             "revisions": revisions,
         }))
         .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))?;
-        let temp_path = self
-            .path
-            .with_extension(format!("json.tmp-{}", std::process::id()));
-        std::fs::write(&temp_path, payload)?;
-        std::fs::rename(&temp_path, &self.path)?;
+        crate::provider::write_atomic_with_sync(&self.path, "json", payload.as_bytes())?;
         Ok(revision)
     }
 }
@@ -206,11 +202,11 @@ impl ConfigMgmtStore {
         } else {
             None
         };
-        let temp_path = self
-            .config_path
-            .with_extension(format!("toml.tmp-{}", std::process::id()));
-        std::fs::write(&temp_path, serialized)?;
-        std::fs::rename(&temp_path, &self.config_path)?;
+        crate::provider::write_atomic_with_sync(
+            &self.config_path,
+            "toml",
+            serialized.as_bytes(),
+        )?;
         let revision = self.revision_store.append(
             action,
             "config.toml",
@@ -232,9 +228,7 @@ impl ConfigMgmtStore {
         let serialized = V3ConfigStore::new(&self.config_path)
             .plan_write(authoring)?
             .serialized_toml;
-        let temp_path = self
-            .config_path
-            .with_extension(format!("toml.tmp-{}", std::process::id()));
+        let temp_path = crate::provider::unique_temp_path(&self.config_path, "toml");
         std::fs::write(&temp_path, serialized)?;
         let result = V3ConfigStore::new(&temp_path).load_snapshot();
         let _ = std::fs::remove_file(&temp_path);

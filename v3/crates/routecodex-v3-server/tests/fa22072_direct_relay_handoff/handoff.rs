@@ -482,7 +482,7 @@ async fn fa22072_direct_relay_captured_plan_and_exclusions_public_consumer() {
             || handoff.expanded.candidates.len() != 3
             || !handoff
                 .request_local_excluded_candidates
-                .contains("alpha:default:key1:alpha-wire")
+                .contains_key("alpha:default:key1:alpha-wire")
         {
             controls
                 .push("producer did not preserve selected B, captured A/B/C and excluded A".into());
@@ -928,10 +928,10 @@ async fn fa22072_direct_kernel_returns_selected_relay_handoff_public_consumer() 
         .any(|candidate| candidate.provider_id == "beta"));
     assert!(handoff
         .request_local_excluded_candidates
-        .contains("alpha:default:key1:alpha-wire"));
+        .contains_key("alpha:default:key1:alpha-wire"));
     assert!(!handoff
         .request_local_excluded_candidates
-        .contains("beta:default:key1:beta-wire"));
+        .contains_key("beta:default:key1:beta-wire"));
     assert_eq!(handoff.provider_failure_events.len(), 1);
     assert_eq!(observed_failures.lock().unwrap().len(), 1);
     assert!(handoff.node_trace.contains(&"V3TargetLocalReselected"));

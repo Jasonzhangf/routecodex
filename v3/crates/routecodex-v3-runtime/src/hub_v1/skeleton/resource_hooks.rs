@@ -114,128 +114,21 @@ const fn static_hook(node: V3HubFixedNode, phase: V3HubHookPhase) -> V3HubStatic
     }
 }
 
-static V3_HUB_V1_STATIC_NODE_HOOKS: [V3HubStaticHookSpec; V3_HUB_V1_NODE_HOOK_COUNT] = [
-    static_hook(
-        V3HubFixedNode::V3HubReqInbound01ClientRaw,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqInbound01ClientRaw,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqInbound02Normalized,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqInbound02Normalized,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqChatProcess04Governed,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqChatProcess04Governed,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqExecution05Planned,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqExecution05Planned,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqTarget06Resolved,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqTarget06Resolved,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqOutbound07ProviderSemantic,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubReqOutbound07ProviderSemantic,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::ProviderReqCompat06ProviderCompat,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::ProviderReqCompat06ProviderCompat,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ProviderReqOutbound08WirePayload,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ProviderReqOutbound08WirePayload,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ProviderReqOutbound09TransportRequest,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ProviderReqOutbound09TransportRequest,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ProviderRespInbound01Raw,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ProviderRespInbound01Raw,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::ProviderRespCompat02ProviderCompat,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::ProviderRespCompat02ProviderCompat,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubRespInbound02Normalized,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubRespInbound02Normalized,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubRespChatProcess03Governed,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubRespChatProcess03Governed,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubRespOutbound05ClientSemantic,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3HubRespOutbound05ClientSemantic,
-        V3HubHookPhase::Exit,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ServerRespOutbound06ClientFrame,
-        V3HubHookPhase::Entry,
-    ),
-    static_hook(
-        V3HubFixedNode::V3ServerRespOutbound06ClientFrame,
-        V3HubHookPhase::Exit,
-    ),
-];
+const fn build_v3_hub_v1_static_node_hooks() -> [V3HubStaticHookSpec; V3_HUB_V1_NODE_HOOK_COUNT] {
+    let mut specs = [static_hook(V3HubFixedNode::V3HubReqInbound01ClientRaw, V3HubHookPhase::Entry);
+        V3_HUB_V1_NODE_HOOK_COUNT];
+    let mut node_idx = 0;
+    while node_idx < V3HubFixedNode::ALL.len() {
+        let node = V3HubFixedNode::ALL[node_idx];
+        specs[node_idx * 2] = static_hook(node, V3HubHookPhase::Entry);
+        specs[node_idx * 2 + 1] = static_hook(node, V3HubHookPhase::Exit);
+        node_idx += 1;
+    }
+    specs
+}
+
+static V3_HUB_V1_STATIC_NODE_HOOKS: [V3HubStaticHookSpec; V3_HUB_V1_NODE_HOOK_COUNT] =
+    build_v3_hub_v1_static_node_hooks();
 
 #[derive(Debug, Clone, Copy)]
 pub struct V3HubStaticHookCatalog {

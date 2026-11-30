@@ -233,13 +233,12 @@ pub(crate) fn listening_ports_for_pid(pid: u32) -> Result<BTreeSet<u16>, V3Lifec
                 ))
             })?;
         let stdout = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success() && stdout.trim().is_empty() {
-            return Ok(BTreeSet::new());
-        }
         if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(V3LifecycleError::Validation(format!(
-                "failed to discover listener ports for PID {pid}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+                "refusing to signal PID {pid}: lsof exited with {} ({})",
+                output.status,
+                stderr.trim()
             )));
         }
         let mut ports = BTreeSet::new();

@@ -117,7 +117,6 @@ impl V3ProviderFailureRuntimeHealth {
             store,
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
-            precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
         }
@@ -129,7 +128,6 @@ impl V3ProviderFailureRuntimeHealth {
             store,
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
-            precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
         }
@@ -150,7 +148,6 @@ impl V3ProviderFailureRuntimeHealth {
             store,
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
-            precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
         }
@@ -168,7 +165,6 @@ impl V3ProviderFailureRuntimeHealth {
             store,
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
-            precool: Default::default(),
             turn_limits: Default::default(),
             observation_clock: None,
         }
@@ -762,15 +758,6 @@ impl V3ProviderFailureRuntimeHealth {
         owned_trial: bool,
     ) -> Result<(), String> {
         let health_now_ms = self.observation_now_ms(now_ms);
-        let mut pending = self.precool.lock().map_err(|error| error.to_string())?;
-        if let Some(action) = pending.remove(&precool_identity(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        )) {
-            self.action_gate.record_success(action.ticket.key())?;
-        }
         if !owned_trial {
             self.store
                 .record_provider_success_in_session_for_interface(

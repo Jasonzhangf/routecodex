@@ -141,7 +141,7 @@ fn openai_chat_relay_provider_http_400_derives_external_code_from_status() {
     );
     assert_eq!(
         terminal.terminal_disposition,
-        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)),
         "the complete final upstream body stays internal after passthrough retirement",
     );
     let projection = terminal

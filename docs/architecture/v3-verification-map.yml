@@ -133,11 +133,11 @@ features:
   required_gates:
   - npm run test:v3-provider-global-cooldown-persistence
   - npm run test:v3-port-local-provider-health
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_terminal_join_releases_both_listener_probe_permits -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_terminal_supervisor_joins_held_owners -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_stopped_owner_joins_remaining_owner_before_exit -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_partial_registration_does_not_spawn_detached_owner -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue127_disabled_health_persistence_direct_public_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_terminal_join_releases_both_listener_probe_permits -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_terminal_supervisor_joins_held_owners -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_stopped_owner_joins_remaining_owner_before_exit -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib id9_partial_registration_does_not_spawn_detached_owner -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue127_disabled_health_persistence_direct_public_blackbox -- --nocapture
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
   - git diff --check
@@ -351,7 +351,7 @@ features:
   - lifecycle state, argv, log, and evidence contain no resolved secret
   - live managed 5555 restart with concurrent V2 health and real JSON/SSE Responses
   required_gates:
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test managed_restart_control_budget_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test managed_restart_control_budget_blackbox -- --nocapture
   - npm run verify:v3-dagpipe-feature-graphs
   - npm run test:v3-managed-server-lifecycle
   - npm run verify:v3-architecture-docs
@@ -506,7 +506,7 @@ features:
   required_gates:
   - npm run verify:v3-entry-protocol-endpoint-binding
   - npm run test:v3-entry-protocol-endpoint-binding-red-fixtures
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract omitted_server_endpoints_enable_all_hub_v1_entry_protocols -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract omitted_server_endpoints_enable_all_hub_v1_entry_protocols -- --nocapture
   - npm run verify:v3-architecture-docs
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
@@ -1903,9 +1903,9 @@ features:
     exclusions still block, and /v1/models exposes every enabled provider model as a provider.model direct id'
   required_contract:
   - Ordinary classification selects the first configured non-empty pool in the fixed
-    order hosted web_search, multimodal, longcontext, coding, thinking, search, tools, default; the
-    default pool is explicit, non-empty, and is the no-match endpoint rather than an
-    appended fallback after another matched pool
+    order hosted web_search, multimodal, longcontext, coding, thinking, search, tools, default;
+    when a non-default classification pool is selected, the default pool is appended as the
+    second-tier fallback after the classified pool's healthy candidates are exhausted
   - Optional classification pools may be absent or empty and are skipped; no implicit
     capability pool is built from provider declarations; no longcontext pool is
     configured for ordinary requests, so a retained longcontext candidate is skipped
@@ -1980,19 +1980,19 @@ features:
   - side-channel control debug resource and selected-target fields never enter provider or client normal payloads
   - the controlled driver calls the Server-owned wrapper and never reads expected fixture truth
   black_box_regression:
-    command: node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up -- --exact --nocapture
+    command: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up -- --exact --nocapture
     test_ids:
     - c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up
   native_client_black_box_regression:
     execution: manual_installed_client
-    command: node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox c8e707e_native_claude_cli_executes_bash_and_follows_up -- --ignored --exact --nocapture
+    command: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox c8e707e_native_claude_cli_executes_bash_and_follows_up -- --ignored --exact --nocapture
     test_ids:
     - c8e707e_native_claude_cli_executes_bash_and_follows_up
   required_gates:
   - CARGO_NET_OFFLINE=true cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --test anthropic_relay_anthropic_provider_wire_integration -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up -- --exact --nocapture
   - npm run test:v3-anthropic-relay-runtime-integration
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox anthropic_empty_signature_tool_followup_reaches_first_provider_attempt -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox anthropic_empty_signature_tool_followup_reaches_first_provider_attempt -- --exact --nocapture
   - npm run verify:v3-anthropic-relay-runtime-integration
   - npm run test:v3-anthropic-relay-runtime-integration-red-fixtures
   - node scripts/architecture/verify-v3-anthropic-relay-controlled-replay-harness.mjs
@@ -3432,7 +3432,7 @@ features:
   - Terminal provider HTTP errors reach the public `/v1/responses` failure boundary without waiting for provider action admission.
   required_gates:
   - npm run test:v3-provider-action-gate
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test provider_action_gate_contract isolated_terminal_projection_commits_without_waiting_for_provider_action_admission -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test provider_action_gate_contract isolated_terminal_projection_commits_without_waiting_for_provider_action_admission -- --exact --nocapture
   - npm run verify:v3-provider-action-gate
   - npm run test:v3-provider-action-gate-red-fixtures
   - npm run test:v3-provider-session-cooldown
@@ -3620,10 +3620,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   required_gates:
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_honors_configured_first_frame_timeout -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_rejects_zero_first_frame_timeout -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract zero_sse_first_frame_timeout_is_rejected_at_config_owner -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_honors_configured_first_frame_timeout -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_rejects_zero_first_frame_timeout -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract zero_sse_first_frame_timeout_is_rejected_at_config_owner -- --nocapture
   - npm run verify:v3-architecture-ci
   - npm run verify:v3-provider-action-gate
   - node v3/scripts/run-v3-cargo-test.mjs --locked -p routecodex-v3-runtime --test openai_chat_relay_runtime_integration -- --nocapture
@@ -3803,34 +3803,34 @@ features:
   - WebSocketV2 session-slot contention remains transport-local; it cannot retain provider capacity, delay another request, or leak a session slot on cancellation
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server consecutive_provider_errors_ -- --nocapture --test-threads=1
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue231_responses_relay_stale_probe_public_blackbox -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue245_permission_11128_search_continuation_public_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue231_responses_relay_stale_probe_public_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue245_permission_11128_search_continuation_public_blackbox -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox complete_final_provider_http_502_preserves_status_and_body -- --exact --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox db1f482_truncated_openai_chat_sse_keeps_last_candidate_health_neutral_at_public_entry -- --exact --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox db1f482_truncated_openai_chat_sse_relay_keeps_last_candidate_health_neutral_at_public_entry -- --exact --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox db1f482_relay_client_disconnect_keeps_candidate_health_neutral_at_public_entry -- --exact --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test openai_chat_relay_runtime_integration partial_client_disconnect_is_health_neutral_and_never_reselects -- --exact --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test openai_chat_relay_runtime_integration partial_content_with_untyped_disconnect_cools_and_reselects_counterexample -- --exact --nocapture --test-threads=1
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test provider_account_pool_blackbox
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-error --lib
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test provider_probe_status_contract
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test provider_probe_backoff_ladder_contract -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test provider_global_subscription_probe_contract -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test cooldown_manual_actions_managed -- --test-threads=1 --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test explicit_cooldown_diagnostic -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test provider_account_pool_blackbox
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-error --lib
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test provider_probe_status_contract
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test provider_probe_backoff_ladder_contract -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test provider_global_subscription_probe_contract -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test cooldown_manual_actions_managed -- --test-threads=1 --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test explicit_cooldown_diagnostic -- --nocapture
   - npm run test:v3-port-local-provider-health
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --lib -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime runtime_policy_maps_account_and_recoverable_http_classes_to_global_health -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime cooldown_exhaustion --lib -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime provider_failure_runtime_policy --lib -- --test-threads=1 --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_recovery_isolation -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_exec_probe_rollback -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test managed_lifecycle fa22072_probe_rollback -- --test-threads=1 --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_probe_fairness -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server pool_empty_recovery -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue44cc3af -- --nocapture --test-threads=1
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_projects_final_real_provider_http_error -- --exact --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --lib -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime runtime_policy_maps_account_and_recoverable_http_classes_to_global_health -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime cooldown_exhaustion --lib -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime provider_failure_runtime_policy --lib -- --test-threads=1 --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_recovery_isolation -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_exec_probe_rollback -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli --test managed_lifecycle fa22072_probe_rollback -- --test-threads=1 --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_probe_fairness -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server pool_empty_recovery -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue44cc3af -- --nocapture --test-threads=1
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_projects_final_real_provider_http_error -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract -- --nocapture
   - npm run test:v3-provider-health-contract
   - npm run test:v3-provider-session-cooldown-red-fixtures
   - npm run verify:v3-provider-action-gate
@@ -3918,10 +3918,10 @@ features:
 
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox issue0ff6700_ -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox issuec1090f9_ -- --nocapture --test-threads=1
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test local599_consumer_blackbox -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib local599_output -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server request_boundary_error_makes_no_provider_attempt_and_no_health_mutation -- --exact --test-threads=1 --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test local599_consumer_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --lib local599_output -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server request_boundary_error_makes_no_provider_attempt_and_no_health_mutation -- --exact --test-threads=1 --nocapture
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling p0_error_leak_family_precommit_sse_reselect_or_transport_break -- --exact --nocapture --test-threads=1
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test issue23fe689_provider_terminal_ledger_row -- --nocapture --test-threads=1
   - npm run test:v3-provider-action-gate
@@ -4173,7 +4173,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib tool_thinking_custom -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime model_identity -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime ordinary_response_instructions -- --nocapture
-  - node scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test issuefe23457_anthropic_tool_preservation_public fe23457_relay_preserves_tool_call_and_paired_result -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test issuefe23457_anthropic_tool_preservation_public fe23457_relay_preserves_tool_call_and_paired_result -- --exact --nocapture
   - native-reasoning preservation and separate-item projection tests pass for Responses JSON/SSE, OpenAI Chat JSON/SSE, and Anthropic JSON/SSE
   - prefix, marker, visible-ID, and content-collision negative tests prove no semantic fallback
   - stream event-order tests prove the synthetic reasoning item closes before the first native tool-call terminal event

@@ -458,9 +458,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
                 crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
                     &selected.candidate,
                 );
-            // The legacy policy's exclusion is provisional while this explicit
-            // active-key episode still owns the same identity.
-            state.failed_candidates.remove(&failed_key);
+            let prior_count = state.failed_candidates.remove(&failed_key);
             let health = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
                 context.provider_health,
                 &selected.candidate.provider_id,
@@ -498,7 +496,14 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
                     active_keys
                         .close_failure(episode)
                         .map_err(|error| error.to_string())?;
-                    state.failed_candidates.insert(failed_key);
+                    if let Some(count) = prior_count {
+                        state.failed_candidates.insert(failed_key, count);
+                    } else {
+                        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
+                            state.failed_candidates,
+                            failed_key,
+                        );
+                    }
                     *retry_selected = None;
                     result.retry_selected = None;
                 }
@@ -1181,6 +1186,9 @@ pub fn terminalize_provider_failure(
     if failure.error_operator_fault.is_some() {
         if failure.terminal_disposition.is_none() {
             failure.terminal_disposition = Some(match last_external_http {
+                Some(witness) if witness.status() >= 400 && witness.body_read_failure().is_none() => {
+                    routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
+                }
                 Some(witness) => {
                     routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)
                 }
@@ -1454,7 +1462,7 @@ pub(crate) fn relay_handoff_entry_state(
     handoff: Option<&crate::V3ResponsesProtocolRelayHandoff>,
 ) -> (
     crate::runtime_timing::V3RuntimeTimingState,
-    std::collections::BTreeSet<String>,
+    std::collections::BTreeMap<String, u8>,
     std::collections::BTreeSet<String>,
     Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
 ) {
@@ -1467,7 +1475,7 @@ pub(crate) fn relay_handoff_entry_state(
         ),
         None => (
             crate::runtime_timing::V3RuntimeTimingState::start(),
-            std::collections::BTreeSet::new(),
+            std::collections::BTreeMap::new(),
             std::collections::BTreeSet::new(),
             None,
         ),
@@ -1719,14 +1727,16 @@ mod tests {
                     );
                 }
                 let terminal = terminalize_provider_failure(failure, Some(witness.clone()));
-                assert_eq!(
-                    terminal.terminal_disposition,
-                    Some(
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
-                            witness.clone()
-                        )
+                let expected = if witness.status() >= 400 && witness.body_read_failure().is_none() {
+                    routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+                        witness.clone(),
                     )
-                );
+                } else {
+                    routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                        witness.clone(),
+                    )
+                };
+                assert_eq!(terminal.terminal_disposition, Some(expected));
                 if sdk_fault {
                     assert!(terminal.terminal_projection.is_none());
                     assert!(terminal.error_operator_fault.is_some());
@@ -1790,7 +1800,7 @@ mod tests {
             let terminal = terminalize_provider_failure(failure, Some(witness.clone()));
             assert_eq!(
                 terminal.terminal_disposition,
-                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness))
+                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
             );
             let projection = terminal
                 .terminal_projection

@@ -12,6 +12,7 @@ use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSu
 use crate::V3ResponsesProtocolExecutionPlan;
 use futures_util::StreamExt;
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
+use std::collections::BTreeMap;
 #[cfg(test)]
 use routecodex_v3_debug::V3DebugError;
 use routecodex_v3_error::{
@@ -222,7 +223,7 @@ pub async fn execute_v3_responses_relay_runtime_with_transport_health<T: Respons
         None,
         None,
         None,
-        BTreeSet::new(),
+        BTreeMap::new(),
         seeds,
     )
     .await
@@ -237,7 +238,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeSet<String>,
+    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
     let transport = V3LiveSnapResponsesTransport::with_default_transport();
@@ -416,7 +417,7 @@ pub async fn execute_v3_responses_relay_runtime_with_retry_policy<T: ResponsesTr
         None,
         None,
         None,
-        BTreeSet::new(),
+        BTreeMap::new(),
         V3ResponsesRelayRuntimeSeeds::default(),
     )
     .await
@@ -446,7 +447,7 @@ pub async fn execute_v3_responses_relay_runtime_with_health_and_retry_policy<
         None,
         None,
         None,
-        BTreeSet::new(),
+        BTreeMap::new(),
         seeds,
     )
     .await
@@ -550,7 +551,7 @@ async fn handle_v3_responses_relay_provider_failure(
                 crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
                     &selected.candidate,
                 );
-            state.failed_candidates.remove(&failed_key);
+            let prior_count = state.failed_candidates.remove(&failed_key);
             let health = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
                 context.provider_health,
                 &selected.candidate.provider_id,
@@ -580,7 +581,14 @@ async fn handle_v3_responses_relay_provider_failure(
                     active_keys.close_failure(episode).map_err(|error| {
                         V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
                     })?;
-                    state.failed_candidates.insert(failed_key);
+                    if let Some(count) = prior_count {
+                        state.failed_candidates.insert(failed_key, count);
+                    } else {
+                        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
+                            state.failed_candidates,
+                            failed_key,
+                        );
+                    }
                     *state.retry_selected = None;
                     result.retry_selected = None;
                 }
@@ -1407,7 +1415,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &json!({"model": "gpt-test", "input": "hello"}),
-            request_local_excluded_candidates: &BTreeSet::new(),
+            request_local_excluded_candidates: &BTreeMap::new(),
             provider_health: &health,
             now_ms: 0,
             deterministic_sample: 0,
@@ -1447,7 +1455,12 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
-        let mut failed_candidates = BTreeSet::new();
+        let mut failed_candidates = BTreeMap::from([(
+            crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
+                &selected.candidate,
+            ),
+            2,
+        )]);
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let selected_observability = V3RuntimeObservability::default();
@@ -1536,7 +1549,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &json!({"model": "gpt-test", "input": "hello"}),
-            request_local_excluded_candidates: &BTreeSet::new(),
+            request_local_excluded_candidates: &BTreeMap::new(),
             provider_health: &health,
             now_ms: 0,
             deterministic_sample: 0,
@@ -1581,7 +1594,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
-        let mut failed_candidates = BTreeSet::new();
+        let mut failed_candidates = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let selected_observability = V3RuntimeObservability::default();

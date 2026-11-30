@@ -266,12 +266,14 @@ struct ExpandProviderOptions {
     scope: V3TargetExpansionScope,
 }
 
+pub const V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST: u8 = 3;
+
 struct EligibleOccurrence<'a> {
     index: usize,
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
     projection: V3ProviderSchedulingProjection,
-    bucket: (std::cmp::Reverse<u64>, usize, i32, bool, i32),
+    bucket: (std::cmp::Reverse<u8>, std::cmp::Reverse<u64>, usize, i32, bool, i32),
 }
 
 impl V3TargetInterpreter {
@@ -281,12 +283,36 @@ impl V3TargetInterpreter {
         scheduling: &R,
         now_ms: u64,
         excluded: &BTreeSet<V3ActiveKeyIdentity>,
+        listener_id: &str,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+    ) -> Vec<V3TargetOccurrenceEligibility> {
+        let attempt_counts = excluded
+            .iter()
+            .cloned()
+            .map(|id| (id, V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST))
+            .collect();
+        self.observe_eligible_occurrences_with_attempts(
+            expanded,
+            scheduling,
+            now_ms,
+            &attempt_counts,
+            listener_id,
+            active,
+        )
+    }
+
+    pub fn observe_eligible_occurrences_with_attempts<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: &V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
         _listener_id: &str,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
         let mut observed = BTreeMap::<(String, usize, usize), BTreeSet<V3ActiveKeyIdentity>>::new();
         let (eligible, _, _) =
-            self.eligible_occurrences(expanded, scheduling, now_ms, excluded, active);
+            self.eligible_occurrences(expanded, scheduling, now_ms, attempt_counts, active);
         for item in eligible {
             let occurrence = item.occurrence;
             observed
@@ -318,7 +344,7 @@ impl V3TargetInterpreter {
         expanded: &'a V3Target09CandidateSetExpanded,
         scheduling: &R,
         now_ms: u64,
-        excluded: &BTreeSet<V3ActiveKeyIdentity>,
+        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> (
         Vec<EligibleOccurrence<'a>>,
@@ -353,7 +379,8 @@ impl V3TargetInterpreter {
             let Some(occurrence) = candidate.occurrences.first() else {
                 continue;
             };
-            if excluded.contains(&identity)
+            let attempt_count = attempt_counts.get(&identity).copied().unwrap_or(0);
+            if attempt_count >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
                 || active.is_some_and(|context| context.excluded.contains(&identity))
             {
                 record_unavailable(format!(
@@ -438,13 +465,12 @@ impl V3TargetInterpreter {
                 continue;
             }
             eligible.push(self.build_eligible_occurrence(
-                expanded, index, candidate, occurrence, projection, 0, now_ms,
+                expanded, index, candidate, occurrence, projection, attempt_count, 0, now_ms,
             ));
         }
         // Fallback: if all non-cooled candidates are exhausted or cooled, allow
-        // untried candidates blocked only by automatic health cooldown /
-        // probe_pending (never request-local failures or manual disables) so
-        // requests keep trying remaining providers instead of aborting early.
+        // candidates blocked only by automatic health cooldown / probe_pending
+        // (never manual disables or out-of-window) with attempt_count < 3.
         if eligible.is_empty() && admitted_count > 1 {
             for candidate in selection_rows {
                 let identity = candidate.active_key_identity();
@@ -454,7 +480,8 @@ impl V3TargetInterpreter {
                 let Some(occurrence) = candidate.occurrences.first() else {
                     continue;
                 };
-                if excluded.contains(&identity)
+                let attempt_count = attempt_counts.get(&identity).copied().unwrap_or(0);
+                if attempt_count >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
                     || active.is_some_and(|context| context.excluded.contains(&identity))
                     || !Self::candidate_admitted(candidate, now_ms)
                 {
@@ -497,6 +524,7 @@ impl V3TargetInterpreter {
                     candidate,
                     occurrence,
                     projection,
+                    attempt_count,
                     cooldown_until_ms,
                     now_ms,
                 ));
@@ -513,6 +541,7 @@ impl V3TargetInterpreter {
         candidate: &'a V3TargetCandidate,
         occurrence: &'a V3TargetOccurrence,
         mut projection: V3ProviderSchedulingProjection,
+        attempt_count: u8,
         cooldown_until_ms: u64,
         now_ms: u64,
     ) -> EligibleOccurrence<'a> {
@@ -533,6 +562,7 @@ impl V3TargetInterpreter {
                 || context_window_near_limit_reason(expanded.route.request_input_tokens, candidate)
                     .is_some();
         let bucket = (
+            std::cmp::Reverse(attempt_count),
             std::cmp::Reverse(cooldown_until_ms),
             rank,
             scheduled_priority,
@@ -1007,6 +1037,38 @@ impl V3TargetInterpreter {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_available_with_health_attempts<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        deterministic_sample: u64,
+        sticky: Option<&V3StickySelectionScope>,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
+    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
+        let derived_sticky = active.and_then(|ctx| {
+            ctx.session_id.map(|session_id| {
+                V3StickySelectionScope::new(
+                    ctx.listener_id,
+                    &expanded.route.routing_group_id,
+                    session_id,
+                )
+            })
+        });
+        let effective_sticky = sticky.or(derived_sticky.as_ref());
+        self.select_available_with_health_inner_with_attempts(
+            expanded,
+            scheduling,
+            now_ms,
+            deterministic_sample,
+            effective_sticky,
+            active,
+            attempt_counts,
+        )
+    }
+
     fn select_available_with_health_inner<R: V3ProviderSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
@@ -1015,6 +1077,29 @@ impl V3TargetInterpreter {
         deterministic_sample: u64,
         sticky: Option<&V3StickySelectionScope>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
+    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
+        let attempt_counts = BTreeMap::new();
+        self.select_available_with_health_inner_with_attempts(
+            expanded,
+            scheduling,
+            now_ms,
+            deterministic_sample,
+            sticky,
+            active,
+            &attempt_counts,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn select_available_with_health_inner_with_attempts<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        deterministic_sample: u64,
+        sticky: Option<&V3StickySelectionScope>,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
         if let Some(context) = active {
             for (pool_id, pool) in &expanded.active_pools {
@@ -1033,9 +1118,8 @@ impl V3TargetInterpreter {
                     .expect("compiled active pool policy");
             }
         }
-        let excluded = BTreeSet::new();
         let (mut eligible, mut unavailable, cooled) =
-            self.eligible_occurrences(&expanded, scheduling, now_ms, &excluded, active);
+            self.eligible_occurrences(&expanded, scheduling, now_ms, attempt_counts, active);
         while let Some(best) = eligible.iter().map(|item| item.bucket).max() {
             let pool_id = eligible
                 .iter()

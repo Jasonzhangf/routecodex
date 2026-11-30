@@ -1297,9 +1297,11 @@ impl V3ErrorHandlingCenter {
         let Some(witness) = witness else {
             return V3ProviderTerminalDisposition::NoResponse;
         };
-        // Last-provider error passthrough is retired: keep the upstream HTTP
-        // witness internal for diagnostics and terminate only the transport.
-        V3ProviderTerminalDisposition::ExternalHttp(witness)
+        if witness.status >= 400 && witness.body_read_failure.is_none() {
+            V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
+        } else {
+            V3ProviderTerminalDisposition::ExternalHttp(witness)
+        }
     }
 
     pub fn provider_terminal_disposition(
