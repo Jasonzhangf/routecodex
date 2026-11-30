@@ -9528,11 +9528,11 @@ chains:
   - step_id: v3-op-runner-req-02
     from_node: V3OperationRunnerNormalizeRequest
     to_node: V3OperationRunnerResolveTarget
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: run_v3_resolve_target_operator
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/resolve_target.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.request.normal_payload, v3.config.published_manifest]
@@ -9601,11 +9601,11 @@ chains:
   - step_id: v3-op-runner-req-03
     from_node: V3OperationRunnerResolveTarget
     to_node: V3OperationRunnerPlanExecution
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: execute_v3_relay_runtime_core
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: run_v3_plan_execution_operator_with_probes
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.route.opaque_target, v3.config.published_manifest]
@@ -9629,11 +9629,11 @@ chains:
   - step_id: v3-op-runner-req-05
     from_node: V3OperationRunnerGovernChatRequest
     to_node: V3OperationRunnerProjectProviderSemantic
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: build_v3_hub_req_outbound_07_from_v3_hub_req_target_06
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.request.normal_payload, v3.operation_runner.request_inverse_context, v3.operation_runner.explicit_history_pairing]
@@ -9837,11 +9837,11 @@ chains:
   - step_id: v3-op-runner-resp-03
     from_node: V3OperationRunnerGovernResponse
     to_node: V3OperationRunnerInverseProjectClient
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: run_json_response_hooks_with_invocation_source
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
+    callee_symbol: build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes:
@@ -9864,11 +9864,11 @@ chains:
   - step_id: v3-op-runner-resp-04
     from_node: V3OperationRunnerInverseProjectClient
     to_node: V3OperationRunnerFrameClient
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: run_json_response_hooks_with_invocation_source
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
+    callee_symbol: run_precompiled_response_graph
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.operation_runner.client_semantic_response]
@@ -10054,11 +10054,11 @@ chains:
   - step_id: v3-op-runner-err-01
     from_node: ErrorErr01SourceRaised
     to_node: ErrorErr02Classified
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: project_v3_relay_error_source_with_projection
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
+    callee_symbol: run_v3_error_02_to_05_decision_operators
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.error.chain]
@@ -10110,11 +10110,11 @@ chains:
   - step_id: v3-op-runner-err-05
     from_node: ErrorErr05ExecutionDecision
     to_node: ErrorErr06ClientProjected
-    caller_symbol: pending
-    caller_file: pending
-    callee_symbol: pending
-    callee_file: pending
-    status: binding_pending
+    caller_symbol: project_v3_relay_error_source_with_projection
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
+    callee_symbol: run_v3_error_06_terminal_projection_operator
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
+    status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.error.chain, v3.error.execution_decision]
