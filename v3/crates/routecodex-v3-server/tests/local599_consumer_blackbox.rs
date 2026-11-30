@@ -500,8 +500,9 @@ pub(crate) async fn output_for_server(
     };
     let (output, upstream, health, _transport, shutdown) =
         run_local599_case(mode, "req-local599-server").await;
-    assert_eq!(upstream.requests(), 1);
-    assert_eq!(upstream.statuses(), vec![200]);
+    let expected_attempts = if fail { 3 } else { 1 };
+    assert_eq!(upstream.requests(), expected_attempts);
+    assert_eq!(upstream.statuses(), vec![200; expected_attempts]);
     assert_eq!(output.status, if fail { 599 } else { 200 });
     assert_eq!(
         output.observability.as_ref().unwrap().provider_status,
@@ -616,10 +617,10 @@ async fn local599_real_transport_handoff_failure() {
 
     assert_eq!(
         upstream.requests(),
-        1,
-        "failure case must send one real HTTP attempt"
+        3,
+        "failure case must exhaust the declared 3-attempt budget"
     );
-    assert_eq!(upstream.statuses(), vec![200]);
+    assert_eq!(upstream.statuses(), vec![200, 200, 200]);
 
     let provider_status = output
         .observability
@@ -674,8 +675,8 @@ async fn local599_real_transport_handoff_failure() {
     );
     assert_eq!(
         receipts.len(),
-        1,
-        "one real provider attempt must produce one receipt"
+        3,
+        "three real provider attempts must produce three receipts"
     );
     assert_eq!(
         receipt.as_ref().and_then(|receipt| receipt.provider_status),
@@ -700,8 +701,8 @@ async fn local599_real_transport_handoff_failure() {
 async fn empty_http200_attempt_is_typed502_without_last_candidate_health_mutation() {
     let (output, upstream, health, _transport, shutdown) =
         run_local599_case(AttemptMode::Empty, "req-empty-typed502").await;
-    assert_eq!(upstream.statuses(), vec![200]);
-    assert_eq!(upstream.requests(), 1);
+    assert_eq!(upstream.statuses(), vec![200, 200, 200]);
+    assert_eq!(upstream.requests(), 3);
     assert_eq!(output.status, 502);
     assert_eq!(
         output.error_chain.as_deref(),

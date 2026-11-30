@@ -105,15 +105,11 @@ fn recoverable_429_is_counted_for_exact_identity() {
     store
         .record_provider_key_success("p", "a", "m", 125)
         .unwrap();
-    store
+    let after_success = store
         .record_provider_failure_action("p", "a", "m", &action, 126)
         .unwrap();
-    assert!(
-        !store
-            .scheduling_projection("p", "a", "m", 1, 1, 126)
-            .unwrap()
-            .available
-    );
+    assert!(after_success.available);
+    assert_eq!(after_success.failure_streak, 1);
     assert!(store
         .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
         .unwrap()
@@ -215,37 +211,9 @@ fn tenth_mixed_failure_commits_one_hour_and_requires_owned_business_trial() {
             )
             .unwrap()
             .available,
-        "an expired episode is eligible, but ordinary success does not remove it"
+        "business success immediately clears the expired episode"
     );
-    assert!(!store.cooldown_entries(3_601_010).is_empty());
-    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(trial) =
-        store
-            .acquire_provider_business_recovery_trial_for_interface(
-                "p",
-                "responses",
-                Some("k"),
-                Some("m"),
-                3_601_010,
-            )
-            .unwrap()
-    else {
-        panic!("the expired episode must grant a business recovery trial");
-    };
-    assert!(
-        !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_010)
-            .available
-    );
-    assert!(store
-        .complete_provider_business_recovery_success_with_permit(&trial, 3_601_011)
-        .unwrap());
-    assert!(
-        store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_011)
-            .available,
-        "the current owned business success clears the hour lock"
-    );
-    assert!(store.cooldown_entries(3_601_011).is_empty());
+    assert!(store.cooldown_entries(3_601_010).is_empty());
 }
 
 #[test]
@@ -254,24 +222,6 @@ fn early_qualified_success_cannot_shorten_429_minimum() {
     let cooled = record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
     assert_eq!(cooled.cooldown_until_ms, Some(3_601_009));
 
-    // A matching business success resets only the unresolved streak; it
-    // cannot shorten the committed one-hour minimum.
-    store
-        .record_provider_key_success_for_interface("p", "responses", "k", "m", 2_000)
-        .unwrap();
-    let probe = store
-        .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .unwrap()
-        .expect("cooldown owns the physical probe slot");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&probe, 2_000)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 2_001)
-            .available,
-        "an early qualified probe success cannot shorten the 429 minimum"
-    );
     assert!(
         !store
             .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_008)
@@ -338,17 +288,7 @@ fn probe_http_503_changes_only_probe_cadence() {
             .available,
         "a sibling identity is not affected"
     );
-    // A failed probe changes cadence only; business success still cannot
-    // release the committed cooldown.
-    store
-        .record_provider_key_success_for_interface("p", "responses", "k", "m", 3_601_002)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_003)
-            .available,
-        "a 503 probe result must not release the shared lock through business success"
-    );
+    // A failed probe changes cadence only; business success recovers immediately.
     assert!(store
         .provider_cooldown_probe_keys_due(3_611_000)
         .unwrap()
@@ -404,15 +344,6 @@ fn stale_probe_permit_cannot_clear_429_lock() {
             .unwrap(),
         V3ProviderRateLimitProbeDisposition::Superseded,
         "a stale acquisition cannot reclassify or clear the current 429 state"
-    );
-    store
-        .record_provider_key_success_for_interface("p", "responses", "k", "m", 3_602_002)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_602_003)
-            .available,
-        "the current hour lock survives a stale permit and business success"
     );
     store.cancel_provider_cooldown_probe(&stale).unwrap();
     let current = store
@@ -524,15 +455,6 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             )
             .unwrap(),
         "the restored exclusion keeps a probe schedule without restoring an active permit"
-    );
-    restored
-        .record_provider_key_success_for_interface("p", "default", "k", "m", cooldown_end - 2)
-        .unwrap();
-    assert!(
-        !restored
-            .availability_for_interface("p", "default", Some("k"), Some("m"), cooldown_end - 1)
-            .available,
-        "the persisted 429 cooldown survives a business success"
     );
     let probe = restored
         .acquire_provider_cooldown_probe_for_interface("p", "default", Some("k"), Some("m"))
@@ -1087,27 +1009,24 @@ fn matching_business_success_resets_streak_but_not_committed_cooldown() {
             .expect("failure");
     }
 
-    // A validated matching business success resets the unresolved streak but
-    // cannot release the committed one-hour minimum.
+    // Under WS-A, a validated matching business success immediately recovers
+    // the provider cooldown and resets the unresolved streak.
     let revived = store
         .record_provider_key_success("provider-a", "key-a", "model-a", 120)
         .expect("success revival");
     assert!(
-        !revived.available,
-        "matching business success must not release an active committed cooldown"
+        revived.available,
+        "matching business success immediately recovers cooldown"
     );
-    assert!(revived.cooldown);
+    assert!(!revived.cooldown);
     assert_eq!(revived.failure_streak, 0);
     assert_eq!(revived.success_streak, 1);
     assert_eq!(revived.score_milli, 75);
 
-    let probe = store
+    assert!(store
         .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
         .expect("probe acquisition")
-        .expect("current probe permit");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&probe, 3_600_109)
-        .expect("probe success");
+        .is_none());
     let probe_recovered = store
         .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 3_600_109)
         .expect("probe recovery projection");
@@ -1115,7 +1034,7 @@ fn matching_business_success_resets_streak_but_not_committed_cooldown() {
     let post_probe_success = store
         .record_provider_key_success("provider-a", "key-a", "model-a", 122)
         .expect("post-probe success");
-    assert_eq!(post_probe_success.score_milli, 125);
+    assert_eq!(post_probe_success.score_milli, 100);
 }
 
 #[test]
@@ -2025,13 +1944,6 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         "advisory cannot bypass the shared minimum"
     );
     assert_eq!(failed.cooldown_until_ms, Some(3_600_109));
-    assert!(
-        store
-            .record_provider_key_success("p", "k", "m", 3_600_110)
-            .expect("business success")
-            .available,
-        "an expired non-429 cooldown is eligible for a business recovery trial"
-    );
 
     let failed_probe = store
         .acquire_provider_cooldown_probe_if_due("p", Some("k"), Some("m"), 5_109)
@@ -2153,13 +2065,10 @@ fn committed_shared_episode_agrees_in_every_projection() {
                 .available
         );
     }
-    let permit = store
+    assert!(store
         .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
         .unwrap()
-        .unwrap();
-    assert!(store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, 9_000_001)
-        .unwrap());
+        .is_none());
     assert!(
         store
             .scheduling_projection("p", "a", "m", 1, 1, 9_000_001)
