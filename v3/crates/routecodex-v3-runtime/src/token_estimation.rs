@@ -866,26 +866,14 @@ fn count_request_extras(body: &Value, count: &mut ByteCount) {
     }
 }
 
-fn is_chat_user_turn(item: &Value) -> bool {
-    if item.get("role").and_then(Value::as_str) != Some("user") {
-        return false;
-    }
-    if let Some(parts) = item.get("content").and_then(Value::as_array) {
-        let has_tool_result = parts
-            .iter()
-            .any(|part| part.get("type").and_then(Value::as_str) == Some("tool_result"));
-        if has_tool_result {
-            return false;
-        }
-    }
-    true
-}
-
 fn current_chat_start(items: &[Value]) -> usize {
-    let Some(mut start) = items.iter().rposition(is_chat_user_turn) else {
+    let Some(mut start) = items
+        .iter()
+        .rposition(routecodex_v3_route_classifier::is_chat_user_entry)
+    else {
         return 0;
     };
-    while start > 0 && is_chat_user_turn(&items[start - 1]) {
+    while start > 0 && routecodex_v3_route_classifier::is_chat_user_entry(&items[start - 1]) {
         start -= 1;
     }
     start

@@ -2309,5 +2309,46 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             .candidates
             .iter()
             .any(|c| c == "longcontext"));
+
+        // Chat user prompt -> assistant tool_use -> user envelope with tool_output must retain
+        // the prompt in current_turn_input_tokens and trigger longcontext, while a genuine new
+        // user turn resets current_turn_input_tokens below threshold.
+        let chat_tool_followup = json!({
+            "messages": [
+                { "role": "user", "content": large_payload },
+                { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "read", "input": {} }] },
+                { "role": "user", "content": [{ "type": "tool_output", "text": "ok" }] }
+            ]
+        });
+        let chat_facts = build_v3_router_request_facts_for_entry(
+            &chat_tool_followup,
+            "openai-chat",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(chat_facts.current_turn_input_tokens >= threshold);
+        assert!(chat_facts
+            .route_classification
+            .candidates
+            .iter()
+            .any(|c| c == "longcontext"));
+
+        let chat_new_user = json!({
+            "messages": [
+                { "role": "user", "content": large_payload },
+                { "role": "assistant", "content": "ok" },
+                { "role": "user", "content": "short new turn" }
+            ]
+        });
+        let chat_new_facts = build_v3_router_request_facts_for_entry(
+            &chat_new_user,
+            "openai-chat",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(chat_new_facts.current_turn_input_tokens < threshold);
+        assert!(!chat_new_facts
+            .route_classification
+            .candidates
+            .iter()
+            .any(|c| c == "longcontext"));
     }
 }

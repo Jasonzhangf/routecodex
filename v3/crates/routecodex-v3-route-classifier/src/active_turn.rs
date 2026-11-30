@@ -556,6 +556,22 @@ pub fn project_v3_current_turn_entries_from_value(request: &Value) -> V3CurrentT
     V3CurrentTurnEntries::Empty
 }
 
+/// Allocation-free predicate matching `ChatTurnRole::User` in `project_chat_entries`.
+pub fn is_chat_user_entry(message: &Value) -> bool {
+    let Some(role) = message.get("role").and_then(Value::as_str) else {
+        return false;
+    };
+    if !role.trim().eq_ignore_ascii_case("user") {
+        return false;
+    }
+    let Some(parts) = message.get("content").and_then(Value::as_array) else {
+        return true;
+    };
+    !parts
+        .iter()
+        .any(|part| part.as_object().is_some_and(is_tool_output_part_obj))
+}
+
 fn project_chat_entries(messages: &[Value]) -> Vec<ChatTurnEntry> {
     messages
         .iter()
