@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 mod error_decision;
-#[cfg(test)]
 pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{

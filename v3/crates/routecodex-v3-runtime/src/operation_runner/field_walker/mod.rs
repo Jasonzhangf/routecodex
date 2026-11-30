@@ -301,5 +301,53 @@ fn restore_at(root: &mut Value, parts: &[PathSegment], value: Value) {
     set(root, parts, value);
 }
 
+pub(crate) fn chat_to_provider_walker(protocol: &str) -> Result<&'static FieldWalker, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::OnceLock;
+
+    static WALKERS: OnceLock<Result<BTreeMap<&'static str, FieldWalker>, String>> = OnceLock::new();
+    let compiled = WALKERS.get_or_init(|| {
+        const PROFILES: &str = include_str!(
+            "../../../../../../docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml"
+        );
+        const MATRIX: &str = include_str!(
+            "../../../../../../docs/architecture/reviews/v3-protocol-semantic-field-matrix.yml"
+        );
+        let matrix: serde_json::Value = serde_yaml::from_str(MATRIX)
+            .map_err(|error| format!("invalid field matrix yaml: {error}"))?;
+        let mut walkers = BTreeMap::new();
+        for target_protocol in ["responses", "openai_chat", "anthropic", "gemini"] {
+            let mut paths = BTreeSet::new();
+            if let Some(sections) = matrix["source_inventory"][target_protocol].as_object() {
+                for section in sections.values().filter_map(Value::as_array) {
+                    paths.extend(
+                        section
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned),
+                    );
+                }
+            }
+            let profile = FieldProfile::from_yaml(
+                PROFILES,
+                paths,
+                target_protocol,
+                FieldDirection::ChatToProvider,
+            )
+            .map_err(|error| format!("field profile compile failed ({target_protocol}): {error}"))?;
+            let walker = FieldWalker::compile(profile, FieldOperatorRegistry::default())
+                .map_err(|error| format!("field walker compile failed ({target_protocol}): {error}"))?;
+            walkers.insert(target_protocol, walker);
+        }
+        Ok(walkers)
+    });
+    match compiled {
+        Ok(walkers) => walkers
+            .get(protocol)
+            .ok_or_else(|| format!("unknown field_walker target protocol: {protocol}")),
+        Err(error) => Err(error.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests;

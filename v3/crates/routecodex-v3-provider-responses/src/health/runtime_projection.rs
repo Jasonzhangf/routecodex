@@ -113,7 +113,10 @@ fn key_health_projection(
 }
 
 fn record_health_delta(history: &mut V3ProviderAdaptiveHistory, delta: i32) {
-    history.score_milli = (i64::from(history.score_milli) + i64::from(delta)).clamp(10, 150) as u32;
+    let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
+    let (min_score, max_score) = policy.score_clamp_milli;
+    history.score_milli = (i64::from(history.score_milli) + i64::from(delta))
+        .clamp(i64::from(min_score), i64::from(max_score)) as u32;
 }
 
 /// A cooled identity can be selected for a business recovery trial after the

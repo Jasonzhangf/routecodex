@@ -1770,11 +1770,12 @@ impl V3ProviderHealthStore {
                 .failure_fingerprint
                 .as_ref()
                 .is_some_and(|fingerprint| fingerprint.http_status == 429);
+        let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
         let failure_threshold = match action.recovery {
             V3ProviderRecoveryKind::IrrecoverableGlobalCooldown => action.failure_threshold.max(1),
             V3ProviderRecoveryKind::RecoverableCounted => active_policy_rule.map_or(
                 if is_http_403 {
-                    5
+                    u32::from(policy.auth_quota_401_402_403_streak_threshold)
                 } else {
                     V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD
                 },
@@ -1785,7 +1786,9 @@ impl V3ProviderHealthStore {
         let cooldown_duration_ms = if is_http_429 {
             // Smooth 429 recovery: cap 429 cooldown at 60s instead of 1h so
             // traffic can recover quickly once upstream rate limits clear.
-            active_policy_rule.map_or(60_000, |rule| rule.cooldown_ms.clamp(1, 60_000))
+            active_policy_rule.map_or(policy.rate_limit_cooldown_cap_ms, |rule| {
+                rule.cooldown_ms.clamp(1, policy.rate_limit_cooldown_cap_ms)
+            })
         } else {
             active_policy_rule.map_or(V3_PROVIDER_HEALTH_COOLDOWN_MS, |rule| {
                 rule.cooldown_ms.max(1)
@@ -1806,7 +1809,9 @@ impl V3ProviderHealthStore {
                 | V3ProviderRecoveryKind::RecoverableCounted
         ) {
             let delta = if is_http_429 {
-                action.score_delta_milli.min(-30)
+                action
+                    .score_delta_milli
+                    .min(policy.rate_limit_429_score_delta_milli)
             } else {
                 action.score_delta_milli
             };
@@ -1960,10 +1965,26 @@ impl V3ProviderHealthStore {
         key: &V3ProviderCooldownProbeKey,
         now_ms: u64,
     ) -> V3ProviderKeyHealthProjection {
+        let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
         let history = state.adaptive_history.entry(key.clone()).or_default();
+        let decision = routecodex_v3_error::evaluate_identity_policy(
+            routecodex_v3_error::IdentityPolicyInput {
+                now_ms,
+                is_final_or_sole_candidate: false,
+                has_untried_normal_successor: true,
+                same_session_consecutive_error: false,
+                current_health: &routecodex_v3_error::IdentityHealthState {
+                    score_milli: history.score_milli.min(u32::from(u16::MAX)) as u16,
+                    ..Default::default()
+                },
+                current_queue: &routecodex_v3_error::ActiveKeyQueueState::default(),
+                outcome: &routecodex_v3_error::TypedAttemptOutcome::Success,
+                policy: &policy,
+            },
+        );
         history.attempts = 0;
         history.failures = 0;
-        record_health_delta(history, 25);
+        history.score_milli = u32::from(decision.next_health.score_milli);
         history.failure_streak = 0;
         history.failure_fingerprint = None;
         history.policy_streaks.clear();

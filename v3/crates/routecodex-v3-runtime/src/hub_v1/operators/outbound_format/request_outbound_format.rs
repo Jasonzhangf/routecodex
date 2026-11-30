@@ -707,6 +707,10 @@ fn project_outbound_payload_for_target_protocol_inner_with_drops(
         preserve_responses_custom_tools,
         &mut drops,
     )?;
+    let walker =
+        crate::operation_runner::field_walker::chat_to_provider_walker(target_protocol.as_str())?;
+    let walked = walker.walk(projected);
+    let projected = walked.restore_inverse();
     Ok((projected, drops))
 }
 
