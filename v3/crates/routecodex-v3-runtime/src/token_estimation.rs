@@ -31,6 +31,8 @@ impl ByteCount {
         let mut idx = 0usize;
         let mut expect_inline_data_obj = false;
         let mut inline_data_brace_depth = 0usize;
+        let mut expect_file_data_obj = false;
+        let mut file_data_brace_depth = 0usize;
         let mut expect_media_data_value = false;
         let mut expect_media_url_obj = false;
         let mut media_url_brace_depth = 0usize;
@@ -44,6 +46,12 @@ impl ByteCount {
                     } else if inline_data_brace_depth > 0 {
                         inline_data_brace_depth += 1;
                     }
+                    if expect_file_data_obj && file_data_brace_depth == 0 {
+                        file_data_brace_depth = 1;
+                        expect_file_data_obj = false;
+                    } else if file_data_brace_depth > 0 {
+                        file_data_brace_depth += 1;
+                    }
                     if expect_media_url_obj && media_url_brace_depth == 0 {
                         media_url_brace_depth = 1;
                         expect_media_url_obj = false;
@@ -54,11 +62,15 @@ impl ByteCount {
                     if inline_data_brace_depth > 0 {
                         inline_data_brace_depth -= 1;
                     }
+                    if file_data_brace_depth > 0 {
+                        file_data_brace_depth -= 1;
+                    }
                     if media_url_brace_depth > 0 {
                         media_url_brace_depth -= 1;
                     }
                 } else if !b.is_ascii_whitespace() && b != b':' {
                     expect_inline_data_obj = false;
+                    expect_file_data_obj = false;
                     expect_media_data_value = false;
                     expect_media_url_obj = false;
                 }
@@ -94,10 +106,13 @@ impl ByteCount {
                 let mut key_buf = [0u8; 16];
                 let key_bytes = decode_json_string_prefix(content, &mut key_buf);
                 expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
+                expect_file_data_obj = key_bytes == b"fileData" || key_bytes == b"file_data";
                 expect_media_url_obj = key_bytes == b"image_url"
                     || key_bytes == b"video_url"
                     || key_bytes == b"audio_url";
                 expect_media_data_value = (inline_data_brace_depth > 0 && key_bytes == b"data")
+                    || (file_data_brace_depth > 0
+                        && (key_bytes == b"fileUri" || key_bytes == b"file_uri"))
                     || (media_url_brace_depth > 0 && key_bytes == b"url")
                     || expect_media_url_obj;
                 for &ch in &bytes[str_start..idx] {
@@ -110,6 +125,7 @@ impl ByteCount {
                 self.ascii += 2;
             } else {
                 expect_inline_data_obj = false;
+                expect_file_data_obj = false;
                 expect_media_data_value = false;
                 expect_media_url_obj = false;
                 for &ch in &bytes[str_start..idx] {
@@ -135,13 +151,14 @@ impl ByteCount {
 
 #[inline]
 fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
-    // Stack-only JSON structural check (zero heap allocations, bounded nesting).
+    // Stack-only RFC 8259 JSON structural check (zero heap allocations, bounded nesting).
     const MAX_DEPTH: usize = 64;
     let mut stack = [0u8; MAX_DEPTH]; // b'{' or b'['
     let mut depth = 0usize;
     let mut i = 0usize;
     let mut expect_value = true;
     let mut expect_key_or_end = false;
+    let mut allow_empty_close = false;
     let mut expect_colon = false;
 
     while i < bytes.len() {
@@ -156,17 +173,19 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
             }
             expect_colon = false;
             expect_value = true;
+            allow_empty_close = false;
             i += 1;
             continue;
         }
         if expect_key_or_end {
             if b == b'}' {
-                if depth == 0 || stack[depth - 1] != b'{' {
+                if !allow_empty_close || depth == 0 || stack[depth - 1] != b'{' {
                     return false;
                 }
                 depth -= 1;
                 expect_key_or_end = false;
                 expect_value = false;
+                allow_empty_close = false;
                 i += 1;
                 if depth == 0 {
                     break;
@@ -181,6 +200,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
             };
             i = next_i;
             expect_key_or_end = false;
+            allow_empty_close = false;
             expect_colon = true;
             continue;
         }
@@ -194,6 +214,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     depth += 1;
                     expect_value = false;
                     expect_key_or_end = true;
+                    allow_empty_close = true;
                     i += 1;
                 }
                 b'[' => {
@@ -203,14 +224,16 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     stack[depth] = b'[';
                     depth += 1;
                     expect_value = true;
+                    allow_empty_close = true;
                     i += 1;
                 }
                 b']' => {
-                    if depth == 0 || stack[depth - 1] != b'[' {
+                    if !allow_empty_close || depth == 0 || stack[depth - 1] != b'[' {
                         return false;
                     }
                     depth -= 1;
                     expect_value = false;
+                    allow_empty_close = false;
                     i += 1;
                     if depth == 0 {
                         break;
@@ -222,6 +245,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     };
                     i = next_i;
                     expect_value = false;
+                    allow_empty_close = false;
                     if depth == 0 {
                         break;
                     }
@@ -229,23 +253,25 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                 b't' if bytes[i..].starts_with(b"true") => {
                     i += 4;
                     expect_value = false;
+                    allow_empty_close = false;
                 }
                 b'f' if bytes[i..].starts_with(b"false") => {
                     i += 5;
                     expect_value = false;
+                    allow_empty_close = false;
                 }
                 b'n' if bytes[i..].starts_with(b"null") => {
                     i += 4;
                     expect_value = false;
+                    allow_empty_close = false;
                 }
                 b'-' | b'0'..=b'9' => {
-                    i += 1;
-                    while i < bytes.len()
-                        && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-                    {
-                        i += 1;
-                    }
+                    let Some(next_i) = skip_json_number_no_alloc(bytes, i) else {
+                        return false;
+                    };
+                    i = next_i;
                     expect_value = false;
+                    allow_empty_close = false;
                 }
                 _ => return false,
             }
@@ -262,6 +288,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                 } else {
                     expect_value = true;
                 }
+                allow_empty_close = false;
                 i += 1;
             }
             b'}' => {
@@ -311,8 +338,25 @@ fn skip_json_string_no_alloc(bytes: &[u8], start: usize) -> Option<usize> {
             if i + 1 >= bytes.len() {
                 return None;
             }
-            i += 2;
-            continue;
+            match bytes[i + 1] {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                    i += 2;
+                    continue;
+                }
+                b'u' => {
+                    if i + 5 >= bytes.len()
+                        || !bytes[i + 2].is_ascii_hexdigit()
+                        || !bytes[i + 3].is_ascii_hexdigit()
+                        || !bytes[i + 4].is_ascii_hexdigit()
+                        || !bytes[i + 5].is_ascii_hexdigit()
+                    {
+                        return None;
+                    }
+                    i += 6;
+                    continue;
+                }
+                _ => return None,
+            }
         }
         if b == b'"' {
             return Some(i + 1);
@@ -320,6 +364,51 @@ fn skip_json_string_no_alloc(bytes: &[u8], start: usize) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+#[inline]
+fn skip_json_number_no_alloc(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    if bytes.get(i) == Some(&b'-') {
+        i += 1;
+    }
+    match bytes.get(i) {
+        Some(&b'0') => {
+            i += 1;
+            if bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
+        Some(b'1'..=b'9') => {
+            i += 1;
+            while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+                i += 1;
+            }
+        }
+        _ => return None,
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        if !bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            i += 1;
+        }
+    }
+    if matches!(bytes.get(i), Some(&b'e' | &b'E')) {
+        i += 1;
+        if matches!(bytes.get(i), Some(&b'+' | &b'-')) {
+            i += 1;
+        }
+        if !bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
+            i += 1;
+        }
+    }
+    Some(i)
 }
 
 #[inline]
@@ -862,12 +951,22 @@ mod tests {
             assert!(estimate_v3_current_turn_tokens(&roleless_current_turn) < 100);
         }
 
-        let exact_output_text_turn = json!({
-            "input": [
-                {"role": "user", "content": "z".repeat(800_000)},
-                {"role": "output_text", "text": "assistant reply"}
-            ]
-        });
-        assert!(estimate_v3_current_turn_tokens(&exact_output_text_turn) >= 180_000);
+        for non_user in [
+            json!({"type": "output_text", "text": "assistant reply"}),
+            json!({"type": "input_audio", "input_audio": {"data": "abc", "format": "wav"}}),
+            json!({"type": "input_video", "video_url": "data:video/mp4;base64,AAAA"}),
+        ] {
+            assert!(!routecodex_v3_route_classifier::is_responses_user_entry(
+                &non_user
+            ));
+            let non_user_turn = json!({
+                "input": [
+                    {"role": "user", "content": "z".repeat(800_000)},
+                    {"role": "assistant", "content": "ok"},
+                    non_user
+                ]
+            });
+            assert!(estimate_v3_current_turn_tokens(&non_user_turn) >= 180_000);
+        }
     }
 }
