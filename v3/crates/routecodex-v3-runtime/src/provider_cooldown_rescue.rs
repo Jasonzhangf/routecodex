@@ -11,10 +11,6 @@ pub(crate) struct V3CooldownRescueProbeOutcome {
     pub(crate) did_work: bool,
 }
 
-pub(crate) fn v3_provider_concurrency_key_parts(provider_id: &str, auth_alias: &str) -> String {
-    format!("{provider_id}:{auth_alias}")
-}
-
 #[cfg(test)]
 impl V3ProviderFailureRuntimeHealth {
     async fn run_cooldown_rescue_probes_for_candidates(

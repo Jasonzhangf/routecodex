@@ -28,12 +28,12 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
         .error
         .provider_error_action_policy
         .iter()
-        .find(|policy| policy.policy_id == "glmrelay_openai_cpu_overloaded_200")
+        .find(|policy| policy.policy_id == "account_http_401_two_errors")
         .unwrap();
-    assert_eq!(policy.action.reason_code, "provider_system_cpu_overloaded");
+    assert_eq!(policy.action.reason_code, "provider_account_http_401");
     assert!(matches!(policy.path.last(),
-        Some(V3ProviderDispositionStepManifest::Project { reason_code, public_code: Some(code) })
-            if reason_code == "provider_system_cpu_overloaded" && code == "upstream_overloaded"
+        Some(V3ProviderDispositionStepManifest::Project { reason_code, public_code: None })
+            if reason_code == "provider_account_http_401"
     ));
 }
 

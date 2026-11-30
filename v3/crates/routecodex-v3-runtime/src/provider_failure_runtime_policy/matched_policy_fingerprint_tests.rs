@@ -134,9 +134,17 @@ selection = { strategy = "priority" }
 targets = [
   { kind = "provider_model", provider = "xingchiapi", model = "gpt-6.1-sol", key = "key10", priority = 1 }
 ]
+[[error.provider_error_action_policy]]
+policy_id = "xingchiapi_transport_connection_closed"
+scope = { provider_id = "xingchiapi" }
+match = { http_status = 502, provider_code = "provider_transport_error", content_contains_any = ["connection closed before message completed"] }
+path = [
+  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
+  { step = "cooldown", scope = "auth_key", duration_ms = 5000, failure_threshold = 3 },
+  { step = "project", reason_code = "xingchiapi_transport_connection_closed" },
+]
 "#;
-    let mut authoring = parse_v3_config_02_authoring(source).expect("authoring");
-    authoring.error = routecodex_v3_config::internal::v3_internal_user_config_authoring().error;
+    let authoring = parse_v3_config_02_authoring(source).expect("authoring");
     let manifest = compile_v3_config_05_manifest(authoring).expect("manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let scope = test_provider_failure_scope("xingchi_repeat", "xingchi_repeat", "s1").unwrap();
