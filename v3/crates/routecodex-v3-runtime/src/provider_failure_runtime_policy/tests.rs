@@ -1185,12 +1185,7 @@ fn unavailable_candidate_is_exhaustion_not_runtime_failure() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let mut excluded = BTreeMap::new();
     excluded.insert(
-        v3_relay_provider_candidate_key_parts(
-            "primary",
-            None,
-            Some("key1"),
-            Some("gpt-test"),
-        ),
+        v3_relay_provider_candidate_key_parts("primary", None, Some("key1"), Some("gpt-test")),
         routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
     );
 
@@ -1525,7 +1520,10 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
     let resolution = reselect_from_captured_target_plan(
         &context,
         &selected,
-        &BTreeMap::from([(selected_key.clone(), routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)]),
+        &BTreeMap::from([(
+            selected_key.clone(),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        )]),
         1,
         None,
     )

@@ -238,8 +238,9 @@ async fn streaming_probe_non_2xx_unfinished_body_keeps_status_and_releases_admis
             .iter()
             .any(|header| header.name == "x-evidence"));
         assert_eq!(
-            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
-                .in_flight("status-contract:test"),
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared(
+            )
+            .in_flight("status-contract:test"),
             0,
             "probe failure must release in-flight tracking"
         );

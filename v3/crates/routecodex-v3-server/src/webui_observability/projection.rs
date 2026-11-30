@@ -1,5 +1,5 @@
-use super::types::*;
 use super::persistence::V3WebuiObservability;
+use super::types::*;
 // feature_id: v3.webui_request_observability
 // Typed request-observability projection owner (contract-as-code).
 // This is a typed side-channel projection host: it merges lifecycle events
@@ -12,9 +12,7 @@ use super::persistence::V3WebuiObservability;
 // projects already-typed observability data. Store IO errors remain explicit
 // and are never recovered into success.
 
-
 use serde_json::Value;
-
 
 /// The transport-cancel path holds a typed Error01 `ClientDisconnect` source
 /// but no `V3Error06ClientProjected`. This source names that actual fact instead
@@ -346,7 +344,6 @@ pub(super) fn merge_v3_obs_request_meta(
         observed_error,
     }
 }
-
 
 fn v3_obs_error_chain_node_state(node: &str) -> &'static str {
     match node {

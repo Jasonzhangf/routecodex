@@ -535,10 +535,7 @@ pub(crate) fn unique_temp_path(target: &Path, ext: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.subsec_nanos())
         .unwrap_or(0);
-    target.with_extension(format!(
-        "{ext}.tmp-{}-{seq}-{nanos}",
-        std::process::id()
-    ))
+    target.with_extension(format!("{ext}.tmp-{}-{seq}-{nanos}", std::process::id()))
 }
 
 pub(crate) fn write_atomic_with_sync(

@@ -1001,7 +1001,8 @@ fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
                     exhaustion.attempted_candidates
                 ),
             );
-            let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
+            let (_, source, witness) =
+                request_execution_control.take_failure_for_exhaustion(source);
             Ok(
                 super::relay_runtime_shared::terminalize_provider_failure_with_source(
                     failure, source, witness,
@@ -1290,8 +1291,7 @@ where
                 &selected,
                 &failed_candidates,
                 &provider_health,
-                v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(V3RelayCoreError::Target)?,
+                v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
                 &mut retry_backoff_step,
                 attempt_budget.residence_deadline(),
             )

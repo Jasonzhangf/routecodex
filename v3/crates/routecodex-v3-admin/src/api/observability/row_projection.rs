@@ -119,7 +119,9 @@ pub(crate) fn attempt_status_code(row: &QueryRow) -> Option<String> {
 /// `provider_attempt_failed` row is additionally kept as a separate
 /// `failed-attempt` query row with its original status/category/detail, so a
 /// retry that eventually succeeds does not hide the non-normal attempt.
-pub(crate) fn project_query_rows<'a>(rows: impl IntoIterator<Item = &'a SourceRow>) -> Vec<QueryRow> {
+pub(crate) fn project_query_rows<'a>(
+    rows: impl IntoIterator<Item = &'a SourceRow>,
+) -> Vec<QueryRow> {
     let mut latest: BTreeMap<(u16, &str), &'a SourceRow> = BTreeMap::new();
     let mut attempt_rows: Vec<&'a SourceRow> = Vec::new();
     for row in rows {
@@ -332,7 +334,6 @@ pub(crate) fn row_cache_creation_value(row: &QueryRow) -> Option<u64> {
 pub(crate) fn row_total_value(row: &QueryRow) -> u64 {
     usage_value(row, "total_tokens")
 }
-
 
 pub(crate) fn build_v3_obs_error_chain(observed_error: Option<&Value>) -> Vec<Value> {
     let stored = observed_error

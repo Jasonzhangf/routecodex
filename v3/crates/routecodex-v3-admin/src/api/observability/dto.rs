@@ -1,5 +1,5 @@
-use super::provider_usage::{ProviderUsageQuery, ProviderUsageResponse};
 use super::super::timeseries::TimeseriesBucket;
+use super::provider_usage::{ProviderUsageQuery, ProviderUsageResponse};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

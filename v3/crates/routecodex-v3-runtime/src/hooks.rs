@@ -1029,21 +1029,25 @@ pub(crate) fn build_v3_provider_error_source(
         | V3ProviderError::InvalidStreamIntent { .. }
         | V3ProviderError::InvalidDataImage { .. }
         | V3ProviderError::NamespaceToolFlattenFailed { .. }
-        | V3ProviderError::FunctionToolShapeFailed { .. } => crate::shared_parts::direct_plain_error(
-            V3ErrorSourceKind::InvalidRequest,
-            stage,
-            "invalid_provider_request_payload",
-            message,
-        ),
-        V3ProviderError::ProviderModelBindingMismatch { .. } => crate::shared_parts::direct_source_error(
-            V3ErrorSourceKind::RuntimeFailure,
-            stage,
-            "provider_model_binding_mismatch",
-            message,
-            crate::operation_runner::V3Err01SourceInput::Internal(internal_error_code_for_stage(
+        | V3ProviderError::FunctionToolShapeFailed { .. } => {
+            crate::shared_parts::direct_plain_error(
+                V3ErrorSourceKind::InvalidRequest,
                 stage,
-            )),
-        ),
+                "invalid_provider_request_payload",
+                message,
+            )
+        }
+        V3ProviderError::ProviderModelBindingMismatch { .. } => {
+            crate::shared_parts::direct_source_error(
+                V3ErrorSourceKind::RuntimeFailure,
+                stage,
+                "provider_model_binding_mismatch",
+                message,
+                crate::operation_runner::V3Err01SourceInput::Internal(
+                    internal_error_code_for_stage(stage),
+                ),
+            )
+        }
         V3ProviderError::InvalidBaseUrl { .. }
         | V3ProviderError::MissingAuthSecret { .. }
         | V3ProviderError::AuthSecretRead { .. }

@@ -14,8 +14,8 @@ impl ProviderResponsesTransport {
                 reason: "HTTP health probe requires HTTP transport".into(),
             });
         }
-        let _in_flight =
-            crate::in_flight_tracker::V3InFlightTracker::process_shared().enter(&request.provider_key());
+        let _in_flight = crate::in_flight_tracker::V3InFlightTracker::process_shared()
+            .enter(&request.provider_key());
         let V3Transport13ResponsesRequestKind::Http {
             request_id,
             provider_id,
@@ -57,14 +57,9 @@ impl ProviderResponsesTransport {
             return Ok(());
         }
         let headers = collect_response_headers(response.headers());
-        let body = read_response_body_bytes(
-            response,
-            &request_id,
-            &provider_id,
-            cancellation,
-            deadline,
-        )
-        .await?;
+        let body =
+            read_response_body_bytes(response, &request_id, &provider_id, cancellation, deadline)
+                .await?;
         Err(V3ProviderError::HttpStatus {
             response: Box::new(V3ProviderHttpFailure {
                 request_id,

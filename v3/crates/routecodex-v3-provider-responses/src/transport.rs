@@ -559,8 +559,8 @@ pub fn build_v3_transport_13_responses_request_from_wire_parts(
                 "type".to_string(),
                 Value::String("response.create".to_string()),
             );
-            Ok(
-                v3_transport_13_request(V3Transport13ResponsesRequestKind::WebSocketV2 {
+            Ok(v3_transport_13_request(
+                V3Transport13ResponsesRequestKind::WebSocketV2 {
                     request_id,
                     provider_id,
                     canonical_model_id: target.canonical_model_id,
@@ -571,8 +571,8 @@ pub fn build_v3_transport_13_responses_request_from_wire_parts(
                     initial_concurrency_budget,
                     cancellation: None,
                     compatibility_profile,
-                }),
-            )
+                },
+            ))
         }
     }
 }
@@ -923,8 +923,8 @@ impl ResponsesTransport for ProviderResponsesTransport {
             attempt_key.as_ref(),
         )
         .await?;
-        let _in_flight =
-            crate::in_flight_tracker::V3InFlightTracker::process_shared().enter(&request.provider_key());
+        let _in_flight = crate::in_flight_tracker::V3InFlightTracker::process_shared()
+            .enter(&request.provider_key());
         let auth_carrier = request.auth_carrier;
         let client = if request.client_identity_headers_forwarded {
             &self.same_origin_client

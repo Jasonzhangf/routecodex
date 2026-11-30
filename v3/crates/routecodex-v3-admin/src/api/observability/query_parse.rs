@@ -1,9 +1,7 @@
-use super::dto::{QueryRow, RecordQuery};
-use super::row_projection::{
-    attempt_status_code, row_error_origin_opt, row_status_code,
-};
-use super::provider_usage::{CalendarPeriod, ProviderUsageQuery, ProviderUsageSourceFilters};
 use super::super::timeseries::local_day_start;
+use super::dto::{QueryRow, RecordQuery};
+use super::provider_usage::{CalendarPeriod, ProviderUsageQuery, ProviderUsageSourceFilters};
+use super::row_projection::{attempt_status_code, row_error_origin_opt, row_status_code};
 use axum::extract::RawQuery;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -429,7 +427,6 @@ impl RecordQuery {
         (primary, row.updated_epoch_ms)
     }
 }
-
 
 pub(crate) fn query_params(raw_query: &RawQuery) -> HashMap<String, String> {
     raw_query

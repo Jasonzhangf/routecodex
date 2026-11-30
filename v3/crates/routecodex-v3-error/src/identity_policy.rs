@@ -262,8 +262,7 @@ pub fn evaluate_identity_policy(input: IdentityPolicyInput<'_>) -> IdentityPolic
             next_health.recoverable_5xx_streak =
                 next_health.recoverable_5xx_streak.saturating_add(1);
             next_health.auth_quota_streak = 0;
-            if next_health.recoverable_5xx_streak >= input.policy.recoverable_5xx_streak_threshold
-            {
+            if next_health.recoverable_5xx_streak >= input.policy.recoverable_5xx_streak_threshold {
                 let until_ms = input
                     .now_ms
                     .saturating_add(input.policy.recoverable_5xx_cooldown_ms);
@@ -280,7 +279,9 @@ pub fn evaluate_identity_policy(input: IdentityPolicyInput<'_>) -> IdentityPolic
             next_health.recoverable_5xx_streak = 0;
             if next_health.auth_quota_streak >= input.policy.auth_quota_401_402_403_streak_threshold
             {
-                let until_ms = input.now_ms.saturating_add(input.policy.auth_quota_cooldown_ms);
+                let until_ms = input
+                    .now_ms
+                    .saturating_add(input.policy.auth_quota_cooldown_ms);
                 next_health.cooldown_until_ms = Some(until_ms);
                 next_health.cooldown_kind = Some(CooldownKind::AuthQuota);
                 diagnostic_event = Some(PolicyDiagnosticEvent::CooldownEntered {

@@ -6,7 +6,12 @@ async fn transient_terminal_projection_releases_action_admission() {
     let scope = "transient_terminal_projection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
+    let selected = match resolve_target(
+        &manifest,
+        scope,
+        &std::collections::BTreeMap::new(),
+        &health,
+    ) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -109,7 +114,12 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
+    let selected = match resolve_target(
+        &manifest,
+        scope,
+        &std::collections::BTreeMap::new(),
+        &health,
+    ) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -206,7 +216,12 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
+    let selected = match resolve_target(
+        &manifest,
+        scope,
+        &std::collections::BTreeMap::new(),
+        &health,
+    ) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -348,7 +363,12 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
     let scope = "final_provider_http_projection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &std::collections::BTreeMap::new(), &health) {
+    let selected = match resolve_target(
+        &manifest,
+        scope,
+        &std::collections::BTreeMap::new(),
+        &health,
+    ) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };

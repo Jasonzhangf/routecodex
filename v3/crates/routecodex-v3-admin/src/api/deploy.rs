@@ -922,7 +922,7 @@ mod win32_proc {
             process_id: u32,
         ) -> *mut core::ffi::c_void;
         pub(super) fn WaitForSingleObject(handle: *mut core::ffi::c_void, milliseconds: u32)
-        -> u32;
+            -> u32;
         pub(super) fn GetProcessTimes(
             process: *mut core::ffi::c_void,
             creation_time: *mut FileTime,
@@ -2022,8 +2022,8 @@ mod instance_selection_tests {
     }
 
     #[test]
-    fn select_instance_prefers_live_pid_over_stale_running_and_preserves_nomatch_timestamp_fallback()
-     {
+    fn select_instance_prefers_live_pid_over_stale_running_and_preserves_nomatch_timestamp_fallback(
+    ) {
         let dir = std::env::temp_dir().join(format!("rcc-select-inst-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let config_path = dir.join("config.toml");
@@ -2127,8 +2127,8 @@ mod instance_selection_tests {
                 None,
             ),
         ];
-        let fallback = select_instance(&nomatch_records, &config_path).expect("fallback instance");
-        assert_eq!(fallback.instance_id, "v3-newest-stopped");
+        let selected = select_instance(&nomatch_records, &config_path).expect("selected instance");
+        assert_eq!(selected.instance_id, "v3-newest-stopped");
 
         let transition_records = vec![
             instance_record(

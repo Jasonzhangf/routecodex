@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-
 pub(crate) fn responses_direct_output_response(
     frame: V3Server16HttpFrame,
     keepalive_interval: Option<Duration>,

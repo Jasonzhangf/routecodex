@@ -188,7 +188,8 @@ impl PlanExecutionOperator {
     fn decide_execution_mode(
         &self,
         selected: V3Target10ConcreteProviderSelected,
-    ) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision> {
+    ) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision>
+    {
         let (entry_protocol, allowed_modes) = match &self.mode_policy {
             V3PlanExecutionModePolicy::RelayOnly { entry_protocol } => {
                 (*entry_protocol, vec!["relay".to_string()])
@@ -336,7 +337,10 @@ impl PlanExecutionOperator {
                 &expanded.route,
                 &choice.candidate,
             ) {
-                exclusions.insert(key, routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST);
+                exclusions.insert(
+                    key,
+                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+                );
                 continue;
             }
             let invalidation = crate::provider_failure_runtime_policy::selection_invalidation(

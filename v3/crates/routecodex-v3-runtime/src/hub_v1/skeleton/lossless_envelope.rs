@@ -123,11 +123,15 @@ mod tests {
     fn outbound_project_emits_warning_and_omits_unmapped_without_abort() {
         let mut canonical = Map::new();
         canonical.insert("model".to_string(), json!("gpt-5.5"));
-        canonical.insert("messages".to_string(), json!([{"role": "user", "content": "hi"}]));
+        canonical.insert(
+            "messages".to_string(),
+            json!([{"role": "user", "content": "hi"}]),
+        );
         canonical.insert("custom_business_hint".to_string(), json!("keep-going"));
 
         let mut ext = ProtocolExtensions::default();
-        ext.fields.insert("metadata".to_string(), json!({"trace": "1"}));
+        ext.fields
+            .insert("metadata".to_string(), json!({"trace": "1"}));
 
         let envelope = LosslessEnvelope::new(Value::Object(canonical), ext);
         let spec = CompiledAllowlistSpec {

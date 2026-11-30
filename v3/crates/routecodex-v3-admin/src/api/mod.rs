@@ -105,22 +105,30 @@ async fn static_serve(State(state): State<AppState>, uri: axum::http::Uri) -> Re
         "styles.css" => (crate::STATIC_STYLE_CSS, "text/css; charset=utf-8"),
         "styles/tokens.css" => (crate::STATIC_STYLE_TOKENS_CSS, "text/css; charset=utf-8"),
         "styles/shell.css" => (crate::STATIC_STYLE_SHELL_CSS, "text/css; charset=utf-8"),
-        "styles/components.css" => (crate::STATIC_STYLE_COMPONENTS_CSS, "text/css; charset=utf-8"),
+        "styles/components.css" => (
+            crate::STATIC_STYLE_COMPONENTS_CSS,
+            "text/css; charset=utf-8",
+        ),
         "styles/responsive-cards.css" => (
             crate::STATIC_STYLE_RESPONSIVE_CARDS_CSS,
             "text/css; charset=utf-8",
         ),
-        "styles/views/usage.css" => (crate::STATIC_STYLE_VIEW_USAGE_CSS, "text/css; charset=utf-8"),
-        "styles/views/routes.css" => {
-            (crate::STATIC_STYLE_VIEW_ROUTES_CSS, "text/css; charset=utf-8")
-        }
+        "styles/views/usage.css" => (
+            crate::STATIC_STYLE_VIEW_USAGE_CSS,
+            "text/css; charset=utf-8",
+        ),
+        "styles/views/routes.css" => (
+            crate::STATIC_STYLE_VIEW_ROUTES_CSS,
+            "text/css; charset=utf-8",
+        ),
         "styles/views/providers.css" => (
             crate::STATIC_STYLE_VIEW_PROVIDERS_CSS,
             "text/css; charset=utf-8",
         ),
-        "styles/views/deploy.css" => {
-            (crate::STATIC_STYLE_VIEW_DEPLOY_CSS, "text/css; charset=utf-8")
-        }
+        "styles/views/deploy.css" => (
+            crate::STATIC_STYLE_VIEW_DEPLOY_CSS,
+            "text/css; charset=utf-8",
+        ),
         "vendor/ambient.css" => (crate::STATIC_VENDOR_AMBIENT_CSS, "text/css; charset=utf-8"),
         "app/core.js" => (crate::STATIC_APP_CORE_JS, "text/javascript; charset=utf-8"),
         "app/shell.js" => (crate::STATIC_APP_SHELL_JS, "text/javascript; charset=utf-8"),

@@ -9,7 +9,7 @@ const sourceRoot = process.env.ROUTECODEX_V3_RELAY_HOOK_SOURCE_ROOT
   : resolve(scriptDir, '..', '..');
 const typesPath = join(sourceRoot, 'crates/routecodex-v3-config/src/types.rs');
 const validatePath = join(sourceRoot, 'crates/routecodex-v3-config/src/validate.rs');
-const hookPath = join(sourceRoot, 'crates/routecodex-v3-runtime/src/hub_v1/resource_hooks.rs');
+const hookPath = join(sourceRoot, 'crates/routecodex-v3-runtime/src/hub_v1/skeleton/resource_hooks.rs');
 const types = readFileSync(typesPath, 'utf8');
 const validate = readFileSync(validatePath, 'utf8');
 const hooks = readFileSync(hookPath, 'utf8');

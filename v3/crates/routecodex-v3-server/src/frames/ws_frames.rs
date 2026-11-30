@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
-
 #[derive(Clone, Debug)]
 pub(crate) struct V3ModelClientNoResponse {
     pub(crate) streaming: bool,
@@ -85,7 +84,6 @@ fn append_v3_model_no_response_diagnostic(
         emit_v3_debug_sink_console_failure(state, &error);
     }
 }
-
 
 #[derive(Clone, Copy)]
 pub(crate) struct V3ProviderTerminalEvidence<'a> {

@@ -12,11 +12,11 @@ use routecodex_v3_error::{
     V3ExternalErrorLink, V3ProviderFailureSessionScope, V3ProviderHealthScope,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureAction,
-    V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderFailureRecord,
-    V3ProviderHealthListenerScope, V3ProviderHealthStore, V3ProviderKeyHealthProjection,
-    V3ProviderRecoveryKind, V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
-    V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
+    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderError,
+    V3ProviderFailureAction, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
+    V3ProviderFailureRecord, V3ProviderHealthListenerScope, V3ProviderHealthStore,
+    V3ProviderKeyHealthProjection, V3ProviderRecoveryKind, V3ProviderSchedulingProjection,
+    V3ProviderSchedulingReader, V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionContext, V3StickySelectionScope, V3Target09CandidateSetExpanded,
@@ -463,7 +463,8 @@ pub(crate) struct V3RelayProviderFailurePolicyContext<'ctx> {
     pub(crate) deterministic_sample: u64,
 }
 
-pub(crate) const V3_RETRY_BACKOFF_SCHEDULE_MS: [u64; 6] = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
+pub(crate) const V3_RETRY_BACKOFF_SCHEDULE_MS: [u64; 6] =
+    [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 
 pub(crate) fn record_candidate_attempt_failure(
     failed_candidates: &mut BTreeMap<String, u8>,
@@ -511,7 +512,8 @@ pub(crate) async fn wait_before_retry_switch(
     if now >= residence_deadline {
         return V3RetryBackoffOutcome::ResidenceDeadlineExceeded;
     }
-    let delay_ms = V3_RETRY_BACKOFF_SCHEDULE_MS[(*backoff_step).min(V3_RETRY_BACKOFF_SCHEDULE_MS.len() - 1)];
+    let delay_ms =
+        V3_RETRY_BACKOFF_SCHEDULE_MS[(*backoff_step).min(V3_RETRY_BACKOFF_SCHEDULE_MS.len() - 1)];
     *backoff_step = backoff_step.saturating_add(1);
     let target = now + Duration::from_millis(delay_ms);
     let sleep_until = target.min(residence_deadline);
@@ -1681,11 +1683,9 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 );
             }
         }
-        state.failed_candidates.extend(
-            excluded_with_failed
-                .iter()
-                .map(|(k, v)| (k.clone(), *v)),
-        );
+        state
+            .failed_candidates
+            .extend(excluded_with_failed.iter().map(|(k, v)| (k.clone(), *v)));
     }
     let resolution = reselect_from_captured_target_plan(
         context,

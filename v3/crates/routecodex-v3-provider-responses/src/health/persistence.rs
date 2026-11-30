@@ -329,7 +329,7 @@ pub(super) fn start_provider_health_persistence(
                 )),
                 Vec::new(),
                 Vec::new(),
-            ))
+            ));
         }
     };
     if let Err(error) = coordinator.reset_probe_schedule_for_startup() {

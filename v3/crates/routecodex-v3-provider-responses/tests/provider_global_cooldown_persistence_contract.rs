@@ -579,13 +579,13 @@ fn assert_persisted_429_recovery(advisory: bool) {
             .all(|entry| entry.state != "probing"),
         "restart cannot inherit an active physical owner"
     );
-    let permit = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .unwrap();
-    assert!(restored
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, now)
-        .unwrap());
+    assert!(
+        restored
+            .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
+            .unwrap()
+            .is_none(),
+        "timer-only 429 recovery clears without requiring a separate cooldown probe"
+    );
     restored.flush_persistence().unwrap();
     drop(restored);
     let restored =

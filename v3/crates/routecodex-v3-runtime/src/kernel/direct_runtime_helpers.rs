@@ -1113,8 +1113,36 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
     episode: Option<&mut V3ActiveKeyEpisode>,
     witness: Option<&V3ExternalHttpWitness>,
 ) -> Result<V3DirectProviderFailurePolicyResult, DirectPolicyFailure> {
+    run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
+        context,
+        selected,
+        source,
+        status,
+        state,
+        active_keys,
+        episode,
+        witness,
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<
+    R: V3ProviderAvailabilityReader,
+>(
+    context: &V3DirectProviderFailurePolicyContext<'_, R>,
+    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
+    source: V3Error01SourceRaised,
+    status: u16,
+    state: &mut V3DirectProviderFailurePolicyState<'_>,
+    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+    episode: Option<&mut V3ActiveKeyEpisode>,
+    witness: Option<&V3ExternalHttpWitness>,
+    dispatched: bool,
+) -> Result<V3DirectProviderFailurePolicyResult, DirectPolicyFailure> {
     let source = if episode.is_some() {
-        routecodex_v3_error::normalize_v3_active_key_failure_source(source, true)
+        routecodex_v3_error::normalize_v3_active_key_failure_source(source, dispatched)
     } else {
         source
     };
@@ -1134,7 +1162,7 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
             selected,
             &result.decision.exhaustion.local_action.classified.source,
             witness,
-            true,
+            dispatched,
         );
     }
     let (Some(active_keys), Some(episode)) = (active_keys, episode) else {
@@ -1144,7 +1172,7 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
         classify_v3_active_key_failure, plan_v3_active_key_recovery, V3ActiveKeyFailureClass,
         V3ActiveKeyRecoveryAction,
     };
-    let class = classify_v3_active_key_failure(&original_source, true);
+    let class = classify_v3_active_key_failure(&original_source, dispatched);
     if class == V3ActiveKeyFailureClass::Neutral {
         episode.cancel();
         return Ok(result);
