@@ -52,6 +52,7 @@ enum Outcome {
     Truncated,
     InvalidJson,
     Empty,
+    #[allow(dead_code)] // Optional slow-response scenario supported by the shared peer.
     Slow,
     Refusal,
     ContentFilter,

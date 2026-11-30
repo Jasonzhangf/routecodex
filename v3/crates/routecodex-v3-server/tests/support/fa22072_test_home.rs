@@ -22,6 +22,7 @@ pub struct TestHomeGuard {
 }
 
 impl TestHomeGuard {
+    #[allow(dead_code)] // Only sample-audit consumers need this shared helper.
     pub fn codex_samples_root(&self, port: u16) -> PathBuf {
         self.path
             .join(".rcc")

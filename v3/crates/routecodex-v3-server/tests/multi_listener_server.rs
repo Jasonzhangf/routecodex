@@ -1731,6 +1731,7 @@ async fn read_raw_content_length_response(socket: &mut TcpStream) -> Vec<u8> {
     wire
 }
 
+#[allow(dead_code)] // Raw HTTP fixtures may use this decoder instead of reqwest.
 fn decode_chunked_http_body(body: &[u8]) -> Vec<u8> {
     let mut cursor = 0;
     let mut decoded = Vec::new();

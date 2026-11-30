@@ -132,8 +132,9 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
     }
     let raw_input = object.get("input")?.as_str()?.trim();
     let wrapper = if raw_input.starts_with('"') {
-        let encoded_wrapper =
-            String::deserialize(&mut serde_json::Deserializer::from_str(raw_input)).ok()?;
+        let mut de = serde_json::Deserializer::from_str(raw_input);
+        let encoded_wrapper = String::deserialize(&mut de).ok()?;
+        de.end().ok()?;
         parse_v3_resp03_unambiguous_object(&encoded_wrapper)?
     } else {
         parse_v3_resp03_unambiguous_object(raw_input)?
@@ -3106,6 +3107,34 @@ mod tests;
 #[cfg(test)]
 mod canonical_govern_registry_tests {
     use super::*;
+
+    #[test]
+    fn p5_ws2_encoded_custom_wrapper_unwraps_complete_json() {
+        let encoded =
+            serde_json::to_string(r#"{"input":"native input","reason":"call the tool"}"#).unwrap();
+        let mut call = json!({"type":"custom_tool_call","name":"apply_patch","input":encoded});
+        assert_eq!(
+            v3_custom_tool_thinking_wrapper_at_resp03(call.as_object().unwrap())
+                .unwrap()
+                .1,
+            "native input"
+        );
+        strip_v3_tool_thinking_fields_from_json_at_resp03(&mut call);
+        assert_eq!(call["input"], "native input");
+    }
+
+    #[test]
+    fn p5_ws2_encoded_custom_wrapper_trailing_data_preserves_raw_input() {
+        let encoded =
+            serde_json::to_string(r#"{"input":"native input","reason":"call the tool"}"#).unwrap();
+        for suffix in [" trailing", " {}", " null", "\"second string\""] {
+            let raw = format!("  {encoded}{suffix}\n");
+            let mut call = json!({"type":"custom_tool_call","name":"apply_patch","input":raw});
+            assert!(v3_custom_tool_thinking_wrapper_at_resp03(call.as_object().unwrap()).is_none());
+            strip_v3_tool_thinking_fields_from_json_at_resp03(&mut call);
+            assert_eq!(call["input"], raw);
+        }
+    }
 
     #[test]
     fn p5_ws2_resp03_disabled_policy_preserves_payload_arc_and_argument_text() {

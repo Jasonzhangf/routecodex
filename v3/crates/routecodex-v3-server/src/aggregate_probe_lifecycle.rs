@@ -328,6 +328,9 @@ mod tests {
     fn test_manifest() -> Arc<V3Config05ManifestPublished> {
         Arc::new(V3Config05ManifestPublished {
             version: 3,
+            scope_fingerprint: Default::default(),
+            provider_scope_fingerprint: Default::default(),
+            listener_scope_fingerprints: Default::default(),
             hub_v1: None,
             servers: Default::default(),
             providers: Default::default(),

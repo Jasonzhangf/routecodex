@@ -1829,12 +1829,12 @@ features:
   - A provider model may declare a timezone-aligned availability window with guarded edges; outside it the candidate is excluded from Target10 selection as a hard admission input with an availability_inactive diagnostic, never as a fallback tier, and the exclusion never mutates provider health
   - One shared admission basis decides selection, the direct send gate, remaining-candidate accounting and recovery probes, so a candidate that Target10 admitted is never refused at send and a window-inactive sibling never counts as an alternative or inflates the single-candidate automatic-cooldown exemption
   - A recovery or periodic probe is never sent outside the target model's declared availability window, and a pool whose every candidate is outside its window reaches exhaustion without waiting for the window
-  - A pool may declare selection strategy sticky: Target10 then keeps one primary and one standby provider per server+routingGroup+sessionId+pool binding, keyed by providerId+authAlias+modelId. The same session keeps its primary across attempts, uses the standby only when the primary is unusable, and rolls primary/standby only on a health or cooldown exclusion, never on a request-local provider failure; recovery is lazy and never pulls the session back. A fresh session takes the least-held primary in that pool so different sessions spread instead of stacking on the heaviest member, and a single-member pool keeps an empty standby. Sticky state is process-lifetime in-memory per pool with no cross-pool association, and a request without a client control session id creates no binding and keeps the previous selection behavior. Sticky only orders candidates the unchanged health/cooldown/availability/priority rules already admitted, inside the same eligible route tier.
+  - Legacy pool-level sticky.rs is retired. A pool selection strategy of sticky without active_keys creates no session binding and uses priority-tiered smooth-weighted-round-robin (SWRR). Session affinity is owned only by active_keys.rs when active_keys is configured with strategy = "sticky", within the existing eligible priority tier.
   required_gates:
   - npm run test:v3-p5-router-target
   - npm run test:v3-active-key-selection
   - npm run verify:webui-smoke
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target sticky -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target p5_ws2_retired_pool_sticky_does_not_bind_sessions -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test multi_listener_server image_input_blackbox
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target multi_interface_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
@@ -1885,7 +1885,7 @@ features:
   - docs/architecture/wiki/v3-responses-direct-mainline.md
   required_unit:
   - typed Responses request facts preserve client model, capabilities, and deterministic input-token estimate
-  - input-token estimate uses tiktoken BPE with the legacy model-to-encoding table (cl100k fallback), max-merges chat messages and responses context, and omits media payload bytes
+  - input-token estimate uses a zero-clone, zero-allocation borrowed byte-level traversal (ASCII bytes / 4 + non-ASCII bytes / 2), max-merges chat messages and responses context, omits structured media payload bytes, counts stringified JSON as opaque text, and formats numbers on the stack
   - non-default pool match and no-match/default behavior
   - lower explicit precedence wins and only equal-best valid matches are rejected as ambiguous
   - priority, priority-tiered smooth-weighted-round-robin (SWRR), and listener/group/pool isolated round-robin ordering; weighted state is isolated by listener/group/pool/priority, selection state persists

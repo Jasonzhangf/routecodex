@@ -1,5 +1,6 @@
 // feature_id: v3.virtual_router_full_function
 use serde_json::Value;
+use std::io::Write;
 
 use crate::nodes::detect_v3_media_kind;
 
@@ -230,18 +231,7 @@ fn count_responses_context(value: &Value, count: &mut ByteCount) {
 
 fn count_content(value: &Value, count: &mut ByteCount) {
     match value {
-        Value::String(text) => {
-            let trimmed = text.trim();
-            if (trimmed.starts_with('[') && trimmed.ends_with(']'))
-                || (trimmed.starts_with('{') && trimmed.ends_with('}'))
-            {
-                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-                    count_content(&parsed, count);
-                    return;
-                }
-            }
-            count.add_text(text);
-        }
+        Value::String(text) => count.add_text(text),
         Value::Array(items) => {
             for item in items {
                 count_content(item, count);
@@ -272,7 +262,13 @@ fn count_structured(value: &Value, count: &mut ByteCount) {
     match value {
         Value::Null => {}
         Value::Bool(value) => count.add_text(if *value { "true" } else { "false" }),
-        Value::Number(value) => count.add_text(&value.to_string()),
+        Value::Number(value) => {
+            // A finite JSON number's shortest decimal representation fits in 32 bytes.
+            let mut buffer = [0u8; 32];
+            let mut remaining = &mut buffer[..];
+            write!(&mut remaining, "{value}").expect("JSON number fits the stack buffer");
+            count.ascii += 32 - remaining.len();
+        }
         Value::String(value) => count.add_text(value),
         Value::Array(values) => {
             for value in values {
@@ -295,6 +291,31 @@ fn count_structured(value: &Value, count: &mut ByteCount) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn p5_ws2_large_json_string_tool_output_counts_borrowed_bytes() {
+        let output = serde_json::to_string(&json!({"result":"abcd".repeat(262_144)})).unwrap();
+        let expected = (output.len() / 4) as u64;
+        let request = json!({"input":[{"type":"function_call_output","output":output}]});
+        assert_eq!(estimate_v3_request_tokens(&request), expected);
+        assert_eq!(estimate_v3_current_turn_tokens(&request), expected);
+    }
+
+    #[test]
+    fn p5_ws2_structured_numbers_match_decimal_byte_count() {
+        for value in [
+            json!(i64::MIN),
+            json!(u64::MAX),
+            json!(f64::MAX),
+            json!(1.25),
+            json!(-0.0),
+        ] {
+            let mut count = ByteCount::default();
+            count_structured(&value, &mut count);
+            assert_eq!(count.ascii, value.to_string().len());
+            assert_eq!(count.non_ascii, 0);
+        }
+    }
 
     #[test]
     fn p5_ws2_token_ascii_non_ascii_byte_formula() {

@@ -64,6 +64,7 @@ fn observation_clock() -> (Arc<ObservationClock>, u64) {
     (Arc::new(ObservationClock(AtomicU64::new(now_ms))), now_ms)
 }
 
+#[allow(dead_code)] // Clock helper for manual-probe variants of this shared fixture.
 fn advance_clock_after_manual_probe(clock: &ObservationClock) {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

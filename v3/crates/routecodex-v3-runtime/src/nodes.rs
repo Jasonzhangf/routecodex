@@ -2003,7 +2003,7 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
     }
 
     #[test]
-    fn v3_routing_token_estimate_omits_stringified_media_payloads() {
+    fn v3_routing_token_estimate_counts_stringified_media_as_opaque_text() {
         let base_input = serde_json::to_string(&json!([
             { "type": "input_text", "text": "Summarize this clip." }
         ]))
@@ -2040,9 +2040,13 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
         )
         .input_tokens;
 
-        assert!(
-            video_tokens <= base_tokens + 12,
-            "V3 routing token estimate must omit stringified media/base64 bytes like the V2 Rust estimator; base={base_tokens}, video={video_tokens}"
+        assert_eq!(
+            base_tokens,
+            (base["input"].as_str().unwrap().len() / 4) as u64
+        );
+        assert_eq!(
+            video_tokens,
+            (with_video["input"].as_str().unwrap().len() / 4) as u64
         );
     }
 }

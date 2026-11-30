@@ -1,5 +1,3 @@
-use super::*;
-
 fn record(
     observability: &V3WebuiObservability,
     event_type: V3ObsEventType,

@@ -19,6 +19,7 @@ pub(crate) const V3_WEBUI_HISTORY_MAX_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct V3WebuiObservability {
     pub(crate) inner: Arc<std::sync::Mutex<V3WebuiObservabilityInner>>,
+    #[cfg_attr(test, allow(dead_code))] // Production exposes this path to console readers.
     pub(crate) persistence_path: Option<Arc<std::path::PathBuf>>,
     pub(crate) persistence_writer: Option<V3WebuiObservabilityPersistenceWriter>,
     pub(crate) alarm: Arc<RwLock<Option<String>>>,
@@ -123,9 +124,9 @@ impl V3WebuiObservabilityGapQueue {
 pub(crate) struct V3WebuiObservabilityPersistenceWriter {
     pub(crate) gaps: V3WebuiObservabilityGapQueue,
     pub(crate) alarm: Arc<RwLock<Option<String>>>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // Retained by the writer and inspected by selected fixture consumers.
     pub(crate) pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // Configures the writer; not every fixture reads it back.
     pub(crate) history_max_bytes: u64,
     pub(crate) lifecycle: Arc<V3WebuiObservabilityPersistenceWriterLifecycle>,
 }
@@ -740,7 +741,7 @@ impl V3WebuiObservability {
         handle
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // Available to console readers; unit consumers use explicit paths.
     pub(crate) fn persistence_path(&self) -> Option<PathBuf> {
         self.persistence_path.as_deref().cloned()
     }
@@ -760,7 +761,7 @@ impl V3WebuiObservability {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // Synchronous lifecycle helper for consumers outside async shutdown.
     pub(crate) fn close_persistence(&self) -> Result<(), String> {
         match self.persistence_writer.as_ref() {
             Some(writer) => writer.close(),
@@ -802,6 +803,7 @@ impl V3WebuiObservability {
     /// Record a lifecycle event, upserting the mutable row for requestKey.
     /// Returns Ok(sequence) on success; Err(e) is explicit and never becomes success.
     #[cfg(test)]
+    #[allow(dead_code)] // Test convenience API; current tests use observed records directly.
     pub(crate) fn record(
         &self,
         event_type: V3ObsEventType,

@@ -1,3 +1,4 @@
+#[allow(dead_code)] // Shared fixture consumers select only the helpers they need.
 const HUB_V1_FIXED_NODES: &[&str] = &[
     "V3HubReqInbound01ClientRaw",
     "V3HubReqInbound02Normalized",
@@ -16,6 +17,7 @@ const HUB_V1_FIXED_NODES: &[&str] = &[
     "V3ServerRespOutbound06ClientFrame",
 ];
 
+#[allow(dead_code)] // Some consumers supply their own pipeline declaration.
 pub fn hub_v1_test_declaration() -> String {
     let mut order = 0u32;
     let hooks = HUB_V1_FIXED_NODES
@@ -57,10 +59,12 @@ hooks = [
 /// probes and cooldown receipts. The Chat Process continuation is therefore
 /// pinned off unless the calling test injects its own typed limit, so an
 /// unrelated case cannot see an extra execution.
+#[allow(dead_code)] // Not every fixture consumer starts a managed server.
 pub fn pin_test_process_refill_off() {
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
 }
 
+#[allow(dead_code)] // Some consumers supply their own server execution policy.
 pub fn hub_v1_server_execution(server_id: &str) -> String {
     pin_test_process_refill_off();
     format!(

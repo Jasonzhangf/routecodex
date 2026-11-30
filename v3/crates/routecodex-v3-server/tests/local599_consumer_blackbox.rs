@@ -74,6 +74,7 @@ enum AttemptMode {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)] // Included server tests use a different subset of these receipts.
 struct AttemptReceipt {
     mode: AttemptMode,
     request_id: String,
@@ -490,6 +491,7 @@ async fn run_local599_case(
     (output, upstream, health, transport, shutdown)
 }
 
+#[allow(dead_code)] // Used when this fixture is included by server unit tests.
 pub(crate) async fn output_for_server(
     fail: bool,
 ) -> routecodex_v3_runtime::V3ResponsesRelayRuntimeOutput {

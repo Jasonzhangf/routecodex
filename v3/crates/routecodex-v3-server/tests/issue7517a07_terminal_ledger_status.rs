@@ -1116,6 +1116,7 @@ async fn issue7517a07_direct_sse_distinct_failed_terminal_preserves_its_cause() 
     .await;
 }
 
+#[allow(dead_code)] // Retained cancellation scenario helper, separate from failed-terminal cases.
 async fn assert_direct_sse_cancelled_terminal_preserves_cause() {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();

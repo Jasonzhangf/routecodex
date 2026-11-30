@@ -19,8 +19,6 @@ mod test_home;
 mod test_ports;
 static LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 
-const FINAL_PROVIDER_ERROR_BODY: &str = r#"{"error":{"message":"controlled provider failure"}}"#;
-
 struct Upstream {
     calls: AtomicUsize,
     fail: bool,
@@ -76,6 +74,7 @@ struct Entry {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)] // Some cases assert transport errors and print this receipt on failure.
 struct ClientResponse {
     status: reqwest::StatusCode,
     body: String,

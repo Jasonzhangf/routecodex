@@ -396,12 +396,10 @@ async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
 
     entry.release_provider();
     let mut received = Vec::new();
-    let mut aborted = false;
     loop {
         match tokio::time::timeout(Duration::from_secs(5), body.next()).await {
             Ok(Some(Ok(chunk))) => received.extend_from_slice(&chunk),
             Ok(Some(Err(_))) | Err(_) => {
-                aborted = true;
                 break;
             }
             Ok(None) => break,
