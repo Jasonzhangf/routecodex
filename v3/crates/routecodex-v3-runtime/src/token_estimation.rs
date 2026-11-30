@@ -20,7 +20,7 @@ impl ByteCount {
     }
 
     fn add_text_excluding_json_media(&mut self, text: &str) {
-        let trimmed = text.trim();
+        let trimmed = trim_rfc8259_ws(text);
         if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
             || !is_valid_json_container_no_alloc(trimmed.as_bytes())
         {
@@ -150,10 +150,46 @@ impl ByteCount {
 }
 
 #[inline]
+fn is_rfc8259_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+#[inline]
+fn trim_rfc8259_ws(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    while start < bytes.len() && is_rfc8259_ws(bytes[start]) {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    while end > start && is_rfc8259_ws(bytes[end - 1]) {
+        end -= 1;
+    }
+    &text[start..end]
+}
+
+#[inline]
+fn stack_push_bit(stack: &mut [u64; 8], depth: usize, is_object: bool) {
+    let word = depth / 64;
+    let bit = depth % 64;
+    if is_object {
+        stack[word] |= 1u64 << bit;
+    } else {
+        stack[word] &= !(1u64 << bit);
+    }
+}
+
+#[inline]
+fn stack_top_is_object(stack: &[u64; 8], depth: usize) -> bool {
+    let idx = depth - 1;
+    (stack[idx / 64] & (1u64 << (idx % 64))) != 0
+}
+
+#[inline]
 fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
-    // Stack-only RFC 8259 JSON structural check (zero heap allocations, bounded nesting).
-    const MAX_DEPTH: usize = 64;
-    let mut stack = [0u8; MAX_DEPTH]; // b'{' or b'['
+    // Stack-only RFC 8259 JSON structural check (zero heap allocations, 64-byte bitset = 512 levels).
+    const MAX_DEPTH: usize = 512;
+    let mut stack = [0u64; 8];
     let mut depth = 0usize;
     let mut i = 0usize;
     let mut expect_value = true;
@@ -163,7 +199,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
 
     while i < bytes.len() {
         let b = bytes[i];
-        if b.is_ascii_whitespace() {
+        if is_rfc8259_ws(b) {
             i += 1;
             continue;
         }
@@ -179,7 +215,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
         }
         if expect_key_or_end {
             if b == b'}' {
-                if !allow_empty_close || depth == 0 || stack[depth - 1] != b'{' {
+                if !allow_empty_close || depth == 0 || !stack_top_is_object(&stack, depth) {
                     return false;
                 }
                 depth -= 1;
@@ -210,7 +246,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     if depth >= MAX_DEPTH {
                         return false;
                     }
-                    stack[depth] = b'{';
+                    stack_push_bit(&mut stack, depth, true);
                     depth += 1;
                     expect_value = false;
                     expect_key_or_end = true;
@@ -221,14 +257,14 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     if depth >= MAX_DEPTH {
                         return false;
                     }
-                    stack[depth] = b'[';
+                    stack_push_bit(&mut stack, depth, false);
                     depth += 1;
                     expect_value = true;
                     allow_empty_close = true;
                     i += 1;
                 }
                 b']' => {
-                    if !allow_empty_close || depth == 0 || stack[depth - 1] != b'[' {
+                    if !allow_empty_close || depth == 0 || stack_top_is_object(&stack, depth) {
                         return false;
                     }
                     depth -= 1;
@@ -283,7 +319,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                 if depth == 0 {
                     return false;
                 }
-                if stack[depth - 1] == b'{' {
+                if stack_top_is_object(&stack, depth) {
                     expect_key_or_end = true;
                 } else {
                     expect_value = true;
@@ -292,7 +328,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                 i += 1;
             }
             b'}' => {
-                if depth == 0 || stack[depth - 1] != b'{' {
+                if depth == 0 || !stack_top_is_object(&stack, depth) {
                     return false;
                 }
                 depth -= 1;
@@ -302,7 +338,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                 }
             }
             b']' => {
-                if depth == 0 || stack[depth - 1] != b'[' {
+                if depth == 0 || stack_top_is_object(&stack, depth) {
                     return false;
                 }
                 depth -= 1;
@@ -318,7 +354,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
         return false;
     }
     while i < bytes.len() {
-        if !bytes[i].is_ascii_whitespace() {
+        if !is_rfc8259_ws(bytes[i]) {
             return false;
         }
         i += 1;

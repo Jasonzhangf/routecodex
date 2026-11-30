@@ -2111,6 +2111,29 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                 ],
                 "tools": []
             }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "messages": [
+                    { "role": "user", "content": format!(r#"[{{"file_data":{{"mime_type":"image/png","file_uri":"https://example.test/{large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": format!(
+                            r#"{{"meta":{}{}0{}{},"fileData":{{"mimeType":"image/png","fileUri":"https://example.test/{large_payload}"}}}}"#,
+                            "[".repeat(65),
+                            "",
+                            "",
+                            "]".repeat(65)
+                        )
+                    }
+                ],
+                "tools": []
+            }),
         ];
         for nested_req in nested_cases {
             let nested_facts = build_v3_router_request_facts_for_entry(
@@ -2145,6 +2168,7 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             large_payload.clone(),
             format!(r#"[Migration note] replace "image_url": "{large_payload}""#),
             format!(r#"[{{"image_url":"https://example.test/{large_payload}"}},]"#),
+            format!("[\x0c{{\"image_url\":\"https://example.test/{large_payload}\"}}]"),
         ] {
             let large_text_req = json!({
                 "model": "gpt-5.6-sol",
