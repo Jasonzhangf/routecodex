@@ -92,7 +92,8 @@ impl ByteCount {
             let is_key = next_non_ws == Some(b':');
             if is_key {
                 let mut key_buf = [0u8; 16];
-                let key_bytes = decode_json_string_prefix_cursor(content, escaped, &mut key_buf);
+                let key_bytes =
+                    decode_json_exact_key_cursor(content, escaped, &mut key_buf).unwrap_or(b"");
                 expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
                 expect_file_data_obj = key_bytes == b"fileData" || key_bytes == b"file_data";
                 expect_media_url_obj = key_bytes == b"image_url"
@@ -592,6 +593,51 @@ fn decode_hex_nibble(byte: u8) -> Option<u8> {
 }
 
 #[inline]
+fn decode_json_exact_key_cursor<'a>(
+    bytes: &[u8],
+    escaped: bool,
+    out: &'a mut [u8],
+) -> Option<&'a [u8]> {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    let mut out_len = 0usize;
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        if out_len >= out.len() {
+            return None;
+        }
+        cursor.idx = next_pos;
+        if b == b'\\' {
+            let (esc, esc_next) = cursor.peek_logical()?;
+            if esc == b'u' {
+                cursor.idx = esc_next;
+                let cp = read_four_hex_cursor(&mut cursor)?;
+                if cp > 0x7f {
+                    return None;
+                }
+                out[out_len] = cp as u8;
+                out_len += 1;
+                continue;
+            }
+            let mapped = match esc {
+                b'/' => b'/',
+                b'\\' => b'\\',
+                b'"' => b'"',
+                _ => return None,
+            };
+            cursor.idx = esc_next;
+            out[out_len] = mapped;
+            out_len += 1;
+            continue;
+        }
+        if b == 0xff {
+            return None;
+        }
+        out[out_len] = b;
+        out_len += 1;
+    }
+    Some(&out[..out_len])
+}
+
+#[inline]
 fn decode_json_string_prefix_cursor<'a>(
     bytes: &[u8],
     escaped: bool,
@@ -606,19 +652,6 @@ fn decode_json_string_prefix_cursor<'a>(
         cursor.idx = next_pos;
         if b == b'\\' {
             if let Some((esc, esc_next)) = cursor.peek_logical() {
-                if esc == b'u' {
-                    let saved = cursor.idx;
-                    cursor.idx = esc_next;
-                    if let (Some((h0, n0)), Some((h1, n1)), Some((h2, n2)), Some((h3, n3))) = (
-                        cursor.peek_logical(),
-                        None::<(u8, usize)>,
-                        None::<(u8, usize)>,
-                        None::<(u8, usize)>,
-                    ) {
-                        let _ = (h0, n0, h1, n1, h2, n2, h3, n3);
-                    }
-                    cursor.idx = saved;
-                }
                 if esc == b'u' {
                     cursor.idx = esc_next;
                     if let Some(cp) = read_four_hex_cursor(&mut cursor) {

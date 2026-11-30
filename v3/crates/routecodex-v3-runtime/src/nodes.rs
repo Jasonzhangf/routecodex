@@ -2125,7 +2125,20 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                         "type": "message",
                         "role": "user",
                         "content": format!(
-                            r#"[{{"type":"input_image","\u0069\u006d\u0061\u0067\u0065\u005f\u0075\u0072\u006c":"\u0064\u0061\u0074\u0061\u003a\u0069\u006d\u0061\u0067\u0065\u002fpng;base64,{large_payload}"}}]"#
+                            r#"[{{"type":"input_image","\u0069\u006d\u0061\u0067\u0065\u005f\u0075\u0072\u006c":"https://cdn.example/image.png?token={large_payload}"}}]"#
+                        )
+                    }
+                ])).unwrap(),
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": serde_json::to_string(&json!([
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": format!(
+                            r#"[{{"payload":"\u0064\u0061\u0074\u0061\u003a\u0069\u006d\u0061\u0067\u0065\u002fpng;base64,{large_payload}"}}]"#
                         )
                     }
                 ])).unwrap(),
@@ -2200,6 +2213,13 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                     "type": "message",
                     "role": "user",
                     "content": format!(r#"[{{"image_url":"https://example.test/{large_payload}"}},]"#)
+                }
+            ])).unwrap(),
+            serde_json::to_string(&json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": format!(r#"[{{"image_url\u00e9":"{large_payload}"}}]"#)
                 }
             ])).unwrap(),
             format!("[\x0c{{\"image_url\":\"https://example.test/{large_payload}\"}}]"),
