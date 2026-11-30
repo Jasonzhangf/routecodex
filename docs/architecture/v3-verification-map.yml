@@ -1885,7 +1885,7 @@ features:
   - docs/architecture/wiki/v3-responses-direct-mainline.md
   required_unit:
   - typed Responses request facts preserve client model, capabilities, and deterministic input-token estimate
-  - input-token estimate uses a zero-clone, zero-allocation borrowed byte-level traversal (ASCII bytes / 4 + non-ASCII bytes / 2), max-merges chat messages and responses context, omits structured media payload bytes, counts stringified JSON as opaque text, and formats numbers on the stack
+  - input-token estimate uses a zero-clone, zero-allocation borrowed byte-level traversal (ASCII bytes / 4 + non-ASCII bytes / 2), max-merges chat messages and responses context, omits structured media payload bytes and recognized data:image/, data:video/, and data:audio/ URIs inside stringified JSON inputs (including escaped slashes), counts ordinary stringified JSON text, and formats numbers on the stack
   - non-default pool match and no-match/default behavior
   - lower explicit precedence wins and only equal-best valid matches are rejected as ambiguous
   - priority, priority-tiered smooth-weighted-round-robin (SWRR), and listener/group/pool isolated round-robin ordering; weighted state is isolated by listener/group/pool/priority, selection state persists

@@ -1979,44 +1979,134 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             "input": base_input,
             "tools": []
         });
-        let stringified = serde_json::to_string(&json!([
-            { "type": "input_text", "text": "Summarize this clip." },
-            {
-                "type": "input_video",
-                "video_url": format!("data:video/mp4;base64,{}", "B".repeat(1_200_000))
-            }
-        ]))
-        .unwrap();
-        let with_video = json!({
-            "model": "gpt-5.6-sol",
-            "input": stringified,
-            "tools": []
-        });
-
         let base_facts = build_v3_router_request_facts_for_entry(
             &base,
             "responses",
             TEST_LONGCONTEXT_THRESHOLD_TOKENS,
         );
-        let video_facts = build_v3_router_request_facts_for_entry(
-            &with_video,
+
+        let large_payload = "B".repeat(1_200_000);
+        let top_level_cases = [
+            serde_json::to_string(&json!([
+                { "type": "input_text", "text": "Summarize this clip." },
+                { "type": "input_video", "video_url": format!("data:video/mp4;base64,{large_payload}") }
+            ]))
+            .unwrap(),
+            serde_json::to_string(&json!([
+                { "type": "input_text", "text": "Summarize this clip." },
+                { "type": "input_image", "image_url": format!("data:image/png;base64,{large_payload}") }
+            ]))
+            .unwrap(),
+            serde_json::to_string(&json!([
+                { "type": "input_text", "text": "Summarize this clip." },
+                { "type": "input_audio", "audio_url": format!("data:audio/wav;base64,{large_payload}") }
+            ]))
+            .unwrap(),
+            format!(
+                r#"[{{"type":"input_text","text":"Summarize this clip."}},{{"type":"input_video","video_url":"data:video\/mp4;base64,{large_payload}"}}]"#
+            ),
+        ];
+
+        let threshold = TEST_LONGCONTEXT_THRESHOLD_TOKENS.expect("longcontext threshold");
+        for stringified in top_level_cases {
+            let req = json!({
+                "model": "gpt-5.6-sol",
+                "input": stringified,
+                "tools": []
+            });
+            let facts = build_v3_router_request_facts_for_entry(
+                &req,
+                "responses",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                facts.input_tokens.saturating_sub(base_facts.input_tokens) <= 12,
+                "total base={} media={}",
+                base_facts.input_tokens,
+                facts.input_tokens
+            );
+            assert!(
+                facts
+                    .current_turn_input_tokens
+                    .saturating_sub(base_facts.current_turn_input_tokens)
+                    <= 12,
+                "current_turn base={} media={}",
+                base_facts.current_turn_input_tokens,
+                facts.current_turn_input_tokens
+            );
+            assert!(
+                facts.current_turn_input_tokens < threshold,
+                "current_turn_input_tokens={} should stay below {}",
+                facts.current_turn_input_tokens,
+                threshold
+            );
+            assert!(
+                !facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "stringified media must not trigger longcontext: {:?}",
+                facts.route_classification.candidates
+            );
+        }
+
+        // Nested function_call_output.output with escaped stringified media must also exclude media bytes.
+        let nested_media_output = format!(
+            r#"[{{"type":"input_image","image_url":"data:image\/png;base64,{large_payload}"}}]"#
+        );
+        let nested_req = json!({
+            "model": "gpt-5.6-sol",
+            "input": [
+                { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
+                { "type": "function_call_output", "call_id": "call_1", "output": nested_media_output }
+            ],
+            "tools": []
+        });
+        let nested_facts = build_v3_router_request_facts_for_entry(
+            &nested_req,
             "responses",
             TEST_LONGCONTEXT_THRESHOLD_TOKENS,
         );
-
         assert!(
-            video_facts
-                .input_tokens
-                .saturating_sub(base_facts.input_tokens)
-                <= 12,
-            "base={} video={}",
-            base_facts.input_tokens,
-            video_facts.input_tokens
+            nested_facts.current_turn_input_tokens < threshold,
+            "nested function_call_output media triggered threshold: {}",
+            nested_facts.current_turn_input_tokens
         );
         assert!(
-            !video_facts.capabilities.contains("longcontext"),
-            "stringified media must not trigger longcontext: {:?}",
-            video_facts.capabilities
+            !nested_facts
+                .route_classification
+                .candidates
+                .iter()
+                .any(|c| c == "longcontext"),
+            "nested stringified media triggered longcontext: {:?}",
+            nested_facts.route_classification.candidates
+        );
+
+        // Control: equally large ordinary text MUST trigger longcontext.
+        let large_text_req = json!({
+            "model": "gpt-5.6-sol",
+            "input": large_payload,
+            "tools": []
+        });
+        let large_text_facts = build_v3_router_request_facts_for_entry(
+            &large_text_req,
+            "responses",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(
+            large_text_facts.current_turn_input_tokens >= threshold,
+            "large ordinary text should meet threshold: {}",
+            large_text_facts.current_turn_input_tokens
+        );
+        assert!(
+            large_text_facts
+                .route_classification
+                .candidates
+                .iter()
+                .any(|c| c == "longcontext"),
+            "large ordinary text must trigger longcontext: {:?}",
+            large_text_facts.route_classification.candidates
         );
     }
 }

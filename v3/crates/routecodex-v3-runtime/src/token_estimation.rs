@@ -79,9 +79,34 @@ impl ByteCount {
 #[inline]
 fn is_data_media_uri_bytes(bytes: &[u8]) -> bool {
     let trimmed = trim_ascii_start(bytes);
-    starts_with_ignore_ascii_case(trimmed, b"data:image/")
-        || starts_with_ignore_ascii_case(trimmed, b"data:video/")
-        || starts_with_ignore_ascii_case(trimmed, b"data:audio/")
+    // Decode at most 12 logical prefix bytes on the stack to handle JSON escapes like `\/`
+    // without allocating.
+    let mut prefix = [0u8; 12];
+    let mut out_len = 0usize;
+    let mut i = 0usize;
+    while i < trimmed.len() && out_len < prefix.len() {
+        if trimmed[i] == b'\\' && i + 1 < trimmed.len() {
+            let escaped = match trimmed[i + 1] {
+                b'/' => Some(b'/'),
+                b'\\' => Some(b'\\'),
+                b'"' => Some(b'"'),
+                _ => None,
+            };
+            if let Some(ch) = escaped {
+                prefix[out_len] = ch;
+                out_len += 1;
+                i += 2;
+                continue;
+            }
+        }
+        prefix[out_len] = trimmed[i];
+        out_len += 1;
+        i += 1;
+    }
+    let head = &prefix[..out_len];
+    starts_with_ignore_ascii_case(head, b"data:image/")
+        || starts_with_ignore_ascii_case(head, b"data:video/")
+        || starts_with_ignore_ascii_case(head, b"data:audio/")
 }
 
 #[inline]
@@ -351,7 +376,7 @@ fn count_responses_context(value: &Value, count: &mut ByteCount) {
 
 fn count_content(value: &Value, count: &mut ByteCount) {
     match value {
-        Value::String(text) => count.add_text(text),
+        Value::String(text) => count.add_text_excluding_json_media(text),
         Value::Array(items) => {
             for item in items {
                 count_content(item, count);
