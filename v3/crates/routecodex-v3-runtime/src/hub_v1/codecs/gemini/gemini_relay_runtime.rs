@@ -946,12 +946,14 @@ impl V3GeminiSseProviderOutcome {
         if self.recorded || self.response_control.has_response_governance_failure()? {
             return Ok(());
         }
-        let source = build_v3_error_01_source_raised(
+        let (_, source) = crate::operation_runner::run_v3_err01_source_raised_operator(
             V3ErrorSourceKind::ProviderFailure,
             "V3ProviderResp14Raw",
             "provider_response_sse_stream",
             reason,
-        );
+            crate::operation_runner::V3Err01SourceInput::Plain,
+        )
+        .map_err(|error| error.to_string())?;
         self.provider_health
             .record_post_commit_provider_stream_failure_from_source_for_interface(
                 &self.failure_session_scope,

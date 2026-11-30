@@ -499,15 +499,17 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 .await,
                 crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
             ) {
+                let (_, deadline_source) =
+                    crate::operation_runner::run_v3_err01_source_raised_operator(
+                        routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
+                        "V3AttemptBudget",
+                        "residence_deadline_exceeded",
+                        "residence deadline exceeded during retry backoff",
+                        crate::operation_runner::V3Err01SourceInput::Plain,
+                    )
+                    .map_err(|error| V3ResponsesRelayRuntimeError::Target(error.to_string()))?;
                 let failure = map_responses_plan_stop_to_failure(
-                    V3PlanExecutionStop::Failed(
-                        routecodex_v3_error::build_v3_error_01_source_raised(
-                            routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
-                            "V3AttemptBudget",
-                            "residence_deadline_exceeded",
-                            "residence deadline exceeded during retry backoff",
-                        ),
-                    ),
+                    V3PlanExecutionStop::Failed(deadline_source),
                     &mut request_execution_control,
                     client_response_transport_intent,
                     attempt_budget.transport_attempts(),
