@@ -9601,11 +9601,11 @@ chains:
   - step_id: v3-op-runner-req-03
     from_node: V3OperationRunnerResolveTarget
     to_node: V3OperationRunnerPlanExecution
-    caller_symbol: execute_v3_relay_runtime_core
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: run_v3_plan_execution_operator_with_probes
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
-    status: runtime_bound
+    caller_symbol: pending
+    caller_file: pending
+    callee_symbol: pending
+    callee_file: pending
+    status: binding_pending
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
       consumes: [v3.route.opaque_target, v3.config.published_manifest]
