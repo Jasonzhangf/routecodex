@@ -1,14 +1,18 @@
 # RouteCodex V3 骨架 + 算子（Operator）逐节点推进计划
 
-> 基线：`origin/main`（`57aa0796cb`）
+> 基线：`origin/main`（`57aa0796cb` -> 已合入 PR #682–#686 至 `2788c7aad5`）
 > 目标：消除 `closure_graph_op` 过渡包装与非算子直连路径，将 Request（9 节点）、Response（5 节点）、Error（6 节点）全量收敛到 `operation_runner` 独立 `Operator` + `DAGPipe` 骨架执行，覆盖 Direct、四协议 Relay 与 SSE/WebSocket 全部真实入口。
 
-## 一、本轮已直接完成接线（已存在算子的未接线位点）
+## 一、已完成接线与合入主线（PR #682–#686）
 
-1. **Direct 与 Relay `Err01` 算子接线（Phase A 已完成核心部分）**：
+1. **Direct 与 Relay `Err01` 全生产入口收口（PR #682，已合入）**：
    - 新增 `build_v3_direct_source_raised_external`（`v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs`），内部调用 `run_v3_err01_source_raised_operator`。
-   - 将 `kernel.rs`（post-selection build error）与 `kernel/v3_direct_core.rs`（post-selection build error 与 provider HTTP error）从直调 `routecodex_v3_error::build_v3_error_01_source_raised_external` 切换为经由 `Err01` 算子构造。
-   - 将 `nodes.rs`（`build_v3_execution_11_protocol_decision_from_v3_target_10` 与 `entry_protocol_wire_protocol`）及 `hub_v1/responses_relay_failures.rs`（`terminal_failure_source`）切换为经由 `run_v3_err01_source_raised_operator` 构造。
+   - 将 Direct（`kernel.rs`、`kernel/v3_direct_core.rs`）与 Relay（`nodes.rs`、`hub_v1/responses_relay_failures.rs`、`openai_chat_relay_runtime.rs`、`gemini_relay_runtime.rs`、`responses_relay_runtime_inner.rs`）全部生产 `Err01` 产生点切换为经由 `run_v3_err01_source_raised_operator` 构造。
+   - 在 `relay_runtime_core.rs` 中将 `CaptureClientJsonOperator` 直接接入 `run_precompiled_request_graph`。
+2. **四协议 Relay JSON 响应收口全算子贯通（PR #683 / #685，已合入）**：
+   - 在 `openai_chat`、`gemini`、`anthropic`、`responses` 全部 4 条 Relay JSON 收口路径中：第 1 步接入 `AdjustProviderPrivateResponseOperator`（`build_provider_resp_compat_02_from_v3_provider_resp_inbound_01`），第 4–5 步接入 `InverseProjectClientResponseOperator` 与 `FrameCommittedClientResponseJsonOperator`，并消融 `responses_relay_json_hooks.rs` 中重复的 `GraphNodeOp`。
+3. **架构调用账本收口（PR #684 / #686，已合入）**：
+   - 将 `v3-op-runner-req-02/05`、`v3-op-runner-resp-03/04`、`v3-op-runner-err-01/05` 共 6 条边由 `binding_pending` 推进为 `runtime_bound`（`binding_pending` 总数由 12 降至 6），并同步 `v3-mainline-caller-flow` wiki。
 
 > 核查注记：经 `impl.*Operator for` 全仓检索，Request（9/9）、Response（5/5，含泛型 `InverseProjectClientResponseOperator<F>` 与 `FrameCommittedClientResponseJsonOperator<F>` / `SseOperator<F>`）、Error（6/6）共计 **20/20 节点均已存在 `Operator` 实现**；当前主要差距在于 Direct/SSE 整图未接线与 Relay 整图仍以 `closure_graph_op` 包装调用。
 

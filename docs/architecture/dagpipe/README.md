@@ -6,7 +6,10 @@
 
 `modules.json` 只记录 DAGPipe 静态图登记状态，不复制节点或 owner 真相。请求、响应、错误是三个独立业务对象源，各自必须有单一输入 ARC 和单一输出 ARC。`provider_interface` 是配置到 target 候选接线的辅助对象流，单独登记在 `graphs/`，不替代三个业务对象源。治理命令递归扫描本目录下所有 `.graph.json`。生命周期由 Runtime/Server 持有，重试启动新尝试，不在静态图中回边。三个 `v3.operation_runner.*.graph.json` 和 provider interface 图已登记。
 
-M2 candidate 已验收 13/20：全部 9 个 request 节点和 4 个 response 节点，frame binding 仅限现有 Responses JSON 路径。resolve_target 和 plan_execution 的 Direct、四协议 Relay、Server non-admitting preplan 调用已通过最终58/58矩阵、Server127/127和Runtime1358项测试。inverse_project_client_response 的普通路径已接线，hosted path 仍待 REQ02。六个 Error 节点已有 Relay SDK 调用，健康 owner 已接入 Err01/02；Direct、disconnect、target-origin Err01 仍待完成。因此剩余7个节点保持 pending acceptance。Direct hooks 保留 payload owner。静态图、SDK slice 和候选验收都不代表完整图执行、Review或main交付已完成。
+M2 candidate 已验收 13/20，并在后续 PR #682–#686 完成扩展接线：
+- **Request（9/9）**：`CaptureClientJsonOperator` 已直接接入 `relay_runtime_core.rs`；`resolve_target` 与 `plan_execution` 的 Direct、四协议 Relay、Server non-admitting preplan 调用已全部接入；`v3-op-runner-req-02/05` 已转为 `runtime_bound`（`v3-op-runner-req-03` 按 `verify:v3-operation-runner-dagpipe` 约束保留 `binding_pending`，`v3-op-runner-req-04` 待整图重排）。
+- **Response（5/5）**：`AdjustProviderPrivateResponseOperator`、`InverseProjectClientResponseOperator` 与 `FrameCommittedClientResponseJsonOperator` 已贯通全部 4 条 Relay JSON 收口路径（Responses / OpenAI Chat / Anthropic / Gemini），`v3-op-runner-resp-03/04` 已转为 `runtime_bound`；`inverse_project_client_response` 的 hosted path（REQ02）与 `v3-responses-sse-tree-03` 仍待收口。
+- **Error（6/6）**：`routecodex-v3-runtime` 全部生产 `Err01` 入口（Direct、四协议 Relay、disconnect/target-origin）均已接入 `run_v3_err01_source_raised_operator`，`v3-op-runner-err-01/05` 已转为 `runtime_bound`。Direct hooks 保留 payload owner。静态图、SDK slice 和候选验收都不代表完整图执行、Review或main交付已完成。
 
 每次只推进一个模块，按以下顺序留下证据：
 
