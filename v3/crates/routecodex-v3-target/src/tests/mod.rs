@@ -3778,147 +3778,6 @@ impl V3ProviderSchedulingReader for AlwaysHealthy {
 }
 
 #[test]
-fn sticky_pool_keeps_one_provider_per_session_across_attempts() {
-    let manifest = sticky_pool_manifest();
-    let target = V3TargetInterpreter::default();
-    let scope = V3StickySelectionScope::new("sticky-keeps-srv", "g", "sticky-keeps-session");
-    let scheduling = AlwaysHealthy;
-
-    let first = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &scheduling,
-            0,
-            0,
-            &scope,
-        )
-        .unwrap();
-    // Walk through every deterministic sample; a sticky session must not drift
-    // to the sibling provider just because the sample changed.
-    for sample in [1_u64, 7, 99, 1_000] {
-        let again = target
-            .select_available_with_health_sticky(
-                expanded_with(&manifest, &target, sample),
-                &scheduling,
-                0,
-                sample,
-                &scope,
-            )
-            .unwrap();
-        assert_eq!(
-            again.candidate.provider_id, first.candidate.provider_id,
-            "a sticky session must keep its provider across attempts (sample {sample})"
-        );
-    }
-}
-
-#[test]
-fn different_sticky_sessions_spread_over_the_pool() {
-    let manifest = sticky_pool_manifest();
-    let target = V3TargetInterpreter::default();
-    let scheduling = AlwaysHealthy;
-    let first = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &scheduling,
-            0,
-            0,
-            &V3StickySelectionScope::new("sticky-spread-srv", "g", "spread-session-1"),
-        )
-        .unwrap();
-    let second = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &scheduling,
-            0,
-            0,
-            &V3StickySelectionScope::new("sticky-spread-srv", "g", "spread-session-2"),
-        )
-        .unwrap();
-    assert_ne!(
-        first.candidate.provider_id, second.candidate.provider_id,
-        "different sessions must spread by hold count, not pile onto the heaviest member"
-    );
-}
-
-#[test]
-fn sticky_pool_rolls_to_standby_when_primary_cools_and_does_not_pull_back() {
-    let manifest = sticky_pool_manifest();
-    let target = V3TargetInterpreter::default();
-    let scope = V3StickySelectionScope::new("sticky-roll-srv", "g", "roll-session");
-    let healthy = AlwaysHealthy;
-
-    struct ACooled;
-    impl V3ProviderSchedulingReader for ACooled {
-        fn scheduling_projection(
-            &self,
-            provider_id: &str,
-            auth_alias: &str,
-            model_id: &str,
-            priority: i32,
-            base_weight: u32,
-            _now_ms: u64,
-        ) -> routecodex_v3_provider_responses::V3ProviderSchedulingProjection {
-            let mut projection =
-                routecodex_v3_provider_responses::V3ProviderSchedulingProjection::new(
-                    provider_id,
-                    "default",
-                    auth_alias,
-                    model_id,
-                    priority,
-                    1_000,
-                    base_weight,
-                );
-            if provider_id == "a" {
-                projection.available = false;
-                projection.blocked_scopes = vec!["provider_key_health_cooldown".to_string()];
-            }
-            projection
-        }
-    }
-
-    let first = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &healthy,
-            0,
-            0,
-            &scope,
-        )
-        .unwrap();
-    assert_eq!(first.candidate.provider_id, "a");
-
-    let rolled = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &ACooled,
-            0,
-            0,
-            &scope,
-        )
-        .unwrap();
-    assert_eq!(
-        rolled.candidate.provider_id, "b",
-        "cooldown must roll to the standby"
-    );
-
-    // Provider a recovers. Recovery is lazy: the session stays on b.
-    let after = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &healthy,
-            0,
-            0,
-            &scope,
-        )
-        .unwrap();
-    assert_eq!(
-        after.candidate.provider_id, "b",
-        "primary recovery must not pull the session back"
-    );
-}
-
-#[test]
 fn sticky_does_not_bind_a_candidate_before_business_success() {
     let mut manifest = sticky_pool_manifest();
     manifest
@@ -4300,7 +4159,7 @@ fn assert_active_choice_race(has_successor: bool) {
 }
 
 #[test]
-fn active_listener_custody_preserves_a_different_pools_legacy_sticky_behavior() {
+fn p5_ws2_retired_pool_sticky_does_not_bind_sessions() {
     let mut manifest = sticky_pool_manifest();
     let tools = manifest
         .route_groups
@@ -4324,10 +4183,6 @@ fn active_listener_custody_preserves_a_different_pools_legacy_sticky_behavior() 
         expanded.active_pools.is_empty(),
         "the selected default pool has no active policy"
     );
-    let scope = V3StickySelectionScope::new("s", "g", "mixed-pool-legacy-session");
-    let expected = target
-        .select_available_with_health_sticky(expanded.clone(), &AlwaysHealthy, 0, 0, &scope)
-        .unwrap();
     let state = V3ActiveKeySelectionState::default();
     let excluded = BTreeSet::new();
     let active = V3ActiveKeySelectionContext {
@@ -4336,7 +4191,11 @@ fn active_listener_custody_preserves_a_different_pools_legacy_sticky_behavior() 
         state: &state,
         excluded: &excluded,
     };
+    let mut seen = BTreeSet::new();
     for sample in 0..8 {
+        let expected = target
+            .select_available_with_health(expanded.clone(), &AlwaysHealthy, 0, sample)
+            .unwrap();
         let actual = target
             .select_available_with_health_active(
                 expanded.clone(),
@@ -4348,30 +4207,23 @@ fn active_listener_custody_preserves_a_different_pools_legacy_sticky_behavior() 
             .unwrap();
         assert_eq!(
             actual.candidate.provider_id, expected.candidate.provider_id,
-            "activating the tools pool must not disable default-pool legacy affinity"
+            "a session must not override ordinary pool sampling"
         );
         assert!(actual.active_selection.is_none());
+        seen.insert(actual.candidate.provider_id);
     }
+    assert_eq!(seen.len(), 2);
 }
 
 #[test]
-fn sticky_binding_survives_request_scoped_candidate_shrink() {
-    // A client model filter can shrink one request's candidate set to a subset
-    // of the pool. The sticky universe is the pool's declared members, so the
-    // session's remembered provider must survive that narrow request.
+fn retired_pool_uses_only_request_scoped_candidates() {
+    // A client model filter narrows only the current request's candidates.
     let manifest = sticky_pool_manifest();
     let target = V3TargetInterpreter::default();
-    let scope = V3StickySelectionScope::new("sticky-shrink-srv", "g", "sticky-shrink-session");
     let scheduling = AlwaysHealthy;
 
     let first = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &scheduling,
-            0,
-            0,
-            &scope,
-        )
+        .select_available_with_health(expanded_with(&manifest, &target, 0), &scheduling, 0, 0)
         .unwrap();
     assert_eq!(first.candidate.provider_id, "a");
 
@@ -4382,31 +4234,25 @@ fn sticky_binding_survives_request_scoped_candidate_shrink() {
         .candidates
         .retain(|candidate| candidate.provider_id != "a");
     let narrowed_selection = target
-        .select_available_with_health_sticky(narrowed, &scheduling, 0, 0, &scope)
+        .select_available_with_health(narrowed, &scheduling, 0, 0)
         .unwrap();
     assert_eq!(
         narrowed_selection.candidate.provider_id, "b",
         "the only eligible member serves the narrow request"
     );
 
-    // The next normal request must return to the session's own provider.
+    // A later request samples its own complete candidate set.
     let after = target
-        .select_available_with_health_sticky(
-            expanded_with(&manifest, &target, 0),
-            &scheduling,
-            0,
-            0,
-            &scope,
-        )
+        .select_available_with_health(expanded_with(&manifest, &target, 0), &scheduling, 0, 0)
         .unwrap();
     assert_eq!(
         after.candidate.provider_id, "a",
-        "a narrow request must not evict the session's remembered provider"
+        "a narrow request must not mutate later request candidates"
     );
 }
 
 #[test]
-fn non_sticky_pool_keeps_weighted_sampling_and_ignores_the_scope() {
+fn non_sticky_pool_keeps_weighted_sampling() {
     // Control for the sticky tests: the same manifest without the sticky
     // strategy must keep changing with the deterministic sample.
     let manifest = {
@@ -4423,17 +4269,15 @@ fn non_sticky_pool_keeps_weighted_sampling_and_ignores_the_scope() {
         manifest
     };
     let target = V3TargetInterpreter::default();
-    let scope = V3StickySelectionScope::new("sticky-weighted-srv", "g", "weighted-control-session");
     let scheduling = AlwaysHealthy;
     let mut seen = BTreeSet::new();
     for sample in [0_u64, 1, 2] {
         let selected = target
-            .select_available_with_health_sticky(
+            .select_available_with_health(
                 expanded_with(&manifest, &target, sample),
                 &scheduling,
                 0,
                 sample,
-                &scope,
             )
             .unwrap();
         seen.insert(selected.candidate.provider_id);

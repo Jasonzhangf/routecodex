@@ -17,14 +17,14 @@ pub const V3_PROVIDER_ACTION_SUSTAINED_DELAY_MS: u64 = 5_000;
 
 #[cfg(test)]
 #[test]
-fn issue44cc3af_rate_limit_gate_is_shared_across_sessions_only_for_rate_limits() {
+fn p5_ws2_rate_limit_recovery_does_not_merge_sessions() {
     let first = V3ProviderFailureSessionScope::new("server", "route", "session-a").unwrap();
     let second = V3ProviderFailureSessionScope::new("server", "route", "session-b").unwrap();
     let a =
         V3ProviderActionGateKey::new(&first, "provider:key:model", "provider_http_429").unwrap();
     let b =
         V3ProviderActionGateKey::new(&second, "provider:key:model", "provider_http_429").unwrap();
-    assert_eq!(a, b, "429 capacity must use one global recovery lane");
+    assert_ne!(a, b, "429 recovery must remain session scoped");
     let a = V3ProviderActionGateKey::new(&first, "provider:key:model", "provider_transport_error")
         .unwrap();
     let b = V3ProviderActionGateKey::new(&second, "provider:key:model", "provider_transport_error")
@@ -44,18 +44,6 @@ pub struct V3ProviderActionProviderScope {
 }
 
 impl V3ProviderActionProviderScope {
-    pub(crate) fn rate_limit_global(self) -> Self {
-        Self::rate_limit_identity(self.provider_runtime_identity)
-    }
-
-    pub(crate) fn rate_limit_identity(provider_runtime_identity: String) -> Self {
-        Self {
-            server_id: "rate-limit-global".into(),
-            routing_group: provider_runtime_identity.clone(),
-            session_id: "rate-limit-global".into(),
-            provider_runtime_identity,
-        }
-    }
     pub fn new(
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_runtime_identity: impl Into<String>,
@@ -92,15 +80,10 @@ impl V3ProviderActionGateKey {
         provider_runtime_identity: impl Into<String>,
         normalized_error_family: impl Into<String>,
     ) -> Result<Self, String> {
-        let mut provider_scope =
+        let provider_scope =
             V3ProviderActionProviderScope::new(failure_session_scope, provider_runtime_identity)?;
         let error_family =
             required_scope_part(normalized_error_family.into(), "normalized_error_family")?;
-        // Runtime supplies this family only from a received upstream HTTP 429.
-        // A provider's error-code spelling alone is not status evidence.
-        if error_family == "provider_http_429" {
-            provider_scope = provider_scope.rate_limit_global();
-        }
         Ok(Self {
             session_id: provider_scope.session_id.clone(),
             provider_scope,

@@ -12,9 +12,8 @@ use routecodex_v3_config::{
     compile_v3_config_05_manifest, parse_v3_config_02_authoring, V3RouteTargetKind,
 };
 use routecodex_v3_error::V3ProviderFailureSessionScope;
-use routecodex_v3_virtual_router::{V3Router07OpaqueTargetHitOnce, V3VirtualRouter};
+use routecodex_v3_virtual_router::V3VirtualRouter;
 use serde_json::json;
-use std::collections::BTreeSet;
 
 fn req03_opaque_manifest(scope: &str) -> V3Config05ManifestPublished {
     let source = r#"

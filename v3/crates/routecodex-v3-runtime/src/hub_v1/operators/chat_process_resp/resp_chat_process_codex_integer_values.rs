@@ -77,12 +77,11 @@ pub(crate) fn normalize_v3_codex_integer_tool_values_at_resp03(
         let Some(arguments_text) = item.get("arguments").and_then(Value::as_str) else {
             continue;
         };
-        if super::resp_chat_process_03_governed::json_object_has_duplicate_keys_at_resp03(
-            arguments_text,
-        ) {
-            continue;
-        }
-        let Ok(mut arguments) = serde_json::from_str::<Value>(arguments_text) else {
+        let Some(mut arguments) =
+            super::resp_chat_process_03_governed::parse_v3_resp03_unambiguous_object(
+                arguments_text,
+            )
+        else {
             continue;
         };
         let Some(arguments_object) = arguments.as_object_mut() else {

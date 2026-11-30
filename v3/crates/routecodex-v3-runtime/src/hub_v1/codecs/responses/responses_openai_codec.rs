@@ -806,7 +806,8 @@ fn build_v3_openai_chat_message_from_responses_message(
             .or_else(|| item.get("reasoning_text"))
             .or_else(|| item.get("thinking")),
     ));
-    let mut message = Map::new();
+    let mut message = item.clone();
+    message.remove("type");
     message.insert("role".to_string(), Value::String(role.to_string()));
     message.insert("content".to_string(), content);
     if let Some(reasoning_content) =

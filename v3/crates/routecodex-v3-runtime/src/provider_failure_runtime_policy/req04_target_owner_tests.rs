@@ -13,7 +13,6 @@ use routecodex_v3_config::{
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_virtual_router::V3Router07OpaqueTargetHitOnce;
 use serde_json::json;
-use std::collections::BTreeSet;
 
 fn req04_target_manifest(scope: &str) -> V3Config05ManifestPublished {
     let source = r#"

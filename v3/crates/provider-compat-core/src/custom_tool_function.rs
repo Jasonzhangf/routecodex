@@ -1,10 +1,8 @@
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROFILE: &str = "responses:custom-tool-function";
 const WIRE_PREFIX: &str = "routecodex_custom__";
-const WIRE_HASH_HEX_LEN: usize = 16;
 const MAX_PROVIDER_FUNCTION_NAME_LEN: usize = 64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -515,16 +513,11 @@ fn select_wire_name(
 
     let mut salt = 0_u64;
     loop {
-        let mut hasher = Sha256::new();
-        hasher.update(name.as_bytes());
-        hasher.update([0]);
-        hasher.update(salt.to_be_bytes());
-        let digest = hasher.finalize();
-        let mut hash = String::with_capacity(WIRE_HASH_HEX_LEN);
-        for byte in digest.iter().take(WIRE_HASH_HEX_LEN / 2) {
-            use std::fmt::Write;
-            let _ = write!(hash, "{byte:02x}");
-        }
+        let mut input = Vec::with_capacity(name.len() + 9);
+        input.extend_from_slice(name.as_bytes());
+        input.push(0);
+        input.extend_from_slice(&salt.to_be_bytes());
+        let hash = crate::fnv1a::hex64(&input);
         let candidate = format!("{WIRE_PREFIX}{hash}");
         if candidate.len() <= MAX_PROVIDER_FUNCTION_NAME_LEN
             && !ordinary_function_names.contains(&candidate)

@@ -1124,7 +1124,6 @@ features:
   - routecodex-v3-server
   owner_files:
   - v3/crates/routecodex-v3-target/src/lib.rs
-  - v3/crates/routecodex-v3-target/src/sticky.rs
   - v3/crates/routecodex-v3-target/src/active_keys.rs
   - v3/crates/routecodex-v3-target/tests/active_key_store.rs
   - v3/crates/routecodex-v3-target/tests/active_pool_declarations.rs
@@ -1181,8 +1180,7 @@ features:
   - V3TargetInterpreter::expand_candidates
   - V3TargetInterpreter::candidate_within_turn_limit
   - V3TargetInterpreter::select_available
-  - select_available_with_health_sticky
-  - V3StickySelectionState::select
+  - V3TargetInterpreter::select_available_with_health
   - V3ActiveKeySelectionState::configure
   - V3ActiveKeySelectionState::choose
   - V3ActiveKeySelectionState::accepted_success
@@ -1194,7 +1192,6 @@ features:
   - selected_target_has_current_witness
   - begin_v3_active_dispatch
   - V3TargetInterpreter::observe_eligible_occurrences
-  - V3StickySelectionScope::new
   - V3TargetInterpreter::route_tier_index
   - V3TargetInterpreter::provider_priority_schedule_priority
   - V3ProviderPriorityScheduleAuthoringConfig::validate

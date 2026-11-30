@@ -981,6 +981,9 @@ pub struct V3Config05ManifestPublished {
     pub debug: V3DebugManifest,
     pub error: V3ErrorManifest,
     pub memory_raw_capture: V3MemoryRawCaptureManifest,
+    pub scope_fingerprint: String,
+    pub provider_scope_fingerprint: String,
+    pub listener_scope_fingerprints: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -107,7 +107,6 @@ pub(crate) enum V3Transport13ResponsesRequestKind {
         auth: V3ProviderAuthHandle,
         stream_intent: V3ResponsesStreamIntent,
         event: Value,
-        initial_concurrency_budget: u32,
         cancellation: Option<V3ProviderCancellation>,
         compatibility_profile: Option<String>,
     },
@@ -627,7 +626,6 @@ pub fn build_v3_transport_13_responses_request_from_wire_parts(
                     auth: target.auth,
                     stream_intent,
                     event: body,
-                    initial_concurrency_budget,
                     cancellation: None,
                     compatibility_profile,
                 },
@@ -1032,7 +1030,6 @@ impl ResponsesTransport for ProviderResponsesTransport {
                 auth,
                 stream_intent,
                 event,
-                initial_concurrency_budget: _,
                 cancellation,
                 compatibility_profile,
             } => {

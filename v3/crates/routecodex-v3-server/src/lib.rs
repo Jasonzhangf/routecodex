@@ -1069,6 +1069,16 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 server_id: server.id.clone(),
                 bind: server.bind.clone(),
                 port: server.port,
+                scope_fingerprint: manifest
+                    .listener_scope_fingerprints
+                    .get(&server.id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        std::io::Error::other(format!(
+                            "published listener scope missing for {}",
+                            server.id
+                        ))
+                    })?,
             };
             let mut listener_health =
                 V3ResponsesRelayProviderHealthHandle::from_manifest_for_listener(

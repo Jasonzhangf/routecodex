@@ -19,7 +19,7 @@ use routecodex_v3_provider_responses::{
     V3ProviderSchedulingReader, V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
-    V3ActiveKeySelectionContext, V3StickySelectionScope, V3Target09CandidateSetExpanded,
+    V3ActiveKeySelectionContext, V3Target09CandidateSetExpanded,
     V3Target10ConcreteProviderSelected, V3TargetCandidate, V3TargetExhaustion, V3TargetInterpreter,
 };
 use routecodex_v3_virtual_router::{V3Router07OpaqueTargetHitOnce, V3VirtualRouter};
@@ -907,13 +907,11 @@ pub(crate) fn select_v3_target_with_session_then_global(
         global: global_availability,
         excluded: request_local_excluded_candidates,
     };
-    let sticky = sticky_scope_for(failure_session_scope);
     target.select_available_with_health_attempts(
         expanded,
         &reader,
         now_ms,
         deterministic_sample,
-        sticky.as_ref(),
         active,
         &attempt_counts,
     )
@@ -980,20 +978,6 @@ fn active_selection_invalidation(
     } else {
         None
     }
-}
-
-/// Builds the sticky scope for a session that genuinely spans requests.
-fn sticky_scope_for(
-    failure_session_scope: &V3ProviderFailureSessionScope,
-) -> Option<V3StickySelectionScope> {
-    if !failure_session_scope.is_client_session() {
-        return None;
-    }
-    Some(V3StickySelectionScope::new(
-        failure_session_scope.server_id(),
-        failure_session_scope.routing_group(),
-        failure_session_scope.session_id(),
-    ))
 }
 
 struct V3SessionGlobalSchedulingReader<'health> {

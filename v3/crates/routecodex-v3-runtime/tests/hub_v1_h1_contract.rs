@@ -166,6 +166,9 @@ fn published_manifest() -> V3Config05ManifestPublished {
             provider_error_action_policy: Vec::new(),
         },
         memory_raw_capture: Default::default(),
+        scope_fingerprint: Default::default(),
+        provider_scope_fingerprint: Default::default(),
+        listener_scope_fingerprints: Default::default(),
     }
 }
 

@@ -523,7 +523,7 @@ async fn matching_success_and_http_403_publish_only_complete_health_transitions(
 #[tokio::test]
 async fn anthropic_response_body_decode_failure_cools_only_failed_model_after_ten() {
     let _guard = PRECOOL_OBSERVATION_TEST_LOCK.lock().await;
-    let mut authoring = parse_v3_config_02_authoring(
+    let authoring = parse_v3_config_02_authoring(
         r#"
 version = 3
 [servers.test]
@@ -548,10 +548,14 @@ targets = [
   { kind = "provider_model", provider = "cc-anthropic", model = "opus-5", key = "key1", priority = 1 },
   { kind = "provider_model", provider = "cc-anthropic", model = "sonnet-5", key = "key1", priority = 1 },
 ]
+[[error.provider_error_action_policy]]
+policy_id = "cc_anthropic_response_body_decode"
+scope = { routing_group = "gateway_priority_4444", provider_id = "cc-anthropic", provider_type = "anthropic" }
+match = { http_status = 502, provider_code = "provider_runtime_error", content_contains_any = ["error decoding response body"] }
+action = { kind = "periodic_recovery", reason_code = "provider_response_body_decode_error", retry_mode = "reselect_before_client_projection", cooldown_ms = 600000, disable_scope = "provider_model", provider_global_failure = false }
 "#,
     )
     .expect("test provider authoring");
-    authoring.error = routecodex_v3_config::internal::v3_internal_user_config_authoring().error;
     let manifest = compile_v3_config_05_manifest(authoring)
         .expect("internal provider failure policy must compile");
     let policy = find_matching_provider_error_policy(

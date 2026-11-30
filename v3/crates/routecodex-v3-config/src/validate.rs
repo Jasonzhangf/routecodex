@@ -80,6 +80,25 @@ pub(crate) fn publish_manifest(
     registry: V3Config04ResourceRegistryBuilt,
 ) -> Result<V3Config05ManifestPublished, V3ConfigError> {
     crate::operation_runner_manifest::validate_and_compile_embedded_operation_runner_manifest()?;
+    let provider_scope_fingerprint = provider_scope_fingerprint(&registry.providers);
+    let listener_scope_fingerprints = registry
+        .servers
+        .iter()
+        .filter(|(_, server)| server.enabled)
+        .map(|(id, server)| {
+            (
+                id.clone(),
+                listener_scope_fingerprint(id, &server.bind, server.port),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut scope_hasher = sha2::Sha256::new();
+    use sha2::Digest;
+    for (id, server) in registry.servers.iter().filter(|(_, server)| server.enabled) {
+        update_listener_scope_digest(&mut scope_hasher, id, &server.bind, server.port);
+    }
+    update_provider_scope_digest(&mut scope_hasher, &registry.providers);
+    let scope_fingerprint = digest_hex(scope_hasher.finalize());
     Ok(V3Config05ManifestPublished {
         version: registry.version,
         hub_v1: registry.hub_v1,
@@ -91,7 +110,70 @@ pub(crate) fn publish_manifest(
         debug: registry.debug,
         error: registry.error,
         memory_raw_capture: registry.memory_raw_capture,
+        scope_fingerprint,
+        provider_scope_fingerprint,
+        listener_scope_fingerprints,
     })
+}
+
+fn provider_scope_fingerprint(providers: &BTreeMap<String, V3ProviderManifest>) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    update_provider_scope_digest(&mut hasher, providers);
+    digest_hex(hasher.finalize())
+}
+
+fn update_provider_scope_digest(
+    hasher: &mut sha2::Sha256,
+    providers: &BTreeMap<String, V3ProviderManifest>,
+) {
+    use sha2::Digest;
+    hasher.update(b"providers");
+    hasher.update((providers.len() as u64).to_le_bytes());
+    for (provider_id, provider) in providers {
+        hasher.update(b"provider_id");
+        hasher.update((provider_id.len() as u64).to_le_bytes());
+        hasher.update(provider_id.as_bytes());
+        hasher.update(b"provider_enabled");
+        hasher.update([u8::from(provider.enabled)]);
+        hasher.update(b"auth_aliases");
+        hasher.update((provider.auth.entries.len() as u64).to_le_bytes());
+        for entry in &provider.auth.entries {
+            hasher.update((entry.alias.len() as u64).to_le_bytes());
+            hasher.update(entry.alias.as_bytes());
+        }
+        hasher.update(b"model_ids");
+        hasher.update((provider.models.len() as u64).to_le_bytes());
+        for model_id in provider.models.keys() {
+            hasher.update((model_id.len() as u64).to_le_bytes());
+            hasher.update(model_id.as_bytes());
+        }
+    }
+}
+
+fn listener_scope_fingerprint(server_id: &str, bind: &str, port: u16) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    update_listener_scope_digest(&mut hasher, server_id, bind, port);
+    digest_hex(hasher.finalize())
+}
+
+fn update_listener_scope_digest(hasher: &mut sha2::Sha256, server_id: &str, bind: &str, port: u16) {
+    use sha2::Digest;
+    hasher.update((server_id.len() as u64).to_le_bytes());
+    hasher.update(server_id.as_bytes());
+    hasher.update((bind.len() as u64).to_le_bytes());
+    hasher.update(bind.as_bytes());
+    hasher.update(port.to_le_bytes());
+}
+
+fn digest_hex(digest: impl AsRef<[u8]>) -> String {
+    digest
+        .as_ref()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 const HUB_V1_ENTRY_PROTOCOLS: [&str; 4] = ["responses", "anthropic", "gemini", "openai_chat"];
 use crate::entry_protocol_validation::{
@@ -460,7 +542,7 @@ fn compile_servers(
             if server.bind.trim().is_empty() {
                 return Err(validation(format!("server {id} bind is empty")));
             }
-            if server.port == 0 {
+            if server.port == 0 && !cfg!(feature = "test-hooks") {
                 return Err(validation(format!("server {id} port must be non-zero")));
             }
             if !route_groups.contains_key(&server.routing_group) {
@@ -542,56 +624,10 @@ fn compile_server_execution(
     server_id: &str,
     authoring: V3ServerExecutionAuthoringConfig,
 ) -> Result<V3ServerExecutionManifest, V3ConfigError> {
-    fn closed_list(
-        server_id: &str,
-        label: &str,
-        values: Vec<String>,
-        allowed: &[&str],
-    ) -> Result<Vec<String>, V3ConfigError> {
-        if values.is_empty() {
-            return Err(validation(format!(
-                "hub_v1 server {server_id} {label} cannot be empty"
-            )));
-        }
-        let unique = values.iter().map(String::as_str).collect::<BTreeSet<_>>();
-        if unique.len() != values.len() {
-            return Err(validation(format!(
-                "hub_v1 server {server_id} {label} contains duplicate declaration"
-            )));
-        }
-        for value in &unique {
-            if !allowed.contains(value) {
-                return Err(validation(format!(
-                    "hub_v1 server {server_id} {label} contains unknown value {value}"
-                )));
-            }
-        }
-        Ok(allowed
-            .iter()
-            .filter(|value| unique.contains(**value))
-            .map(|value| (*value).to_string())
-            .collect())
-    }
-
     Ok(V3ServerExecutionManifest {
-        allowed_modes: closed_list(
-            server_id,
-            "allowed_modes",
-            authoring.allowed_modes,
-            &["direct", "relay"],
-        )?,
-        allowed_invocation_sources: closed_list(
-            server_id,
-            "allowed_invocation_sources",
-            authoring.allowed_invocation_sources,
-            &["client", "refill", "dry_run"],
-        )?,
-        allowed_transports: closed_list(
-            server_id,
-            "allowed_transports",
-            authoring.allowed_transports,
-            &["json", "sse"],
-        )?,
+        allowed_modes: authoring.allowed_modes,
+        allowed_invocation_sources: authoring.allowed_invocation_sources,
+        allowed_transports: authoring.allowed_transports,
         attempt_store: crate::attempt_store::compile_attempt_store_policy(
             server_id,
             authoring.attempt_store,
@@ -657,7 +693,7 @@ fn compile_providers(
             }
         }
         let auth = compile_auth(&id, provider.auth)?;
-        let mut models = compile_models(&id, provider.models)?;
+        let models = compile_models(&id, provider.models)?;
         let interfaces = compile_provider_interfaces(
             &id,
             provider.legacy_provider_type,
@@ -678,7 +714,6 @@ fn compile_providers(
         let base_url = default_interface.base_url.clone();
         let responses = default_interface.responses.clone();
         let semantic_policy_provider_type = (interfaces.len() == 1).then(|| provider_type.clone());
-        apply_implicit_provider_model_capabilities(&provider_type, &mut models);
         let health = compile_provider_health(&id, provider.health)?;
         let provider_request_cleanup =
             compile_provider_request_cleanup(&id, provider.provider_request_cleanup)?;
@@ -770,40 +805,6 @@ fn collect_providers_using_default_model(
 }
 
 include!("validate/provider_interfaces.rs");
-
-fn apply_implicit_provider_model_capabilities(
-    provider_type: &str,
-    models: &mut BTreeMap<String, V3ProviderModelManifest>,
-) {
-    if provider_type != "responses" {
-        return;
-    }
-    for model in models.values_mut() {
-        if is_gpt_series_provider_model(model) {
-            ensure_model_capability(model, "text");
-        }
-    }
-}
-
-fn is_gpt_series_provider_model(model: &V3ProviderModelManifest) -> bool {
-    is_gpt_series_model_id(&model.id) || is_gpt_series_model_id(&model.wire_name)
-}
-
-/// gpt 系列模型判定：委托内部配置层家族判定（internal.toml [model_families.gpt]），
-/// 校验面不内联模型名 / 前缀规则。
-fn is_gpt_series_model_id(model_id: &str) -> bool {
-    crate::internal::is_v3_gpt_family_model(model_id)
-}
-
-fn ensure_model_capability(model: &mut V3ProviderModelManifest, capability: &str) {
-    if !model
-        .capabilities
-        .iter()
-        .any(|existing| existing == capability)
-    {
-        model.capabilities.push(capability.to_string());
-    }
-}
 
 fn compile_provider_health(
     provider_id: &str,
@@ -906,22 +907,6 @@ fn compile_models(
             if capability == "streaming" {
                 return Err(validation(format!(
                     "provider {provider_id} model {id} capability streaming is a transport intent, not a model capability; use supports_streaming"
-                )));
-            }
-            if !matches!(
-                capability.as_str(),
-                "text"
-                    | "reasoning"
-                    | "tools"
-                    | "web_search"
-                    | "multimodal"
-                    | "vision"
-                    | "longcontext"
-                    | "no_reasoning_summary"
-                    | "tool_outputs"
-            ) {
-                return Err(validation(format!(
-                    "provider {provider_id} model {id} declares unknown capability {capability}"
                 )));
             }
             if !capabilities.insert(capability) {
