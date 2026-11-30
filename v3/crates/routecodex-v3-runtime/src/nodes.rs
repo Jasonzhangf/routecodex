@@ -2090,6 +2090,20 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
                 ],
                 "tools": []
             }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "input_text", "text": format!(r#"[{{"type":"input_image","image_url":"https://cdn.example/image.png?token={large_payload}"}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "text", "text": format!(r#"[{{"type":"input_video","video_url":{{"url":"https://cdn.example/video.mp4?token={large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
         ];
         for nested_req in nested_cases {
             let nested_facts = build_v3_router_request_facts_for_entry(

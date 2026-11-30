@@ -759,6 +759,9 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
     if kind == ResponsesTurnKind::ToolOutput {
         return ResponsesTurnRole::Tool;
     }
+    if is_responses_user_entry(value) {
+        return ResponsesTurnRole::User;
+    }
     if let Some(role) = value.get("role").and_then(Value::as_str) {
         return match role.trim().to_ascii_lowercase().as_str() {
             "user" => ResponsesTurnRole::User,
@@ -771,16 +774,7 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
     if value.get("type").and_then(Value::as_str) == Some("output_text") {
         return ResponsesTurnRole::Assistant;
     }
-    if let Some(raw_type) = value.get("type").and_then(Value::as_str) {
-        let trimmed = raw_type.trim();
-        if trimmed.eq_ignore_ascii_case("input_audio")
-            || trimmed.eq_ignore_ascii_case("input_video")
-        {
-            return ResponsesTurnRole::User;
-        }
-    }
     match kind {
-        ResponsesTurnKind::Text | ResponsesTurnKind::Image => ResponsesTurnRole::User,
         ResponsesTurnKind::WebSearch
         | ResponsesTurnKind::ToolCall
         | ResponsesTurnKind::Reasoning => ResponsesTurnRole::Assistant,
@@ -811,10 +805,10 @@ pub fn is_responses_user_entry(value: &Value) -> bool {
     type_trimmed.eq_ignore_ascii_case("input_text")
         || type_trimmed.eq_ignore_ascii_case("text")
         || type_trimmed.eq_ignore_ascii_case("image")
-        || type_trimmed.eq_ignore_ascii_case("input_image")
         || type_trimmed.eq_ignore_ascii_case("input_audio")
         || type_trimmed.eq_ignore_ascii_case("input_video")
         || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"input_image")
+        || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"output_image")
 }
 
 #[inline]

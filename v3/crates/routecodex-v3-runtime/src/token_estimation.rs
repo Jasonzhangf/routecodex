@@ -30,6 +30,8 @@ impl ByteCount {
         let mut expect_inline_data_obj = false;
         let mut inline_data_brace_depth = 0usize;
         let mut expect_media_data_value = false;
+        let mut expect_media_url_obj = false;
+        let mut media_url_brace_depth = 0usize;
         while idx < bytes.len() {
             let b = bytes[idx];
             if b != b'"' {
@@ -40,11 +42,23 @@ impl ByteCount {
                     } else if inline_data_brace_depth > 0 {
                         inline_data_brace_depth += 1;
                     }
-                } else if b == b'}' && inline_data_brace_depth > 0 {
-                    inline_data_brace_depth -= 1;
+                    if expect_media_url_obj && media_url_brace_depth == 0 {
+                        media_url_brace_depth = 1;
+                        expect_media_url_obj = false;
+                    } else if media_url_brace_depth > 0 {
+                        media_url_brace_depth += 1;
+                    }
+                } else if b == b'}' {
+                    if inline_data_brace_depth > 0 {
+                        inline_data_brace_depth -= 1;
+                    }
+                    if media_url_brace_depth > 0 {
+                        media_url_brace_depth -= 1;
+                    }
                 } else if !b.is_ascii_whitespace() && b != b':' {
                     expect_inline_data_obj = false;
                     expect_media_data_value = false;
+                    expect_media_url_obj = false;
                 }
                 self.add_byte(b);
                 idx += 1;
@@ -78,17 +92,24 @@ impl ByteCount {
                 let mut key_buf = [0u8; 16];
                 let key_bytes = decode_json_string_prefix(content, &mut key_buf);
                 expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
-                expect_media_data_value = inline_data_brace_depth > 0 && key_bytes == b"data";
+                expect_media_url_obj = key_bytes == b"image_url"
+                    || key_bytes == b"video_url"
+                    || key_bytes == b"audio_url";
+                expect_media_data_value = (inline_data_brace_depth > 0 && key_bytes == b"data")
+                    || (media_url_brace_depth > 0 && key_bytes == b"url")
+                    || expect_media_url_obj;
                 for &ch in &bytes[str_start..idx] {
                     self.add_byte(ch);
                 }
             } else if expect_media_data_value || is_data_media_uri_bytes(content) {
                 expect_media_data_value = false;
+                expect_media_url_obj = false;
                 // Keep only the enclosing quotes so structure token count stays intact.
                 self.ascii += 2;
             } else {
                 expect_inline_data_obj = false;
                 expect_media_data_value = false;
+                expect_media_url_obj = false;
                 for &ch in &bytes[str_start..idx] {
                     self.add_byte(ch);
                 }
