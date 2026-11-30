@@ -22,128 +22,16 @@ impl ByteCount {
     fn add_text_excluding_json_media(&mut self, text: &str) {
         let trimmed = trim_rfc8259_ws(text);
         if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
-            || !is_valid_json_container_no_alloc(trimmed.as_bytes())
+            || !is_valid_json_container_cursor(trimmed.as_bytes(), false)
         {
             self.add_text(text);
             return;
         }
-        let bytes = text.as_bytes();
-        let mut idx = 0usize;
-        let mut expect_inline_data_obj = false;
-        let mut inline_data_brace_depth = 0usize;
-        let mut expect_file_data_obj = false;
-        let mut file_data_brace_depth = 0usize;
-        let mut expect_media_data_value = false;
-        let mut expect_media_url_obj = false;
-        let mut media_url_brace_depth = 0usize;
-        while idx < bytes.len() {
-            let b = bytes[idx];
-            if b != b'"' {
-                if b == b'{' {
-                    if expect_inline_data_obj && inline_data_brace_depth == 0 {
-                        inline_data_brace_depth = 1;
-                        expect_inline_data_obj = false;
-                    } else if inline_data_brace_depth > 0 {
-                        inline_data_brace_depth += 1;
-                    }
-                    if expect_file_data_obj && file_data_brace_depth == 0 {
-                        file_data_brace_depth = 1;
-                        expect_file_data_obj = false;
-                    } else if file_data_brace_depth > 0 {
-                        file_data_brace_depth += 1;
-                    }
-                    if expect_media_url_obj && media_url_brace_depth == 0 {
-                        media_url_brace_depth = 1;
-                        expect_media_url_obj = false;
-                    } else if media_url_brace_depth > 0 {
-                        media_url_brace_depth += 1;
-                    }
-                } else if b == b'}' {
-                    if inline_data_brace_depth > 0 {
-                        inline_data_brace_depth -= 1;
-                    }
-                    if file_data_brace_depth > 0 {
-                        file_data_brace_depth -= 1;
-                    }
-                    if media_url_brace_depth > 0 {
-                        media_url_brace_depth -= 1;
-                    }
-                } else if !b.is_ascii_whitespace() && b != b':' {
-                    expect_inline_data_obj = false;
-                    expect_file_data_obj = false;
-                    expect_media_data_value = false;
-                    expect_media_url_obj = false;
-                }
-                self.add_byte(b);
-                idx += 1;
-                continue;
-            }
-            let str_start = idx;
-            idx += 1;
-            let content_start = idx;
-            while idx < bytes.len() {
-                if bytes[idx] == b'\\' {
-                    idx = (idx + 2).min(bytes.len());
-                    continue;
-                }
-                if bytes[idx] == b'"' {
-                    break;
-                }
-                idx += 1;
-            }
-            let content_end = idx;
-            if idx < bytes.len() && bytes[idx] == b'"' {
-                idx += 1;
-            }
-            let content = &bytes[content_start..content_end];
-            // Check if this string is followed by ':' (a JSON object key).
-            let mut lookahead = idx;
-            while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
-                lookahead += 1;
-            }
-            let is_key = lookahead < bytes.len() && bytes[lookahead] == b':';
-            if is_key {
-                let mut key_buf = [0u8; 16];
-                let key_bytes = decode_json_string_prefix(content, &mut key_buf);
-                expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
-                expect_file_data_obj = key_bytes == b"fileData" || key_bytes == b"file_data";
-                expect_media_url_obj = key_bytes == b"image_url"
-                    || key_bytes == b"video_url"
-                    || key_bytes == b"audio_url";
-                expect_media_data_value = (inline_data_brace_depth > 0 && key_bytes == b"data")
-                    || (file_data_brace_depth > 0
-                        && (key_bytes == b"fileUri" || key_bytes == b"file_uri"))
-                    || (media_url_brace_depth > 0 && key_bytes == b"url")
-                    || expect_media_url_obj;
-                for &ch in &bytes[str_start..idx] {
-                    self.add_byte(ch);
-                }
-            } else if expect_media_data_value || is_data_media_uri_bytes(content) {
-                expect_media_data_value = false;
-                expect_media_url_obj = false;
-                // Keep only the enclosing quotes so structure token count stays intact.
-                self.ascii += 2;
-            } else {
-                expect_inline_data_obj = false;
-                expect_file_data_obj = false;
-                expect_media_data_value = false;
-                expect_media_url_obj = false;
-                if starts_with_escaped_json_container(content)
-                    && is_valid_escaped_json_container_no_alloc(content)
-                {
-                    self.ascii += 2;
-                    self.add_escaped_json_excluding_media(content);
-                } else {
-                    for &ch in &bytes[str_start..idx] {
-                        self.add_byte(ch);
-                    }
-                }
-            }
-        }
+        self.add_json_excluding_media(text.as_bytes(), false);
     }
 
-    fn add_escaped_json_excluding_media(&mut self, bytes: &[u8]) {
-        let mut idx = 0usize;
+    fn add_json_excluding_media(&mut self, bytes: &[u8], escaped: bool) {
+        let mut cursor = JsonCursor::new(bytes, escaped);
         let mut expect_inline_data_obj = false;
         let mut inline_data_brace_depth = 0usize;
         let mut expect_file_data_obj = false;
@@ -151,10 +39,8 @@ impl ByteCount {
         let mut expect_media_data_value = false;
         let mut expect_media_url_obj = false;
         let mut media_url_brace_depth = 0usize;
-        while idx < bytes.len() {
-            let b = bytes[idx];
-            // In a 1-level escaped JSON string, an inner quote is `\"`.
-            if !(b == b'\\' && bytes.get(idx + 1) == Some(&b'"')) {
+        while let Some((b, tok_start, tok_end)) = cursor.next_raw_step() {
+            if b != b'"' {
                 if b == b'{' {
                     if expect_inline_data_obj && inline_data_brace_depth == 0 {
                         inline_data_brace_depth = 1;
@@ -190,41 +76,23 @@ impl ByteCount {
                     expect_media_data_value = false;
                     expect_media_url_obj = false;
                 }
-                self.add_byte(b);
-                idx += 1;
+                for &raw in &bytes[tok_start..tok_end] {
+                    self.add_byte(raw);
+                }
                 continue;
             }
-            let str_start = idx;
-            idx += 2; // skip `\"`
-            let content_start = idx;
-            while idx < bytes.len() {
-                if bytes[idx] == b'\\' {
-                    if bytes.get(idx + 1) == Some(&b'"') {
-                        break;
-                    }
-                    // Escaped backslash `\\` followed by escaped char: skip `\\` pair.
-                    if bytes.get(idx + 1) == Some(&b'\\') {
-                        idx = (idx + 4).min(bytes.len());
-                        continue;
-                    }
-                    idx = (idx + 2).min(bytes.len());
-                    continue;
-                }
-                idx += 1;
-            }
-            let content_end = idx;
-            if bytes.get(idx) == Some(&b'\\') && bytes.get(idx + 1) == Some(&b'"') {
-                idx += 2;
-            }
+            let str_start = tok_start;
+            let content_start = tok_end;
+            let content_end = cursor.skip_to_closing_quote();
+            let str_end = cursor.pos();
             let content = &bytes[content_start..content_end];
-            let mut lookahead = idx;
-            while lookahead < bytes.len() && is_rfc8259_ws(bytes[lookahead]) {
-                lookahead += 1;
-            }
-            let is_key = lookahead < bytes.len() && bytes[lookahead] == b':';
+
+            let mut lookahead = cursor.clone();
+            let next_non_ws = lookahead.skip_ws_and_peek();
+            let is_key = next_non_ws == Some(b':');
             if is_key {
                 let mut key_buf = [0u8; 16];
-                let key_bytes = decode_escaped_json_key_prefix(content, &mut key_buf);
+                let key_bytes = decode_json_string_prefix_cursor(content, escaped, &mut key_buf);
                 expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
                 expect_file_data_obj = key_bytes == b"fileData" || key_bytes == b"file_data";
                 expect_media_url_obj = key_bytes == b"image_url"
@@ -235,20 +103,29 @@ impl ByteCount {
                         && (key_bytes == b"fileUri" || key_bytes == b"file_uri"))
                     || (media_url_brace_depth > 0 && key_bytes == b"url")
                     || expect_media_url_obj;
-                for &ch in &bytes[str_start..idx] {
-                    self.add_byte(ch);
+                for &raw in &bytes[str_start..str_end] {
+                    self.add_byte(raw);
                 }
-            } else if expect_media_data_value || is_escaped_data_media_uri_bytes(content) {
+            } else if expect_media_data_value || is_data_media_uri_cursor(content, escaped) {
                 expect_media_data_value = false;
                 expect_media_url_obj = false;
-                self.ascii += 4; // enclosing `\"...\"`
+                // Keep only the enclosing quote token bytes so structure count stays intact.
+                self.ascii += if escaped { 4 } else { 2 };
             } else {
                 expect_inline_data_obj = false;
                 expect_file_data_obj = false;
                 expect_media_data_value = false;
                 expect_media_url_obj = false;
-                for &ch in &bytes[str_start..idx] {
-                    self.add_byte(ch);
+                if !escaped
+                    && starts_with_container_cursor(content, true)
+                    && is_valid_json_container_cursor(content, true)
+                {
+                    self.ascii += 2;
+                    self.add_json_excluding_media(content, true);
+                } else {
+                    for &raw in &bytes[str_start..str_end] {
+                        self.add_byte(raw);
+                    }
                 }
             }
         }
@@ -268,139 +145,108 @@ impl ByteCount {
     }
 }
 
-#[inline]
-fn starts_with_escaped_json_container(bytes: &[u8]) -> bool {
-    let mut i = 0usize;
-    while i < bytes.len() && is_rfc8259_ws(bytes[i]) {
-        i += 1;
+#[derive(Clone)]
+struct JsonCursor<'a> {
+    bytes: &'a [u8],
+    idx: usize,
+    escaped: bool,
+}
+
+impl<'a> JsonCursor<'a> {
+    #[inline]
+    fn new(bytes: &'a [u8], escaped: bool) -> Self {
+        Self {
+            bytes,
+            idx: 0,
+            escaped,
+        }
     }
-    matches!(bytes.get(i), Some(b'[' | b'{'))
+
+    #[inline]
+    fn pos(&self) -> usize {
+        self.idx
+    }
+
+    #[inline]
+    fn peek_logical(&self) -> Option<(u8, usize)> {
+        if self.idx >= self.bytes.len() {
+            return None;
+        }
+        let b = self.bytes[self.idx];
+        if !self.escaped || b != b'\\' {
+            return Some((b, self.idx + 1));
+        }
+        let next = *self.bytes.get(self.idx + 1)?;
+        match next {
+            b'"' | b'\\' | b'/' => Some((next, self.idx + 2)),
+            b'b' => Some((0x08, self.idx + 2)),
+            b'f' => Some((0x0c, self.idx + 2)),
+            b'n' => Some((b'\n', self.idx + 2)),
+            b'r' => Some((b'\r', self.idx + 2)),
+            b't' => Some((b'\t', self.idx + 2)),
+            b'u' => {
+                if self.idx + 5 >= self.bytes.len() {
+                    return None;
+                }
+                let h0 = decode_hex_nibble(self.bytes[self.idx + 2])?;
+                let h1 = decode_hex_nibble(self.bytes[self.idx + 3])?;
+                let h2 = decode_hex_nibble(self.bytes[self.idx + 4])?;
+                let h3 = decode_hex_nibble(self.bytes[self.idx + 5])?;
+                let cp =
+                    ((h0 as u16) << 12) | ((h1 as u16) << 8) | ((h2 as u16) << 4) | (h3 as u16);
+                let out = if cp <= 0x7f { cp as u8 } else { 0xff };
+                Some((out, self.idx + 6))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn next_raw_step(&mut self) -> Option<(u8, usize, usize)> {
+        let start = self.idx;
+        if let Some((b, end)) = self.peek_logical() {
+            self.idx = end;
+            Some((b, start, end))
+        } else if start < self.bytes.len() {
+            self.idx += 1;
+            Some((self.bytes[start], start, self.idx))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn skip_ws_and_peek(&mut self) -> Option<u8> {
+        while let Some((b, next)) = self.peek_logical() {
+            if is_rfc8259_ws(b) {
+                self.idx = next;
+            } else {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn skip_to_closing_quote(&mut self) -> usize {
+        while let Some((b, start, end)) = self.next_raw_step() {
+            if b == b'\\' {
+                let _ = self.next_raw_step();
+                continue;
+            }
+            if b == b'"' {
+                return start;
+            }
+            let _ = end;
+        }
+        self.bytes.len()
+    }
 }
 
 #[inline]
-fn decode_escaped_json_key_prefix<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a [u8] {
-    // Unescape 1 level (`\\` -> `\`, `\/` -> `/`, etc.) then decode JSON string prefix.
-    let mut tmp = [0u8; 32];
-    let mut tmp_len = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() && tmp_len < tmp.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'\\' => {
-                    tmp[tmp_len] = b'\\';
-                    tmp_len += 1;
-                    i += 2;
-                    continue;
-                }
-                b'/' => {
-                    tmp[tmp_len] = b'/';
-                    tmp_len += 1;
-                    i += 2;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        tmp[tmp_len] = bytes[i];
-        tmp_len += 1;
-        i += 1;
-    }
-    decode_json_string_prefix(&tmp[..tmp_len], out)
-}
-
-#[inline]
-fn is_escaped_data_media_uri_bytes(bytes: &[u8]) -> bool {
-    let mut prefix = [0u8; 12];
-    let head = decode_escaped_json_key_prefix(bytes, &mut prefix);
-    starts_with_ignore_ascii_case(head, b"data:image/")
-        || starts_with_ignore_ascii_case(head, b"data:video/")
-        || starts_with_ignore_ascii_case(head, b"data:audio/")
-}
-
-#[inline]
-fn is_valid_escaped_json_container_no_alloc(bytes: &[u8]) -> bool {
-    // Quick stack-only check for 1-level escaped JSON container (`\"` is quote, `\\` is backslash).
-    // Requires balanced `{}`/`[]` and at least one `\"` key/string.
-    const MAX_DEPTH: usize = 512;
-    let mut stack = [0u64; 8];
-    let mut depth = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() && is_rfc8259_ws(bytes[i]) {
-        i += 1;
-    }
-    if !matches!(bytes.get(i), Some(b'[' | b'{')) {
-        return false;
-    }
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && bytes.get(i + 1) == Some(&b'"') {
-            i += 2;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    if bytes.get(i + 1) == Some(&b'"') {
-                        i += 2;
-                        break;
-                    }
-                    if bytes.get(i + 1) == Some(&b'\\') {
-                        i += 4;
-                        continue;
-                    }
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        match b {
-            b'{' => {
-                if depth >= MAX_DEPTH {
-                    return false;
-                }
-                stack_push_bit(&mut stack, depth, true);
-                depth += 1;
-            }
-            b'[' => {
-                if depth >= MAX_DEPTH {
-                    return false;
-                }
-                stack_push_bit(&mut stack, depth, false);
-                depth += 1;
-            }
-            b'}' => {
-                if depth == 0 || !stack_top_is_object(&stack, depth) {
-                    return false;
-                }
-                depth -= 1;
-                if depth == 0 {
-                    i += 1;
-                    break;
-                }
-            }
-            b']' => {
-                if depth == 0 || stack_top_is_object(&stack, depth) {
-                    return false;
-                }
-                depth -= 1;
-                if depth == 0 {
-                    i += 1;
-                    break;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if depth != 0 {
-        return false;
-    }
-    while i < bytes.len() {
-        if !is_rfc8259_ws(bytes[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    true
+fn starts_with_container_cursor(bytes: &[u8], escaped: bool) -> bool {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    matches!(cursor.skip_ws_and_peek(), Some(b'[' | b'{'))
 }
 
 #[inline]
@@ -440,21 +286,20 @@ fn stack_top_is_object(stack: &[u64; 8], depth: usize) -> bool {
 }
 
 #[inline]
-fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
+fn is_valid_json_container_cursor(bytes: &[u8], escaped: bool) -> bool {
     // Stack-only RFC 8259 JSON structural check (zero heap allocations, 64-byte bitset = 512 levels).
     const MAX_DEPTH: usize = 512;
     let mut stack = [0u64; 8];
     let mut depth = 0usize;
-    let mut i = 0usize;
+    let mut cursor = JsonCursor::new(bytes, escaped);
     let mut expect_value = true;
     let mut expect_key_or_end = false;
     let mut allow_empty_close = false;
     let mut expect_colon = false;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some((b, next_pos)) = cursor.peek_logical() {
         if is_rfc8259_ws(b) {
-            i += 1;
+            cursor.idx = next_pos;
             continue;
         }
         if expect_colon {
@@ -464,7 +309,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
             expect_colon = false;
             expect_value = true;
             allow_empty_close = false;
-            i += 1;
+            cursor.idx = next_pos;
             continue;
         }
         if expect_key_or_end {
@@ -476,7 +321,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                 expect_key_or_end = false;
                 expect_value = false;
                 allow_empty_close = false;
-                i += 1;
+                cursor.idx = next_pos;
                 if depth == 0 {
                     break;
                 }
@@ -485,10 +330,9 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
             if b != b'"' {
                 return false;
             }
-            let Some(next_i) = skip_json_string_no_alloc(bytes, i) else {
+            if !skip_json_string_cursor(&mut cursor) {
                 return false;
-            };
-            i = next_i;
+            }
             expect_key_or_end = false;
             allow_empty_close = false;
             expect_colon = true;
@@ -505,7 +349,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     expect_value = false;
                     expect_key_or_end = true;
                     allow_empty_close = true;
-                    i += 1;
+                    cursor.idx = next_pos;
                 }
                 b'[' => {
                     if depth >= MAX_DEPTH {
@@ -515,7 +359,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     depth += 1;
                     expect_value = true;
                     allow_empty_close = true;
-                    i += 1;
+                    cursor.idx = next_pos;
                 }
                 b']' => {
                     if !allow_empty_close || depth == 0 || stack_top_is_object(&stack, depth) {
@@ -524,42 +368,46 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     depth -= 1;
                     expect_value = false;
                     allow_empty_close = false;
-                    i += 1;
+                    cursor.idx = next_pos;
                     if depth == 0 {
                         break;
                     }
                 }
                 b'"' => {
-                    let Some(next_i) = skip_json_string_no_alloc(bytes, i) else {
+                    if !skip_json_string_cursor(&mut cursor) {
                         return false;
-                    };
-                    i = next_i;
+                    }
                     expect_value = false;
                     allow_empty_close = false;
                     if depth == 0 {
                         break;
                     }
                 }
-                b't' if bytes[i..].starts_with(b"true") => {
-                    i += 4;
+                b't' => {
+                    if !consume_literal_cursor(&mut cursor, b"true") {
+                        return false;
+                    }
                     expect_value = false;
                     allow_empty_close = false;
                 }
-                b'f' if bytes[i..].starts_with(b"false") => {
-                    i += 5;
+                b'f' => {
+                    if !consume_literal_cursor(&mut cursor, b"false") {
+                        return false;
+                    }
                     expect_value = false;
                     allow_empty_close = false;
                 }
-                b'n' if bytes[i..].starts_with(b"null") => {
-                    i += 4;
+                b'n' => {
+                    if !consume_literal_cursor(&mut cursor, b"null") {
+                        return false;
+                    }
                     expect_value = false;
                     allow_empty_close = false;
                 }
                 b'-' | b'0'..=b'9' => {
-                    let Some(next_i) = skip_json_number_no_alloc(bytes, i) else {
+                    if !skip_json_number_cursor(&mut cursor) {
                         return false;
-                    };
-                    i = next_i;
+                    }
                     expect_value = false;
                     allow_empty_close = false;
                 }
@@ -567,7 +415,6 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
             }
             continue;
         }
-        // After a value inside an object or array, expect ',' or closing delimiter.
         match b {
             b',' => {
                 if depth == 0 {
@@ -579,14 +426,14 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     expect_value = true;
                 }
                 allow_empty_close = false;
-                i += 1;
+                cursor.idx = next_pos;
             }
             b'}' => {
                 if depth == 0 || !stack_top_is_object(&stack, depth) {
                     return false;
                 }
                 depth -= 1;
-                i += 1;
+                cursor.idx = next_pos;
                 if depth == 0 {
                     break;
                 }
@@ -596,7 +443,7 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
                     return false;
                 }
                 depth -= 1;
-                i += 1;
+                cursor.idx = next_pos;
                 if depth == 0 {
                     break;
                 }
@@ -607,98 +454,131 @@ fn is_valid_json_container_no_alloc(bytes: &[u8]) -> bool {
     if depth != 0 || expect_value || expect_key_or_end || expect_colon {
         return false;
     }
-    while i < bytes.len() {
-        if !is_rfc8259_ws(bytes[i]) {
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        if !is_rfc8259_ws(b) {
             return false;
         }
-        i += 1;
+        cursor.idx = next_pos;
+    }
+    cursor.idx == bytes.len()
+}
+
+#[inline]
+fn consume_literal_cursor(cursor: &mut JsonCursor<'_>, lit: &[u8]) -> bool {
+    for &expected in lit {
+        let Some((b, next_pos)) = cursor.peek_logical() else {
+            return false;
+        };
+        if b != expected {
+            return false;
+        }
+        cursor.idx = next_pos;
     }
     true
 }
 
 #[inline]
-fn skip_json_string_no_alloc(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
+fn skip_json_string_cursor(cursor: &mut JsonCursor<'_>) -> bool {
+    let Some((b'"', next_pos)) = cursor.peek_logical() else {
+        return false;
+    };
+    cursor.idx = next_pos;
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
         if b < 0x20 {
-            return None;
+            return false;
         }
         if b == b'\\' {
-            if i + 1 >= bytes.len() {
-                return None;
-            }
-            match bytes[i + 1] {
-                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
-                    i += 2;
-                    continue;
-                }
+            let Some((esc, esc_next)) = cursor.peek_logical() else {
+                return false;
+            };
+            cursor.idx = esc_next;
+            match esc {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
                 b'u' => {
-                    if i + 5 >= bytes.len()
-                        || !bytes[i + 2].is_ascii_hexdigit()
-                        || !bytes[i + 3].is_ascii_hexdigit()
-                        || !bytes[i + 4].is_ascii_hexdigit()
-                        || !bytes[i + 5].is_ascii_hexdigit()
-                    {
-                        return None;
+                    for _ in 0..4 {
+                        let Some((hex, h_next)) = cursor.peek_logical() else {
+                            return false;
+                        };
+                        if !hex.is_ascii_hexdigit() {
+                            return false;
+                        }
+                        cursor.idx = h_next;
                     }
-                    i += 6;
-                    continue;
                 }
-                _ => return None,
+                _ => return false,
             }
+            continue;
         }
         if b == b'"' {
-            return Some(i + 1);
+            return true;
         }
-        i += 1;
     }
-    None
+    false
 }
 
 #[inline]
-fn skip_json_number_no_alloc(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start;
-    if bytes.get(i) == Some(&b'-') {
-        i += 1;
+fn skip_json_number_cursor(cursor: &mut JsonCursor<'_>) -> bool {
+    if let Some((b'-', next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
     }
-    match bytes.get(i) {
-        Some(&b'0') => {
-            i += 1;
-            if bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
-                return None;
+    match cursor.peek_logical() {
+        Some((b'0', next_pos)) => {
+            cursor.idx = next_pos;
+            if cursor
+                .peek_logical()
+                .is_some_and(|(b, _)| b.is_ascii_digit())
+            {
+                return false;
             }
         }
-        Some(b'1'..=b'9') => {
-            i += 1;
-            while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
-                i += 1;
+        Some((b'1'..=b'9', next_pos)) => {
+            cursor.idx = next_pos;
+            while let Some((b, n)) = cursor.peek_logical() {
+                if !b.is_ascii_digit() {
+                    break;
+                }
+                cursor.idx = n;
             }
         }
-        _ => return None,
+        _ => return false,
     }
-    if bytes.get(i) == Some(&b'.') {
-        i += 1;
-        if !bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
-            return None;
+    if let Some((b'.', next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
+        let Some((d, d_next)) = cursor.peek_logical() else {
+            return false;
+        };
+        if !d.is_ascii_digit() {
+            return false;
         }
-        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
-            i += 1;
-        }
-    }
-    if matches!(bytes.get(i), Some(&b'e' | &b'E')) {
-        i += 1;
-        if matches!(bytes.get(i), Some(&b'+' | &b'-')) {
-            i += 1;
-        }
-        if !bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        while bytes.get(i).is_some_and(|b| b.is_ascii_digit()) {
-            i += 1;
+        cursor.idx = d_next;
+        while let Some((b, n)) = cursor.peek_logical() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            cursor.idx = n;
         }
     }
-    Some(i)
+    if let Some((b'e' | b'E', next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
+        if let Some((b'+' | b'-', s_next)) = cursor.peek_logical() {
+            cursor.idx = s_next;
+        }
+        let Some((d, d_next)) = cursor.peek_logical() else {
+            return false;
+        };
+        if !d.is_ascii_digit() {
+            return false;
+        }
+        cursor.idx = d_next;
+        while let Some((b, n)) = cursor.peek_logical() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            cursor.idx = n;
+        }
+    }
+    true
 }
 
 #[inline]
@@ -712,53 +592,82 @@ fn decode_hex_nibble(byte: u8) -> Option<u8> {
 }
 
 #[inline]
-fn decode_json_string_prefix<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a [u8] {
+fn decode_json_string_prefix_cursor<'a>(
+    bytes: &[u8],
+    escaped: bool,
+    out: &'a mut [u8],
+) -> &'a [u8] {
+    let mut cursor = JsonCursor::new(bytes, escaped);
     let mut out_len = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() && out_len < out.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'u' && i + 5 < bytes.len() {
-                if let (Some(h0), Some(h1), Some(h2), Some(h3)) = (
-                    decode_hex_nibble(bytes[i + 2]),
-                    decode_hex_nibble(bytes[i + 3]),
-                    decode_hex_nibble(bytes[i + 4]),
-                    decode_hex_nibble(bytes[i + 5]),
-                ) {
-                    let cp =
-                        ((h0 as u16) << 12) | ((h1 as u16) << 8) | ((h2 as u16) << 4) | (h3 as u16);
-                    if cp <= 0x7f {
-                        out[out_len] = cp as u8;
-                        out_len += 1;
-                        i += 6;
-                        continue;
+    while out_len < out.len() {
+        let Some((b, next_pos)) = cursor.peek_logical() else {
+            break;
+        };
+        cursor.idx = next_pos;
+        if b == b'\\' {
+            if let Some((esc, esc_next)) = cursor.peek_logical() {
+                if esc == b'u' {
+                    let saved = cursor.idx;
+                    cursor.idx = esc_next;
+                    if let (Some((h0, n0)), Some((h1, n1)), Some((h2, n2)), Some((h3, n3))) = (
+                        cursor.peek_logical(),
+                        None::<(u8, usize)>,
+                        None::<(u8, usize)>,
+                        None::<(u8, usize)>,
+                    ) {
+                        let _ = (h0, n0, h1, n1, h2, n2, h3, n3);
                     }
+                    cursor.idx = saved;
+                }
+                if esc == b'u' {
+                    cursor.idx = esc_next;
+                    if let Some(cp) = read_four_hex_cursor(&mut cursor) {
+                        if cp <= 0x7f {
+                            out[out_len] = cp as u8;
+                            out_len += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                let mapped = match esc {
+                    b'/' => Some(b'/'),
+                    b'\\' => Some(b'\\'),
+                    b'"' => Some(b'"'),
+                    _ => None,
+                };
+                if let Some(ch) = mapped {
+                    cursor.idx = esc_next;
+                    out[out_len] = ch;
+                    out_len += 1;
+                    continue;
                 }
             }
-            let escaped = match bytes[i + 1] {
-                b'/' => Some(b'/'),
-                b'\\' => Some(b'\\'),
-                b'"' => Some(b'"'),
-                _ => None,
-            };
-            if let Some(ch) = escaped {
-                out[out_len] = ch;
-                out_len += 1;
-                i += 2;
-                continue;
-            }
         }
-        out[out_len] = bytes[i];
+        out[out_len] = b;
         out_len += 1;
-        i += 1;
     }
     &out[..out_len]
 }
 
 #[inline]
-fn is_data_media_uri_bytes(bytes: &[u8]) -> bool {
-    let trimmed = trim_ascii_start(bytes);
+fn read_four_hex_cursor(cursor: &mut JsonCursor<'_>) -> Option<u16> {
+    let mut acc = 0u16;
+    for _ in 0..4 {
+        let (b, next_pos) = cursor.peek_logical()?;
+        let nib = decode_hex_nibble(b)?;
+        cursor.idx = next_pos;
+        acc = (acc << 4) | (nib as u16);
+    }
+    Some(acc)
+}
+
+#[inline]
+fn is_data_media_uri_cursor(bytes: &[u8], escaped: bool) -> bool {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    let _ = cursor.skip_ws_and_peek();
     let mut prefix = [0u8; 12];
-    let head = decode_json_string_prefix(trimmed, &mut prefix);
+    let head = decode_json_string_prefix_cursor(&bytes[cursor.pos()..], escaped, &mut prefix);
     starts_with_ignore_ascii_case(head, b"data:image/")
         || starts_with_ignore_ascii_case(head, b"data:video/")
         || starts_with_ignore_ascii_case(head, b"data:audio/")
@@ -807,11 +716,11 @@ fn is_media_object(map: &serde_json::Map<String, Value>) -> bool {
     for key in ["image_url", "video_url", "audio_url", "url", "data"] {
         if let Some(value) = map.get(key) {
             if let Some(text) = value.as_str() {
-                if is_data_media_uri_bytes(text.as_bytes()) {
+                if is_data_media_uri_cursor(text.as_bytes(), false) {
                     return true;
                 }
             } else if let Some(inner_url) = value.get("url").and_then(Value::as_str) {
-                if is_data_media_uri_bytes(inner_url.as_bytes()) {
+                if is_data_media_uri_cursor(inner_url.as_bytes(), false) {
                     return true;
                 }
             }
