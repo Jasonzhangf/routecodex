@@ -803,10 +803,9 @@ pub fn is_responses_user_entry(value: &Value) -> bool {
         return false;
     }
     type_trimmed.eq_ignore_ascii_case("input_text")
+        || type_trimmed.eq_ignore_ascii_case("output_text")
         || type_trimmed.eq_ignore_ascii_case("text")
         || type_trimmed.eq_ignore_ascii_case("image")
-        || type_trimmed.eq_ignore_ascii_case("input_audio")
-        || type_trimmed.eq_ignore_ascii_case("input_video")
         || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"input_image")
         || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"output_image")
 }
