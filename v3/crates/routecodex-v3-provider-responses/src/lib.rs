@@ -1,7 +1,7 @@
-pub mod in_flight_tracker;
 mod error;
 pub mod global_cooldown;
 mod health;
+pub mod in_flight_tracker;
 pub mod key_health;
 mod opencode_zen_headers;
 pub mod probe;

@@ -2168,7 +2168,6 @@ fn append_encoded_line(
     Ok(())
 }
 
-
 pub fn v3_webui_observability_read_rows(
     path: &Path,
 ) -> Result<Vec<Value>, V3WebuiObservabilityStoreError> {

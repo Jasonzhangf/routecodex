@@ -688,7 +688,11 @@ fn glm_response_compat_preserves_content_merges_tool_calls_and_keeps_terminal_re
     assert_eq!(choice["message"]["content"], "existing visible text");
     assert_eq!(choice["finish_reason"], "content_filter");
     let tool_calls = choice["message"]["tool_calls"].as_array().unwrap();
-    assert_eq!(tool_calls.len(), 2, "must merge native and harvested tool_calls: {tool_calls:?}");
+    assert_eq!(
+        tool_calls.len(),
+        2,
+        "must merge native and harvested tool_calls: {tool_calls:?}"
+    );
     assert_eq!(tool_calls[0]["id"], "call_native_0");
     assert_eq!(tool_calls[1]["function"]["name"], "lookup");
 }

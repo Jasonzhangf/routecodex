@@ -6,9 +6,11 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::sse_frames::{
+    project_v3_responses_direct_stream_error_frame_if_requested, responses_direct_output_response,
+};
 #[cfg(test)]
 use super::ws_frames::provider_terminal_sse_error_sidecar;
-use super::sse_frames::{project_v3_responses_direct_stream_error_frame_if_requested, responses_direct_output_response};
 
 pub(crate) async fn debug_status(State(state): State<Arc<V3ListenerState>>) -> Response<Body> {
     match state.debug.status() {
@@ -203,7 +205,6 @@ pub(crate) fn foundation_output_response(output: V3FoundationRuntimeOutput) -> R
     }
     response
 }
-
 
 pub(crate) fn build_v3_server_16_http_frame_from_v3_resp_15(
     payload: V3Resp15ClientPayload,
@@ -514,7 +515,6 @@ pub(crate) fn error_output_response_for_server_with_project_path(
         Some(Duration::from_millis(server.http_sse_keepalive_ms)),
     )
 }
-
 
 pub(crate) fn project_v3_responses_error_frame_for_request_if_sse(
     frame: V3Server16HttpFrame,

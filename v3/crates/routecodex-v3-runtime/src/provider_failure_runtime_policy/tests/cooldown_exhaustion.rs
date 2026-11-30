@@ -75,7 +75,10 @@ fn request_local_provider_failure_excludes_only_failed_candidate() {
         _ => panic!("first provider must be selectable before failure"),
     };
     let failed_key = selected.candidate.auth_alias.clone();
-    let excluded = BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)]);
+    let excluded = BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+    )]);
 
     let V3RelayProviderTargetResolution::Selected(selected) =
         resolve_target(&manifest, scope, &excluded, &health)
@@ -104,7 +107,10 @@ fn request_local_exclusion_identity_preserves_sibling_interface() {
         Some("gpt-test"),
     );
     assert_ne!(default_key, sibling_key);
-    let excluded = BTreeMap::from([(default_key, routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)]);
+    let excluded = BTreeMap::from([(
+        default_key,
+        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+    )]);
     assert!(!excluded.contains_key(&sibling_key));
 }
 

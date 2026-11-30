@@ -2,11 +2,9 @@ use super::*;
 use crate::hub_v1::V3RuntimeStreamObservation;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind};
-use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderResp14Raw, V3ProviderSseStream,
-};
-use routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk;
 use routecodex_v3_provider_responses::V3ProviderResponseHeader;
+use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderResp14Raw, V3ProviderSseStream};
+use routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk;
 
 fn expect_ordinary_source<T>(result: V3DirectSourceResult<T>) -> V3Error01SourceRaised {
     match result {
@@ -590,8 +588,7 @@ async fn direct_sse_projection_does_not_turn_missing_terminal_into_silent_eof() 
 
 #[tokio::test]
 async fn direct_sse_projection_times_out_after_provider_stalls_between_frames() {
-    let first =
-        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
+    let first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
     let mut stream = observed_sse_client_stream_with_timeout(
         "provider".to_string(),
         Box::pin(
@@ -619,8 +616,7 @@ async fn direct_sse_projection_times_out_after_provider_stalls_between_frames() 
 
 #[tokio::test]
 async fn direct_sse_projection_times_out_when_provider_only_sends_keepalives() {
-    let first =
-        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
+    let first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
     let keepalives = futures_util::stream::unfold((), |_| async {
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         Some((
@@ -801,8 +797,7 @@ async fn guard_initial_direct_sse_provider_failure_accepts_prompt_first_frame() 
         "delta": "hi"
     });
     let wire = format!("data: {}\n\n", delta).into_bytes();
-    let stream: V3ProviderSseStream =
-        Box::pin(futures_util::stream::once(async move { Ok(wire) }));
+    let stream: V3ProviderSseStream = Box::pin(futures_util::stream::once(async move { Ok(wire) }));
     let mut guarded = guard_initial_direct_sse_provider_failure_with_timeout(
         "prompt-provider",
         stream,
@@ -820,8 +815,7 @@ async fn guard_initial_direct_sse_provider_failure_accepts_prompt_first_frame() 
 #[tokio::test]
 async fn direct_sse_guard_rejects_typed_responses_shape_before_client_commit() {
     let malformed =
-        b"data: {\"type\":\"response.output_item.done\",\"item\":\"not-an-object\"}\n\n"
-            .to_vec();
+        b"data: {\"type\":\"response.output_item.done\",\"item\":\"not-an-object\"}\n\n".to_vec();
     let stream: V3ProviderSseStream =
         Box::pin(futures_util::stream::once(async move { Ok(malformed) }));
     let result = guard_initial_direct_sse_provider_failure_with_timeout(
@@ -974,10 +968,8 @@ fn direct_sse_cc_sol_compat_buffers_split_event() {
         b"data:{\"text\":\"<thinking>plan"
     )
     .is_empty());
-    let projected = apply_cc_sol_thinking_tags_to_sse_chunk_buffered(
-        &mut buffer,
-        b"</thinking>answer\"}\n\n",
-    );
+    let projected =
+        apply_cc_sol_thinking_tags_to_sse_chunk_buffered(&mut buffer, b"</thinking>answer\"}\n\n");
     let text = String::from_utf8(projected).expect("utf8 SSE chunk");
     assert!(!text.contains("<thinking>"));
     assert!(text.contains("\"reasoning_content\":\"plan\""));

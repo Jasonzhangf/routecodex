@@ -1186,7 +1186,9 @@ pub fn terminalize_provider_failure(
     if failure.error_operator_fault.is_some() {
         if failure.terminal_disposition.is_none() {
             failure.terminal_disposition = Some(match last_external_http {
-                Some(witness) if witness.status() >= 400 && witness.body_read_failure().is_none() => {
+                Some(witness)
+                    if witness.status() >= 400 && witness.body_read_failure().is_none() =>
+                {
                     routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
                 }
                 Some(witness) => {
@@ -1800,7 +1802,11 @@ mod tests {
             let terminal = terminalize_provider_failure(failure, Some(witness.clone()));
             assert_eq!(
                 terminal.terminal_disposition,
-                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
+                Some(
+                    routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+                        witness
+                    )
+                )
             );
             let projection = terminal
                 .terminal_projection

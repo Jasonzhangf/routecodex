@@ -273,7 +273,14 @@ struct EligibleOccurrence<'a> {
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
     projection: V3ProviderSchedulingProjection,
-    bucket: (std::cmp::Reverse<u8>, std::cmp::Reverse<u64>, usize, i32, bool, i32),
+    bucket: (
+        std::cmp::Reverse<u8>,
+        std::cmp::Reverse<u64>,
+        usize,
+        i32,
+        bool,
+        i32,
+    ),
 }
 
 impl V3TargetInterpreter {
@@ -465,7 +472,14 @@ impl V3TargetInterpreter {
                 continue;
             }
             eligible.push(self.build_eligible_occurrence(
-                expanded, index, candidate, occurrence, projection, attempt_count, 0, now_ms,
+                expanded,
+                index,
+                candidate,
+                occurrence,
+                projection,
+                attempt_count,
+                0,
+                now_ms,
             ));
         }
         // Fallback: if all non-cooled candidates are exhausted or cooled, allow

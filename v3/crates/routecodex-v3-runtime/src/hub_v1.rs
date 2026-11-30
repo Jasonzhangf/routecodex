@@ -1,5 +1,5 @@
-pub mod skeleton;
 mod common;
+pub mod skeleton;
 pub(crate) use common::{
     v3_feature_enabled_for_server, v3_tool_thinking_enabled_for_server, V3HubOpaquePayload,
     V3HubResponsePayload, V3HubResponseToolCall,
@@ -20,7 +20,6 @@ pub use provider_compat_error::{
 pub(crate) use provider_req_compat_06_provider_compat::apply_v3_provider_req_compat_to_provider_payload_with_drops;
 
 #[path = "hub_v1/operators/provider_compat/provider_request_dry_run.rs"]
-
 mod provider_request_dry_run;
 pub(crate) use provider_request_dry_run::{
     captured_provider_response_for_dry_run, is_captured_provider_response_for_dry_run,
@@ -147,7 +146,6 @@ mod server_resp_outbound_06_client_frame;
 pub use server_resp_outbound_06_client_frame::*;
 
 #[path = "hub_v1/skeleton/relay_request.rs"]
-
 mod relay_request;
 pub use relay_request::*;
 #[path = "hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs"]

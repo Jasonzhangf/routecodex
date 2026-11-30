@@ -115,8 +115,10 @@ const fn static_hook(node: V3HubFixedNode, phase: V3HubHookPhase) -> V3HubStatic
 }
 
 const fn build_v3_hub_v1_static_node_hooks() -> [V3HubStaticHookSpec; V3_HUB_V1_NODE_HOOK_COUNT] {
-    let mut specs = [static_hook(V3HubFixedNode::V3HubReqInbound01ClientRaw, V3HubHookPhase::Entry);
-        V3_HUB_V1_NODE_HOOK_COUNT];
+    let mut specs = [static_hook(
+        V3HubFixedNode::V3HubReqInbound01ClientRaw,
+        V3HubHookPhase::Entry,
+    ); V3_HUB_V1_NODE_HOOK_COUNT];
     let mut node_idx = 0;
     while node_idx < V3HubFixedNode::ALL.len() {
         let node = V3HubFixedNode::ALL[node_idx];

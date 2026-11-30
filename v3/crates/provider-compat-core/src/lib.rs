@@ -232,14 +232,13 @@ fn run_req_outbound_stage3_compat_inner(
     }
 
     if is_glm_profile(profile_id) {
-        let mut payload = if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "openai-chat",
-        ) {
-            apply_glm_request_compat(payload)
-        } else {
-            payload
-        };
+        let mut payload =
+            if provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "openai-chat")
+            {
+                apply_glm_request_compat(payload)
+            } else {
+                payload
+            };
         if provider_protocol_matches(
             adapter_context.provider_protocol.as_ref(),
             "openai-responses",

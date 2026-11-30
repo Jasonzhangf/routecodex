@@ -1,8 +1,7 @@
 #[cfg(test)]
 use super::projection::record_v3_observability_event;
 use super::projection::{
-    merge_v3_obs_request_meta,
-    resolve_v3_obs_raw_artifact_ref, v3_runtime_usage_is_zero_issue,
+    merge_v3_obs_request_meta, resolve_v3_obs_raw_artifact_ref, v3_runtime_usage_is_zero_issue,
 };
 use super::types::*;
 use std::collections::{BTreeMap, VecDeque};

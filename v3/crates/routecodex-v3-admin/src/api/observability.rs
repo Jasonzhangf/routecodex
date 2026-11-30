@@ -18,9 +18,7 @@ use self::artifacts::{
     artifact_content, artifacts, list_v3_obs_artifacts, resolve_v3_obs_sample_dir,
 };
 use self::cooldown::{add_cooldown, cooldown_pool, probe_cooldown, remove_cooldown};
-use self::provider_usage::{
-    build_provider_usage, normalize_retained_usage, UsageView,
-};
+use self::provider_usage::{build_provider_usage, normalize_retained_usage, UsageView};
 pub(crate) use self::store_cache::visit_v3_obs_stores;
 use self::store_cache::{
     read_provider_usage_facts, read_v3_obs_projection, read_v3_obs_rows_for_request_key,

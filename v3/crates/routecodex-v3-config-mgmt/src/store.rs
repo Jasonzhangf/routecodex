@@ -89,7 +89,10 @@ impl RevisionStore {
         };
         let decoded: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))?;
-        let revisions = match decoded.get("revisions").and_then(serde_json::Value::as_array) {
+        let revisions = match decoded
+            .get("revisions")
+            .and_then(serde_json::Value::as_array)
+        {
             Some(items) => items
                 .iter()
                 .map(|item| {
@@ -202,11 +205,7 @@ impl ConfigMgmtStore {
         } else {
             None
         };
-        crate::provider::write_atomic_with_sync(
-            &self.config_path,
-            "toml",
-            serialized.as_bytes(),
-        )?;
+        crate::provider::write_atomic_with_sync(&self.config_path, "toml", serialized.as_bytes())?;
         let revision = self.revision_store.append(
             action,
             "config.toml",

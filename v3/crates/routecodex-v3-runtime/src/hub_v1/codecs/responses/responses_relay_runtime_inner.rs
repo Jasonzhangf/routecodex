@@ -20,16 +20,17 @@ fn map_responses_plan_stop_to_failure(
             "{}: {}",
             source.code, source.message
         ))),
-        V3PlanExecutionStop::OperatorFault(fault) => Ok(
-            terminalize_v3_responses_relay_provider_failure(
+        V3PlanExecutionStop::OperatorFault(fault) => {
+            Ok(terminalize_v3_responses_relay_provider_failure(
                 V3ResponsesRelayProviderFailure::from(fault),
                 last_external_http.cloned(),
-            ),
-        ),
+            ))
+        }
         V3PlanExecutionStop::Exhausted {
             exhaustion, source, ..
         } => {
-            let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
+            let (_, source, witness) =
+                request_execution_control.take_failure_for_exhaustion(source);
             let failure = V3ResponsesRelayProviderFailure {
                 attempt_source: None,
                 status: 502,

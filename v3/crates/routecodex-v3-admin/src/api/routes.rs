@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config_mgmt::{
-    UserRouteGroupView, apply_user_route_group_view, user_route_groups_from_selection,
+    apply_user_route_group_view, user_route_groups_from_selection, UserRouteGroupView,
 };
 use serde::Serialize;
 
@@ -573,11 +573,9 @@ mod selection_control_tests {
         );
         server_task.abort();
         let _ = server_task.await;
-        assert!(
-            tokio::net::TcpListener::bind(("127.0.0.1", port))
-                .await
-                .is_ok()
-        );
+        assert!(tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -650,8 +648,8 @@ mod selection_control_tests {
     }
 
     #[tokio::test]
-    async fn active_keys_route_keeps_healthy_pools_and_surfaces_unavailable_and_malformed_listeners()
-     {
+    async fn active_keys_route_keeps_healthy_pools_and_surfaces_unavailable_and_malformed_listeners(
+    ) {
         use axum::routing::get;
 
         let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -730,12 +728,10 @@ mod selection_control_tests {
         assert_eq!(errors[0]["status"], 503);
         assert_eq!(errors[1]["server_id"], "gamma_malformed");
         assert_eq!(errors[1]["status"], 502);
-        assert!(
-            errors[1]["error"]
-                .as_str()
-                .unwrap()
-                .contains("missing pools array")
-        );
+        assert!(errors[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("missing pools array"));
 
         admin_task.abort();
         task_ok.abort();
@@ -747,8 +743,8 @@ mod selection_control_tests {
     }
 
     #[tokio::test]
-    async fn active_keys_stamps_authoritative_server_id_rejects_non_object_pools_and_preserves_plain_text_status()
-     {
+    async fn active_keys_stamps_authoritative_server_id_rejects_non_object_pools_and_preserves_plain_text_status(
+    ) {
         use axum::routing::get;
         let listener_ok = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_ok = listener_ok.local_addr().unwrap().port();
@@ -901,12 +897,10 @@ mod selection_control_tests {
         assert_eq!(errors.len(), 5);
         assert_eq!(errors[0]["server_id"], "alpha");
         assert_eq!(errors[0]["status"], 502);
-        assert!(
-            errors[0]["error"]
-                .as_str()
-                .unwrap()
-                .contains("pool entry must be an object")
-        );
+        assert!(errors[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("pool entry must be an object"));
         assert_eq!(errors[1]["server_id"], "delta_plain_json");
         assert_eq!(errors[1]["status"], 503);
         assert_eq!(errors[1]["error"], "{\"fake\":true}\n");
@@ -937,13 +931,11 @@ mod selection_control_tests {
             .await
             .unwrap();
         assert_eq!(direct_malformed.status(), reqwest::StatusCode::BAD_GATEWAY);
-        assert!(
-            direct_malformed
-                .text()
-                .await
-                .unwrap()
-                .contains("pool entry must be an object")
-        );
+        assert!(direct_malformed
+            .text()
+            .await
+            .unwrap()
+            .contains("pool entry must be an object"));
 
         let direct = client
             .get(format!(

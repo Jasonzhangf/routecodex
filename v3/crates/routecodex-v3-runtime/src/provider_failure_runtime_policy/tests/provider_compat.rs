@@ -44,7 +44,8 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
             V3RelayProviderTargetResolution::Selected(selected) => selected,
             _ => panic!("valid fixture must select the default-floor provider"),
         };
-    let mut failed_candidates = BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), 2)]);
+    let mut failed_candidates =
+        BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), 2)]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: None,

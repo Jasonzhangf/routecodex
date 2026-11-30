@@ -1,8 +1,8 @@
 use super::*;
-use serde_json::{json, Value};
-use std::collections::HashMap;
 use crate::direct_response_hooks::V3DirectResponseHookFailure;
 use crate::tool_markup::{ASCII_TOOL_CALLS, CLOSE, END_INVOKE, END_PARAM, OPEN};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 fn sample(text: &str) -> Value {
     json!({"status":"completed","output_text":text,"output":[{"id":"m","type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"output_tokens":42},"extension":{"keep":true}})
 }
@@ -38,8 +38,7 @@ fn direct_dsml_preserves_values_text_and_native_content() {
     normalize_v3_direct_dsml_response(&mut payload, &context()).unwrap();
     assert_eq!(payload["output"][0]["content"][0]["text"], "Before\n");
     assert_eq!(
-        serde_json::from_str::<Value>(payload["output"][1]["arguments"].as_str().unwrap())
-            .unwrap(),
+        serde_json::from_str::<Value>(payload["output"][1]["arguments"].as_str().unwrap()).unwrap(),
         json!({"file_path":" /tmp/图像.png\n "})
     );
     assert_eq!(payload["output"][2]["content"][0]["text"], "\nAfter");
@@ -52,7 +51,12 @@ fn direct_dsml_preserves_values_text_and_native_content() {
 #[test]
 fn direct_dsml_literal_incomplete_unknown_and_duplicate_are_unchanged() {
     let block = call("x");
-    let duplicate = block.replace(END_INVOKE, &format!("<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">y{END_PARAM}{END_INVOKE}"));
+    let duplicate = block.replace(
+        END_INVOKE,
+        &format!(
+            "<｜｜DSML｜｜ parameter name=\"file_path\" string=\"true\">y{END_PARAM}{END_INVOKE}"
+        ),
+    );
     for text in [
         format!("```xml\n{block}\n```"),
         format!("`{block}`"),
@@ -119,8 +123,7 @@ fn direct_dsml_multiple_calls_restore_declared_namespace_and_preserve_ids() {
         "name=\"read_image\"",
         "name=\"read_image\" call_id=\"upstream_call\"",
     );
-    let second =
-        call("second").replace("name=\"read_image\"", "name=\"functions__read_image\"");
+    let second = call("second").replace("name=\"read_image\"", "name=\"functions__read_image\"");
     let mut payload = sample(&format!("{first}\n{second}"));
     normalize_v3_direct_dsml_response(&mut payload, &context).unwrap();
     let calls: Vec<_> = payload["output"]
@@ -436,7 +439,10 @@ fn direct_dsml_unharvestable_tool_call_rejects_beside_prose_and_native_sibling()
         "Continue.\n<tool_call>exec_command<arg_key>cmd</arg_key><arg_value>printf 42</arg_value>",
     ] {
         let mut payload = sample(text);
-        payload["output"].as_array_mut().unwrap().push(native.clone());
+        payload["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(native.clone());
         let error = normalize_v3_direct_dsml_response(
             &mut payload,
             &dispatch_context(&json!({"tools":[{"type":"function","name":"exec_command"}]})),
@@ -470,9 +476,9 @@ fn direct_dsml_complete_opaque_and_unknown_calls_preserve_native_sibling() {
 
 #[test]
 fn direct_dsml_tool_call_literal_counterexamples_remain_text() {
-    let invocation = "<tool_call>exec_command<arg_key>cmd</arg_key><arg_value>printf 42</arg_value></tool_call>";
-    let context =
-        dispatch_context(&json!({"tools":[{"type":"function","name":"exec_command"}]}));
+    let invocation =
+        "<tool_call>exec_command<arg_key>cmd</arg_key><arg_value>printf 42</arg_value></tool_call>";
+    let context = dispatch_context(&json!({"tools":[{"type":"function","name":"exec_command"}]}));
     let native = json!({"type":"function_call","id":"native","name":"exec_command","call_id":"native_call","arguments":"not-json","status":"completed"});
     for text in [
         format!("\"{invocation}\""),
@@ -931,9 +937,7 @@ fn direct_dsml_red_screenshot_exec_command_shape_is_harvested() {
         .unwrap()
         .iter()
         .find(|item| item["type"] == "function_call")
-        .unwrap_or_else(|| {
-            panic!("safe screenshot shape must become a native call: {payload}")
-        });
+        .unwrap_or_else(|| panic!("safe screenshot shape must become a native call: {payload}"));
     assert_eq!(call["name"], "exec_command");
     assert_eq!(
         serde_json::from_str::<Value>(call["arguments"].as_str().unwrap()).unwrap(),
@@ -974,8 +978,7 @@ fn direct_dsml_red_screenshot_exec_command_shape_is_harvested() {
 
 #[test]
 fn direct_dsml_only_declared_incomplete_alternate_rejects_attempt() {
-    let context =
-        dispatch_context(&json!({"tools":[{"type":"function","name":"exec_command"}]}));
+    let context = dispatch_context(&json!({"tools":[{"type":"function","name":"exec_command"}]}));
     let mut unknown = sample("Continue.\n<|undeclared_tool\">");
     let original = unknown.clone();
     normalize_v3_direct_dsml_response(&mut unknown, &context).unwrap();
@@ -1444,15 +1447,13 @@ fn direct_dsml_flushed_prefix_is_preserved_and_harvest_continues() {
     assert!(
         !events
             .iter()
-            .any(|event| event["type"] == "response.output_text.delta"
-                && event["item_id"] == "m"),
+            .any(|event| event["type"] == "response.output_text.delta" && event["item_id"] == "m"),
         "the flushed text was re-emitted: {events:?}"
     );
     assert!(
-        !events
-            .iter()
-            .any(|event| event["type"] == "response.output_item.added"
-                && event["item"]["id"] == "m"),
+        !events.iter().any(
+            |event| event["type"] == "response.output_item.added" && event["item"]["id"] == "m"
+        ),
         "the continuation re-added the delivered item: {events:?}"
     );
     let terminal = events

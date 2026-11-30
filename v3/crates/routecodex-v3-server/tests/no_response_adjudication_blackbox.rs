@@ -1162,7 +1162,11 @@ async fn complete_final_provider_http_502_preserves_status_and_body() {
         .map(str::to_owned);
     let consumed = consume_response(response).await;
     assert_eq!(content_type.as_deref(), Some("text/html"), "{consumed:?}");
-    assert_eq!(consumed.status, Some(StatusCode::BAD_GATEWAY), "{consumed:?}");
+    assert_eq!(
+        consumed.status,
+        Some(StatusCode::BAD_GATEWAY),
+        "{consumed:?}"
+    );
     assert!(consumed.transport_error.is_none(), "{consumed:?}");
     assert_eq!(consumed.body, ERROR_BODY, "{consumed:?}");
     let health: Value = client()
