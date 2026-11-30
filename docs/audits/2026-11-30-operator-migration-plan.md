@@ -5,9 +5,12 @@
 
 ## 一、本轮已直接完成接线（已存在算子的未接线位点）
 
-1. **Direct 运行时 `Err01` 算子接线**：
+1. **Direct 与 Relay `Err01` 算子接线（Phase A 已完成核心部分）**：
    - 新增 `build_v3_direct_source_raised_external`（`v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs`），内部调用 `run_v3_err01_source_raised_operator`。
    - 将 `kernel.rs`（post-selection build error）与 `kernel/v3_direct_core.rs`（post-selection build error 与 provider HTTP error）从直调 `routecodex_v3_error::build_v3_error_01_source_raised_external` 切换为经由 `Err01` 算子构造。
+   - 将 `nodes.rs`（`build_v3_execution_11_protocol_decision_from_v3_target_10` 与 `entry_protocol_wire_protocol`）及 `hub_v1/responses_relay_failures.rs`（`terminal_failure_source`）切换为经由 `run_v3_err01_source_raised_operator` 构造。
+
+> 核查注记：经 `impl.*Operator for` 全仓检索，Request（9/9）、Response（5/5，含泛型 `InverseProjectClientResponseOperator<F>` 与 `FrameCommittedClientResponseJsonOperator<F>` / `SseOperator<F>`）、Error（6/6）共计 **20/20 节点均已存在 `Operator` 实现**；当前主要差距在于 Direct/SSE 整图未接线与 Relay 整图仍以 `closure_graph_op` 包装调用。
 
 ---
 
