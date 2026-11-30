@@ -3960,7 +3960,7 @@ fn openai_chat_relay_does_not_accept_sse_before_terminal_provider_outcome() {
 
 #[test]
 fn openai_chat_relay_records_started_before_runtime_can_project_terminal_error() {
-    let source = include_str!("../endpoint_handlers.rs");
+    let source = include_str!("../handlers/non_responses.rs");
     let branch_start = source
         .find("if entry_protocol == \"openai_chat\" && execution_mode == V3EntryProtocolExecutionMode::Relay")
         .expect("OpenAI Chat Relay branch");
