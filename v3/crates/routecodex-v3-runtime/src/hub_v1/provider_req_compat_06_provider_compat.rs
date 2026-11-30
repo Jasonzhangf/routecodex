@@ -222,7 +222,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload(
 }
 
 pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
-    mut payload: Value,
+    payload: Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
     provider_protocol: V3HubProviderWireProtocol,
     profile: &V3ProviderCompatProfileId,
@@ -235,12 +235,6 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
     V3ProviderCompatError,
 > {
     let mut drops = Vec::new();
-    project_reasoning_effort_for_selected_target_with_drops(
-        &mut payload,
-        selected,
-        provider_protocol,
-        &mut drops,
-    )?;
     let custom_tool_function_binding = (profile
         .as_str()
         .eq_ignore_ascii_case(CUSTOM_TOOL_FUNCTION_PROFILE)

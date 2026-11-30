@@ -451,13 +451,16 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) 
         return true;
     }
     let data = collect_v3_provider_sse_json_data(fields);
-    if is_v3_provider_sse_transport_keepalive_data(&data) {
+    if is_v3_provider_sse_keepalive_text(&data) {
         return true;
     }
     let Ok(event) = serde_json::from_str::<Value>(data.trim()) else {
         return false;
     };
-    is_v3_provider_sse_transport_keepalive_event(event_name, &event)
+    event.is_null()
+        || is_v3_provider_sse_transport_keepalive_event(None, &event)
+        || (event_name.is_some()
+            && is_v3_provider_sse_transport_keepalive_event(event_name, &event))
 }
 
 pub(super) fn response_message_part_has_client_output(part: &Value) -> Result<bool, String> {

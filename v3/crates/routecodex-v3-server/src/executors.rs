@@ -238,6 +238,45 @@ fn capture_v3_non_responses_direct_client_response(
 /// OpenAI Chat 入口动态绑定：入口协议与出口 provider 同协议（chat wire）
 /// 走统一 direct 骨架（`execute_v3_direct_runtime_kernel_core` + ChatCodec）；
 /// 异协议由骨架返回 RelayHandoff，转 chat relay runtime（入口已归一化到 chat）。
+fn record_and_respond_provider_terminal(
+    state: &Arc<V3ListenerState>,
+    front_connection_identity: Option<V3FrontConnectionIdentity>,
+    entry_protocol: &'static str,
+    endpoint: &str,
+    request_id: &str,
+    client_status: u16,
+    error_chain: &[&'static str],
+    diagnostic_source: Option<&routecodex_v3_error::V3Error01SourceRaised>,
+    disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
+    error_class: Option<&str>,
+    error06_exposed: bool,
+    requested_stream: bool,
+) -> Response<Body> {
+    record_v3_provider_terminal_request_row(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        client_status,
+        error_chain,
+        diagnostic_source,
+        &disposition,
+        error_class,
+        error06_exposed,
+    );
+    provider_terminal_response(
+        state,
+        front_connection_identity,
+        disposition,
+        requested_stream,
+        V3ProviderTerminalEvidence {
+            entry_protocol,
+            endpoint,
+            request_id,
+        },
+    )
+}
+
 pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
     state: &Arc<V3ListenerState>,
     front_connection_identity: Option<V3FrontConnectionIdentity>,
@@ -340,28 +379,19 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
         };
         persist_v3_chat_failure_evidence(state, "openai_chat", &path, &request_id, &relay_output);
         if let Some(disposition) = relay_output.terminal_disposition.take() {
-            record_v3_provider_terminal_request_row(
+            return record_and_respond_provider_terminal(
                 state,
+                front_connection_identity,
                 "openai_chat",
                 &path,
                 &request_id,
                 relay_output.status,
                 relay_output.error_chain.as_deref().unwrap_or(&[]),
                 relay_output.diagnostic_source.as_ref(),
-                &disposition,
+                disposition,
                 relay_output.error_class,
                 false,
-            );
-            return provider_terminal_response(
-                state,
-                front_connection_identity,
-                disposition,
                 v3_entry_request_wants_sse(request_headers, &console_payload),
-                V3ProviderTerminalEvidence {
-                    entry_protocol: "openai_chat",
-                    endpoint: &path,
-                    request_id: &request_id,
-                },
             );
         }
         let mut trace = relay_trace;
@@ -456,28 +486,19 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
         output.diagnostic_cause.as_ref(),
     );
     if let Some(disposition) = output.terminal_disposition {
-        record_v3_provider_terminal_request_row(
+        return record_and_respond_provider_terminal(
             state,
+            front_connection_identity,
             "openai_chat",
             &path,
             &request_id,
             output.client_payload.status,
             output.error_chain.as_deref().unwrap_or(&[]),
             output.diagnostic_source.as_ref(),
-            &disposition,
+            disposition,
             None,
             true,
-        );
-        return provider_terminal_response(
-            state,
-            front_connection_identity,
-            disposition,
             v3_entry_request_wants_sse(request_headers, &console_payload),
-            V3ProviderTerminalEvidence {
-                entry_protocol: "openai_chat",
-                endpoint: &path,
-                request_id: &request_id,
-            },
         );
     }
     let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
@@ -672,28 +693,19 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
         };
         persist_v3_anthropic_relay_failure_evidence(state, &path, &request_id, &relay_output);
         if let Some(disposition) = relay_output.terminal_disposition.clone() {
-            record_v3_provider_terminal_request_row(
+            return record_and_respond_provider_terminal(
                 state,
+                front_connection_identity,
                 "anthropic",
                 &path,
                 &request_id,
                 relay_output.status,
                 relay_output.error_chain.as_deref().unwrap_or(&[]),
                 relay_output.diagnostic_source.as_ref(),
-                &disposition,
+                disposition,
                 None,
                 false,
-            );
-            return provider_terminal_response(
-                state,
-                front_connection_identity,
-                disposition,
                 requested_stream,
-                V3ProviderTerminalEvidence {
-                    entry_protocol: "anthropic",
-                    endpoint: &path,
-                    request_id: &request_id,
-                },
             );
         }
         if let Some(response) = capture_v3_relay_provider_snapshots(
@@ -760,28 +772,19 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
         output.diagnostic_cause.as_ref(),
     );
     if let Some(disposition) = output.terminal_disposition {
-        record_v3_provider_terminal_request_row(
+        return record_and_respond_provider_terminal(
             state,
+            front_connection_identity,
             "anthropic",
             &path,
             &request_id,
             output.client_payload.status,
             output.error_chain.as_deref().unwrap_or(&[]),
             output.diagnostic_source.as_ref(),
-            &disposition,
+            disposition,
             None,
             true,
-        );
-        return provider_terminal_response(
-            state,
-            front_connection_identity,
-            disposition,
             requested_stream,
-            V3ProviderTerminalEvidence {
-                entry_protocol: "anthropic",
-                endpoint: &path,
-                request_id: &request_id,
-            },
         );
     }
     let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
@@ -902,28 +905,19 @@ pub(crate) async fn execute_v3_gemini_direct_server_outcome(
         };
         persist_v3_gemini_relay_failure_evidence(state, &path, &request_id, &relay_output);
         if let Some(disposition) = relay_output.terminal_disposition.clone() {
-            record_v3_provider_terminal_request_row(
+            return record_and_respond_provider_terminal(
                 state,
+                front_connection_identity,
                 "gemini",
                 &path,
                 &request_id,
                 relay_output.status,
                 relay_output.error_chain.as_deref().unwrap_or(&[]),
                 relay_output.diagnostic_source.as_ref(),
-                &disposition,
+                disposition,
                 None,
                 false,
-            );
-            return provider_terminal_response(
-                state,
-                front_connection_identity,
-                disposition,
                 requested_stream,
-                V3ProviderTerminalEvidence {
-                    entry_protocol: "gemini",
-                    endpoint: &path,
-                    request_id: &request_id,
-                },
             );
         }
         if let Some(response) = capture_v3_relay_provider_snapshots(
@@ -1005,28 +999,19 @@ pub(crate) async fn execute_v3_gemini_direct_server_outcome(
         output.diagnostic_cause.as_ref(),
     );
     if let Some(disposition) = output.terminal_disposition {
-        record_v3_provider_terminal_request_row(
+        return record_and_respond_provider_terminal(
             state,
+            front_connection_identity,
             "gemini",
             &path,
             &request_id,
             output.client_payload.status,
             output.error_chain.as_deref().unwrap_or(&[]),
             output.diagnostic_source.as_ref(),
-            &disposition,
+            disposition,
             None,
             true,
-        );
-        return provider_terminal_response(
-            state,
-            front_connection_identity,
-            disposition,
             requested_stream,
-            V3ProviderTerminalEvidence {
-                entry_protocol: "gemini",
-                endpoint: &path,
-                request_id: &request_id,
-            },
         );
     }
     let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
