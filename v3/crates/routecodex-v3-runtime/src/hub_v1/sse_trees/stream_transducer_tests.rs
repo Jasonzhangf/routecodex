@@ -34,6 +34,24 @@ fn p5_ws1_sse_same_wire_frame_keeps_raw_bytes_on_pass() {
 }
 
 #[test]
+fn p5_ws1_sse_same_wire_retains_original_bytes_allocation() {
+    let input = Bytes::from_static(
+        b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+    );
+    let input_ptr = input.as_ptr();
+    let mut transducer = SseStreamTransducer::new(
+        V3HubEntryProtocol::Responses,
+        V3HubProviderWireProtocol::Responses,
+        false,
+    );
+    let frame = transducer.push_bytes(input).unwrap().remove(0);
+    let output = transducer
+        .project_same_wire(&frame, &mut PassConsumer, false)
+        .expect("same-wire pass");
+    assert_eq!(output.as_ptr(), input_ptr);
+}
+
+#[test]
 fn p5_ws1_sse_transport_keepalive_is_filtered_for_each_protocol_family() {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let frames = decoder
@@ -70,4 +88,48 @@ fn p5_ws1_sse_same_wire_terminal_usage_sniff() {
         b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"
     )
     .is_none());
+    assert_eq!(
+        SseStreamTransducer::sniff_terminal_usage(
+            b": keepalive\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n"
+        )
+        .unwrap()["output_tokens"],
+        9
+    );
+    assert!(
+        SseStreamTransducer::sniff_terminal_usage(b"data: [DONE]\n\n")
+            .unwrap()
+            .is_null()
+    );
+}
+
+#[test]
+fn p5_ws1_sse_wire_selection_and_shared_bytes() {
+    use V3HubProviderWireProtocol::*;
+    for (entry, protocol) in [
+        (V3HubEntryProtocol::Responses, Responses),
+        (V3HubEntryProtocol::OpenAiChat, OpenAiChat),
+        (V3HubEntryProtocol::Anthropic, Anthropic),
+        (V3HubEntryProtocol::Gemini, Gemini),
+    ] {
+        let mut transducer = SseStreamTransducer::new(entry, protocol, false);
+        let input =
+            Bytes::from_static(b": opaque comment\r\nx-extra: retained\r\ndata: {".as_slice());
+        assert!(transducer.push_bytes(input).unwrap().is_empty());
+        let frames = transducer
+            .push_bytes(Bytes::from_static(b"\"value\":1}\r\n\r\n"))
+            .unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(transducer.is_same_wire());
+        assert!(!SseStreamTransducer::new(entry, protocol, true).is_same_wire());
+        transducer.finish().unwrap();
+    }
+    let mut cross = SseStreamTransducer::new(V3HubEntryProtocol::OpenAiChat, Anthropic, false);
+    assert!(!cross.is_same_wire());
+    let frames = cross
+        .push_bytes(Bytes::from_static(
+            b"event: ping\ndata: {\"type\":\"ping\"}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+        ))
+        .unwrap();
+    assert_eq!(frames.len(), 1);
+    cross.finish().unwrap();
 }

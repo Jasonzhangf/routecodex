@@ -24,6 +24,7 @@ impl V3ResponsesSseSemanticHook for V3ResponsesRelayTypedSemanticHook<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn observe_v3_runtime_responses_sse_transport_chunk_typed(
     chunk: &[u8],
     decoder: &mut SseIncrementalDecoder,
@@ -43,6 +44,7 @@ pub(super) fn observe_v3_runtime_responses_sse_transport_chunk_typed(
     )
 }
 
+#[cfg(test)]
 pub(super) fn observe_v3_runtime_responses_sse_transport_chunk_typed_with_hook(
     chunk: &[u8],
     decoder: &mut SseIncrementalDecoder,

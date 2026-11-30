@@ -499,7 +499,6 @@ async fn direct_responses_observer_keeps_other_direct_protocol_reason_normalizat
 #[test]
 fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
@@ -508,8 +507,7 @@ fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract(
     let frame = record_direct_sse_provider_event_json_chunk(
         br#"data: {"type":"response.done","response":{"status":"completed"}}
 
-"#,
-        &mut decoder,
+"#.as_slice().into(),
         &observation,
         &mut consumer,
         &mut semantic_state,
@@ -526,7 +524,6 @@ fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract(
 #[test]
 fn direct_sse_observation_retains_provider_raw_bytes_for_capture() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
@@ -534,8 +531,7 @@ fn direct_sse_observation_retains_provider_raw_bytes_for_capture() {
     let chunk = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"raw\"}\n\n";
     let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     record_direct_sse_provider_event_json_chunk(
-        chunk,
-        &mut decoder,
+        chunk.as_slice().into(),
         &observation,
         &mut consumer,
         &mut semantic_state,
@@ -550,7 +546,6 @@ fn direct_sse_observation_retains_provider_raw_bytes_for_capture() {
 #[test]
 fn direct_sse_keepalive_objects_are_not_forwarded_to_client() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
@@ -573,8 +568,7 @@ data: not-json
 "#[..],
     ] {
         let frame = record_direct_sse_provider_event_json_chunk(
-            chunk,
-            &mut decoder,
+            chunk.into(),
             &observation,
             &mut consumer,
             &mut semantic_state,
@@ -590,7 +584,6 @@ data: not-json
 #[test]
 fn direct_sse_keepalive_object_before_completed_is_consumed() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
@@ -599,8 +592,7 @@ fn direct_sse_keepalive_object_before_completed_is_consumed() {
     let chunk = b"data: {\"type\":\"keepalive\"}\n\n\
 data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_keepalive_direct\",\"status\":\"completed\",\"output\":[]}}\n\n";
     let frame = record_direct_sse_provider_event_json_chunk(
-        chunk,
-        &mut decoder,
+        chunk.as_slice().into(),
         &observation,
         &mut consumer,
         &mut semantic_state,

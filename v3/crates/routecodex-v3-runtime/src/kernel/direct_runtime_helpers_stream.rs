@@ -54,7 +54,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
 ) -> V3SseAttemptStream {
     struct StreamState {
         source: V3ProviderAttemptSseStream,
-        decoder: SseIncrementalDecoder,
         stream_observation: V3RuntimeStreamObservation,
         runtime_timing: V3RuntimeTimingState,
         content_consumer: V3DirectSseContentConsumer,
@@ -71,7 +70,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
     Box::pin(stream::unfold(
         StreamState {
             source,
-            decoder: SseIncrementalDecoder::new(SseTransportLimits::default()),
             stream_observation: stream_observation.clone(),
             runtime_timing,
             content_consumer: V3DirectSseContentConsumer {
@@ -87,7 +85,16 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             .with_typed_hooks(typed_hooks)
             .with_custom_tool_function_binding(custom_tool_function_binding)
             .with_tool_thinking(tool_thinking_enabled),
-            semantic_state: crate::hub_v1::SseStreamTransducer::default(),
+            semantic_state: crate::hub_v1::SseStreamTransducer::new(
+                match provider_protocol {
+                    V3HubProviderWireProtocol::Responses => crate::hub_v1::V3HubEntryProtocol::Responses,
+                    V3HubProviderWireProtocol::OpenAiChat => crate::hub_v1::V3HubEntryProtocol::OpenAiChat,
+                    V3HubProviderWireProtocol::Anthropic => crate::hub_v1::V3HubEntryProtocol::Anthropic,
+                    V3HubProviderWireProtocol::Gemini => crate::hub_v1::V3HubEntryProtocol::Gemini,
+                },
+                provider_protocol,
+                thinking_tags,
+            ),
             done: false,
         },
         move |mut state| async move {
@@ -107,8 +114,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                 match state.source.next().await {
                     Some(Ok(chunk)) => {
                         let result = record_direct_sse_provider_event_json_chunk(
-                            &chunk,
-                            &mut state.decoder,
+                            chunk.into(),
                             &state.stream_observation,
                             &mut state.content_consumer,
                             &mut state.semantic_state,
@@ -172,10 +178,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                     }
                     None => {
                         state.done = true;
-                        let decoder = std::mem::replace(
-                            &mut state.decoder,
-                            SseIncrementalDecoder::new(SseTransportLimits::default()),
-                        );
+                        let decoder = std::mem::take(&mut state.semantic_state);
                         let decoder_result = decoder
                             .finish()
                             .map_err(build_v3_sse_transport_error_source);
@@ -1131,17 +1134,16 @@ mod direct_sse_timing_tests;
 /// 观测；开启 strip_client_response_id 时，把事件 data 中嵌套
 /// `response.id` 替换为空串后重编码返回（客户端拿不到 previous_response_id）。
 fn record_direct_sse_provider_event_json_chunk(
-    chunk: &[u8],
-    decoder: &mut SseIncrementalDecoder,
+    chunk: bytes::Bytes,
     stream_observation: &V3RuntimeStreamObservation,
     content_consumer: &mut V3DirectSseContentConsumer,
     semantic_state: &mut crate::hub_v1::SseStreamTransducer,
 ) -> crate::shared_parts::V3DirectSourceResult<Option<V3SseAttemptFrame>> {
     stream_observation
-        .record_provider_raw_sse_chunk(chunk)
+        .record_provider_raw_sse_chunk(&chunk)
         .map_err(provider_sse_failure_source)?;
-    let frames = decoder
-        .push(build_v3_sse_transport_in_01_raw_chunk(chunk))
+    let frames = semantic_state
+        .push_bytes(chunk)
         .map_err(build_v3_sse_transport_error_source)?;
     if frames.is_empty() {
         return Ok(None);
@@ -1238,11 +1240,15 @@ fn record_direct_sse_provider_event_json_chunk(
                 .record_semantic_terminal(crate::hub_v1::V3RuntimeSemanticTerminal::Success)
                 .map_err(provider_sse_failure_source)?;
         }
-        let mut projected = crate::hub_v1::SseStreamTransducer::project_frame(
-            &frame,
-            content_consumer,
-        )
-        .map_err(|error| provider_sse_failure_source(error.to_string()))?;
+        let terminal = frame_disposition == V3SseFrameDisposition::SemanticTerminal;
+        let mut projected = if semantic_state.is_same_wire() {
+            semantic_state
+                .project_same_wire(&frame, content_consumer, terminal)
+                .map_err(|error| provider_sse_failure_source(error.to_string()))?
+        } else {
+            crate::hub_v1::SseStreamTransducer::project_frame(&frame, content_consumer)
+                .map_err(|error| provider_sse_failure_source(error.to_string()))?
+        };
         if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
             && frame_disposition == V3SseFrameDisposition::SemanticTerminal
         {
