@@ -7561,8 +7561,8 @@ chains:
       to_node: V3ProviderResponsesTerminalOrFailureObserved
       caller_symbol: record_direct_sse_provider_event_json_chunk
       caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
-      callee_symbol: process_sse_object_frame
-      callee_file: v3/crates/routecodex-v3-runtime/src/sse_object_pipeline.rs
+      callee_symbol: project_frame
+      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/stream_transducer.rs
       status: anchored
       owner_feature_id: v3.provider_action_gate
       resource_flow:
@@ -7581,7 +7581,7 @@ chains:
       to_node: V3ProviderResponsesEventCodec
       caller_symbol: build_v3_hub_resp_inbound_02_from_responses_provider_stream_events
       caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs
-      callee_symbol: observe_v3_runtime_responses_sse_transport_chunk_typed
+      callee_symbol: observe_v3_runtime_responses_sse_semantic_frame_typed
       callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
       status: anchored
       owner_feature_id: v3.provider_action_gate

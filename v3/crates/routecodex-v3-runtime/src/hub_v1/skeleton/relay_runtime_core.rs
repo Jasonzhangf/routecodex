@@ -588,6 +588,205 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     })
 }
 
+pub(crate) enum V3RelayResponseGraphInput {
+    Raw(super::V3ProviderRespInbound01Raw),
+    Normalized(super::V3HubRespInbound02Normalized),
+}
+
+pub(crate) fn run_v3_relay_response_json_graph<E, FNorm, FGov, FProj, FFrame>(
+    input: V3RelayResponseGraphInput,
+    trace: &mut Vec<&'static str>,
+    normalize: FNorm,
+    govern: FGov,
+    project: FProj,
+    frame: FFrame,
+    map_compat_err: fn(super::V3ProviderCompatError) -> E,
+    map_runner_err: fn(String) -> E,
+) -> Result<Value, E>
+where
+    E: std::fmt::Display + Send + 'static,
+    FNorm: FnOnce(
+            Option<super::ProviderRespCompat02ProviderCompat>,
+            Option<super::V3HubRespInbound02Normalized>,
+        ) -> Result<super::V3HubRespInbound02Normalized, E>
+        + Send
+        + 'static,
+    FGov: FnOnce(
+            super::V3HubRespInbound02Normalized,
+        ) -> Result<super::V3HubRespChatProcess03Governed, E>
+        + Send
+        + 'static,
+    FProj: FnOnce(
+            super::V3HubRespChatProcess03Governed,
+            Value,
+        ) -> Result<
+            super::resp_outbound_05_client_semantic::V3HubRespOutbound05ClientSemantic,
+            E,
+        > + Send
+        + 'static,
+    FFrame: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
+{
+    struct State<E> {
+        resp01: Option<super::V3ProviderRespInbound01Raw>,
+        compat: Option<super::ProviderRespCompat02ProviderCompat>,
+        resp02: Option<super::V3HubRespInbound02Normalized>,
+        resp03: Option<super::V3HubRespChatProcess03Governed>,
+        resp05: Option<super::resp_outbound_05_client_semantic::V3HubRespOutbound05ClientSemantic>,
+        trace: Vec<&'static str>,
+        typed_error: Option<E>,
+    }
+
+    let is_raw = matches!(input, V3RelayResponseGraphInput::Raw(_));
+    let (initial_payload, resp01, resp02) = match input {
+        V3RelayResponseGraphInput::Raw(r) => (r.payload.0.as_ref().clone(), Some(r), None),
+        V3RelayResponseGraphInput::Normalized(n) => {
+            (n.provider_payload().as_ref().clone(), None, Some(n))
+        }
+    };
+
+    let state = Arc::new(Mutex::new(State {
+        resp01,
+        compat: None,
+        resp02,
+        resp03: None,
+        resp05: None,
+        trace: Vec::new(),
+        typed_error: None,
+    }));
+
+    let s1 = Arc::clone(&state);
+    let s2 = Arc::clone(&state);
+    let s3 = Arc::clone(&state);
+    let s4 = Arc::clone(&state);
+    let s5 = Arc::clone(&state);
+
+    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
+        Box::new(super::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator::new(
+            move |payload| {
+                let mut g = s1
+                    .lock()
+                    .map_err(|_| "relay response state poisoned".to_string())?;
+                let Some(resp01) = g.resp01.take() else {
+                    return Ok(payload);
+                };
+                let compat =
+                    match super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
+                        resp01,
+                    ) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            let typed = map_compat_err(err);
+                            let msg = typed.to_string();
+                            g.typed_error = Some(typed);
+                            return Err(msg);
+                        }
+                    };
+                let compat_payload = compat.previous.payload.0.as_ref().clone();
+                g.compat = Some(compat);
+                g.trace.push("ProviderRespCompat02ProviderCompat");
+                Ok(compat_payload)
+            },
+        )),
+        Box::new(super::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator::new(
+            move |_| {
+                let mut g = s2
+                    .lock()
+                    .map_err(|_| "relay response state poisoned".to_string())?;
+                let compat = g.compat.take();
+                let resp02 = g.resp02.take();
+                let resp02 = match normalize(compat, resp02) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        g.typed_error = Some(err);
+                        return Err(msg);
+                    }
+                };
+                let out = resp02.provider_payload().as_ref().clone();
+                g.resp02 = Some(resp02);
+                if is_raw {
+                    g.trace.push("V3HubRespInbound02Normalized");
+                }
+                Ok(out)
+            },
+        )),
+        Box::new(super::resp_chat_process_03_governed::GovernChatResponseGraphOperator::new(
+            move |_| {
+                let mut g = s3
+                    .lock()
+                    .map_err(|_| "relay response state poisoned".to_string())?;
+                let resp02 = g
+                    .resp02
+                    .take()
+                    .ok_or_else(|| "resp02 missing".to_string())?;
+                let resp03 = match govern(resp02) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        g.typed_error = Some(err);
+                        return Err(msg);
+                    }
+                };
+                let out = resp03.provider_payload().clone();
+                g.resp03 = Some(resp03);
+                g.trace.push("V3HubRespChatProcess03Governed");
+                Ok(out)
+            },
+        )),
+        Box::new(super::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator::new(
+            move |payload| {
+                let mut g = s4
+                    .lock()
+                    .map_err(|_| "relay response state poisoned".to_string())?;
+                let resp03 = g
+                    .resp03
+                    .take()
+                    .ok_or_else(|| "resp03 missing".to_string())?;
+                let resp05 = match project(resp03, payload) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        g.typed_error = Some(err);
+                        return Err(msg);
+                    }
+                };
+                let projected = resp05.client_payload().clone();
+                g.resp05 = Some(resp05);
+                g.trace.push("V3HubRespOutbound05ClientSemantic");
+                Ok(projected)
+            },
+        )),
+        Box::new(super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
+            move |payload| {
+                let mut g = s5
+                    .lock()
+                    .map_err(|_| "relay response state poisoned".to_string())?;
+                let _resp05 = g
+                    .resp05
+                    .take()
+                    .ok_or_else(|| "resp05 missing".to_string())?;
+                let framed = frame(payload)?;
+                g.trace.push("V3ServerRespOutbound06ClientFrame");
+                Ok(framed)
+            },
+        )),
+    ];
+
+    let graph_result =
+        crate::operation_runner::run_precompiled_response_graph(initial_payload, operators);
+    let mut g = state
+        .lock()
+        .map_err(|_| map_runner_err("relay response state poisoned".to_string()))?;
+    trace.extend(g.trace.iter().copied());
+    match graph_result {
+        Ok(client_payload) => Ok(client_payload),
+        Err(err) => Err(g
+            .typed_error
+            .take()
+            .unwrap_or_else(|| map_runner_err(err.to_string()))),
+    }
+}
+
 pub(crate) type V3RelayBufferedSseFuture<'a> = std::pin::Pin<
     Box<
         dyn std::future::Future<

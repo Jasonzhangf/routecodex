@@ -3,6 +3,13 @@ use crate::operation_runner::OperationRunnerError;
 use serde_json::Value;
 use std::sync::Arc;
 
+const OPERATOR_NAME: &str = "routecodex.v3.operation.inverse_project_client_response";
+
+crate::operation_runner::define_graph_callback_operator!(
+    InverseProjectClientResponseOperator,
+    OPERATOR_NAME
+);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3HubRespOutbound05ClientSemantic {
     pub(crate) previous: V3HubRespChatProcess03Governed,
@@ -45,6 +52,19 @@ pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_wit
         previous: input,
         client_payload: Arc::new(client_payload),
     }
+}
+
+pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
+    input: V3HubRespChatProcess03Governed,
+    tree: &super::responses_sse_tree::V3ResponsesJsonDocument,
+    project_fn: impl FnOnce(&Value) -> Value,
+) -> V3HubRespOutbound05ClientSemantic {
+    let normalized = tree.to_normalized_value();
+    let client_payload = project_fn(&normalized);
+    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
+        input,
+        client_payload,
+    )
 }
 
 #[cfg(test)]

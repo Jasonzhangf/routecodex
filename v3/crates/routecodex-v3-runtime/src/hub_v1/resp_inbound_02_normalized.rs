@@ -8,6 +8,8 @@ use super::{
 use serde_json::Value;
 use std::sync::Arc;
 
+const OPERATOR_NAME: &str = "routecodex.v3.operation.normalize_provider_response";
+
 crate::operation_runner::define_graph_callback_operator!(
     NormalizeProviderResponseGraphOperator,
     OPERATOR_NAME

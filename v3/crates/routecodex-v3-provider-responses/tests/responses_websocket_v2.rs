@@ -532,16 +532,19 @@ async fn websocket_v2_sse_returns_first_frame_before_terminal_event() {
         .expect("first provider event must be projected incrementally")
         .unwrap()
         .unwrap();
-    assert!(String::from_utf8(first)
+    assert!(String::from_utf8(first.to_vec())
         .unwrap()
         .contains("event: response.output_text.delta"));
 
     controlled.release_terminal.send(()).unwrap();
     let completed = body.next().await.unwrap().unwrap();
-    assert!(String::from_utf8(completed)
+    assert!(String::from_utf8(completed.to_vec())
         .unwrap()
         .contains("event: response.completed"));
-    assert_eq!(body.next().await.unwrap().unwrap(), b"data: [DONE]\n\n");
+    assert_eq!(
+        body.next().await.unwrap().unwrap().as_ref(),
+        b"data: [DONE]\n\n"
+    );
     assert!(body.next().await.is_none());
     std::env::remove_var("V3_WS_KEY_INCREMENTAL");
 }
@@ -831,7 +834,7 @@ async fn websocket_v2_early_sse_drop_discards_connection_before_next_turn() {
         }
     };
     let first = body.next().await.unwrap().unwrap();
-    assert!(String::from_utf8(first).unwrap().contains("early"));
+    assert!(String::from_utf8(first.to_vec()).unwrap().contains("early"));
     drop(body);
 
     let second = send_json(
@@ -1154,9 +1157,11 @@ async fn websocket_v2_concurrent_streams_are_serialized_without_cross_frame_leak
             panic!("expected SSE body")
         }
     };
-    assert!(String::from_utf8(first_body.next().await.unwrap().unwrap())
-        .unwrap()
-        .contains("first-stream"));
+    assert!(
+        String::from_utf8(first_body.next().await.unwrap().unwrap().to_vec())
+            .unwrap()
+            .contains("first-stream")
+    );
 
     let second_send = tokio::spawn({
         let transport = transport.clone();
@@ -1253,9 +1258,11 @@ async fn websocket_v2_second_business_request_is_not_gated_by_max_in_flight() {
             panic!("expected SSE body")
         }
     };
-    assert!(String::from_utf8(first_body.next().await.unwrap().unwrap())
-        .unwrap()
-        .contains("held"));
+    assert!(
+        String::from_utf8(first_body.next().await.unwrap().unwrap().to_vec())
+            .unwrap()
+            .contains("held")
+    );
 
     let second_wire = build_v3_provider_12_responses_wire_payload(
         "req-ws-budget-2",

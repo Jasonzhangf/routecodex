@@ -684,40 +684,6 @@ fn estimate_v3_routing_input_tokens(body: &Value) -> u64 {
     crate::token_estimation::estimate_v3_request_tokens(body)
 }
 
-pub(crate) fn detect_v3_media_kind(
-    values: &serde_json::Map<String, Value>,
-) -> Option<&'static str> {
-    let type_value = values
-        .get("type")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    if type_value.contains("video") {
-        return Some("video");
-    }
-    if type_value.contains("image") {
-        return Some("image");
-    }
-    if values.contains_key("video_url") {
-        return Some("video");
-    }
-    if values.contains_key("image_url") {
-        return Some("image");
-    }
-    let data = values
-        .get("data")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    if data.starts_with("data:video/") {
-        return Some("video");
-    }
-    if data.starts_with("data:image/") {
-        return Some("image");
-    }
-    None
-}
-
 pub fn build_v3_responses_direct_11_policy_from_v3_target_10(
     selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     standardized: &V3Req04StandardizedResponses,

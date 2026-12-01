@@ -434,14 +434,20 @@ mod tests {
             Ok(Bytes::from_static(b"\ndata: two\n\n")),
         ]);
         let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
-        assert_eq!(validated.next().await.unwrap().unwrap(), b"data: one\n\n");
-        assert_eq!(validated.next().await.unwrap().unwrap(), b"data: two\n\n");
+        assert_eq!(
+            validated.next().await.unwrap().unwrap().as_ref(),
+            b"data: one\n\n"
+        );
+        assert_eq!(
+            validated.next().await.unwrap().unwrap().as_ref(),
+            b"data: two\n\n"
+        );
         assert!(validated.next().await.is_none());
 
         let source = stream::iter([Ok(Bytes::from_static(b"data: terminal"))]);
         let mut trailing = validated_sse_stream(source, "req".into(), "provider".into(), None);
         assert_eq!(
-            trailing.next().await.unwrap().unwrap(),
+            trailing.next().await.unwrap().unwrap().as_ref(),
             b"data: terminal\n\n"
         );
         assert!(trailing.next().await.is_none());
@@ -461,7 +467,7 @@ mod tests {
             "event: custom\ndata: 你好\nx-extra: yes\n\n".as_bytes()
         );
         assert_eq!(
-            validated.next().await.unwrap().unwrap(),
+            validated.next().await.unwrap().unwrap().as_ref(),
             b"data: [DONE]\n\n"
         );
         assert!(validated.next().await.is_none());

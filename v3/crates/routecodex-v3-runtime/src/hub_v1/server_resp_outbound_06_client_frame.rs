@@ -4,6 +4,13 @@ use super::{
 use serde_json::Value;
 use std::sync::Arc;
 
+const OPERATOR_NAME: &str = "routecodex.v3.operation.frame_committed_client_response";
+
+crate::operation_runner::define_graph_callback_operator!(
+    FrameCommittedClientResponseJsonOperator,
+    OPERATOR_NAME
+);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3ServerRespOutbound06ClientFrame {
     pub(crate) previous: V3HubRespOutbound05ClientSemantic,

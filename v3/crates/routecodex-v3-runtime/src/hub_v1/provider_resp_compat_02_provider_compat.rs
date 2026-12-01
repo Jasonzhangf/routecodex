@@ -11,6 +11,13 @@ use provider_compat_core::req_outbound_stage3_compat::{
 use serde_json::Value;
 use std::sync::Arc;
 
+const OPERATOR_NAME: &str = "routecodex.v3.operation.adjust_provider_private_response";
+
+crate::operation_runner::define_graph_callback_operator!(
+    AdjustProviderPrivateResponseGraphOperator,
+    OPERATOR_NAME
+);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderRespCompat02ProviderCompat {
     pub(crate) previous: V3ProviderRespInbound01Raw,
