@@ -12,6 +12,11 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.encode_provider_wire";
+
+crate::operation_runner::define_graph_callback_operator!(
+    EncodeProviderWireGraphOperator,
+    OPERATOR_NAME
+);
 const OPERATOR_VERSION: &str = "1";
 
 #[derive(Debug, thiserror::Error)]

@@ -7,6 +7,11 @@ use super::{
     V3HubRequestSemanticProtocol, V3HubTransportIntent, V3ToolThinkingTurnContext,
 };
 use crate::operation_runner::{run_v3_single_node_operator, V3OperationGraph};
+
+crate::operation_runner::define_graph_callback_operator!(
+    GovernChatRequestGraphOperator,
+    "routecodex.v3.operation.govern_chat_request"
+);
 use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use serde_json::{json, Value};
 use std::{

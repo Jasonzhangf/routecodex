@@ -11,6 +11,11 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.construct_transport_request";
+
+crate::operation_runner::define_graph_callback_operator!(
+    ConstructTransportRequestGraphOperator,
+    OPERATOR_NAME
+);
 const OPERATOR_VERSION: &str = "1";
 
 struct ConstructTransportRequestOperator {

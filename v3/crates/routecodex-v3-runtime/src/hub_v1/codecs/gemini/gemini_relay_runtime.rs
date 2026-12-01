@@ -723,9 +723,8 @@ fn project_json_response_with_source(
     let s4 = std::sync::Arc::clone(&state);
     let s5 = std::sync::Arc::clone(&state);
 
-    let operators = vec![
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.adjust_provider_private_response",
+    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
+        Box::new(crate::hub_v1::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator::new(
             move |_| {
                 let mut g = s1
                     .lock()
@@ -751,9 +750,8 @@ fn project_json_response_with_source(
                 g.trace.push("ProviderRespCompat02ProviderCompat");
                 Ok(compat_payload)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.normalize_provider_response",
+        )),
+        Box::new(crate::hub_v1::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator::new(
             move |_| {
                 let mut g = s2
                     .lock()
@@ -798,9 +796,8 @@ fn project_json_response_with_source(
                 g.trace.push("V3HubRespInbound02Normalized");
                 Ok(out)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.govern_chat_response",
+        )),
+        Box::new(crate::hub_v1::resp_chat_process_03_governed::GovernChatResponseGraphOperator::new(
             move |_| {
                 let mut g = s3
                     .lock()
@@ -833,7 +830,7 @@ fn project_json_response_with_source(
                 g.resp03 = Some(resp03);
                 Ok(out)
             },
-        ),
+        )),
         Box::new(crate::hub_v1::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator::new(
             move |mut payload| {
                 let mut g = s4

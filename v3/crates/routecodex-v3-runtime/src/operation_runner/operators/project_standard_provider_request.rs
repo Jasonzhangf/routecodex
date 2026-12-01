@@ -9,6 +9,11 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.project_standard_provider_request";
+
+crate::operation_runner::define_graph_callback_operator!(
+    ProjectStandardProviderRequestGraphOperator,
+    OPERATOR_NAME
+);
 const OPERATOR_VERSION: &str = "1";
 
 pub(crate) struct StandardProjectionSideOutput {

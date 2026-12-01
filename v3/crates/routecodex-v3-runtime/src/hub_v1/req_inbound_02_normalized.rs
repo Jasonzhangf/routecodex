@@ -10,6 +10,11 @@ use std::sync::{Arc, Mutex};
 
 const NORMALIZE_REQUEST_LOSSLESSLY_OPERATOR: &str =
     "routecodex.v3.operation.normalize_request_losslessly";
+
+crate::operation_runner::define_graph_callback_operator!(
+    NormalizeRequestLosslesslyGraphOperator,
+    NORMALIZE_REQUEST_LOSSLESSLY_OPERATOR
+);
 const NORMALIZE_REQUEST_LOSSLESSLY_NODE: &str = "normalize_request_losslessly";
 const NORMALIZE_REQUEST_LOSSLESSLY_OPERATOR_VERSION: &str = "1";
 

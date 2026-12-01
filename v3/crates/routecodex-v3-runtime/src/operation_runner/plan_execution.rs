@@ -21,6 +21,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.plan_execution";
+
+crate::operation_runner::define_graph_callback_operator!(
+    PlanExecutionGraphOperator,
+    OPERATOR_NAME
+);
 const OPERATOR_VERSION: &str = "1";
 
 #[derive(Clone)]
