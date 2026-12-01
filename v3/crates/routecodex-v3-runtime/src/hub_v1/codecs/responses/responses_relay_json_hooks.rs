@@ -97,274 +97,143 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
         ),
     );
 
-    struct SharedResponseState {
-        provider_protocol: V3HubProviderWireProtocol,
-        source_provider_protocol: V3HubProviderWireProtocol,
-        provider_semantic_body: Value,
-        request_id: String,
-        namespace_registry: provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
-        memory_raw_capture: routecodex_v3_config::V3MemoryRawCaptureManifest,
-        profile: super::V3ProviderCompatProfileId,
-        response_hook_profile: super::resp_chat_process_03_governed::V3HubRelayResponseHookProfile,
-        hooks: super::resp_chat_process_03_governed::V3HubRelayResponseHookRegistry,
-        resp01: Option<super::V3ProviderRespInbound01Raw>,
-        compat: Option<super::ProviderRespCompat02ProviderCompat>,
-        resp02: Option<super::V3HubRespInbound02Normalized>,
-        resp03: Option<super::resp_chat_process_03_governed::V3HubRespChatProcess03Governed>,
-        resp05: Option<super::resp_outbound_05_client_semantic::V3HubRespOutbound05ClientSemantic>,
-        has_source_summary: bool,
-        tool_calls: Vec<super::V3HubResponseToolCall>,
-        trace: Vec<&'static str>,
-        typed_error: Option<V3ResponsesRelayRuntimeError>,
-    }
+    trace.push("V3ProviderRespInbound01Raw");
+    let _ = profile;
+    let hooks = compile_v3_hub_relay_response_hooks();
+    let provider_protocol = input.provider_protocol;
+    let source_provider_protocol = input.source_provider_protocol;
+    let provider_semantic_body = input.provider_semantic_body.clone();
+    let provider_semantic_body_gov = input.provider_semantic_body.clone();
+    let request_id = input.request_id.to_string();
+    let namespace_registry = input.namespace_registry.clone();
+    let memory_raw_capture = input.manifest.memory_raw_capture.clone();
+    let frame_request_id = request_id.clone();
+    let shared_facts = std::sync::Arc::new(std::sync::Mutex::new((
+        Vec::<super::V3HubResponseToolCall>::new(),
+        false,
+    )));
+    let facts_norm = std::sync::Arc::clone(&shared_facts);
+    let facts_gov = std::sync::Arc::clone(&shared_facts);
 
-    let state = std::sync::Arc::new(std::sync::Mutex::new(SharedResponseState {
-        provider_protocol: input.provider_protocol,
-        source_provider_protocol: input.source_provider_protocol,
-        provider_semantic_body: input.provider_semantic_body.clone(),
-        request_id: input.request_id.to_string(),
-        namespace_registry: input.namespace_registry.clone(),
-        memory_raw_capture: input.manifest.memory_raw_capture.clone(),
-        profile,
-        response_hook_profile,
-        hooks: compile_v3_hub_relay_response_hooks(),
-        resp01: Some(resp01),
-        compat: None,
-        resp02: None,
-        resp03: None,
-        resp05: None,
-        has_source_summary: false,
-        tool_calls: Vec::new(),
-        trace: vec!["V3ProviderRespInbound01Raw"],
-        typed_error: None,
-    }));
-
-    let s1 = std::sync::Arc::clone(&state);
-    let s2 = std::sync::Arc::clone(&state);
-    let s3 = std::sync::Arc::clone(&state);
-    let s4 = std::sync::Arc::clone(&state);
-    let s5 = std::sync::Arc::clone(&state);
-
-    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
-        Box::new(crate::hub_v1::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator::new(
-            move |payload: Value| {
-                let mut guard = s1
-                    .lock()
-                    .map_err(|_| "response state poisoned".to_string())?;
-                let mut resp01 = guard
-                    .resp01
-                    .take()
-                    .ok_or_else(|| "resp01 missing".to_string())?;
-                resp01.payload = super::V3HubResponsePayload(std::sync::Arc::new(payload));
-                resp01.compatibility_profile = guard.profile.clone();
-                let compat =
-                    match super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
-                        resp01,
-                    ) {
-                        Ok(value) => value,
-                        Err(err) => {
-                            let msg = err.reason.clone();
-                            guard.typed_error = Some(V3ResponsesRelayRuntimeError::from(err));
-                            return Err(msg);
-                        }
-                    };
-                let compat_payload = compat.previous.payload.0.as_ref().clone();
-                guard.compat = Some(compat);
-                guard.trace.push("ProviderRespCompat02ProviderCompat");
-                Ok(compat_payload)
-            },
-        )),
-        Box::new(crate::hub_v1::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator::new(
-            move |_payload: Value| {
-                let mut guard = s2
-                    .lock()
-                    .map_err(|_| "response state poisoned".to_string())?;
-                let compat = guard
-                    .compat
-                    .take()
-                    .ok_or_else(|| "compat missing".to_string())?;
-                let mut resp02 =
-                    match super::resp_inbound_02_normalized::normalize_provider_response_with_context(
-                        compat, None,
-                    ) {
-                        Ok(resp02) => resp02,
-                        Err(err) => {
-                            guard.typed_error = Some(V3ResponsesRelayRuntimeError::Response(
-                                super::V3HubRelayResponseError::ProviderProtocolResponseMalformed {
-                                    protocol: "response",
-                                    reason: "provider response normalization failed",
-                                },
-                            ));
-                            return Err(err);
-                        }
-                    };
-                if guard.provider_protocol == V3HubProviderWireProtocol::Gemini {
-                    let request_id = guard.request_id.clone();
-                    if let Err(err) = resp02.normalize_gemini_business_response(&request_id) {
-                        guard.typed_error = Some(V3ResponsesRelayRuntimeError::Response(
+    let client_payload = super::relay_runtime_core::run_v3_relay_response_json_graph(
+        super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
+        trace,
+        move |compat, _| {
+            let compat = compat
+                .ok_or_else(|| V3ResponsesRelayRuntimeError::Target("compat missing".to_string()))?;
+            let mut resp02 =
+                super::resp_inbound_02_normalized::normalize_provider_response_with_context(
+                    compat, None,
+                )
+                .map_err(|_| {
+                    V3ResponsesRelayRuntimeError::Response(
+                        super::V3HubRelayResponseError::ProviderProtocolResponseMalformed {
+                            protocol: "response",
+                            reason: "provider response normalization failed",
+                        },
+                    )
+                })?;
+            if provider_protocol == V3HubProviderWireProtocol::Gemini {
+                resp02
+                    .normalize_gemini_business_response(&request_id)
+                    .map_err(|_| {
+                        V3ResponsesRelayRuntimeError::Response(
                             super::V3HubRelayResponseError::ProviderProtocolResponseMalformed {
                                 protocol: "Gemini",
                                 reason: "gemini response normalization failed",
                             },
-                        ));
-                        return Err(err);
-                    }
-                }
-                guard.has_source_summary =
-                    super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
-                        resp02.provider_payload(),
-                    );
-                if guard.provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
-                    let converted =
-                        match build_v3_responses_provider_response_from_openai_chat_payload(
-                            resp02.provider_payload(),
-                            &guard.provider_semantic_body,
-                        ) {
-                            Ok(val) => val,
-                            Err(err) => {
-                                let msg = err.to_string();
-                                guard.typed_error = Some(err);
-                                return Err(msg);
-                            }
-                        };
-                    let doc = match normalize_v3_responses_json_document(&converted, "OpenAI Chat")
-                    {
-                        Ok(doc) => doc,
-                        Err(err) => {
-                            let msg = err.to_string();
-                            guard.typed_error = Some(err);
-                            return Err(msg);
-                        }
-                    };
-                    resp02.set_responses_semantic_payload(doc);
-                }
-                let out_payload = resp02.provider_payload().as_ref().clone();
-                guard.resp02 = Some(resp02);
-                guard.trace.push("V3HubRespInbound02Normalized");
-                Ok(out_payload)
-            },
-        )),
-        Box::new(crate::hub_v1::resp_chat_process_03_governed::GovernChatResponseGraphOperator::new(
-            move |_payload: Value| {
-                let mut guard = s3
-                    .lock()
-                    .map_err(|_| "response state poisoned".to_string())?;
-                let resp02 = guard
-                    .resp02
-                    .take()
-                    .ok_or_else(|| "resp02 missing".to_string())?;
-                let resp03 = match guard.hooks.govern(resp02, &guard.response_hook_profile) {
-                    Ok(resp03) => resp03,
-                    Err(V3HubRelayResponseError::GovernedAttemptEmpty) => {
-                        let err = super::empty_provider_attempt_failure(guard.provider_protocol);
-                        let msg = err.to_string();
-                        guard.typed_error = Some(err);
-                        return Err(msg);
-                    }
-                    Err(error) => {
-                        let err = V3ResponsesRelayRuntimeError::from(error);
-                        let msg = err.to_string();
-                        guard.typed_error = Some(err);
-                        return Err(msg);
-                    }
-                };
-                guard.trace.push("V3HubRespChatProcess03Governed");
-                let mut resp03 = resp03.into_governed();
-                guard.tool_calls = resp03.tool_calls.clone();
-                if guard.source_provider_protocol == V3HubProviderWireProtocol::Gemini {
-                    super::gemini_responses_codec::restore_gemini_tool_kinds(
-                        std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
-                        &guard.namespace_registry,
-                    );
-                }
-                super::request_outbound_mcp_names::restore_responses_mcp_tool_identities(
-                    std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
-                    &guard.namespace_registry.restore_identities(),
+                        )
+                    })?;
+            }
+            let has_source_summary =
+                super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
+                    resp02.provider_payload(),
                 );
-                super::resp_chat_process_codex_integer_values::normalize_v3_codex_integer_tool_values_at_resp03(
-                    &guard.provider_semantic_body,
+            if let Ok(mut f) = facts_norm.lock() {
+                f.1 = has_source_summary;
+            }
+            if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
+                let converted = build_v3_responses_provider_response_from_openai_chat_payload(
+                    resp02.provider_payload(),
+                    &provider_semantic_body,
+                )?;
+                let doc = normalize_v3_responses_json_document(&converted, "OpenAI Chat")?;
+                resp02.set_responses_semantic_payload(doc);
+            }
+            Ok(resp02)
+        },
+        move |resp02| {
+            let resp03 = match hooks.govern(resp02, &response_hook_profile) {
+                Ok(resp03) => resp03,
+                Err(V3HubRelayResponseError::GovernedAttemptEmpty) => {
+                    return Err(super::empty_provider_attempt_failure(provider_protocol));
+                }
+                Err(error) => {
+                    return Err(V3ResponsesRelayRuntimeError::from(error));
+                }
+            };
+            let mut resp03 = resp03.into_governed();
+            if let Ok(mut f) = facts_gov.lock() {
+                f.0 = resp03.tool_calls.clone();
+            }
+            if source_provider_protocol == V3HubProviderWireProtocol::Gemini {
+                super::gemini_responses_codec::restore_gemini_tool_kinds(
                     std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
+                    &namespace_registry,
                 );
-                let out_payload = resp03.provider_payload().clone();
-                guard.resp03 = Some(resp03);
-                Ok(out_payload)
-            },
-        )),
-        Box::new(crate::hub_v1::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator::new(
-            move |payload: Value| {
-                let mut guard = s4
-                    .lock()
-                    .map_err(|_| "response state poisoned".to_string())?;
-                let resp03 = guard
-                    .resp03
-                    .take()
-                    .ok_or_else(|| "resp03 missing".to_string())?;
-                let resp05 = match super::responses_sse_tree::V3ResponsesJsonDocument::from_json(&payload) {
-                    Ok(tree) => super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
+            }
+            super::request_outbound_mcp_names::restore_responses_mcp_tool_identities(
+                std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
+                &namespace_registry.restore_identities(),
+            );
+            super::resp_chat_process_codex_integer_values::normalize_v3_codex_integer_tool_values_at_resp03(
+                &provider_semantic_body_gov,
+                std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
+            );
+            Ok(resp03)
+        },
+        move |resp03, payload| {
+            let resp05 = match super::responses_sse_tree::V3ResponsesJsonDocument::from_json(&payload)
+            {
+                Ok(tree) => {
+                    super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
                         resp03,
                         &tree,
                         project_v3_responses_client_completed_response,
-                    ),
-                    Err(_) => {
-                        let projected = project_v3_responses_client_completed_response(&payload);
-                        super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                            resp03,
-                            projected,
-                        )
-                    }
-                };
-                let projected = resp05.client_payload().clone();
-                guard.resp05 = Some(resp05);
-                guard.trace.push("V3HubRespOutbound05ClientSemantic");
-                Ok(projected)
-            },
-        )),
-        Box::new(crate::hub_v1::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
-            move |mut payload: Value| {
-                let mut guard = s5
-                    .lock()
-                    .map_err(|_| "response state poisoned".to_string())?;
-                let _resp05 = guard
-                    .resp05
-                    .take()
-                    .ok_or_else(|| "resp05 missing".to_string())?;
-                let memory_raw_capture = guard.memory_raw_capture.clone();
-                let request_id = guard.request_id.clone();
-                crate::direct_response_hooks::apply_v3_memory_raw_capture_json_payload_with_config(
-                    &mut payload,
-                    &memory_raw_capture,
-                    &request_id,
-                );
-                guard.trace.push("V3ServerRespOutbound06ClientFrame");
-                Ok(payload)
-            },
-        )),
-    ];
-
-    let graph_result = crate::operation_runner::run_precompiled_response_graph(
-        normalized_provider_value,
-        operators,
-    );
-    let mut guard = state.lock().map_err(|_| {
-        V3ResponsesRelayRuntimeError::Target("response graph state poisoned".to_string())
-    })?;
-    trace.extend(guard.trace.iter().copied());
-    match graph_result {
-        Ok(client_payload) => Ok((
-            client_payload,
-            super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
-                tool_calls: std::mem::take(&mut guard.tool_calls),
-                has_source_summary: guard.has_source_summary,
-            },
-        )),
-        Err(error) => {
-            if let Some(typed) = guard.typed_error.take() {
-                Err(typed)
-            } else {
-                Err(V3ResponsesRelayRuntimeError::Target(error.to_string()))
-            }
-        }
-    }
+                    )
+                }
+                Err(_) => {
+                    let projected = project_v3_responses_client_completed_response(&payload);
+                    super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
+                        resp03,
+                        projected,
+                    )
+                }
+            };
+            Ok(resp05)
+        },
+        move |mut payload| {
+            crate::direct_response_hooks::apply_v3_memory_raw_capture_json_payload_with_config(
+                &mut payload,
+                &memory_raw_capture,
+                &frame_request_id,
+            );
+            Ok(payload)
+        },
+        V3ResponsesRelayRuntimeError::from,
+        V3ResponsesRelayRuntimeError::Target,
+    )?;
+    let (tool_calls, has_source_summary) = shared_facts
+        .lock()
+        .map(|mut f| (std::mem::take(&mut f.0), f.1))
+        .unwrap_or_default();
+    Ok((
+        client_payload,
+        super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
+            tool_calls,
+            has_source_summary,
+        },
+    ))
 }
 
 fn normalize_v3_responses_json_document(
