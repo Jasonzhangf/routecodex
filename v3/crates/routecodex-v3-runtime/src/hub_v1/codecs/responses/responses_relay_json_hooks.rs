@@ -119,8 +119,9 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
         super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
         trace,
         move |compat, _| {
-            let compat = compat
-                .ok_or_else(|| V3ResponsesRelayRuntimeError::Target("compat missing".to_string()))?;
+            let compat = compat.ok_or_else(|| {
+                V3ResponsesRelayRuntimeError::Target("compat missing".to_string())
+            })?;
             let mut resp02 =
                 super::resp_inbound_02_normalized::normalize_provider_response_with_context(
                     compat, None,

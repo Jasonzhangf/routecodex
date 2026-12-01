@@ -764,7 +764,10 @@ fn project_json_response_with_source(
         V3GeminiRelayRuntimeError::from,
         V3GeminiRelayRuntimeError::Target,
     )?;
-    if let (Some(refill), Some(round)) = (refill, shared_facts.lock().ok().and_then(|mut f| f.1.take())) {
+    if let (Some(refill), Some(round)) = (
+        refill,
+        shared_facts.lock().ok().and_then(|mut f| f.1.take()),
+    ) {
         refill.round = Some(round);
     }
     Ok(result)

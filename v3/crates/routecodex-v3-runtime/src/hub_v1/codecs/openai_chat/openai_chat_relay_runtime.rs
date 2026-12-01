@@ -492,11 +492,13 @@ fn project_json_response(
             let source_terminal_completed = resp03.previous.source_terminal_completed;
             let round = if has_refill {
                 let has_source_summary = facts_gov.lock().map(|f| f.0).unwrap_or(false);
-                Some(super::relay_runtime_core::build_v3_relay_chat_process_round(
-                    &resp03,
-                    has_source_summary,
-                    source_terminal_completed,
-                ))
+                Some(
+                    super::relay_runtime_core::build_v3_relay_chat_process_round(
+                        &resp03,
+                        has_source_summary,
+                        source_terminal_completed,
+                    ),
+                )
             } else {
                 None
             };
@@ -540,7 +542,10 @@ fn project_json_response(
         V3OpenAiChatRelayRuntimeError::from,
         V3OpenAiChatRelayRuntimeError::Target,
     )?;
-    if let (Some(refill), Some(round)) = (refill, shared_facts.lock().ok().and_then(|mut f| f.3.take())) {
+    if let (Some(refill), Some(round)) = (
+        refill,
+        shared_facts.lock().ok().and_then(|mut f| f.3.take()),
+    ) {
         refill.round = Some(round);
     }
     Ok(result)
