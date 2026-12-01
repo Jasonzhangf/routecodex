@@ -765,23 +765,15 @@ pub(crate) fn raise_v3_execution_11_protocol_decision_failure(
 }
 
 fn protocol_decision_err01(code: &str, message: impl Into<String>) -> V3Error01SourceRaised {
-    let message = message.into();
-    crate::operation_runner::run_v3_err01_source_raised_operator(
+    // Candidate filtering calls `build_v3_execution_11_protocol_decision_from_v3_target_10`
+    // speculatively; `PlanExecutionOperator` executes `Err01` once only when a real
+    // protocol decision failure occurs.
+    build_v3_error_01_source_raised(
         V3ErrorSourceKind::RuntimeFailure,
         "V3Execution11ProtocolDecision",
         code,
-        &message,
-        crate::operation_runner::V3Err01SourceInput::Plain,
+        message,
     )
-    .map(|(_, source)| source)
-    .unwrap_or_else(|error| {
-        build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Error01SourceRaised",
-            "err01_source_operator_sdk_failure",
-            format!("{code}: {message} ({error})"),
-        )
-    })
 }
 
 pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
