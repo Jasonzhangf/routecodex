@@ -2759,14 +2759,21 @@ where
                     }
                     continue;
                 }
-                let committed_sse = match committed_attempt.seal_after_validated_terminal() {
-                    Ok(committed_sse) => committed_sse,
-                    Err(error) => {
-                        return Err(V3RelayCoreError::Target(format!(
-                            "V3ExecutionAttemptPayloadStore could not seal relay attempt: {error}"
-                        )));
-                    }
-                };
+                let (_, committed_sse) =
+                    super::server_resp_outbound_06_client_frame::execute_v3_operation_runner_response_frame_committed_client_sse(
+                        serde_json::json!({ "transport_intent": "sse" }),
+                        move |payload| {
+                            let committed_sse = committed_attempt
+                                .seal_after_validated_terminal()
+                                .map_err(|error| {
+                                    format!(
+                                        "V3ExecutionAttemptPayloadStore could not seal relay attempt: {error}"
+                                    )
+                                })?;
+                            Ok((payload, committed_sse))
+                        },
+                    )
+                    .map_err(V3RelayCoreError::Target)?;
                 let attempt_success_receipt =
                     crate::nodes::V3AttemptSuccessReceipt::from_sealed_sse_attempt(&committed_sse);
                 if let (Some(keys), Some(episode)) =
