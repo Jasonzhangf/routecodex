@@ -21,16 +21,36 @@
     "mode": "json",
     "status": 429,
     "content_type": "application/json",
-    "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
+    "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}},
+    "attempts": [
+      {
+        "kind": "json",
+        "status": 429,
+        "content_type": "application/json",
+        "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
+      },
+      {
+        "kind": "json",
+        "status": 429,
+        "content_type": "application/json",
+        "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
+      },
+      {
+        "kind": "json",
+        "status": 429,
+        "content_type": "application/json",
+        "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
+      }
+    ]
   },
   "expected_client": {
-    "transport": "closed",
-    "status": null,
-    "body_must": {},
-    "body_must_not": ["rate_limit_error", "controlled rate limit", "provider_error", "internal_error", "routecodex_internal", "metadata_center"],
+    "transport": "complete",
+    "status": 429,
+    "body_must": {"error.type": "rate_limit_error", "error.message": "controlled rate limit"},
+    "body_must_not": ["routecodex_internal", "metadata_center"],
     "semantic_terminal_required": false
   },
-  "assertions": {"provider_attempt_count": 1, "probe_attempts_may_occur": true, "no_control_leakage": true},
+  "assertions": {"provider_attempt_count": 3, "probe_attempts_may_occur": true, "no_control_leakage": true},
   "runtime_setup": {
     "provider_id": "mock-chat",
     "model": "mock.unavailable-model",
