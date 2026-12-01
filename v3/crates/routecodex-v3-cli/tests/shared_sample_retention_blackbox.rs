@@ -161,6 +161,16 @@ async fn retention_request(client: &reqwest::Client, port: u16, input: &str) -> 
         .unwrap()
 }
 
+async fn assert_projected_provider_error(client: &reqwest::Client, port: u16, status: u16) {
+    let response = retention_request(client, port, &format!("retention-provider-{status}")).await;
+    assert_eq!(response.status().as_u16(), status);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"error":{"message":format!("retention-provider-{status}-body")}}),
+        "exhaustion must project the complete final provider HTTP error"
+    );
+}
+
 fn retention_kind(request_dir: &Path) -> Option<String> {
     let marker = fs::read_to_string(request_dir.join(".retention.json")).ok()?;
     serde_json::from_str::<Value>(&marker).ok()?["kind"]
@@ -379,18 +389,8 @@ async fn shared_sample_retention_floor_preserves_exact_failure_ids_beyond_succes
     let mut server = start(root.path(), 0, &upstream);
     healthy(&client, &mut server).await;
 
-    client
-        .post(format!("http://127.0.0.1:{}/v1/responses", server.port))
-        .json(&json!({"model":"peer.test","stream":false,"input":"retention-provider-400"}))
-        .send()
-        .await
-        .expect_err("provider 400 exhaustion must break transport without client HTTP 400");
-    client
-        .post(format!("http://127.0.0.1:{}/v1/responses", server.port))
-        .json(&json!({"model":"peer.test","stream":false,"input":"retention-provider-502"}))
-        .send()
-        .await
-        .expect_err("provider 502 exhaustion must break transport without client HTTP 502");
+    assert_projected_provider_error(&client, server.port, 400).await;
+    assert_projected_provider_error(&client, server.port, 502).await;
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let failures = loop {
@@ -508,12 +508,7 @@ async fn shared_sample_retention_saturated_failure_reserve_skips_only_diagnostic
         write_floor_failure(&port_root.join(format!("reserve-floor-{index:03}")));
     }
 
-    client
-        .post(format!("http://127.0.0.1:{}/v1/responses", server.port))
-        .json(&json!({"model":"peer.test","stream":false,"input":"retention-provider-502"}))
-        .send()
-        .await
-        .expect_err("provider 502 exhaustion must break transport without client HTTP 502");
+    assert_projected_provider_error(&client, server.port, 502).await;
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let overflow_request = loop {

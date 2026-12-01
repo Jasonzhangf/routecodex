@@ -324,8 +324,8 @@ async fn assert_final_provider_http_error(
     client: &reqwest::Client,
     port: u16,
     stream: bool,
-    _expected_status: u16,
-    _expected_body: &str,
+    expected_status: u16,
+    expected_body: &str,
 ) {
     let response = client
         .post(format!("http://127.0.0.1:{port}/v1/responses"))
@@ -335,58 +335,38 @@ async fn assert_final_provider_http_error(
             "stream": stream,
         }))
         .send()
-        .await;
-    match response {
-        Ok(mut reply) if stream && reply.status() == ReqwestStatusCode::OK => {
-            let is_sse = reply
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.starts_with("text/event-stream"));
-            assert!(
-                is_sse,
-                "a committed Responses SSE head must retain its native content type"
-            );
-            let mut wire = Vec::new();
-            let stream_err = loop {
-                match reply.chunk().await {
-                    Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                    Ok(None) => panic!("exhausted final provider error on committed Responses SSE stream must terminate transport cleanly without normal EOF: {}", String::from_utf8_lossy(&wire)),
-                    Err(error) => break error,
-                }
-            };
-            assert!(
-                !stream_err.is_timeout()
-                    && !stream_err.is_connect()
-                    && (stream_err.is_body() || stream_err.is_decode() || stream_err.is_request()),
-                "unexpected SSE transport termination error: {stream_err:?}"
-            );
-            let wire_text = String::from_utf8_lossy(&wire);
-            assert!(
-                !wire_text.contains("data:")
-                    && !wire_text.contains("event:")
-                    && !wire_text.contains("\"error\"")
-                    && !wire_text.contains("response.completed")
-                    && !wire_text.contains("[DONE]")
-                    && wire_text
-                        .lines()
-                        .all(|line| line.trim().is_empty() || line.starts_with(':')),
-                "exhausted SSE stream must contain only transport keepalives before termination: {wire_text}"
-            );
-        }
-        Ok(reply) => {
-            let status = reply.status();
-            let body = reply.text().await;
-            panic!("exhausted final provider error must terminate transport without HTTP error projection, got status={status} body={body:?}");
-        }
-        Err(error) => {
-            assert!(
-                !error.is_timeout()
-                    && !error.is_connect()
-                    && (error.is_request() || error.is_body() || error.is_decode()),
-                "expected clean transport break, got {error:?}"
-            );
-        }
+        .await
+        .expect("complete final Provider HTTP error must reach the client boundary");
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await.unwrap_or_default();
+    if stream && status == ReqwestStatusCode::OK {
+        assert!(
+            content_type.starts_with("text/event-stream"),
+            "uncommitted stream must keep the SSE boundary: {content_type}"
+        );
+        let data = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .collect::<Vec<_>>();
+        assert_eq!(data.len(), 1, "{body}");
+        let projected: Value = serde_json::from_str(data[0]).unwrap();
+        let provider_body: Value = serde_json::from_str(expected_body).unwrap();
+        let provider_error = &provider_body["error"];
+        assert_eq!(projected["type"], "error", "{body}");
+        assert_eq!(projected["sequence_number"], 0, "{body}");
+        assert_eq!(projected["error"], *provider_error, "{body}");
+        assert_eq!(projected["message"], provider_error["message"], "{body}");
+        assert_eq!(projected["code"], provider_error["code"], "{body}");
+        assert!(!body.contains("[DONE]"), "{body}");
+    } else {
+        assert_eq!(status.as_u16(), expected_status);
+        assert_eq!(body, expected_body);
     }
 }
 
@@ -441,7 +421,7 @@ async fn read_front_response(port: u16, stream: bool) -> Vec<u8> {
     let mut received = Vec::new();
     let mut buffer = [0u8; 4096];
     loop {
-        match timeout(Duration::from_secs(10), socket.read(&mut buffer)).await {
+        match timeout(Duration::from_secs(45), socket.read(&mut buffer)).await {
             Ok(Ok(0)) | Ok(Err(_)) => break,
             Ok(Ok(count)) => received.extend_from_slice(&buffer[..count]),
             Err(_) => panic!("front connection must terminate before timeout"),
@@ -633,6 +613,14 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
     assert_eq!(exhausted_first.body["model"], "wire-failure-a");
     let exhausted_second = next_capture(&mut failure_b.captures, "exhaustion second").await;
     assert_eq!(exhausted_second.body["model"], "wire-failure-b");
+    for attempt in 2..=3 {
+        let retry_a = next_capture(&mut failure_a.captures, "exhaustion retry-a").await;
+        assert_eq!(retry_a.body["model"], "wire-failure-a", "attempt {attempt}");
+        let retry_b = next_capture(&mut failure_b.captures, "exhaustion retry-b").await;
+        assert_eq!(retry_b.body["model"], "wire-failure-b", "attempt {attempt}");
+    }
+    assert_no_extra_capture(&mut failure_a.captures, "exhaustion first floor");
+    assert_no_extra_capture(&mut failure_b.captures, "exhaustion final floor");
 
     let dry_run_response = client
         .post(format!(
@@ -1126,7 +1114,7 @@ fn write_h2_config(
         .unwrap();
     let path = config_dir.path().join("config.h2.toml");
     let exhausted_execution = format!(
-        "{}\n[servers.h2_exhausted.execution.attempt_store]\nresidence_timeout_ms = 6000\n",
+        "{}\n[servers.h2_exhausted.execution.attempt_store]\nresidence_timeout_ms = 30000\n",
         hub_v1_server_execution("h2_exhausted")
     );
     fs::write(

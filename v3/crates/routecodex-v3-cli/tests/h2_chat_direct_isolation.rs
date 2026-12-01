@@ -684,8 +684,8 @@ async fn assert_chat_no_front_http_headers(port: u16) {
 async fn assert_chat_final_provider_http_error(
     client: &reqwest::Client,
     port: u16,
-    _expected_status: u16,
-    _expected_body: &str,
+    expected_status: u16,
+    expected_body: &str,
     stream: bool,
 ) {
     let response = client
@@ -698,7 +698,7 @@ async fn assert_chat_final_provider_http_error(
         .send()
         .await;
     match response {
-        Ok(mut reply) if stream && reply.status() == ReqwestStatusCode::OK => {
+        Ok(reply) if stream && reply.status() == ReqwestStatusCode::OK => {
             let content_type = reply
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -709,45 +709,32 @@ async fn assert_chat_final_provider_http_error(
                 content_type.starts_with("text/event-stream"),
                 "a committed SSE head must keep its protocol content type: {content_type}"
             );
-            let mut wire = Vec::new();
-            let stream_err = loop {
-                match reply.chunk().await {
-                    Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                    Ok(None) => panic!("exhausted final provider error on committed SSE stream must terminate transport cleanly without normal EOF: {}", String::from_utf8_lossy(&wire)),
-                    Err(error) => break error,
-                }
-            };
+            let wire_text = reply.text().await.unwrap_or_default();
+            let data = wire_text
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .collect::<Vec<_>>();
             assert!(
-                !stream_err.is_timeout()
-                    && !stream_err.is_connect()
-                    && (stream_err.is_body() || stream_err.is_decode() || stream_err.is_request()),
-                "unexpected SSE transport termination error: {stream_err:?}"
-            );
-            let wire_text = String::from_utf8_lossy(&wire);
-            assert!(
-                !wire_text.contains("data:")
-                    && !wire_text.contains("\"error\"")
-                    && !wire_text.contains("[DONE]")
+                !wire_text.contains("[DONE]")
                     && !wire_text.contains("chat.completion")
                     && wire_text
                         .lines()
-                        .all(|line| line.trim().is_empty() || line.starts_with(':')),
-                "exhausted SSE stream must contain only transport keepalives before termination: {wire_text}"
+                        .all(|line| line.trim().is_empty() || line.starts_with(':') || line.starts_with("data: ")),
+                "final SSE failure must contain only keepalives and one error data frame: {wire_text}"
+            );
+            assert_eq!(data.len(), 1, "{wire_text}");
+            assert_eq!(
+                serde_json::from_str::<Value>(data[0]).unwrap(),
+                serde_json::from_str::<Value>(expected_body).unwrap(),
+                "{wire_text}"
             );
         }
         Ok(reply) => {
-            let status = reply.status();
-            let body = reply.text().await;
-            panic!("exhausted final provider error must terminate transport without HTTP error projection, got status={status} body={body:?}");
+            assert_eq!(reply.status().as_u16(), expected_status);
+            let body = reply.text().await.unwrap_or_default();
+            assert_eq!(body, expected_body);
         }
-        Err(error) => {
-            assert!(
-                !error.is_timeout()
-                    && !error.is_connect()
-                    && (error.is_request() || error.is_body() || error.is_decode()),
-                "expected clean transport break, got {error:?}"
-            );
-        }
+        Err(error) => panic!("complete final Provider HTTP error must be projected: {error:?}"),
     }
 }
 
@@ -756,8 +743,14 @@ async fn assert_two_captures_each(
     second: &mut mpsc::UnboundedReceiver<ProviderCapture>,
     label: &str,
 ) {
-    next_capture(first, &format!("{label} first candidate")).await;
-    next_capture(second, &format!("{label} final candidate")).await;
+    for attempt in 1..=3 {
+        next_capture(first, &format!("{label} first candidate attempt {attempt}")).await;
+        next_capture(
+            second,
+            &format!("{label} final candidate attempt {attempt}"),
+        )
+        .await;
+    }
     assert_no_extra_capture(first, &format!("{label} first candidate"));
     assert_no_extra_capture(second, &format!("{label} final candidate"));
 }
@@ -765,7 +758,7 @@ async fn assert_two_captures_each(
 fn assert_no_extra_capture(captures: &mut mpsc::UnboundedReceiver<ProviderCapture>, lane: &str) {
     assert!(
         matches!(captures.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-        "{lane} must have one upstream send per request"
+        "{lane} must stop after the three-failure retry floor"
     );
 }
 

@@ -20,7 +20,7 @@ const CUSTOM_TOOL_WIRE_NAME: &str = "routecodex_custom__6170706c795f7061746368";
 const ORDINARY_PREFIX_FUNCTION: &str = "routecodex_custom__apply_patch";
 /// Wire name the compat owner derives when an ordinary function already owns
 /// the reversible hex wire name (`routecodex_custom__6170706c795f7061746368`).
-const CUSTOM_TOOL_HASH_WIRE_NAME: &str = "routecodex_custom__d634d6d4ac7f4701";
+const CUSTOM_TOOL_HASH_WIRE_NAME: &str = "routecodex_custom__1e502e2861c0f79e";
 /// 37-char custom tool name whose reversible hex wire name is 93 chars, over
 /// the 64-char provider function-name limit.
 const LONG_CUSTOM_TOOL_NAME: &str = "custom_tool_name_with_thirty_three_ch";
@@ -1851,7 +1851,11 @@ async fn responses_custom_tool_function_compat_rejects_malformed_provider_sse_pu
             );
         }
     }
-    assert_eq!(responses.lock().await.len(), 1);
+    assert_eq!(
+        responses.lock().await.len(),
+        3,
+        "malformed provider SSE must reach the three-failure floor before exhaustion"
+    );
     assert!(rejections.lock().await.is_empty());
     server.shutdown().await;
     upstream_task.abort();
