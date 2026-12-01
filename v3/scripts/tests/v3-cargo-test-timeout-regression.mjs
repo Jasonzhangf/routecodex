@@ -844,7 +844,7 @@ await assertSignalDeliveryFailureRetainsLockAndArtifacts();
 await assertUnreapedGroupDoesNotHoldWrapperExit();
 await assertConfirmedGoneRetainsSignalErrorDiagnostic();
 
-assert.match(source, /CARGO_TEST_TIMEOUT_MS\s*=\s*40\s*\*\s*60\s*\*\s*1000/u);
+assert.match(source, /CARGO_TEST_TIMEOUT_MS\s*=\s*75\s*\*\s*60\s*\*\s*1000/u);
 assert.match(source, /detached:\s*true/u);
 assert.match(source, /process\.kill\(-child\.pid, 'SIGTERM'\)/u);
 assert.match(source, /process\.kill\(-child\.pid, 'SIGKILL'\)/u);
