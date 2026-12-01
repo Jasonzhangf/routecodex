@@ -29,4 +29,5 @@ pub(crate) use err06_client_projected::execute_v3_operation_runner_error_err06_c
 mod project_standard_provider_request;
 
 pub(crate) use err04_target_exhaustion::run_v3_error_04_target_exhaustion_operator;
+pub(crate) use project_standard_provider_request::ProjectStandardProviderRequestGraphOperator;
 pub(super) use project_standard_provider_request::ProjectStandardProviderRequestOperator;

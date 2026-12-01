@@ -22,6 +22,11 @@ use routecodex_v3_target::V3TargetCandidate;
 
 const ADJUST_PROVIDER_PRIVATE_REQUEST_OPERATOR: &str =
     "routecodex.v3.operation.adjust_provider_private_request";
+
+crate::operation_runner::define_graph_callback_operator!(
+    AdjustProviderPrivateRequestGraphOperator,
+    ADJUST_PROVIDER_PRIVATE_REQUEST_OPERATOR
+);
 const ADJUST_PROVIDER_PRIVATE_REQUEST_NODE: &str = "adjust_provider_private_request";
 
 #[derive(Debug)]

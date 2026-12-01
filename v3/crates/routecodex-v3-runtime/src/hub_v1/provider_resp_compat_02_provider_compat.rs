@@ -16,6 +16,11 @@ use std::sync::Arc;
 const OPERATOR_NAME: &str = "routecodex.v3.operation.adjust_provider_private_response";
 const OPERATOR_VERSION: &str = "1";
 
+crate::operation_runner::define_graph_callback_operator!(
+    AdjustProviderPrivateResponseGraphOperator,
+    OPERATOR_NAME
+);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderRespCompat02ProviderCompat {
     pub(crate) previous: V3ProviderRespInbound01Raw,

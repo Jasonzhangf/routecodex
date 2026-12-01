@@ -22,6 +22,58 @@ pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod precompiled;
 mod resolve_target;
+macro_rules! define_graph_callback_operator {
+    ($name:ident, $operator_name:expr) => {
+        pub(crate) struct $name<F> {
+            callback: std::sync::Mutex<Option<F>>,
+        }
+
+        impl<F> $name<F> {
+            pub(crate) fn new(callback: F) -> Self {
+                Self {
+                    callback: std::sync::Mutex::new(Some(callback)),
+                }
+            }
+        }
+
+        impl<F> pipeline_runtime::Operator for $name<F>
+        where
+            F: FnOnce(serde_json::Value) -> Result<serde_json::Value, String> + Send,
+        {
+            fn name(&self) -> &'static str {
+                $operator_name
+            }
+
+            fn version(&self) -> &'static str {
+                "1"
+            }
+
+            fn input_type(&self) -> pipeline_runtime::ValueType {
+                pipeline_runtime::ValueType::Object
+            }
+
+            fn output_type(&self) -> pipeline_runtime::ValueType {
+                pipeline_runtime::ValueType::Object
+            }
+
+            fn execute(
+                &self,
+                payload: serde_json::Value,
+                _: &pipeline_runtime::OperatorContext,
+            ) -> Result<serde_json::Value, String> {
+                let callback = self
+                    .callback
+                    .lock()
+                    .map_err(|_| format!("{} operator lock poisoned", $operator_name))?
+                    .take()
+                    .ok_or_else(|| format!("{} operator already consumed", $operator_name))?;
+                callback(payload)
+            }
+        }
+    };
+}
+pub(crate) use define_graph_callback_operator;
+
 mod single_node;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators,
@@ -29,13 +81,15 @@ pub(crate) use error_decision::{
     run_v3_error_06_terminal_projection_operator,
 };
 pub(crate) use operators::CaptureClientJsonOperator;
+pub(crate) use operators::ProjectStandardProviderRequestGraphOperator;
 use operators::ProjectStandardProviderRequestOperator;
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err05_execution_decision,
     run_v3_err01_source_raised_operator, run_v3_err02_classified_operator,
     run_v3_error_04_target_exhaustion_operator, V3Err01SourceInput,
 };
-pub(crate) use precompiled::{closure_graph_op, run_precompiled_error_02_to_05};
+pub(crate) use plan_execution::PlanExecutionGraphOperator;
+pub(crate) use precompiled::run_precompiled_error_02_to_05;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
@@ -43,7 +97,8 @@ pub use precompiled::{
 };
 pub(crate) use resolve_target::{
     run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
-    V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
+    ResolveTargetGraphOperator, V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError,
+    V3ResolveTargetSideOutput,
 };
 pub(crate) use single_node::run_v3_single_node_operator;
 

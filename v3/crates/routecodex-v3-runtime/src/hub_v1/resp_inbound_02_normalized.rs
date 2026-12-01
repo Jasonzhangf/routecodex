@@ -13,6 +13,11 @@ use std::sync::{Arc, Mutex};
 const OPERATOR_NAME: &str = "routecodex.v3.operation.normalize_provider_response";
 const OPERATOR_VERSION: &str = "1";
 
+crate::operation_runner::define_graph_callback_operator!(
+    NormalizeProviderResponseGraphOperator,
+    OPERATOR_NAME
+);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3HubRespInbound02Normalized {
     pub(crate) previous: ProviderRespCompat02ProviderCompat,

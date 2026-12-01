@@ -163,9 +163,8 @@ where
     let s4 = Arc::clone(&state);
     let s5 = Arc::clone(&state);
 
-    let operators = vec![
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.adjust_provider_private_response",
+    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
+        Box::new(crate::hub_v1::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator::new(
             move |payload| {
                 let mut g = s1
                     .lock()
@@ -193,9 +192,8 @@ where
                 g.trace.push("ProviderRespCompat02ProviderCompat");
                 Ok(compat_payload)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.normalize_provider_response",
+        )),
+        Box::new(crate::hub_v1::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator::new(
             move |payload| {
                 let mut g = s2
                     .lock()
@@ -244,9 +242,8 @@ where
                 g.resp02 = Some(resp02);
                 Ok(out)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.govern_chat_response",
+        )),
+        Box::new(crate::hub_v1::resp_chat_process_03_governed::GovernChatResponseGraphOperator::new(
             move |_payload| {
                 let mut g = s3
                     .lock()
@@ -289,7 +286,7 @@ where
                 g.resp03 = Some(resp03);
                 Ok(out)
             },
-        ),
+        )),
         Box::new(crate::hub_v1::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator::new(
             move |mut payload| {
                 let mut g = s4

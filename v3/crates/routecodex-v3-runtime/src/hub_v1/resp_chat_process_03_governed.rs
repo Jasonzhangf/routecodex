@@ -23,6 +23,11 @@ pub(crate) use tool_markup::harvest_chat_text;
 
 include!("operators/chat_process_resp/resp_chat_process_03_governed_provider_identity.rs");
 
+crate::operation_runner::define_graph_callback_operator!(
+    GovernChatResponseGraphOperator,
+    "routecodex.v3.operation.govern_chat_response"
+);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct V3ToolThinkingFields {
     reason: String,

@@ -571,20 +571,13 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let s8 = Arc::clone(&state);
     let s9 = Arc::clone(&state);
 
-    let operators = vec![
+    let operators: Vec<Box<dyn pipeline_runtime::Operator>> = vec![
         Box::new(crate::operation_runner::CaptureClientJsonOperator),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.normalize_request_losslessly",
-            Ok,
-        ),
-        crate::operation_runner::closure_graph_op("routecodex.v3.operation.resolve_target", Ok),
-        crate::operation_runner::closure_graph_op("routecodex.v3.operation.plan_execution", Ok),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.govern_chat_request",
-            Ok,
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.project_standard_provider_request",
+        Box::new(crate::hub_v1::req_inbound_02_normalized::NormalizeRequestLosslesslyGraphOperator::new(Ok)),
+        Box::new(crate::operation_runner::ResolveTargetGraphOperator::new(Ok)),
+        Box::new(crate::operation_runner::PlanExecutionGraphOperator::new(Ok)),
+        Box::new(super::GovernChatRequestGraphOperator::new(Ok)),
+        Box::new(crate::operation_runner::ProjectStandardProviderRequestGraphOperator::new(
             move |_| {
                 let mut g = s6
                     .lock()
@@ -622,9 +615,8 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
                 g.req07 = Some(req07);
                 Ok(out)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.adjust_provider_private_request",
+        )),
+        Box::new(crate::hub_v1::provider_req_compat_06_provider_compat::AdjustProviderPrivateRequestGraphOperator::new(
             move |_| {
                 let mut g = s7
                     .lock()
@@ -653,9 +645,8 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
                 g.req_compat = Some(req_compat);
                 Ok(out)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.encode_provider_wire",
+        )),
+        Box::new(crate::hub_v1::provider_req_outbound_08_wire_payload::EncodeProviderWireGraphOperator::new(
             move |_| {
                 let mut g = s8
                     .lock()
@@ -709,9 +700,8 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
                 g.req08 = Some(req08);
                 Ok(out)
             },
-        ),
-        crate::operation_runner::closure_graph_op(
-            "routecodex.v3.operation.construct_transport_request",
+        )),
+        Box::new(crate::hub_v1::provider_req_outbound_09_transport_request::ConstructTransportRequestGraphOperator::new(
             move |payload| {
                 let mut g = s9
                     .lock()
@@ -735,7 +725,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
                 g.req09 = Some(transport_request);
                 Ok(payload)
             },
-        ),
+        )),
     ];
 
     let graph_result =
