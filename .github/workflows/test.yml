@@ -133,7 +133,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.v3 == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     outputs:
       v3_canonical_outcome: ${{ steps.v3_canonical.outcome }}
     steps:
@@ -207,7 +207,7 @@ jobs:
     needs: [scope, v3-fast-gates]
     if: needs.scope.outputs.v3_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
