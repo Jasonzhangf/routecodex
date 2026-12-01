@@ -84,7 +84,7 @@ pub fn split_sse_text_segments(text: &str) -> impl Iterator<Item = &str> {
 #[derive(Debug)]
 pub struct SseFrameSplitter {
     limits: SseTransportLimits,
-    pending: Bytes,
+    pending: BytesMut,
     scanner: FrameScanner,
 }
 
@@ -92,7 +92,7 @@ impl SseFrameSplitter {
     pub fn new(limits: SseTransportLimits) -> Self {
         Self {
             limits,
-            pending: Bytes::new(),
+            pending: BytesMut::new(),
             scanner: FrameScanner::default(),
         }
     }
@@ -101,21 +101,30 @@ impl SseFrameSplitter {
         self.limits
     }
 
-    /// Only cross-chunk assembly copies payload bytes. Complete input frames
-    /// are returned as shared slices, without a temporary String or Vec<u8>.
-    pub fn push(&mut self, chunk: Bytes) -> Result<Vec<Bytes>, SseTransportError> {
-        if self.pending.is_empty() {
-            self.pending = chunk;
-        } else {
-            let mut joined = BytesMut::with_capacity(self.pending.len() + chunk.len());
-            joined.extend_from_slice(&self.pending);
-            joined.extend_from_slice(&chunk);
-            self.pending = joined.freeze();
-        }
+    /// Only cross-chunk assembly copies payload bytes into an appendable buffer.
+    /// Complete single-chunk frames are returned as shared slices without a
+    /// temporary String or Vec<u8>, and without re-copying prior pending bytes.
+    pub fn push(&mut self, mut chunk: Bytes) -> Result<Vec<Bytes>, SseTransportError> {
         let mut frames = Vec::new();
+        if self.pending.is_empty() {
+            while let Some(end) = self.scanner.next_end(&chunk) {
+                self.check_size(end)?;
+                frames.push(chunk.split_to(end));
+                self.scanner = FrameScanner::default();
+            }
+            if !chunk.is_empty() {
+                self.check_size(chunk.len())?;
+                self.pending.extend_from_slice(&chunk);
+            }
+            return Ok(frames);
+        }
+
+        let new_len = self.pending.len().saturating_add(chunk.len());
+        self.check_size(new_len)?;
+        self.pending.extend_from_slice(&chunk);
         while let Some(end) = self.scanner.next_end(&self.pending) {
             self.check_size(end)?;
-            frames.push(self.pending.split_to(end));
+            frames.push(self.pending.split_to(end).freeze());
             self.scanner = FrameScanner::default();
         }
         self.check_size(self.pending.len())?;
@@ -149,7 +158,7 @@ impl SseFrameSplitter {
     }
 
     pub fn into_trailing_frame(self) -> Option<Bytes> {
-        (!self.pending.is_empty()).then_some(self.pending)
+        (!self.pending.is_empty()).then(|| self.pending.freeze())
     }
 }
 

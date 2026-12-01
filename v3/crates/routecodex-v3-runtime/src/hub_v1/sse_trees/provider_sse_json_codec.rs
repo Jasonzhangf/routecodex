@@ -278,10 +278,32 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_event_type(event_type: &str
     )
 }
 
+fn has_non_keepalive_payload_fields(event: &Value) -> bool {
+    let Some(object) = event.as_object() else {
+        return false;
+    };
+    const PAYLOAD_OR_ERROR_KEYS: [&str; 8] = [
+        "error",
+        "choices",
+        "candidates",
+        "output",
+        "content",
+        "delta",
+        "message",
+        "response",
+    ];
+    PAYLOAD_OR_ERROR_KEYS
+        .iter()
+        .any(|key| object.contains_key(*key))
+}
+
 pub(crate) fn is_v3_provider_sse_transport_keepalive_event(
     event_name: Option<&str>,
     event: &Value,
 ) -> bool {
+    if has_non_keepalive_payload_fields(event) {
+        return false;
+    }
     event_name.is_some_and(is_v3_provider_sse_transport_keepalive_event_type)
         || event
             .get("type")
@@ -447,20 +469,20 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) 
         SseField::Named { name, value } if name == "event" => Some(value.as_str()),
         _ => None,
     });
-    if event_name.is_some_and(is_v3_provider_sse_transport_keepalive_event_type) {
-        return true;
-    }
     let data = collect_v3_provider_sse_json_data(fields);
     if is_v3_provider_sse_keepalive_text(&data) {
         return true;
     }
+    if event_name.is_some_and(is_v3_provider_sse_transport_keepalive_event_type) {
+        return match serde_json::from_str::<Value>(data.trim()) {
+            Ok(event) => !has_non_keepalive_payload_fields(&event),
+            Err(_) => true,
+        };
+    }
     let Ok(event) = serde_json::from_str::<Value>(data.trim()) else {
         return false;
     };
-    event.is_null()
-        || is_v3_provider_sse_transport_keepalive_event(None, &event)
-        || (event_name.is_some()
-            && is_v3_provider_sse_transport_keepalive_event(event_name, &event))
+    event.is_null() || is_v3_provider_sse_transport_keepalive_event(event_name, &event)
 }
 
 pub(super) fn response_message_part_has_client_output(part: &Value) -> Result<bool, String> {

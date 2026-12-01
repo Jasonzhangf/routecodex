@@ -9817,7 +9817,7 @@ chains:
     to_node: V3OperationRunnerGovernResponse
     caller_symbol: V3HubRelayResponseHookRegistry::govern
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-    callee_symbol: govern_v3_hub_relay_response_via_operator
+    callee_symbol: govern_v3_hub_relay_response
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design

@@ -4659,7 +4659,7 @@ features:
     - provider_req_compat_06_provider_compat::tests::custom_tool_function_binding_is_retained_from_private_request_operator
   - node: encode_provider_wire
     tests:
-    - provider_req_outbound_08_wire_payload::tests::sdk_wire_preserves_body_model_namespace_custom_binding_and_stream
+    - provider_req_outbound_08_wire_payload::tests::sdk_wire_preserves_body_model_namespace_and_stream
     - provider_req_outbound_08_wire_payload::tests::r08_fallible_builder_consumes_sdk_body_and_rejects_target_drift
     - provider_req_outbound_08_wire_payload::tests::r08_invalid_stream_flag_is_typed_failure_without_wire_side_output
   - node: construct_transport_request

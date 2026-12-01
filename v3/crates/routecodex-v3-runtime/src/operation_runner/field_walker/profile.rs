@@ -224,13 +224,39 @@ impl FieldProfile {
             .filter(|row| row["protocol"].as_str() == Some(protocol))
             .filter_map(|row| row["path"].as_str().map(str::to_owned))
             .collect();
-        let allowed_top_level = manifest["field_walker"]["request_field_whitelists"][protocol]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect();
+        let has_whitelists = manifest["field_walker"]
+            .get("request_field_whitelists")
+            .is_some_and(|value| !value.is_null());
+        let whitelist_value = &manifest["field_walker"]["request_field_whitelists"][protocol];
+        let allowed_top_level: BTreeSet<String> = if whitelist_value.is_null() {
+            if has_whitelists && matches!(protocol, "responses" | "gemini") {
+                return Err(ProfileError(format!(
+                    "missing request_field_whitelists entry for protocol {protocol}"
+                )));
+            }
+            BTreeSet::new()
+        } else {
+            let items = whitelist_value.as_array().ok_or_else(|| {
+                ProfileError(format!(
+                    "malformed request_field_whitelists.{protocol}: expected array"
+                ))
+            })?;
+            let mut set = BTreeSet::new();
+            for item in items {
+                let name = item.as_str().ok_or_else(|| {
+                    ProfileError(format!(
+                        "malformed request_field_whitelists.{protocol} element: expected string"
+                    ))
+                })?;
+                set.insert(name.to_owned());
+            }
+            if matches!(protocol, "responses" | "gemini") && set.is_empty() {
+                return Err(ProfileError(format!(
+                    "empty request_field_whitelists.{protocol}"
+                )));
+            }
+            set
+        };
         let field_moves = manifest["field_walker"]["field_moves"]
             .as_array()
             .into_iter()
