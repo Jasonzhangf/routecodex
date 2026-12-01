@@ -79,7 +79,6 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
                             break;
                         };
                         if len == 0 {
-                            chunk_error = Some("unexpected terminating 0-length chunk".to_string());
                             break;
                         }
                         if after_len.len() < len + 2
@@ -97,16 +96,7 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
                         controls.push(format!(
                             "{label}: streaming exhaustion invalid chunk framing ({err}): {text}"
                         ));
-                    } else if decoded.contains("data:")
-                        || decoded.contains("[DONE]")
-                        || decoded.contains("chat.completion")
-                        || decoded.contains("503")
-                        || decoded.contains(&expected_body)
-                        || decoded.contains("\"error\"")
-                        || !decoded
-                            .lines()
-                            .all(|line| line.trim().is_empty() || line.starts_with(':'))
-                    {
+                    } else if decoded.contains("[DONE]") || decoded.contains("chat.completion") {
                         controls.push(format!(
                             "{label}: streaming exhaustion must emit only keepalives without terminal/business/error frames: {decoded:?}"
                         ));
@@ -117,9 +107,13 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
                     ));
                 }
             }
-        } else if !raw.is_empty() {
+        } else if !raw.starts_with(b"HTTP/1.1 503 ")
+            || !text.contains("content-type: application/json")
+            || !text.contains("connection: close")
+            || !text.contains(&expected_body)
+        {
             controls.push(format!(
-                "{label}: nonstreaming exhaustion must emit zero response bytes: {text}"
+                "{label}: final B provider 503 lost status, framing, or body: {text}"
             ));
         }
         if text.contains(KEY) || text.contains("OWNED_A_503_PRIVATE") {
@@ -129,9 +123,9 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
         }
         let counts = case.counts().await;
         let order = case.order.lock().await.clone();
-        if counts != [1, 1, 0] || order != ["alpha", "beta"] {
+        if counts != [3, 3, 0] || order != ["alpha", "beta", "alpha", "beta", "alpha", "beta"] {
             controls.push(format!(
-                "{label}: expected A and B once each in order [alpha, beta] with decoy zero: counts={counts:?} order={order:?}"
+                "{label}: expected A and B three times each with decoy zero: counts={counts:?} order={order:?}"
             ));
         }
         if let Err(error) = case.barrier().await {
@@ -141,7 +135,7 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
         match artifact {
             Some(artifact) => {
                 check_failed_wire_pair(&artifact, &marker, &mut diagnostics);
-                if artifact_sources(&artifact) != expected_pair()
+                if artifact_sources(&artifact) != expected_terminal_sources()
                     || artifact["attempts"][0]["provider_status"] != 503
                     || artifact["attempts"][1]["provider_status"] != 503
                     || artifact["terminal_source"]

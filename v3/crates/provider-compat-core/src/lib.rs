@@ -7,12 +7,12 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Number, Value};
-use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod cc_sol;
 mod custom_tool_function;
 mod deepseek_console_go;
+mod fnv1a;
 mod minimax_anthropic;
 pub mod namespace_identity;
 pub mod namespace_tools;
@@ -1412,14 +1412,7 @@ fn normalize_function_call_id(call_id: Option<&str>, fallback: &str) -> String {
     if normalized.len() <= 64 {
         return normalized;
     }
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    let hash = hasher
-        .finalize()
-        .iter()
-        .take(5)
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let hash = fnv1a::hex64(raw.as_bytes());
     let room = 64usize.saturating_sub("fc_".len() + 1 + hash.len()).max(1);
     let head = sanitize_id_token(&safe.chars().take(room).collect::<String>());
     format!("fc_{head}_{hash}")

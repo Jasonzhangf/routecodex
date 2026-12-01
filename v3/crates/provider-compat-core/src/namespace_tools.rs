@@ -1,5 +1,4 @@
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 
 pub use crate::namespace_identity::{
@@ -12,7 +11,7 @@ pub fn openai_chat_namespace_wire_name(name: &str) -> String {
     if name.len() <= 64 {
         name.to_owned()
     } else {
-        format!("{:x}", Sha256::digest(name.as_bytes()))
+        crate::fnv1a::hex64(name.as_bytes())
     }
 }
 
@@ -477,6 +476,14 @@ fn build_provider_function_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p5_ws2_fnv1a_namespace_hash_is_stable() {
+        assert_eq!(
+            openai_chat_namespace_wire_name(&"a".repeat(65)),
+            crate::fnv1a::hex64("a".repeat(65).as_bytes())
+        );
+    }
     use serde_json::json;
 
     fn assert_distinct_bound_identities(request: &Value, count: usize) {

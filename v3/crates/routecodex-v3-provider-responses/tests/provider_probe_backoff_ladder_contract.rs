@@ -88,32 +88,8 @@ fn first_probe_is_due_at_five_seconds_and_success_restores_at_expiry() {
         .complete_provider_cooldown_probe_success_with_permit(&permit, first_due)
         .unwrap();
     assert!(
-        !store
-            .availability("provider-a", Some("key-a"), Some("model-a"), first_due)
-            .available
-    );
-    let expiry = blocked_at + MINIMUM;
-    let permit = store
-        .acquire_provider_cooldown_probe_if_due(
-            "provider-a",
-            Some("key-a"),
-            Some("model-a"),
-            expiry,
-        )
-        .unwrap()
-        .expect("a fresh probe is due at expiry");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, expiry)
-        .unwrap();
-    assert!(
         store
-            .availability_for_session(
-                &scope(),
-                "provider-a",
-                Some("key-a"),
-                Some("model-a"),
-                expiry,
-            )
+            .availability("provider-a", Some("key-a"), Some("model-a"), first_due)
             .available,
         "probe success must resurrect a globally cooled exact identity"
     );
@@ -189,7 +165,7 @@ fn session_business_success_does_not_remove_pending_probe() {
         )
         .unwrap();
     assert!(
-        !store
+        store
             .availability_for_session(
                 &session,
                 "provider-a",
@@ -198,7 +174,7 @@ fn session_business_success_does_not_remove_pending_probe() {
                 30_004,
             )
             .available,
-        "business success must not remove a pending probe"
+        "business success immediately resurrects the cooled identity"
     );
 }
 

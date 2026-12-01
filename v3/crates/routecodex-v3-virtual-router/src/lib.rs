@@ -111,7 +111,6 @@ pub struct V3Router07OpaqueTargetPlanEntry {
     pub weight: u32,
     /// The owning pool selects session-sticky providers. Target10 keeps one
     /// primary/standby pair per `(pool, session)` instead of sampling weights.
-    pub session_sticky: bool,
     /// Set only for `provider.model` direct routes: the resolved provider and
     /// canonical model, carried on the plan because the synthetic `direct`
     /// pool has no manifest declaration for Target to look up.
@@ -320,7 +319,6 @@ impl V3VirtualRouter {
                     interface: target.interface.clone(),
                     priority: target.priority.unwrap_or(0),
                     weight: target.weight.unwrap_or(1),
-                    session_sticky: tier.selection == V3SelectionStrategy::Sticky,
                     direct_provider_model: tier.direct_provider_model.clone(),
                 });
             }

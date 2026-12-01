@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tempfile::TempDir;
 use tokio::{
     sync::{mpsc, oneshot},
     time::{sleep, timeout},
@@ -58,6 +59,7 @@ impl Drop for ControlledUpstream {
 
 struct CliProcess {
     child: Child,
+    _runtime_dir: TempDir,
 }
 
 impl Drop for CliProcess {
@@ -127,11 +129,19 @@ async fn cli_replay_proves_pool_match_default_floor_and_total_exhaustion() {
     let optional_capture = next_capture(&mut failure_a.captures, "optional failure").await;
     assert_eq!(optional_capture.body["model"], "wire-optional");
     assert_no_route_controls(&optional_capture.body);
+    assert_eq!(
+        optional_capture.body["input"][0]["content"],
+        "matched optional"
+    );
+    assert_no_capture(
+        &mut failure_a.captures,
+        "optional after successful fallback",
+    );
     let floor_capture = next_capture(&mut success.captures, "captured default floor").await;
     assert_eq!(floor_capture.body["model"], "wire-default");
     assert_no_route_controls(&floor_capture.body);
 
-    client
+    let exhausted_response = client
         .post(format!("http://127.0.0.1:{exhausted_port}/v1/responses"))
         .json(&json!({
             "model":"client-tools",
@@ -144,11 +154,29 @@ async fn cli_replay_proves_pool_match_default_floor_and_total_exhaustion() {
         }))
         .send()
         .await
-        .expect_err("exhausted route must break transport without projecting 503");
-    let exhausted_optional = next_capture(&mut failure_a.captures, "exhaust optional").await;
-    assert_eq!(exhausted_optional.body["model"], "wire-optional");
-    let exhausted_default = next_capture(&mut failure_b.captures, "exhaust default").await;
-    assert_eq!(exhausted_default.body["model"], "wire-exhausted");
+        .expect("complete final Provider 503 must reach the client boundary");
+    assert_eq!(
+        exhausted_response.status(),
+        ReqwestStatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        exhausted_response.json::<Value>().await.unwrap(),
+        json!({"error":"controlled_default_failure"})
+    );
+    for attempt in 1..=3 {
+        let exhausted_optional = next_capture(&mut failure_a.captures, "exhaust optional").await;
+        assert_eq!(
+            exhausted_optional.body["model"], "wire-optional",
+            "attempt {attempt}"
+        );
+        let exhausted_default = next_capture(&mut failure_b.captures, "exhaust default").await;
+        assert_eq!(
+            exhausted_default.body["model"], "wire-exhausted",
+            "attempt {attempt}"
+        );
+    }
+    assert_no_capture(&mut failure_a.captures, "exhaust optional retry floor");
+    assert_no_capture(&mut failure_b.captures, "exhaust default retry floor");
 
     drop(cli);
     wait_ports_closed(&client, &[success_port, exhausted_port]).await;
@@ -309,6 +337,11 @@ targets = [{{ kind = "provider_model", provider = "exhausted", model = "test", k
 }
 
 fn start_cli(config_path: &Path) -> CliProcess {
+    let runtime_dir = tempfile::Builder::new()
+        .prefix("rccvr-")
+        .tempdir_in("/tmp")
+        .expect("VR runtime temp directory must be available");
+    let state_root = runtime_dir.path().join("state");
     let child = Command::new(env!("CARGO_BIN_EXE_rccv3"))
         .args(["server", "start", "--foreground", "--config"])
         .arg(config_path)
@@ -316,14 +349,19 @@ fn start_cli(config_path: &Path) -> CliProcess {
         .env("VR_OPTIONAL_KEY", "optional-secret")
         .env("VR_DEFAULT_KEY", "default-secret")
         .env("VR_EXHAUSTED_KEY", "exhausted-secret")
-        .env("TMPDIR", "build-control/temp")
-        .env("TMP", "build-control/temp")
-        .env("TEMP", "build-control/temp")
+        .env("HOME", runtime_dir.path())
+        .env("TMPDIR", runtime_dir.path())
+        .env("TMP", runtime_dir.path())
+        .env("TEMP", runtime_dir.path())
+        .env("ROUTECODEX_V3_STATE_DIR", state_root)
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    CliProcess { child }
+    CliProcess {
+        child,
+        _runtime_dir: runtime_dir,
+    }
 }
 
 async fn wait_for_health(

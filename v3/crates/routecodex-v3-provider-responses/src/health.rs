@@ -183,6 +183,7 @@ pub struct V3ProviderHealthListenerScope {
     pub server_id: String,
     pub bind: String,
     pub port: u16,
+    pub scope_fingerprint: String,
 }
 
 #[derive(Debug, Clone)]

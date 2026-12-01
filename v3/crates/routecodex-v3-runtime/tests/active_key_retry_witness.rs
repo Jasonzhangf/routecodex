@@ -201,7 +201,16 @@ async fn verify(entry: Entry, scenario: Scenario) {
     .unwrap();
     let skipped = matches!(scenario, Scenario::SkipRetry | Scenario::TailRetry);
     let pending = if skipped {
-        for _ in 0..2 {
+        // Direct's sink and relay tail dispatch run after failure accounting.
+        // The relay hold scenario runs before accounting instead.
+        let prior_failures = if matches!(entry, Entry::Direct | Entry::ChatDirect)
+            || scenario == Scenario::TailRetry
+        {
+            2
+        } else {
+            3
+        };
+        for _ in 0..prior_failures {
             keys.record_delivery_failure(&mut episode(&keys)).unwrap();
         }
         Some(episode(&keys))
@@ -211,7 +220,9 @@ async fn verify(entry: Entry, scenario: Scenario) {
     let clock = Arc::new(FourthFailureClock {
         transition_read: match (entry, scenario) {
             (Entry::Direct | Entry::ChatDirect, _) => None,
-            (_, Scenario::TailRetry) => Some(3),
+            // Revalidation of the pending failed retry, after its episode has
+            // counted the third failure. Earlier reads precede accounting.
+            (_, Scenario::TailRetry) => Some(7),
             _ => Some(2),
         },
         keys: keys.clone(),
@@ -260,13 +271,13 @@ async fn verify(entry: Entry, scenario: Scenario) {
             if count == 1 {
                 server_clock.armed.store(true, Ordering::SeqCst);
             }
-            if count == 2 && scenario == Scenario::SecondTransport {
+            if count >= 2 && scenario == Scenario::SecondTransport {
                 continue;
             }
             let body = if count == 1 { FIRST } else { SECOND };
             let status = if count == 1 { 503 } else { 502 };
             let length =
-                body.len() + usize::from(count == 2 && scenario == Scenario::SecondTruncated) * 100;
+                body.len() + usize::from(count >= 2 && scenario == Scenario::SecondTruncated) * 100;
             let head = format!("HTTP/1.1 {status} Server Error\r\ncontent-type: application/json\r\nx-f4-witness: actual-A-{count}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
             socket.write_all(head.as_bytes()).await.unwrap();
             socket.write_all(body).await.unwrap();
@@ -308,11 +319,11 @@ async fn verify(entry: Entry, scenario: Scenario) {
         .expect("owned upstream socket released");
     drop(closed);
     eprintln!("fixture upstream closed: {addr}; entry={entry:?}; scenario={scenario:?}");
-    let output = output.expect("bounded Runtime consumer completes");
+    let output = output.unwrap_or_else(|error| panic!("bounded Runtime consumer completes: {error}; {entry:?} {scenario:?}; calls={}; reads={}; transition={:?}", calls.lock().unwrap().len(), clock.reads.load(Ordering::SeqCst), clock.transition.lock().unwrap()));
     let calls = calls.lock().unwrap();
     assert_eq!(
         calls.len(),
-        if skipped { 1 } else { 2 },
+        if skipped { 1 } else { 4 },
         "{entry:?} {scenario:?}"
     );
     for request in calls.iter() {
@@ -335,7 +346,10 @@ async fn verify(entry: Entry, scenario: Scenario) {
             .clone()
             .expect("sibling fourth failure ran");
         assert_eq!(feedback.0, clock.transition_read);
-        assert!(feedback.1.applied && feedback.1.transitioned);
+        assert!(
+            feedback.1.applied && feedback.1.transitioned,
+            "{entry:?} {scenario:?}: {feedback:?}"
+        );
         assert_eq!(feedback.1.consecutive_failures, 4);
         assert_eq!(
             keys.snapshot(&scope()).unwrap().held.contains(&identity()),
@@ -343,12 +357,15 @@ async fn verify(entry: Entry, scenario: Scenario) {
         );
     } else {
         assert!(clock.transition.lock().unwrap().is_none());
-        assert!(keys.snapshot(&scope()).unwrap().held.is_empty());
+        assert!(
+            keys.snapshot(&scope()).unwrap().held.contains(&identity()),
+            "four dispatched failures must hold the active key"
+        );
     }
     match scenario {
         Scenario::SkipRetry | Scenario::TailRetry | Scenario::SecondHttp => {
-            let Some(V3ProviderTerminalDisposition::ExternalHttp(witness)) = output else {
-                panic!("{entry:?} {scenario:?}: final actual HTTP error must stay internal: {output:?}");
+            let Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) = output else {
+                panic!("{entry:?} {scenario:?}: complete final HTTP error must qualify for projection: {output:?}");
             };
             let first = skipped;
             assert_eq!(witness.status(), if first { 503 } else { 502 });
@@ -358,13 +375,12 @@ async fn verify(entry: Entry, scenario: Scenario) {
                 .headers()
                 .iter()
                 .any(|(name, value)| name == "x-f4-witness"
-                    && value == if first { b"actual-A-1" } else { b"actual-A-2" }));
+                    && value == if first { b"actual-A-1" } else { b"actual-A-4" }));
         }
         _ => assert!(
             !matches!(
                 output,
-                Some(V3ProviderTerminalDisposition::ExternalHttp(ref witness))
-                    if witness.body() == FIRST && witness.body_read_failure().is_none()
+                Some(V3ProviderTerminalDisposition::ProjectExternalHttp(_))
             ),
             "later actual failure must replace the first complete HTTP witness: {output:?}"
         ),

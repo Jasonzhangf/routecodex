@@ -733,7 +733,8 @@ for (const testName of [
   'non429_failure_does_not_escalate_another_identity_in_the_same_session',
   'admitted_identity_cannot_occupy_another_identity_in_the_same_session',
   'terminal_identity_cannot_supersede_another_identity_in_the_same_session',
-  'rate_limit_lane_and_success_release_are_shared_across_sessions',
+  'p5_ws2_failed_request_backoff_does_not_block_another_session',
+  'session_b_success_does_not_clear_or_release_session_a_lane',
 ]) {
   assertRustTest(text.sessionGateTests, files.sessionGateTests, testName);
 }

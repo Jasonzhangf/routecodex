@@ -707,40 +707,6 @@ fn estimate_v3_routing_input_tokens(body: &Value) -> u64 {
     crate::token_estimation::estimate_v3_request_tokens(body)
 }
 
-pub(crate) fn detect_v3_media_kind(
-    values: &serde_json::Map<String, Value>,
-) -> Option<&'static str> {
-    let type_value = values
-        .get("type")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    if type_value.contains("video") {
-        return Some("video");
-    }
-    if type_value.contains("image") {
-        return Some("image");
-    }
-    if values.contains_key("video_url") {
-        return Some("video");
-    }
-    if values.contains_key("image_url") {
-        return Some("image");
-    }
-    let data = values
-        .get("data")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    if data.starts_with("data:video/") {
-        return Some("video");
-    }
-    if data.starts_with("data:image/") {
-        return Some("image");
-    }
-    None
-}
-
 pub fn build_v3_responses_direct_11_policy_from_v3_target_10(
     selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     standardized: &V3Req04StandardizedResponses,
@@ -2003,7 +1969,7 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
     }
 
     #[test]
-    fn v3_routing_token_estimate_omits_stringified_media_payloads() {
+    fn v3_routing_token_estimate_excludes_stringified_media_payload_bytes() {
         let base_input = serde_json::to_string(&json!([
             { "type": "input_text", "text": "Summarize this clip." }
         ]))
@@ -2013,36 +1979,376 @@ targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key
             "input": base_input,
             "tools": []
         });
-        let stringified = serde_json::to_string(&json!([
-            { "type": "input_text", "text": "Summarize this clip." },
-            {
-                "type": "input_video",
-                "video_url": format!("data:video/mp4;base64,{}", "B".repeat(1_200_000))
-            }
-        ]))
-        .unwrap();
-        let with_video = json!({
-            "model": "gpt-5.6-sol",
-            "input": stringified,
-            "tools": []
-        });
-
-        let base_tokens = build_v3_router_request_facts_for_entry(
+        let base_facts = build_v3_router_request_facts_for_entry(
             &base,
             "responses",
             TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        )
-        .input_tokens;
-        let video_tokens = build_v3_router_request_facts_for_entry(
-            &with_video,
-            "responses",
-            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        )
-        .input_tokens;
-
-        assert!(
-            video_tokens <= base_tokens + 12,
-            "V3 routing token estimate must omit stringified media/base64 bytes like the V2 Rust estimator; base={base_tokens}, video={video_tokens}"
         );
+
+        let large_payload = "B".repeat(1_200_000);
+        let top_level_cases = [
+            serde_json::to_string(&json!([
+                { "type": "input_text", "text": "Summarize this clip." },
+                { "type": "input_video", "video_url": format!("data:video/mp4;base64,{large_payload}") }
+            ]))
+            .unwrap(),
+            serde_json::to_string(&json!([
+                { "type": "input_text", "text": "Summarize this clip." },
+                { "type": "input_image", "image_url": format!("data:image/png;base64,{large_payload}") }
+            ]))
+            .unwrap(),
+            serde_json::to_string(&json!([
+                { "type": "input_text", "text": "Summarize this clip." },
+                { "type": "input_audio", "audio_url": format!("data:audio/wav;base64,{large_payload}") }
+            ]))
+            .unwrap(),
+            format!(
+                r#"[{{"type":"input_text","text":"Summarize this clip."}},{{"type":"input_video","video_url":"data:video\/mp4;base64,{large_payload}"}}]"#
+            ),
+        ];
+
+        let threshold = TEST_LONGCONTEXT_THRESHOLD_TOKENS.expect("longcontext threshold");
+        for stringified in top_level_cases {
+            let req = json!({
+                "model": "gpt-5.6-sol",
+                "input": stringified,
+                "tools": []
+            });
+            let facts = build_v3_router_request_facts_for_entry(
+                &req,
+                "responses",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                facts.input_tokens.saturating_sub(base_facts.input_tokens) <= 12,
+                "total base={} media={}",
+                base_facts.input_tokens,
+                facts.input_tokens
+            );
+            assert!(
+                facts
+                    .current_turn_input_tokens
+                    .saturating_sub(base_facts.current_turn_input_tokens)
+                    <= 12,
+                "current_turn base={} media={}",
+                base_facts.current_turn_input_tokens,
+                facts.current_turn_input_tokens
+            );
+            assert!(
+                facts.input_tokens < threshold,
+                "input_tokens={} should stay below {}",
+                facts.input_tokens,
+                threshold
+            );
+            assert!(
+                facts.current_turn_input_tokens < threshold,
+                "current_turn_input_tokens={} should stay below {}",
+                facts.current_turn_input_tokens,
+                threshold
+            );
+            assert!(
+                !facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "stringified media must not trigger longcontext: {:?}",
+                facts.route_classification.candidates
+            );
+        }
+
+        // Nested function_call_output.output with \u002f escaped stringified media
+        // and inlineData bare base64, plus input_text.text stringified media.
+        let nested_cases = [
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
+                    { "type": "function_call_output", "call_id": "call_1", "output": format!(r#"[{{"type":"input_image","image_url":"data:image\u002fpng;base64,{large_payload}"}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Inspect" }] },
+                    { "type": "function_call_output", "call_id": "call_2", "output": format!(r#"[{{"inline\u0044ata":{{"mimeType":"image/png","\u0064ata":"{large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": format!(r#"[{{"type":"input_video","video_url":"data:video\u002fmp4;base64,{large_payload}"}}]"#) }] }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "input_text", "text": format!(r#"[{{"type":"input_image","image_url":"data:image/png;base64,{large_payload}"}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "input_text", "text": format!(r#"[{{"type":"input_image","image_url":"https://cdn.example/image.png?token={large_payload}"}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [
+                    { "type": "text", "text": format!(r#"[{{"type":"input_video","video_url":{{"url":"https://cdn.example/video.mp4?token={large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": serde_json::to_string(&json!([
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": serde_json::to_string(&json!([
+                            { "type": "input_text", "text": "Inspect\n" },
+                            { "type": "input_image", "image_url": format!("data:image/png;base64,{large_payload}") }
+                        ])).unwrap()
+                    }
+                ])).unwrap(),
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": serde_json::to_string(&json!([
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": format!(
+                            r#"[{{"type":"input_image","\u0069\u006d\u0061\u0067\u0065\u005f\u0075\u0072\u006c":"https://cdn.example/image.png?token={large_payload}"}}]"#
+                        )
+                    }
+                ])).unwrap(),
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": serde_json::to_string(&json!([
+                    {
+                        "type": "message",
+                        "role": "user",
+                        "content": format!(
+                            r#"[{{"payload":"\u0064\u0061\u0074\u0061\u003a\u0069\u006d\u0061\u0067\u0065\u002fpng;base64,{large_payload}"}}]"#
+                        )
+                    }
+                ])).unwrap(),
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "messages": [
+                    { "role": "user", "content": format!(r#"[{{"fileData":{{"mimeType":"image/png","fileUri":"https://example.test/{large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "messages": [
+                    { "role": "user", "content": format!(r#"[{{"file_data":{{"mime_type":"image/png","file_uri":"https://example.test/{large_payload}"}}}}]"#) }
+                ],
+                "tools": []
+            }),
+            json!({
+                "model": "gpt-5.6-sol",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": format!(
+                            r#"{{"meta":{}{}0{}{},"fileData":{{"mimeType":"image/png","fileUri":"https://example.test/{large_payload}"}}}}"#,
+                            "[".repeat(65),
+                            "",
+                            "",
+                            "]".repeat(65)
+                        )
+                    }
+                ],
+                "tools": []
+            }),
+        ];
+        for nested_req in nested_cases {
+            let nested_facts = build_v3_router_request_facts_for_entry(
+                &nested_req,
+                "responses",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                nested_facts.input_tokens < threshold,
+                "nested media inflated input_tokens={}",
+                nested_facts.input_tokens
+            );
+            assert!(
+                nested_facts.current_turn_input_tokens < threshold,
+                "nested media triggered threshold: {}",
+                nested_facts.current_turn_input_tokens
+            );
+            assert!(
+                !nested_facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "nested stringified media triggered longcontext: {:?}",
+                nested_facts.route_classification.candidates
+            );
+        }
+
+        // Control: equally large ordinary text (including bracket-prefixed prose with quoted media keys)
+        // MUST trigger longcontext.
+        for ordinary_text in [
+            large_payload.clone(),
+            format!(r#"[Migration note] replace "image_url": "{large_payload}""#),
+            format!(r#"[{{"image_url":"https://example.test/{large_payload}"}},]"#),
+            serde_json::to_string(&json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": format!(r#"[{{"image_url":"https://example.test/{large_payload}"}},]"#)
+                }
+            ])).unwrap(),
+            serde_json::to_string(&json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": format!(r#"[{{"image_url\u00e9":"{large_payload}"}}]"#)
+                }
+            ])).unwrap(),
+            format!("[\x0c{{\"image_url\":\"https://example.test/{large_payload}\"}}]"),
+        ] {
+            let large_text_req = json!({
+                "model": "gpt-5.6-sol",
+                "input": ordinary_text,
+                "tools": []
+            });
+            let large_text_facts = build_v3_router_request_facts_for_entry(
+                &large_text_req,
+                "responses",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                large_text_facts.input_tokens >= threshold,
+                "large ordinary text should meet total threshold: {}",
+                large_text_facts.input_tokens
+            );
+            assert!(
+                large_text_facts.current_turn_input_tokens >= threshold,
+                "large ordinary text should meet threshold: {}",
+                large_text_facts.current_turn_input_tokens
+            );
+            assert!(
+                large_text_facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "large ordinary text must trigger longcontext: {:?}",
+                large_text_facts.route_classification.candidates
+            );
+        }
+
+        // Gemini user prompt -> model functionCall -> short user tool-output followup must keep
+        // the earlier user prompt in current_turn_input_tokens and trigger longcontext, while
+        // a genuine new user turn resets current_turn_input_tokens below threshold.
+        for followup_part in [
+            json!({ "functionResponse": { "name": "lookup", "response": { "ok": true } } }),
+            json!({ "type": "tool_output", "text": "ok" }),
+            json!({ "type": "functionResponse", "text": "ok" }),
+        ] {
+            let gemini_tool_followup = json!({
+                "contents": [
+                    { "role": "user", "parts": [{ "text": large_payload }] },
+                    { "role": "model", "parts": [{ "functionCall": { "name": "lookup", "args": {} } }] },
+                    { "role": "user", "parts": [followup_part] }
+                ]
+            });
+            let gemini_facts = build_v3_router_request_facts_for_entry(
+                &gemini_tool_followup,
+                "gemini",
+                TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+            );
+            assert!(
+                gemini_facts.current_turn_input_tokens >= threshold,
+                "gemini tool followup should retain prompt tokens: {}",
+                gemini_facts.current_turn_input_tokens
+            );
+            assert!(
+                gemini_facts
+                    .route_classification
+                    .candidates
+                    .iter()
+                    .any(|c| c == "longcontext"),
+                "gemini tool followup should route to longcontext: {:?}",
+                gemini_facts.route_classification.candidates
+            );
+        }
+
+        let gemini_new_user = json!({
+            "contents": [
+                { "role": "user", "parts": [{ "text": large_payload }] },
+                { "role": "model", "parts": [{ "text": "ok" }] },
+                { "role": "user", "parts": [{ "text": "short new turn" }] }
+            ]
+        });
+        let gemini_new_facts = build_v3_router_request_facts_for_entry(
+            &gemini_new_user,
+            "gemini",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(gemini_new_facts.current_turn_input_tokens < threshold);
+        assert!(!gemini_new_facts
+            .route_classification
+            .candidates
+            .iter()
+            .any(|c| c == "longcontext"));
+
+        // Chat user prompt -> assistant tool_use -> user envelope with tool_output must retain
+        // the prompt in current_turn_input_tokens and trigger longcontext, while a genuine new
+        // user turn resets current_turn_input_tokens below threshold.
+        let chat_tool_followup = json!({
+            "messages": [
+                { "role": "user", "content": large_payload },
+                { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "read", "input": {} }] },
+                { "role": "user", "content": [{ "type": "tool_output", "text": "ok" }] }
+            ]
+        });
+        let chat_facts = build_v3_router_request_facts_for_entry(
+            &chat_tool_followup,
+            "openai-chat",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(chat_facts.current_turn_input_tokens >= threshold);
+        assert!(chat_facts
+            .route_classification
+            .candidates
+            .iter()
+            .any(|c| c == "longcontext"));
+
+        let chat_new_user = json!({
+            "messages": [
+                { "role": "user", "content": large_payload },
+                { "role": "assistant", "content": "ok" },
+                { "role": "user", "content": "short new turn" }
+            ]
+        });
+        let chat_new_facts = build_v3_router_request_facts_for_entry(
+            &chat_new_user,
+            "openai-chat",
+            TEST_LONGCONTEXT_THRESHOLD_TOKENS,
+        );
+        assert!(chat_new_facts.current_turn_input_tokens < threshold);
+        assert!(!chat_new_facts
+            .route_classification
+            .candidates
+            .iter()
+            .any(|c| c == "longcontext"));
     }
 }

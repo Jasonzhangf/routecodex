@@ -402,6 +402,7 @@ async fn fallback_receipt(state: &Upstream, marker: &str) {
     );
 }
 
+#[track_caller]
 fn assert_identities(entries: Vec<Value>, expected: &[(&str, &str, &str, &str)]) {
     let mut actual: Vec<_> = entries
         .iter()
@@ -551,14 +552,35 @@ async fn no_first_failure_cooldown_public_http() {
         .json(&json!({"model":"main","input":terminal,"stream":false}))
         .send()
         .await;
-    response.expect_err(
-        "exhausted final provider 403 must terminate transport without HTTP error projection",
-    );
+    let response = response.expect("complete final provider 403 must be projected");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "permission_error");
+    assert_eq!(body["error"]["message"], "controlled real upstream failure");
+    // This fixture explicitly declares a one-attempt Error policy followed
+    // by cooldown. Preserve both that transition and the final HTTP witness.
     receipt(&state, terminal).await;
-    assert_identities(pool(&client, &base).await, &[]);
+    assert_identities(
+        pool(&client, &base).await,
+        &[("primary", "default", &alias, "main")],
+    );
+    let response = client
+        .post(format!("{base}/_routecodex/health/cooldown-pool"))
+        .json(&json!({"provider_id":"primary","interface_id":"default","auth_alias":alias,"model_id":"main","kind":"probe"}))
+        .send().await.unwrap();
+    assert_eq!(response.json::<Value>().await.unwrap()["removed"], true);
     handle.shutdown().await;
     let handle = spawn_v3_server_aggregate(active_manifest).await.unwrap();
     let base = format!("http://{}", handle.listeners[0].addr);
+    // Operator removal clears the exact identity's failure streak. Establish
+    // four new failures before checking the fifth-failure cooldown below.
+    for attempt in 1..=4 {
+        let marker = format!("health-test:forbidden-after-release-{attempt}");
+        request(&client, &base, "main", &marker).await;
+        receipt(&state, &marker).await;
+        fallback_receipt(&state, &marker).await;
+        assert_identities(pool(&client, &base).await, &[]);
+    }
     let marker = "health-test:forbidden-2-10";
     request(&client, &base, "main", marker).await;
     receipt(&state, marker).await;

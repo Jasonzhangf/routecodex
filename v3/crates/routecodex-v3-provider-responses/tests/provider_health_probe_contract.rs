@@ -274,21 +274,22 @@ fn a_late_429_preserves_committed_cooldown_until_current_probe() {
         "a429 diagnostic cannot release the existing503 exclusion"
     );
     assert!(
-        !store
+        store
             .record_provider_key_success("p", "a", "m", 102)
             .unwrap()
-            .available
+            .available,
+        "a real business success immediately resurrects the cooled identity"
     );
-    let permit = store
-        .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
-        .unwrap()
-        .expect("current probe permit");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 3_600_109)
-        .unwrap();
     assert!(
         store
-            .scheduling_projection("p", "a", "m", 1, 1, 3_600_109)
+            .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
+            .unwrap()
+            .is_none(),
+        "resurrected identity clears pending cooldown probe"
+    );
+    assert!(
+        store
+            .scheduling_projection("p", "a", "m", 1, 1, 102)
             .unwrap()
             .available
     );

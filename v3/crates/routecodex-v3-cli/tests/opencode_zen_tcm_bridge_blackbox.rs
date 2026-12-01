@@ -320,6 +320,7 @@ tiers = [[{{use="zenpeer/model"}}]]
 fn execute_client(source: &str, cwd: &Path) -> Value {
     let executor = r#"
 import {spawnSync} from 'node:child_process';
+process.stdin.setEncoding('utf8');
 let source=''; for await (const chunk of process.stdin) source+=chunk;
 let emitted;
 const tools={exec_command:async ({cmd})=>{
@@ -644,7 +645,7 @@ async fn roundtrip_with_image(
             call["call_id"]
         );
         let input = body["input"].as_array_mut().unwrap();
-        input.extend(output.iter().cloned());
+        input.push(call.clone());
         let result_type = if call["type"] == "function_call" {
             "function_call_output"
         } else {
@@ -840,7 +841,7 @@ async fn zen_tcm_provider_403_never_projects_an_error_payload_to_the_client() {
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
-    let error = client
+    let response = client
         .post(format!(
             "http://127.0.0.1:{}/v1/chat/completions",
             harness.port
@@ -852,18 +853,17 @@ async fn zen_tcm_provider_403_never_projects_an_error_payload_to_the_client() {
         }))
         .send()
         .await
-        .expect_err(
-            "final exhausted provider 403 must terminate transport without HTTP error projection",
-        );
-    assert!(
-        error.is_request() || error.is_connect() || error.is_body() || error.is_decode(),
-        "expected clean transport break, got {error:?}"
+        .expect("complete final Provider 403 must reach the client boundary");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"error":{"message":"FreeTierError","type":"FreeTierError"}})
     );
     let captures = harness.peer.captures.lock().await;
     assert_eq!(
         captures.len(),
-        1,
-        "one provider attempt must reach the peer before transport termination: {captures:?}"
+        3,
+        "the only provider must satisfy the three-failure retry floor: {captures:?}"
     );
     drop(captures);
     assert!(harness.peer.errors.lock().await.is_empty());

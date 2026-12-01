@@ -279,7 +279,6 @@ impl V3ProviderFailureRuntimeHealth {
             };
             if let Err(error) = complete_v3_provider_health_probe(
                 &cancellation,
-                &self.action_gate,
                 result,
                 self.observation_now_ms(completion_now_ms),
             ) {
@@ -796,8 +795,6 @@ impl V3ProviderFailureRuntimeHealth {
                 model_id,
             ),
         )?;
-        self.action_gate
-            .record_provider_success(&provider_scope.clone().rate_limit_global())?;
         self.action_gate.record_provider_success(&provider_scope)
     }
 

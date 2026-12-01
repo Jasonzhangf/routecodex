@@ -475,7 +475,7 @@ fn tail_cannot_cycle_in_same_request_and_cancel_has_no_disposition() {
 }
 
 #[test]
-fn sticky_records_only_success_and_no_session_does_not_bind() {
+fn p5_ws2_active_key_session_affinity_remains_explicit() {
     let state = V3ActiveKeySelectionState::default();
     configure(
         &state,

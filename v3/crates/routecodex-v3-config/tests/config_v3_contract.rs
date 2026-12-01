@@ -1321,16 +1321,19 @@ fn responses_websocket_v2_transport_options_are_validated() {
 }
 
 #[test]
-fn continuation_capability_labels_are_rejected() {
+fn p5_ws2_continuation_capability_extensions_are_preserved() {
     for capability in ["remote_continuation", "local_materialization"] {
         let configured = FULL_CONFIG.replace(
             "capabilities = [\"text\", \"reasoning\", \"tools\"]",
             &format!("capabilities = [\"text\", \"reasoning\", \"tools\", \"{capability}\"]"),
         );
-        let error =
+        let manifest =
             compile_v3_config_05_manifest(parse_v3_config_02_authoring(&configured).unwrap())
-                .unwrap_err();
-        assert!(error.to_string().contains("unknown capability"));
+                .unwrap();
+        assert!(manifest.providers["cc"].models["gpt-5.5"]
+            .capabilities
+            .iter()
+            .any(|value| value == capability));
     }
 }
 
@@ -1672,15 +1675,22 @@ fn provider_response_error_policy_accepts_full_path_and_injects_provider_scope()
 }
 
 #[test]
-fn rejects_unknown_hub_capability_and_execution_declarations() {
+fn p5_ws2_validate_preserves_unknown_capability_and_execution_declarations() {
     let unknown_capability = FULL_CONFIG.replace(
         "capabilities = [\"text\", \"reasoning\", \"tools\"]",
         "capabilities = [\"text\", \"unknown_hub_capability\"]",
     );
-    let err =
+    let manifest =
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(&unknown_capability).unwrap())
-            .unwrap_err();
-    assert!(err.to_string().contains("unknown capability"));
+            .unwrap();
+    assert!(manifest
+        .providers
+        .values()
+        .flat_map(|provider| provider.models.values())
+        .any(|model| model
+            .capabilities
+            .iter()
+            .any(|value| value == "unknown_hub_capability")));
 
     let invalid_execution = HUB_V1_SERVER_EXECUTION.replace(
         "allowed_modes = [\"direct\", \"relay\"]",
@@ -1690,10 +1700,13 @@ fn rejects_unknown_hub_capability_and_execution_declarations() {
         "{}\n{}\n{}",
         FULL_CONFIG, HUB_V1_DECLARATION, invalid_execution
     );
-    let err =
-        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&raw).unwrap()).unwrap_err();
-    assert!(err.to_string().contains("hub_v1 server"));
-    assert!(err.to_string().contains("unknown value automatic"));
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&raw).unwrap()).unwrap();
+    assert!(manifest
+        .servers
+        .values()
+        .filter_map(|server| server.execution.as_ref())
+        .any(|execution| execution.allowed_modes == ["direct", "automatic"]));
 }
 
 #[test]
@@ -1739,11 +1752,14 @@ fn rejects_invalid_pool_match_and_capability_combinations() {
         "capabilities = [\"text\", \"reasoning\", \"tools\"]",
         "capabilities = [\"text\", \"remote_continuation\"]",
     );
-    let error = compile_v3_config_05_manifest(
+    let manifest = compile_v3_config_05_manifest(
         parse_v3_config_02_authoring(&legacy_continuation_label).unwrap(),
     )
-    .unwrap_err();
-    assert!(error.to_string().contains("unknown capability"));
+    .unwrap();
+    assert_eq!(
+        manifest.providers["cc"].models["gpt-5.5"].capabilities,
+        ["text", "remote_continuation"]
+    );
 }
 
 #[test]

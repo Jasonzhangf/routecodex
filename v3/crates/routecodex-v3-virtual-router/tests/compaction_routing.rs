@@ -19,6 +19,9 @@ fn target(id: &str) -> V3RoutePoolTargetManifest {
 fn manifest() -> V3Config05ManifestPublished {
     V3Config05ManifestPublished {
         version: 3,
+        scope_fingerprint: Default::default(),
+        provider_scope_fingerprint: Default::default(),
+        listener_scope_fingerprints: Default::default(),
         hub_v1: None,
         memory_raw_capture: Default::default(),
         servers: BTreeMap::from([(

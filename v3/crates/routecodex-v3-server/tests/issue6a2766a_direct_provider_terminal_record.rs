@@ -183,16 +183,16 @@ async fn issue6a2766a_direct_provider_terminal_record_written_once() {
         .send()
         .await;
 
-    // The provider is contacted exactly once and the final real Provider
+    // The provider reaches the three-failure floor and the final real Provider
     // response reaches the client without a fabricated body or success.
     assert_eq!(
         calls.0.load(Ordering::SeqCst),
-        1,
-        "the sole candidate must be attempted exactly once"
+        3,
+        "the sole candidate must reach the three-failure retry floor"
     );
-    response.expect_err(
-        "the final real Provider HTTP 400 must break transport without projecting an error",
-    );
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.bytes().await.unwrap().is_empty());
 
     let records_path = request_records_path(&home, server_port);
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -247,7 +247,7 @@ async fn issue6a2766a_direct_provider_terminal_record_written_once() {
         "the terminal row must preserve the final Provider HTTP status"
     );
     assert_eq!(
-        terminal_row["meta"]["error_category"], "http_400",
+        terminal_row["meta"]["error_category"], "provider_http_400",
         "the terminal row must preserve final Provider provenance"
     );
     assert_eq!(

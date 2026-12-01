@@ -227,6 +227,9 @@ fn test_v3_listener_state_with_debug(
     servers.insert(server.id.clone(), server.clone());
     let manifest = Arc::new(V3Config05ManifestPublished {
         version: 3,
+        scope_fingerprint: Default::default(),
+        provider_scope_fingerprint: Default::default(),
+        listener_scope_fingerprints: Default::default(),
         hub_v1: None,
         memory_raw_capture: Default::default(),
         servers,
@@ -5617,6 +5620,9 @@ fn error_projection_appends_human_console_failure_line() {
     servers.insert(server.id.clone(), server.clone());
     let manifest = Arc::new(V3Config05ManifestPublished {
         version: 3,
+        scope_fingerprint: Default::default(),
+        provider_scope_fingerprint: Default::default(),
+        listener_scope_fingerprints: Default::default(),
         hub_v1: None,
         memory_raw_capture: Default::default(),
         servers,

@@ -901,9 +901,13 @@ async fn handoff(relay_first: bool, successor: Successor) {
         request_id: raw.request_id.clone(),
         payload: raw.body.clone(),
     };
-    entry.script("A", &[Outcome::Http(503)]);
-    entry.script("B", &[Outcome::Truncated]);
-    let (terminal, source) = if relay_first {
+    entry.script("A", &[Outcome::Http(503); 3]);
+    entry.script("B", &[Outcome::Truncated; 3]);
+    enum Output {
+        Direct(V3ResponsesDirectRuntimeOutput),
+        Relay(V3ResponsesRelayRuntimeOutput),
+    }
+    let mut output = if relay_first {
         let first = execute_v3_responses_relay_runtime_with_transport_health(
             &manifest,
             input,
@@ -912,51 +916,72 @@ async fn handoff(relay_first: bool, successor: Successor) {
         )
         .await
         .unwrap();
-        let handoff = first
-            .protocol_direct_handoff
-            .expect("Relay selected the Direct successor");
-        assert_eq!(handoff.plan.decision.target.candidate.auth_alias, "B");
-        if matches!(successor, Successor::Held) {
-            hold_successor(&keys, &handoff.plan.decision.target);
-        }
-        raw.body = handoff.request_payload;
-        let last = execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target(
-            shared(),&manifest,raw,register_responses_direct_hooks(),&debug,NOW,&handoff.plan,
-            Some(handoff.observability_accumulator),Some(handoff.request_execution_control)).await;
-        (last.terminal_disposition, last.diagnostic_source)
+        Output::Relay(first)
     } else {
         let first = execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug(
-            shared(),&manifest,raw,register_responses_direct_hooks(),&debug,NOW).await;
-        let handoff = first
-            .protocol_relay_handoff
-            .expect("Direct selected the Relay successor");
-        assert_eq!(handoff.target.candidate.auth_alias, "B");
-        if matches!(successor, Successor::Held) {
-            hold_successor(&keys, &handoff.target);
-        }
-        let seeds = handoff.relay_runtime_seeds();
-        let last = execute_v3_responses_relay_runtime_with_default_transport_health(
-            &manifest,
-            input,
-            &health,
-            V3ResponsesRelayProviderSnapshotCapture::new(false, false),
-            None,
-            None,
-            Some(handoff.target),
-            Some(handoff.expanded),
-            handoff.request_local_excluded_candidates,
-            seeds,
-        )
-        .await
-        .unwrap();
-        (last.terminal_disposition, last.diagnostic_source)
+            shared(),&manifest,raw.clone(),register_responses_direct_hooks(),&debug,NOW).await;
+        Output::Direct(first)
+    };
+    // The three-failure floor can cross protocol boundaries more than once.
+    // Drive every handoff with the same accumulated request control.
+    let mut held = false;
+    let (terminal, source) = loop {
+        output = match output {
+            Output::Direct(mut last) => {
+                let Some(handoff) = last.protocol_relay_handoff.take() else {
+                    break (last.terminal_disposition, last.diagnostic_source);
+                };
+                if matches!(successor, Successor::Held) && !held {
+                    assert_eq!(handoff.target.candidate.auth_alias, "B");
+                    hold_successor(&keys, &handoff.target);
+                    held = true;
+                }
+                let seeds = handoff.relay_runtime_seeds();
+                Output::Relay(
+                    execute_v3_responses_relay_runtime_with_default_transport_health(
+                        &manifest,
+                        V3ResponsesRelayRuntimeInput {
+                            server_id: raw.server_id.clone(),
+                            failure_session_scope: raw.failure_session_scope.clone(),
+                            request_id: raw.request_id.clone(),
+                            payload: raw.body.clone(),
+                        },
+                        &health,
+                        V3ResponsesRelayProviderSnapshotCapture::new(false, false),
+                        None,
+                        None,
+                        Some(handoff.target),
+                        Some(handoff.expanded),
+                        handoff.request_local_excluded_candidates,
+                        seeds,
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }
+            Output::Relay(mut last) => {
+                let Some(handoff) = last.protocol_direct_handoff.take() else {
+                    break (last.terminal_disposition, last.diagnostic_source);
+                };
+                if matches!(successor, Successor::Held) && !held {
+                    assert_eq!(handoff.plan.decision.target.candidate.auth_alias, "B");
+                    hold_successor(&keys, &handoff.plan.decision.target);
+                    held = true;
+                }
+                raw.body = handoff.request_payload;
+                Output::Direct(execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target(
+                    shared(), &manifest, raw.clone(), register_responses_direct_hooks(), &debug, NOW, &handoff.plan,
+                    Some(handoff.observability_accumulator), Some(handoff.request_execution_control),
+                ).await)
+            }
+        };
     };
     let calls = entry.calls();
     entry.stop().await;
     match successor {
         Successor::Held => {
-            assert_eq!(calls, ["A"]);
-            let Some(V3ProviderTerminalDisposition::ExternalHttp(witness)) = terminal else {
+            assert_eq!(calls, ["A", "A", "A"]);
+            let Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) = terminal else {
                 panic!("unqualified actual A after handoff: {terminal:?}, {source:?}");
             };
             assert_eq!(witness.status(), 503);
@@ -967,7 +992,7 @@ async fn handoff(relay_first: bool, successor: Successor) {
             assert_eq!(witness.body(),json!({"error":{"message":"ordinary controlled upstream failure alias=A status=503","type":"server_error"}}).to_string().as_bytes());
         }
         Successor::Truncated => {
-            assert_eq!(calls, ["A", "B"]);
+            assert_eq!(calls, ["A", "B", "A", "B", "A", "B"]);
             assert!(
                 matches!(
                     terminal,
@@ -980,7 +1005,7 @@ async fn handoff(relay_first: bool, successor: Successor) {
             );
         }
         Successor::MissingAuth => {
-            assert_eq!(calls, ["A"]);
+            assert_eq!(calls, ["A", "A", "A"]);
             assert!(!matches!(
                 terminal,
                 Some(V3ProviderTerminalDisposition::ExternalHttp(_))
@@ -1027,12 +1052,12 @@ async fn later_actual_handoff_truncation_breaks_the_client_transport() {
                 .await
                 .unwrap(),
         );
-        entry.script("A", &[Outcome::Http(503)]);
-        entry.script("B", &[Outcome::Truncated]);
+        entry.script("A", &[Outcome::Http(503); 3]);
+        entry.script("B", &[Outcome::Truncated; 3]);
         let client = entry.send("actual-truncation", json!("handoff")).await;
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(calls, ["A", "B"]);
+        assert_eq!(calls, ["A", "B", "A", "B", "A", "B"]);
         let error = client.expect_err("actual B truncation must break the client transport");
         assert!(
             !error.is_timeout() && (error.is_request() || error.is_body() || error.is_decode()),
@@ -1112,14 +1137,22 @@ async fn final_trial(provider: &'static str, endpoint: &str, payload: Value) {
                 .unwrap()
                 .len(),
         );
+        // Each failed owned trial defers the next one by the recovery cadence.
+        clock.0.fetch_add(3_600_000, Ordering::SeqCst);
         entry.script("A", &[Outcome::Http(500)]);
-        client
+        let response = client
             .post(format!("{}{endpoint}", entry.base))
             .header("x-session-id", format!("independent-{index}"))
             .json(&payload)
             .send()
             .await
-            .expect_err("sole candidate HTTP 500 must break transport cleanly");
+            .expect("complete final trial HTTP error projects");
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(response
+            .text()
+            .await
+            .unwrap()
+            .contains("alias=A status=500"));
     }
     let final_queue = entry.queue().await;
     let all_calls = entry.calls();
@@ -1140,11 +1173,20 @@ async fn final_trial(provider: &'static str, endpoint: &str, payload: Value) {
     assert_eq!(all_calls, ["A"; 4]);
     assert_eq!(held, [0; 3]);
     assert_eq!(final_queue["pools"][0]["held"][0]["auth_alias"], "A");
-    for field in ["until_ms", "failure_count", "kind", "reason"] {
+    for field in ["until_ms", "kind", "reason"] {
         assert_eq!(after[field], before[field], "{field}");
     }
-    response
-        .expect_err("final only failed trial must break transport without client error projection");
+    assert_eq!(
+        after["failure_count"].as_u64(),
+        Some(before["failure_count"].as_u64().unwrap() + 1)
+    );
+    let response = response.expect("complete failed trial projects HTTP");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("alias=A status=500"));
 }
 
 #[tokio::test]
@@ -1267,8 +1309,13 @@ async fn server_skipped_retry(protocol: &'static str) {
     entry.stop().await;
     assert_eq!(calls, ["A"], "{protocol}");
     assert!(clock.observations.load(Ordering::SeqCst) >= clock.close_at);
-    response
-        .expect_err("single-candidate 503 after skipped retry must terminate transport cleanly");
+    let response = response.expect("skipped retry projects the complete final HTTP witness");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("alias=A status=503"));
 }
 #[tokio::test]
 async fn direct_skipped_retry_projects_exact_http_through_server() {

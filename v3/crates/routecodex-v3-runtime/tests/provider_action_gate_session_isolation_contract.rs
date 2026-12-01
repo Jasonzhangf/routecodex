@@ -158,7 +158,7 @@ async fn terminal_identity_cannot_supersede_another_identity_in_the_same_session
 }
 
 #[tokio::test]
-async fn rate_limit_lane_and_success_release_are_shared_across_sessions() {
+async fn p5_ws2_failed_request_backoff_does_not_block_another_session() {
     let gate = V3ProviderActionGate::default();
     let a = V3ProviderActionGateKey::new(
         &session("session-a"),
@@ -172,31 +172,32 @@ async fn rate_limit_lane_and_success_release_are_shared_across_sessions() {
         "provider_http_429",
     )
     .unwrap();
-    assert_eq!(a, b);
-    let failure = gate.record_failure(&a).unwrap();
-    assert_eq!(failure.minimum_delay_ms, 1_000);
-    let ticket = failure.recovery_ticket().clone();
-    let pending = {
-        let gate = gate.clone();
-        let ticket = ticket.clone();
-        let action_scope = b.provider_scope.clone();
-        tokio::spawn(async move { gate.wait_for_recovery_ticket(&ticket, action_scope).await })
-    };
-    tokio::time::sleep(Duration::from_millis(25)).await;
-    assert!(
-        !pending.is_finished(),
-        "another session did not share the exact rate-limit lane"
-    );
-    gate.record_provider_success(&b.provider_scope).unwrap();
-    let transition = tokio::time::timeout(Duration::from_millis(100), pending)
+    assert_ne!(a, b);
+    let first = gate.record_failure(&a).unwrap();
+    let second = gate.record_failure(&b).unwrap();
+    let held = gate
+        .wait_for_recovery_ticket(first.recovery_ticket(), a.provider_scope.clone())
         .await
-        .expect("shared rate-limit success release")
-        .expect("rate-limit waiter task")
-        .expect("rate-limit transition");
+        .unwrap();
     assert!(matches!(
-        transition,
-        V3ProviderActionRecoveryTransition::Consumed(released) if released == ticket
+        held,
+        V3ProviderActionRecoveryTransition::Admitted(_)
     ));
+    let independent =
+        gate.wait_for_recovery_ticket(second.recovery_ticket(), b.provider_scope.clone());
+    tokio::pin!(independent);
+    let admitted = tokio::select! {
+        result = &mut independent => result.unwrap(),
+        _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("B waited on A's held permit"),
+    };
+    assert!(matches!(
+        admitted,
+        V3ProviderActionRecoveryTransition::Admitted(_)
+    ));
+    gate.record_provider_success(&b.provider_scope).unwrap();
+    assert_eq!(gate.record_failure(&a).unwrap().minimum_delay_ms, 3_000);
+    drop(held);
+    drop(admitted);
 }
 
 #[test]
@@ -207,6 +208,53 @@ fn otherwise_identical_action_lanes_are_distinct_by_real_session() {
     assert_eq!(a.provider_scope.session_id, "session-a");
     assert_eq!(b.provider_scope.session_id, "session-b");
     assert_ne!(a.provider_scope.session_id, a.provider_scope.routing_group);
+}
+
+#[tokio::test]
+async fn p5_ws2_inflight_lease_released_on_all_exits() {
+    use routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker;
+    use std::sync::Arc;
+
+    let tracker = Arc::new(V3InFlightTracker::new());
+    for succeeds in [true, false] {
+        let result = async {
+            let _lease = tracker.enter("identity");
+            assert_eq!(tracker.in_flight("identity"), 1);
+            if succeeds {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+        .await;
+        assert_eq!(result.is_ok(), succeeds);
+        assert_eq!(tracker.total_in_flight(), 0);
+    }
+    let timed_out = tokio::time::timeout(Duration::ZERO, async {
+        let _lease = tracker.enter("identity");
+        std::future::pending::<()>().await;
+    })
+    .await;
+    assert!(timed_out.is_err());
+    assert_eq!(tracker.total_in_flight(), 0);
+
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn({
+        let tracker = Arc::clone(&tracker);
+        async move {
+            let _lease = tracker.enter("identity");
+            entered.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }
+    });
+    ready.await.unwrap();
+    assert_eq!(tracker.total_in_flight(), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(tracker.total_in_flight(), 0);
+    let lease = tracker.enter("identity");
+    drop(lease);
+    assert_eq!(tracker.total_in_flight(), 0);
 }
 
 #[tokio::test]

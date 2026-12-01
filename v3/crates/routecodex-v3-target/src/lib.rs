@@ -1,5 +1,5 @@
 use routecodex_v3_config::{
-    V3Config05ManifestPublished, V3ForwarderTargetManifest, V3ProviderManifest,
+    V3Config05ManifestPublished, V3ForwarderTargetManifest,
     V3ProviderRequestCleanupAuthoringConfig, V3ReasoningEffort, V3ResponsesTransportKind,
     V3RouteGroupManifest, V3RoutePoolManifest, V3RoutePoolTargetManifest, V3RouteTargetKind,
     V3SelectionStrategy, V3WebSearchExecutionMode,
@@ -12,13 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 mod active_keys;
-mod sticky;
 pub use active_keys::*;
-
-pub use sticky::{
-    V3StickyBinding, V3StickyKey, V3StickyMember, V3StickySelection, V3StickySelectionScope,
-    V3StickySelectionState,
-};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3Target08KindClassified {
@@ -94,12 +88,6 @@ pub struct V3Target09CandidateSetExpanded {
     pub occurrence_candidates: Vec<V3TargetCandidate>,
     pub provider_priority_schedule: routecodex_v3_config::V3ProviderPriorityScheduleAuthoringConfig,
     pub route_pool_tier_priorities: BTreeMap<String, Vec<i32>>,
-    /// Declared member identity of each pool that participated in the target
-    /// plan, expanded without request-scoped filters (`requested_model_filter`,
-    /// capability or availability). Session-sticky bindings prune against this
-    /// set so a request that only makes part of a pool eligible cannot evict
-    /// the session's remembered provider.
-    pub sticky_pool_members: BTreeMap<String, Vec<V3StickyMember>>,
     pub active_pools: BTreeMap<String, V3ActiveKeyPool>,
 }
 
@@ -318,7 +306,7 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
         let mut observed = BTreeMap::<(String, usize, usize), BTreeSet<V3ActiveKeyIdentity>>::new();
-        let (eligible, _, _) =
+        let (eligible, _) =
             self.eligible_occurrences(expanded, scheduling, now_ms, attempt_counts, active);
         for item in eligible {
             let occurrence = item.occurrence;
@@ -353,11 +341,7 @@ impl V3TargetInterpreter {
         now_ms: u64,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
-    ) -> (
-        Vec<EligibleOccurrence<'a>>,
-        Vec<String>,
-        BTreeSet<V3StickyKey>,
-    ) {
+    ) -> (Vec<EligibleOccurrence<'a>>, Vec<String>) {
         let indices = expanded
             .candidates
             .iter()
@@ -367,7 +351,6 @@ impl V3TargetInterpreter {
         let admitted_count = Self::admitted_candidate_count(expanded, now_ms);
         let mut eligible = Vec::new();
         let mut unavailable = Vec::new();
-        let mut cooled = BTreeSet::new();
         let mut record_unavailable = |reason: String| {
             if !unavailable.contains(&reason) {
                 unavailable.push(reason);
@@ -426,11 +409,6 @@ impl V3TargetInterpreter {
                     candidate.auth_alias,
                     candidate.model_id
                 ));
-                cooled.insert(V3StickyKey::new(
-                    &candidate.provider_id,
-                    &candidate.auth_alias,
-                    &candidate.model_id,
-                ));
                 continue;
             }
             let mut projection = scheduling.scheduling_projection_for_interface(
@@ -454,17 +432,6 @@ impl V3TargetInterpreter {
                 projection.blocked_scopes.clear();
             }
             if !projection.available {
-                if projection
-                    .blocked_scopes
-                    .iter()
-                    .any(|scope| scope != "request_local_provider_failure")
-                {
-                    cooled.insert(V3StickyKey::new(
-                        &candidate.provider_id,
-                        &candidate.auth_alias,
-                        &candidate.model_id,
-                    ));
-                }
                 record_unavailable(format_candidate_scheduling_unavailable(
                     candidate,
                     &projection,
@@ -544,7 +511,7 @@ impl V3TargetInterpreter {
                 ));
             }
         }
-        (eligible, unavailable, cooled)
+        (eligible, unavailable)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -808,14 +775,12 @@ impl V3TargetInterpreter {
         if candidates.is_empty() {
             return Err(V3TargetError::EstimatedTurnLimitReached);
         }
-        let sticky_pool_members = Self::sticky_pool_members(manifest, group, &classified.route);
         Ok(V3Target09CandidateSetExpanded {
             route: classified.route,
             candidates,
             occurrence_candidates,
             provider_priority_schedule,
             route_pool_tier_priorities,
-            sticky_pool_members,
             active_pools,
         })
     }
@@ -895,50 +860,6 @@ impl V3TargetInterpreter {
             .is_none_or(|threshold| estimate < threshold.get())
     }
 
-    /// Expands the configured members of every sticky pool in the target plan
-    /// without request-scoped filters, so a session's remembered provider is
-    /// never evicted by a request that only makes part of the pool eligible.
-    fn sticky_pool_members(
-        manifest: &V3Config05ManifestPublished,
-        group: &V3RouteGroupManifest,
-        route: &V3Router07OpaqueTargetHitOnce,
-    ) -> BTreeMap<String, Vec<V3StickyMember>> {
-        let mut members = BTreeMap::<String, BTreeMap<V3StickyKey, V3StickyMember>>::new();
-        for (entry, pool) in route
-            .target_plan
-            .iter()
-            .filter(|entry| entry.session_sticky)
-            .filter_map(|entry| group.pools.get(&entry.pool_id).map(|pool| (entry, pool)))
-        {
-            let mut visited = BTreeSet::new();
-            for target in &pool.targets {
-                collect_sticky_members(
-                    manifest,
-                    target,
-                    &mut visited,
-                    members.entry(entry.pool_id.clone()).or_default(),
-                );
-            }
-        }
-        members
-            .into_iter()
-            .map(|(pool_id, members)| {
-                // Deterministic order: highest priority first, then weight,
-                // then identity. A fresh session draws from the least-held
-                // member; the tie-break only fixes a stable starting order.
-                let mut ordered = members.into_values().collect::<Vec<_>>();
-                ordered.sort_by(|left, right| {
-                    right
-                        .priority
-                        .cmp(&left.priority)
-                        .then_with(|| right.weight.cmp(&left.weight))
-                        .then_with(|| left.key.cmp(&right.key))
-                });
-                (pool_id, ordered)
-            })
-            .collect()
-    }
-
     pub fn ignores_single_candidate_automatic_cooldown(
         candidate_count: usize,
         blocked_scopes: &[String],
@@ -996,31 +917,6 @@ impl V3TargetInterpreter {
             now_ms,
             deterministic_sample,
             None,
-            None,
-        )
-    }
-
-    /// Session-sticky admission of `select_available_with_health`.
-    ///
-    /// The sticky scope only reorders candidates inside the highest eligible
-    /// route-tier/priority bucket; health, capability, availability and
-    /// request-local exclusions keep their existing meaning. Without a sticky
-    /// scope the plain weighted selection runs unchanged.
-    pub fn select_available_with_health_sticky<R: V3ProviderSchedulingReader>(
-        &self,
-        expanded: V3Target09CandidateSetExpanded,
-        scheduling: &R,
-        now_ms: u64,
-        deterministic_sample: u64,
-        sticky: &V3StickySelectionScope,
-    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        self.select_available_with_health_inner(
-            expanded,
-            scheduling,
-            now_ms,
-            deterministic_sample,
-            Some(sticky),
-            None,
         )
     }
 
@@ -1034,19 +930,11 @@ impl V3TargetInterpreter {
         deterministic_sample: u64,
         active: &V3ActiveKeySelectionContext<'_>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        let sticky = active.session_id.map(|session_id| {
-            V3StickySelectionScope::new(
-                active.listener_id,
-                &expanded.route.routing_group_id,
-                session_id,
-            )
-        });
         self.select_available_with_health_inner(
             expanded,
             scheduling,
             now_ms,
             deterministic_sample,
-            sticky.as_ref(),
             Some(active),
         )
     }
@@ -1058,26 +946,14 @@ impl V3TargetInterpreter {
         scheduling: &R,
         now_ms: u64,
         deterministic_sample: u64,
-        sticky: Option<&V3StickySelectionScope>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        let derived_sticky = active.and_then(|ctx| {
-            ctx.session_id.map(|session_id| {
-                V3StickySelectionScope::new(
-                    ctx.listener_id,
-                    &expanded.route.routing_group_id,
-                    session_id,
-                )
-            })
-        });
-        let effective_sticky = sticky.or(derived_sticky.as_ref());
         self.select_available_with_health_inner_with_attempts(
             expanded,
             scheduling,
             now_ms,
             deterministic_sample,
-            effective_sticky,
             active,
             attempt_counts,
         )
@@ -1089,7 +965,6 @@ impl V3TargetInterpreter {
         scheduling: &R,
         now_ms: u64,
         deterministic_sample: u64,
-        sticky: Option<&V3StickySelectionScope>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
         let attempt_counts = BTreeMap::new();
@@ -1098,7 +973,6 @@ impl V3TargetInterpreter {
             scheduling,
             now_ms,
             deterministic_sample,
-            sticky,
             active,
             &attempt_counts,
         )
@@ -1111,7 +985,6 @@ impl V3TargetInterpreter {
         scheduling: &R,
         now_ms: u64,
         deterministic_sample: u64,
-        sticky: Option<&V3StickySelectionScope>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
@@ -1132,7 +1005,7 @@ impl V3TargetInterpreter {
                     .expect("compiled active pool policy");
             }
         }
-        let (mut eligible, mut unavailable, cooled) =
+        let (mut eligible, mut unavailable) =
             self.eligible_occurrences(&expanded, scheduling, now_ms, attempt_counts, active);
         while let Some(best) = eligible.iter().map(|item| item.bucket).max() {
             let pool_id = eligible
@@ -1176,58 +1049,12 @@ impl V3TargetInterpreter {
                 eligible.retain(|item| item.bucket != best || item.occurrence.pool_id != pool_id);
                 continue;
             }
-            let sticky_choice = if !is_active
-                && tier.iter().any(|item| {
-                    expanded
-                        .route
-                        .target_plan
-                        .get(item.occurrence.plan_index)
-                        .is_some_and(|entry| entry.session_sticky)
-                }) {
-                sticky.and_then(|scope| {
-                    let universe = expanded
-                        .sticky_pool_members
-                        .get(&pool_id)
-                        .cloned()
-                        .unwrap_or_default();
-                    let universe_keys = universe
-                        .iter()
-                        .map(|member| member.key.clone())
-                        .collect::<BTreeSet<_>>();
-                    let identities = tier
-                        .iter()
-                        .map(|item| {
-                            V3StickyKey::new(
-                                &item.candidate.provider_id,
-                                &item.candidate.auth_alias,
-                                &item.candidate.model_id,
-                            )
-                        })
-                        .collect();
-                    let cooled = cooled.intersection(&universe_keys).cloned().collect();
-                    scope
-                        .state
-                        .select(&scope.scope_key(&pool_id), &universe, &identities, &cooled)
-                        .and_then(|selection| {
-                            tier.iter().position(|item| {
-                                V3StickyKey::new(
-                                    &item.candidate.provider_id,
-                                    &item.candidate.auth_alias,
-                                    &item.candidate.model_id,
-                                ) == selection.chosen
-                            })
-                        })
-                })
-            } else {
-                None
-            };
             let chosen = active_selection
                 .as_ref()
                 .and_then(|selection| {
                     tier.iter()
                         .position(|item| item.candidate.active_key_identity() == selection.identity)
                 })
-                .or(sticky_choice)
                 .unwrap_or_else(|| {
                     let total_weight = tier
                         .iter()
@@ -1715,97 +1542,6 @@ fn selected_route_required_capabilities(
         }
     }
     capabilities.into_iter().collect()
-}
-
-/// Collects the concrete `provider.model.key` members a sticky pool declares,
-/// independent of the current request. Forwarder targets are followed
-/// recursively; unknown providers/models/keys are skipped, because a member
-/// that cannot be expanded cannot be bound either.
-fn collect_sticky_members(
-    manifest: &V3Config05ManifestPublished,
-    target: &V3RoutePoolTargetManifest,
-    visited: &mut BTreeSet<String>,
-    members: &mut BTreeMap<V3StickyKey, V3StickyMember>,
-) {
-    match target.kind {
-        V3RouteTargetKind::ProviderModel => {
-            let (Some(provider_id), Some(model_id)) =
-                (target.provider.as_deref(), target.model.as_deref())
-            else {
-                return;
-            };
-            let Some(provider) = manifest
-                .providers
-                .get(provider_id)
-                .filter(|provider| provider.enabled)
-            else {
-                return;
-            };
-            if !provider.models.contains_key(model_id) {
-                return;
-            }
-            for alias in declared_auth_aliases(provider, target.key.as_deref()) {
-                let key = V3StickyKey::new(provider_id, &alias, model_id);
-                members.entry(key.clone()).or_insert(V3StickyMember {
-                    key,
-                    weight: target.weight.unwrap_or(1).max(1),
-                    priority: target.priority.unwrap_or(0),
-                });
-            }
-        }
-        V3RouteTargetKind::Forwarder => {
-            let Some(forwarder_id) = target.id.as_deref() else {
-                return;
-            };
-            if !visited.insert(forwarder_id.to_string()) {
-                return;
-            }
-            if let Some(forwarder) = manifest
-                .forwarders
-                .get(forwarder_id)
-                .filter(|forwarder| forwarder.enabled)
-            {
-                for nested in &forwarder.targets {
-                    let nested_target = V3RoutePoolTargetManifest {
-                        kind: nested.kind.clone(),
-                        id: nested.id.clone(),
-                        provider: nested.provider.clone(),
-                        model: nested
-                            .model
-                            .clone()
-                            .or_else(|| Some(forwarder.model.clone())),
-                        key: nested.key.clone(),
-                        interface: nested.interface.clone(),
-                        priority: nested.priority,
-                        weight: nested.weight,
-                    };
-                    collect_sticky_members(manifest, &nested_target, visited, members);
-                }
-            }
-            visited.remove(forwarder_id);
-        }
-    }
-}
-
-/// Auth aliases a pool target can bind to. A pinned `key` yields only that
-/// alias; an unpinned target yields every declared entry, matching the
-/// expansion that produces one candidate per auth entry.
-fn declared_auth_aliases(provider: &V3ProviderManifest, key: Option<&str>) -> Vec<String> {
-    match key {
-        Some(key) => {
-            if provider.auth.entries.iter().any(|entry| entry.alias == key) {
-                vec![key.to_string()]
-            } else {
-                Vec::new()
-            }
-        }
-        None => provider
-            .auth
-            .entries
-            .iter()
-            .map(|entry| entry.alias.clone())
-            .collect(),
-    }
 }
 
 fn normalized_model_visible_ids(

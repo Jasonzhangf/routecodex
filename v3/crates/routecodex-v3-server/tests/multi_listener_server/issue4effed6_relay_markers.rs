@@ -31,7 +31,9 @@ async fn upstream(State(peer): State<MarkerPeer>, axum::Json(body): axum::Json<V
             && message["content"] == "42"));
         ("Calculation returned 42.", json!([]), "stop")
     } else {
-        assert_eq!(turn, 0, "initial request must reach first candidate once");
+        if !peer.only_labels {
+            assert_eq!(turn, 0, "successful first attempt cannot be retried");
+        }
         let content = if peer.only_labels {
             "<｜end▁of▁analysis｜>\n<|DSML|tool_calls>"
         } else {
@@ -236,7 +238,7 @@ async fn run(stream: bool, only_labels: bool) {
                 "sole labels must terminate transport, never complete normally"
             );
         }
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     } else {
         let response = response.unwrap();
         assert_eq!(response.status(), 200);

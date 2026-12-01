@@ -9,8 +9,8 @@ use crate::tool_markup::{
     ToolMarkupParamKind, ToolMarkupSegment,
 };
 use pipeline_runtime::{Operator, OperatorContext, ValueType};
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::Deserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -34,13 +34,11 @@ struct V3ToolThinkingFields {
     goal_alignment_confidence: Option<u8>,
 }
 
-pub(crate) fn json_object_has_duplicate_keys_at_resp03(raw: &str) -> bool {
-    struct DuplicateKeyVisitor<'a> {
-        duplicate: &'a mut bool,
-    }
-
-    impl<'de, 'a> Visitor<'de> for DuplicateKeyVisitor<'a> {
-        type Value = ();
+/// Parse a governed object once. Ambiguous keys leave the original text opaque.
+pub(crate) fn parse_v3_resp03_unambiguous_object(raw: &str) -> Option<Value> {
+    struct ObjectVisitor;
+    impl<'de> Visitor<'de> for ObjectVisitor {
+        type Value = Map<String, Value>;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a JSON object")
@@ -50,28 +48,20 @@ pub(crate) fn json_object_has_duplicate_keys_at_resp03(raw: &str) -> bool {
         where
             M: MapAccess<'de>,
         {
-            let mut keys = BTreeSet::new();
+            let mut object = Map::new();
             while let Some(key) = map.next_key::<String>()? {
-                if !keys.insert(key) {
-                    *self.duplicate = true;
+                if object.contains_key(&key) {
+                    return Err(serde::de::Error::custom("ambiguous object key"));
                 }
-                map.next_value::<IgnoredAny>()?;
+                object.insert(key, map.next_value::<Value>()?);
             }
-            Ok(())
+            Ok(object)
         }
     }
-
-    let mut duplicate = false;
     let mut deserializer = serde_json::Deserializer::from_str(raw);
-    if deserializer
-        .deserialize_map(DuplicateKeyVisitor {
-            duplicate: &mut duplicate,
-        })
-        .is_err()
-    {
-        return false;
-    }
-    duplicate
+    let object = deserializer.deserialize_map(ObjectVisitor).ok()?;
+    deserializer.end().ok()?;
+    Some(Value::Object(object))
 }
 
 fn parse_v3_tool_thinking_fields_from_object_at_resp03(
@@ -122,15 +112,9 @@ fn v3_tool_thinking_fields_from_parameter_value_at_resp03(
 ) -> Option<V3ToolThinkingFields> {
     match value {
         Value::Object(object) => v3_tool_thinking_object_reason_at_resp03(object),
-        Value::String(text) => {
-            if json_object_has_duplicate_keys_at_resp03(text.trim()) {
-                return None;
-            }
-            serde_json::from_str::<Value>(text)
-                .ok()
-                .as_ref()
-                .and_then(v3_tool_thinking_fields_from_parameter_value_at_resp03)
-        }
+        Value::String(text) => parse_v3_resp03_unambiguous_object(text)
+            .as_ref()
+            .and_then(v3_tool_thinking_fields_from_parameter_value_at_resp03),
         _ => None,
     }
 }
@@ -147,18 +131,13 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
         return Some((fields, native_input));
     }
     let raw_input = object.get("input")?.as_str()?.trim();
-    if json_object_has_duplicate_keys_at_resp03(raw_input) {
-        return None;
-    }
-    let wrapper = serde_json::from_str::<Value>(raw_input).ok()?;
-    let wrapper = match wrapper {
-        Value::String(encoded_wrapper) => {
-            if json_object_has_duplicate_keys_at_resp03(&encoded_wrapper) {
-                return None;
-            }
-            serde_json::from_str::<Value>(&encoded_wrapper).ok()?
-        }
-        wrapper => wrapper,
+    let wrapper = if raw_input.starts_with('"') {
+        let mut de = serde_json::Deserializer::from_str(raw_input);
+        let encoded_wrapper = String::deserialize(&mut de).ok()?;
+        de.end().ok()?;
+        parse_v3_resp03_unambiguous_object(&encoded_wrapper)?
+    } else {
+        parse_v3_resp03_unambiguous_object(raw_input)?
     };
     let wrapper = wrapper.as_object()?;
     let fields = parse_v3_tool_thinking_fields_from_object_at_resp03(wrapper).ok()?;
@@ -231,10 +210,7 @@ fn strip_v3_tool_thinking_fields_from_parameter_value_at_resp03(value: &mut Valu
             object.remove("model_id");
         }
         Value::String(text) => {
-            if json_object_has_duplicate_keys_at_resp03(text.trim()) {
-                return;
-            }
-            let Ok(mut parsed) = serde_json::from_str::<Value>(text) else {
+            let Some(mut parsed) = parse_v3_resp03_unambiguous_object(text) else {
                 return;
             };
             let Some(parsed_object) = parsed.as_object() else {
@@ -321,6 +297,11 @@ fn strip_v3_resp03_encrypted_reasoning_content(
     // 不根据密文文本形状猜测协议来源，也不被唯一 GPT 候选例外绕过。
     // Chat Process 响应阶段一律丢弃 encrypted_content，避免跨 provider 密文泄漏。
     let source_provider_protocol = input.provider_raw().source_provider_protocol;
+    if !resp03_payload_contains(input.provider_payload(), &|key, value| {
+        key == "encrypted_content" || value.as_str() == Some("encrypted_content")
+    }) {
+        return input;
+    }
     let payload = std::sync::Arc::make_mut(&mut input.previous.previous.payload.0);
     match source_provider_protocol {
         // Anthropic signature 由 typed raw source witness 保留；始终清理。
@@ -1410,13 +1391,22 @@ fn govern_v3_hub_relay_response(
         strip_v3_resp03_encrypted_reasoning_content(input, profile.retain_response_cipher());
     let mut input = harvest_v3_think_blocks_at_resp03(input);
     let is_responses_protocol = input.semantic_protocol() == V3HubProviderWireProtocol::Responses;
-    let payload = Arc::make_mut(&mut input.previous.previous.payload.0);
-    if is_responses_protocol {
-        scrub_v3_provider_model_identity_instructions(payload);
+    let identity_instructions = input
+        .provider_payload()
+        .get("instructions")
+        .is_some_and(is_v3_provider_model_identity_instruction)
+        || input
+            .provider_payload()
+            .pointer("/response/instructions")
+            .is_some_and(is_v3_provider_model_identity_instruction);
+    if is_responses_protocol && identity_instructions {
+        scrub_v3_provider_model_identity_instructions(Arc::make_mut(input.provider_payload_mut()));
     }
     // ToolThinking response redaction only removes the registered auxiliary
     // fields. No observation or synthetic visible mirror is produced here.
-    strip_v3_tool_thinking_fields_at_resp03(payload, profile.tool_thinking_enabled());
+    if profile.tool_thinking_enabled() {
+        strip_v3_tool_thinking_fields_at_resp03(Arc::make_mut(input.provider_payload_mut()), true);
+    }
     if profile.serialized_tool_context().identities.is_empty()
         && (profile.complete_provider_attempt
             || input.normalized_kind() == super::V3HubResponseNormalizedKind::Json)
@@ -1425,7 +1415,7 @@ fn govern_v3_hub_relay_response(
     } else if !profile.serialized_tool_context().identities.is_empty() {
         tool_markup::govern(&mut input, profile.serialized_tool_context())?;
     }
-    if profile.complete_provider_attempt {
+    if profile.complete_provider_attempt && resp03_has_markup(input.provider_payload()) {
         tool_markup::govern_thinking(&mut input);
     }
     let governance = build_v3_resp03_protocol_governance(&input)?;
@@ -1549,6 +1539,16 @@ fn govern_v3_hub_relay_response_via_operator(
     profile: &V3HubRelayResponseHookProfile,
     govern: V3HubRelayResponseGovernFn,
 ) -> Result<V3HubRespChatProcess03Outcome, V3HubRelayResponseError> {
+    // The typed fast path runs the same governance owner without converting the
+    // shared payload through the owning-Value adapter when no policy requests it.
+    if !profile.tool_thinking_enabled()
+        && profile.serialized_tool_context().identities.is_empty()
+        && profile
+            .tool_thinking_original_custom_tool_names()
+            .is_empty()
+    {
+        return govern(input, profile);
+    }
     let side_output = Arc::new(Mutex::new(None));
     let operator =
         GovernChatResponseOperator::new(input.clone(), profile, govern, side_output.clone());
@@ -1595,6 +1595,9 @@ fn restore_v3_tool_thinking_custom_calls_at_resp03(
     input: &mut V3HubRespInbound02Normalized,
     original_custom_tool_names: &BTreeSet<String>,
 ) {
+    if original_custom_tool_names.is_empty() {
+        return;
+    }
     let payload = Arc::make_mut(input.provider_payload_mut());
     restore_v3_tool_thinking_custom_calls_in_payload_at_resp03(payload, original_custom_tool_names);
 }
@@ -1679,10 +1682,7 @@ pub(crate) fn restore_v3_tool_thinking_custom_calls_in_payload_at_resp03(
 fn parse_v3_custom_tool_wrapper_for_resp03(
     arguments: &str,
 ) -> Option<(String, Vec<(String, Value)>)> {
-    if json_object_has_duplicate_keys_at_resp03(arguments) {
-        return None;
-    }
-    let Value::Object(wrapper) = serde_json::from_str::<Value>(arguments).ok()? else {
+    let Value::Object(wrapper) = parse_v3_resp03_unambiguous_object(arguments)? else {
         return None;
     };
     let native_input = recognized_v3_custom_tool_wrapper_input_at_resp03(&wrapper)?.to_owned();
@@ -1985,9 +1985,30 @@ pub(crate) fn classify_v3_hub_relay_tool_kind(raw_kind: &str, name: &str) -> V3H
     V3HubRelayToolKind::Function
 }
 
+fn resp03_payload_contains(value: &Value, predicate: &impl Fn(&str, &Value) -> bool) -> bool {
+    match value {
+        Value::Object(object) => object
+            .iter()
+            .any(|(key, value)| predicate(key, value) || resp03_payload_contains(value, predicate)),
+        Value::Array(items) => items
+            .iter()
+            .any(|value| resp03_payload_contains(value, predicate)),
+        _ => predicate("", value),
+    }
+}
+
+fn resp03_has_markup(payload: &Value) -> bool {
+    resp03_payload_contains(payload, &|_, value| {
+        value.as_str().is_some_and(|text| text.contains('<'))
+    })
+}
+
 fn harvest_v3_think_blocks_at_resp03(
     mut input: V3HubRespInbound02Normalized,
 ) -> V3HubRespInbound02Normalized {
+    if !resp03_has_markup(input.provider_payload()) {
+        return input;
+    }
     let mut next = input.provider_payload().as_ref().clone();
     let changed = match input.semantic_protocol() {
         V3HubProviderWireProtocol::Responses => harvest_v3_responses_think_blocks(&mut next),
@@ -2008,6 +2029,9 @@ fn harvest_v3_think_blocks_at_resp03(
 fn govern_v3_relay_control_markers_at_resp03(
     input: &mut V3HubRespInbound02Normalized,
 ) -> Result<(), V3HubRelayResponseError> {
+    if !resp03_has_markup(input.provider_payload()) {
+        return Ok(());
+    }
     let declarations = ToolMarkupDeclarations::default();
     let mut next = input.provider_payload().as_ref().clone();
     let changed = match input.semantic_protocol() {
@@ -2601,10 +2625,7 @@ fn strip_v3_openai_chat_tool_thinking_delta_at_resp03(payload: &mut Value) {
             let Some(arguments) = function.get("arguments").and_then(Value::as_str) else {
                 continue;
             };
-            if json_object_has_duplicate_keys_at_resp03(arguments) {
-                continue;
-            }
-            let Ok(mut parameter) = serde_json::from_str::<Value>(arguments) else {
+            let Some(mut parameter) = parse_v3_resp03_unambiguous_object(arguments) else {
                 continue;
             };
             if v3_tool_thinking_fields_from_parameter_value_at_resp03(&parameter).is_none() {
@@ -2773,13 +2794,7 @@ pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
             return;
         };
         let arguments_were_buffered = buffered_arguments.is_some();
-        if json_object_has_duplicate_keys_at_resp03(arguments) {
-            if arguments_were_buffered {
-                payload["arguments"] = Value::String(arguments.to_string());
-            }
-            return;
-        }
-        let Ok(mut parameter) = serde_json::from_str::<Value>(arguments) else {
+        let Some(mut parameter) = parse_v3_resp03_unambiguous_object(arguments) else {
             if arguments_were_buffered {
                 payload["arguments"] = Value::String(arguments.to_string());
             }
@@ -2844,10 +2859,7 @@ fn strip_v3_openai_chat_tool_thinking_chunk_at_resp03(
             }
             let buffer = &mut argument_buffers[buffer_index];
             buffer.push_str(&arguments);
-            if json_object_has_duplicate_keys_at_resp03(buffer) {
-                continue;
-            }
-            let Ok(mut parameter) = serde_json::from_str::<Value>(buffer) else {
+            let Some(mut parameter) = parse_v3_resp03_unambiguous_object(buffer) else {
                 // The fragment is intentionally withheld until the complete
                 // parameter object is available; otherwise the auxiliary fields
                 // would leak one delta at a time to the client.
@@ -2966,6 +2978,14 @@ fn harvest_v3_gemini_think_blocks(payload: &mut Value) -> bool {
 fn project_v3_apply_patch_freeform_calls_at_resp03(
     mut input: V3HubRespInbound02Normalized,
 ) -> V3HubRespInbound02Normalized {
+    if !input
+        .provider_payload()
+        .get("output")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item["name"] == "apply_patch"))
+    {
+        return input;
+    }
     let mut next = input.provider_payload().as_ref().clone();
     let mut changed = false;
     if let Some(output) = next
@@ -3087,6 +3107,72 @@ mod tests;
 #[cfg(test)]
 mod canonical_govern_registry_tests {
     use super::*;
+
+    #[test]
+    fn p5_ws2_encoded_custom_wrapper_unwraps_complete_json() {
+        let encoded =
+            serde_json::to_string(r#"{"input":"native input","reason":"call the tool"}"#).unwrap();
+        let mut call = json!({"type":"custom_tool_call","name":"apply_patch","input":encoded});
+        assert_eq!(
+            v3_custom_tool_thinking_wrapper_at_resp03(call.as_object().unwrap())
+                .unwrap()
+                .1,
+            "native input"
+        );
+        strip_v3_tool_thinking_fields_from_json_at_resp03(&mut call);
+        assert_eq!(call["input"], "native input");
+    }
+
+    #[test]
+    fn p5_ws2_encoded_custom_wrapper_trailing_data_preserves_raw_input() {
+        let encoded =
+            serde_json::to_string(r#"{"input":"native input","reason":"call the tool"}"#).unwrap();
+        for suffix in [" trailing", " {}", " null", "\"second string\""] {
+            let raw = format!("  {encoded}{suffix}\n");
+            let mut call = json!({"type":"custom_tool_call","name":"apply_patch","input":raw});
+            assert!(v3_custom_tool_thinking_wrapper_at_resp03(call.as_object().unwrap()).is_none());
+            strip_v3_tool_thinking_fields_from_json_at_resp03(&mut call);
+            assert_eq!(call["input"], raw);
+        }
+    }
+
+    #[test]
+    fn p5_ws2_resp03_disabled_policy_preserves_payload_arc_and_argument_text() {
+        for arguments in [
+            r#"{"x":1,"x":2}"#,
+            "not json",
+            r#"{"input":"native","reason":"opaque"}"#,
+        ] {
+            let input = resp02(json!({"id":"p5", "status":"completed", "output":[
+                {"type":"function_call", "call_id":"call_p5", "name":"tool", "arguments":arguments}]}));
+            let original = Arc::clone(input.provider_payload());
+            let outcome = compile_v3_hub_relay_response_hooks()
+                .govern(
+                    input,
+                    &V3HubRelayResponseHookProfile::empty().with_complete_provider_attempt(true),
+                )
+                .unwrap();
+            assert!(Arc::ptr_eq(
+                &original,
+                outcome.data.previous.provider_payload()
+            ));
+            assert_eq!(
+                outcome.finalized_payload()["output"][0]["arguments"],
+                arguments
+            );
+        }
+    }
+
+    #[test]
+    fn p5_ws2_resp03_ambiguous_wrapper_is_not_lossily_rewritten() {
+        assert!(parse_v3_custom_tool_wrapper_for_resp03(
+            r#"{"input":"one","input":"two","reason":"why"}"#
+        )
+        .is_none());
+        let (input, _) =
+            parse_v3_custom_tool_wrapper_for_resp03(r#"{"input":"one","reason":"why"}"#).unwrap();
+        assert_eq!(input, "one");
+    }
 
     fn resp02(payload: Value) -> V3HubRespInbound02Normalized {
         let resp01 = build_v3_provider_resp_inbound_01_raw(

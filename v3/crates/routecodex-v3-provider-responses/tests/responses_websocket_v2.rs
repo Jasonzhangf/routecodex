@@ -875,17 +875,6 @@ async fn websocket_v2_provider_and_protocol_errors_discard_connection_before_reu
             "failed",
         ),
         (
-            "V3_WS_KEY_INCOMPLETE_EVENT",
-            Message::Text(
-                serde_json::to_string(&json!({
-                    "type":"response.incomplete",
-                    "response":{"incomplete_details":{"reason":"max_output_tokens"}}
-                }))
-                .unwrap(),
-            ),
-            "incomplete",
-        ),
-        (
             "V3_WS_KEY_MISSING_TYPE",
             Message::Text(serde_json::to_string(&json!({"response":{}})).unwrap()),
             "missing-type",

@@ -691,20 +691,10 @@ async fn anthropic_relay_anthropic_provider_sse_eof_before_message_stop_fails() 
         provider_health.runtime_health(),
     )
     .await
-    .unwrap();
-
-    assert_eq!(output.status, 502);
-    assert_eq!(
-        output.node_trace.last(),
-        Some(&"V3Error06ClientProjected"),
-        "Anthropic SSE failure must reach typed Error06 projection"
-    );
-    let message = output.client_response["error"]["message"].as_str().unwrap();
-    assert_eq!(message, "network error");
-    assert_eq!(output.client_response["error"]["code"], "network_error");
+    .expect_err("incomplete SSE must not project success before the residence deadline");
     assert!(
-        !message.contains("not implemented"),
-        "runtime must execute the Anthropic provider SSE decoder, not the old unimplemented branch"
+        output.to_string().contains("residence_deadline_exceeded"),
+        "{output}"
     );
 }
 
@@ -882,17 +872,11 @@ async fn anthropic_relay_anthropic_provider_tool_use_missing_name_fails_without_
         provider_health.runtime_health(),
     )
     .await
-    .unwrap();
-
-    assert_eq!(output.status, 502);
-    assert_eq!(
-        output.node_trace.last(),
-        Some(&"V3Error06ClientProjected"),
-        "Anthropic codec failure must reach typed Error06 projection"
+    .expect_err("an incomplete tool identity must not infer a name or project success");
+    assert!(
+        output.to_string().contains("residence_deadline_exceeded"),
+        "{output}"
     );
-    let message = output.client_response["error"]["message"].as_str().unwrap();
-    assert_eq!(message, "network error");
-    assert_eq!(output.client_response["error"]["code"], "network_error");
 }
 
 /// A successful provider cyber refusal is representable business output.

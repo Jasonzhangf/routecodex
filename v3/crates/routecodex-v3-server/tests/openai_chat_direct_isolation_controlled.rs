@@ -278,15 +278,27 @@ async fn chat_entry_same_protocol_provider_runs_direct_isolated() {
         }))
         .send()
         .await;
-    error_result
-        .expect_err("the final provider 429 must break transport without reaching the client");
-    let error_capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
-        .await
-        .expect("provider failure must produce a capture")
-        .unwrap();
+    let error_response = error_result.expect("complete final provider HTTP error is projected");
+    assert_eq!(error_response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        error_capture.body.pointer("/messages/0/content"),
-        Some(&json!("fail"))
+        error_response.json::<Value>().await.unwrap(),
+        json!({
+            "error": {"type": "rate_limit_error", "message": "raw provider secret detail"}
+        })
+    );
+    for _ in 0..3 {
+        let error_capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
+            .await
+            .expect("provider failure must produce a capture")
+            .unwrap();
+        assert_eq!(
+            error_capture.body.pointer("/messages/0/content"),
+            Some(&json!("fail"))
+        );
+    }
+    assert!(
+        captures_rx.try_recv().is_err(),
+        "exactly three failed attempts"
     );
 
     handle.shutdown().await;

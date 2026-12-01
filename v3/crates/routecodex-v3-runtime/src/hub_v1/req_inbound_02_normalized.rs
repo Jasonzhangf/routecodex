@@ -76,7 +76,19 @@ pub fn build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(
     // Reserved Responses projection carriers are runtime-owned. Remove any
     // caller-authored copy at every client ingress before a decoder can add a
     // trusted native association from the source protocol.
-    strip_caller_agent_projection_keys(Arc::make_mut(&mut input.payload.0));
+    if v3_caller_agent_projection_keys_present(&input.payload.0) {
+        strip_caller_agent_projection_keys(Arc::make_mut(&mut input.payload.0));
+    }
+    if input.payload.0.is_object()
+        && matches!(
+            input.entry_protocol,
+            V3HubEntryProtocol::Responses | V3HubEntryProtocol::OpenAiChat
+        )
+        && v3_hub_inbound_history_field(input.entry_protocol, &input.payload.0)
+            == V3HubInboundHistoryField::Messages
+    {
+        return normalize_v3_hub_req_inbound_02_payload(input);
+    }
     let side_output = Arc::new(Mutex::new(None));
     let operator = NormalizeRequestLosslesslyOperator {
         entry_protocol: input.entry_protocol,
@@ -84,7 +96,8 @@ pub fn build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(
         transport_intent: input.transport_intent,
         side_output: Arc::clone(&side_output),
     };
-    let payload = (*input.payload.0).clone();
+    let payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
+    let payload = Arc::try_unwrap(payload).unwrap_or_else(|payload| (*payload).clone());
     let runner_result = run_v3_single_node_operator(
         V3OperationGraph::Request,
         NORMALIZE_REQUEST_LOSSLESSLY_NODE,
@@ -157,13 +170,14 @@ impl Operator for NormalizeRequestLosslesslyOperator {
         let normalized = normalize_v3_hub_req_inbound_02_payload(raw);
         match normalized {
             Ok(normalized) => {
-                let payload = (*normalized.previous.payload.0).clone();
                 let metadata = NormalizeRequestLosslesslySideOutput {
                     semantic_protocol: normalized.semantic_protocol,
                     canonicalized_from_responses: normalized.canonicalized_from_responses,
                     memory_raw_capture_guidance_injected: normalized
                         .memory_raw_capture_guidance_injected,
                 };
+                let payload = Arc::try_unwrap(normalized.previous.payload.0)
+                    .unwrap_or_else(|payload| (*payload).clone());
                 *self.side_output.lock().map_err(|_| {
                     "normalize_request_losslessly side-output holder is poisoned".to_string()
                 })? = Some(Ok(metadata));
@@ -191,7 +205,8 @@ fn normalize_v3_hub_req_inbound_02_payload(
                 .and_then(serde_json::Value::as_array)
                 .is_none())
     {
-        let raw = Arc::make_mut(&mut input.payload.0);
+        let raw = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
+        let raw = Arc::try_unwrap(raw).unwrap_or_else(|payload| (*payload).clone());
         let canonical = responses_merged_chat_canonical(raw)?;
         input.payload.0 = Arc::new(canonical);
         return Ok(V3HubReqInbound02Normalized {
@@ -415,8 +430,7 @@ fn comparable_chat_content(content: &Value) -> &Value {
     content
 }
 
-fn responses_merged_chat_canonical(raw: &Value) -> Result<Value, String> {
-    let mut raw = raw.clone();
+fn responses_merged_chat_canonical(mut raw: Value) -> Result<Value, String> {
     strip_caller_agent_projection_keys(&mut raw);
     let raw = &raw;
     let mut canonical =
@@ -469,6 +483,36 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
     }
 }
 
+fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
+    fn present(row: &Value) -> bool {
+        if row
+            .get("routecodex_chat_extension")
+            .and_then(Value::as_object)
+            .is_some_and(|extension| {
+                extension.contains_key("responses_agent_message")
+                    || extension.contains_key("responses_tool_input_order")
+            })
+        {
+            return true;
+        }
+        row.get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|calls| calls.iter().any(present))
+    }
+    if present(payload) {
+        return true;
+    }
+    ["input", "messages"].into_iter().any(|key| {
+        payload
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["type"] != "agent_message" && present(row))
+            })
+    })
+}
+
 /// The complete business contribution inbound accepts for a Responses payload.
 ///
 /// A Responses request may carry both `input` and a `messages` twin. Which side
@@ -490,7 +534,7 @@ pub(crate) struct V3HubResponsesAcceptedChatContribution {
 pub(crate) fn v3_hub_responses_accepted_chat_contribution(
     payload: &Value,
 ) -> Result<V3HubResponsesAcceptedChatContribution, String> {
-    let canonical = responses_merged_chat_canonical(payload)?;
+    let canonical = responses_merged_chat_canonical(payload.clone())?;
     let messages = canonical
         .get("messages")
         .and_then(Value::as_array)
@@ -557,6 +601,48 @@ mod tests {
     use super::*;
     use crate::hub_v1::{V3HubInvocationSource, V3HubTransportIntent};
     use serde_json::json;
+
+    #[test]
+    fn p5_ws2_inbound_messages_only_preserves_arc_and_unknown_extensions() {
+        for protocol in [
+            V3HubEntryProtocol::Responses,
+            V3HubEntryProtocol::OpenAiChat,
+        ] {
+            let raw = raw_request(
+                json!({"model":"m", "future":{"nested":[1,2]},
+                "messages":[{"role":"user", "content":"hello", "future":{"x":true}}]}),
+                protocol,
+                V3HubInvocationSource::Client,
+                V3HubTransportIntent::Json,
+            );
+            let original = Arc::clone(&raw.payload.0);
+            let normalized =
+                build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(raw).unwrap();
+            assert!(Arc::ptr_eq(&original, &normalized.previous.payload.0));
+            assert_eq!(*original, *normalized.previous.payload.0);
+        }
+    }
+
+    #[test]
+    fn p5_ws2_inbound_input_only_preserves_unknown_extensions() {
+        let raw = raw_request(
+            json!({"model":"m", "future":{"nested":[1,2]},
+            "input":[{"role":"user", "content":"hello", "future":{"x":true}}]}),
+            V3HubEntryProtocol::Responses,
+            V3HubInvocationSource::Client,
+            V3HubTransportIntent::Json,
+        );
+        let normalized =
+            build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(raw).unwrap();
+        assert_eq!(
+            normalized.previous.payload.0["future"],
+            json!({"nested":[1,2]})
+        );
+        assert_eq!(
+            normalized.previous.payload.0["messages"][0]["future"],
+            json!({"x":true})
+        );
+    }
 
     fn raw_request(
         payload: Value,

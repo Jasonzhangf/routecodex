@@ -7,6 +7,7 @@ mod tools;
 
 pub use active_turn::{
     build_v3_current_turn_route_facts, build_v3_current_turn_route_facts_from_value,
+    is_chat_user_entry, is_gemini_user_entry, is_responses_user_entry,
     is_v3_inline_image_reference, project_responses_entries_from_array,
     project_v3_current_turn_entries_from_value, ChatTurnEntry, ChatTurnRole, GeminiTurnEntry,
     GeminiTurnRole, ResponsesTurnEntry, ResponsesTurnKind, ResponsesTurnRole, TurnPart,

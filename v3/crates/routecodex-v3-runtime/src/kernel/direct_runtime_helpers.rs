@@ -1123,14 +1123,12 @@ targets = [
             }
         }
         let interpreter = routecodex_v3_target::V3TargetInterpreter::default();
-        let sticky = routecodex_v3_target::V3StickySelectionScope::new("s", "g", "sess-1");
         let selected = interpreter
-            .select_available_with_health_sticky(
+            .select_available_with_health(
                 expanded,
                 &CooledOrderReader,
                 1_000,
                 0,
-                &sticky,
             )
             .expect("select fastest recovering cooled candidate");
         assert_eq!(selected.candidate.provider_id, "fast");

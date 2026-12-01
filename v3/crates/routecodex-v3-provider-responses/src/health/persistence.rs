@@ -4,7 +4,6 @@ use crate::global_cooldown::{
     V3ProviderRateLimitEpisode,
 };
 use routecodex_v3_config::V3Config05ManifestPublished;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-health-observer"))]
@@ -520,9 +519,10 @@ pub(super) fn provider_cooldown_state_path_for_manifest(
     if let Ok(path) = std::env::var("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE") {
         return PathBuf::from(path);
     }
-    let scope = enabled_listener_scope_digest(manifest);
-    default_provider_cooldown_state_path()
-        .with_file_name(format!("provider-cooldowns-{scope}.json"))
+    default_provider_cooldown_state_path().with_file_name(format!(
+        "provider-cooldowns-{}.json",
+        manifest.scope_fingerprint
+    ))
 }
 
 /// Persistence path for one listener scope.
@@ -552,7 +552,7 @@ pub(super) fn provider_cooldown_state_path_for_listener(
 }
 
 pub(super) fn listener_scoped_state_suffix(listener: &V3ProviderHealthListenerScope) -> String {
-    format!("-{}.json", listener_identity_digest(listener))
+    format!("-{}.json", listener.scope_fingerprint)
 }
 
 fn enabled_business_listener_count(manifest: &V3Config05ManifestPublished) -> usize {
@@ -569,79 +569,8 @@ fn listener_scoped_state_file_name(
 ) -> String {
     format!(
         "provider-cooldowns-{}-{}.json",
-        provider_scope_digest(manifest),
-        listener_identity_digest(listener)
+        manifest.provider_scope_fingerprint, listener.scope_fingerprint
     )
-}
-
-fn enabled_listener_scope_digest(manifest: &V3Config05ManifestPublished) -> String {
-    let mut hasher = Sha256::new();
-    for (server_id, server) in manifest.servers.iter().filter(|(_, server)| server.enabled) {
-        update_listener_identity_digest(&mut hasher, server_id, &server.bind, server.port);
-    }
-    update_provider_scope_digest(&mut hasher, manifest);
-    digest_hex(hasher.finalize())
-}
-
-fn provider_scope_digest(manifest: &V3Config05ManifestPublished) -> String {
-    let mut hasher = Sha256::new();
-    update_provider_scope_digest(&mut hasher, manifest);
-    digest_hex(hasher.finalize())
-}
-
-fn listener_identity_digest(listener: &V3ProviderHealthListenerScope) -> String {
-    let mut hasher = Sha256::new();
-    update_listener_identity_digest(
-        &mut hasher,
-        &listener.server_id,
-        &listener.bind,
-        listener.port,
-    );
-    digest_hex(hasher.finalize())
-}
-
-fn update_listener_identity_digest(hasher: &mut Sha256, server_id: &str, bind: &str, port: u16) {
-    hasher.update((server_id.len() as u64).to_le_bytes());
-    hasher.update(server_id.as_bytes());
-    hasher.update((bind.len() as u64).to_le_bytes());
-    hasher.update(bind.as_bytes());
-    hasher.update(port.to_le_bytes());
-}
-
-fn update_provider_scope_digest(hasher: &mut Sha256, manifest: &V3Config05ManifestPublished) {
-    // Provider/model/auth identity is part of the persistence scope. A config
-    // revision must not inherit cooldown entries for removed or renamed
-    // targets and then probe them on startup.
-    hasher.update(b"providers");
-    hasher.update((manifest.providers.len() as u64).to_le_bytes());
-    for (provider_id, provider) in &manifest.providers {
-        hasher.update(b"provider_id");
-        hasher.update((provider_id.len() as u64).to_le_bytes());
-        hasher.update(provider_id.as_bytes());
-        hasher.update(b"provider_enabled");
-        hasher.update([u8::from(provider.enabled)]);
-        hasher.update(b"auth_aliases");
-        hasher.update((provider.auth.entries.len() as u64).to_le_bytes());
-        for entry in &provider.auth.entries {
-            hasher.update((entry.alias.len() as u64).to_le_bytes());
-            hasher.update(entry.alias.as_bytes());
-        }
-        hasher.update(b"model_ids");
-        hasher.update((provider.models.len() as u64).to_le_bytes());
-        for model_id in provider.models.keys() {
-            hasher.update((model_id.len() as u64).to_le_bytes());
-            hasher.update(model_id.as_bytes());
-        }
-    }
-}
-
-fn digest_hex(digest: impl AsRef<[u8]>) -> String {
-    digest
-        .as_ref()
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn default_provider_cooldown_state_path() -> PathBuf {
@@ -842,15 +771,14 @@ mod tests {
     }
 
     #[test]
-    fn provider_cooldown_state_path_changes_when_provider_identity_changes() {
+    fn p5_ws2_provider_cooldown_state_path_changes_when_provider_identity_changes() {
         let primary = manifest("primary", "127.0.0.1", 1);
-        let mut changed = primary.clone();
-        changed
-            .providers
-            .values_mut()
-            .next()
-            .expect("fixture provider")
-            .enabled = false;
+        let changed =
+            manifest_with_servers_and_provider_enabled(&[("primary", "127.0.0.1", 1)], false);
+        assert_ne!(
+            primary.provider_scope_fingerprint,
+            changed.provider_scope_fingerprint
+        );
         assert_ne!(
             provider_cooldown_state_path_for_manifest(&primary),
             provider_cooldown_state_path_for_manifest(&changed),
@@ -929,6 +857,13 @@ mod tests {
     }
 
     fn manifest_with_servers(servers: &[(&str, &str, u16)]) -> V3Config05ManifestPublished {
+        manifest_with_servers_and_provider_enabled(servers, true)
+    }
+
+    fn manifest_with_servers_and_provider_enabled(
+        servers: &[(&str, &str, u16)],
+        provider_enabled: bool,
+    ) -> V3Config05ManifestPublished {
         let server_blocks = servers
             .iter()
             .map(|(server_id, bind, port)| {
@@ -944,6 +879,7 @@ mod tests {
 version = 3
 {server_blocks}
 [providers.p]
+enabled = {provider_enabled}
 type = "responses"
 base_url = "http://provider.invalid/v1"
 default_model = "m"

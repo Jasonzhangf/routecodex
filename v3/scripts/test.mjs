@@ -15,7 +15,7 @@ await run(
     '--test-threads=1',
     '--nocapture',
   ],
-  { timeoutMs: 45 * 60_000 },
+  { timeoutMs: 75 * 60_000 },
 );
 await run(
   'npm',
@@ -58,6 +58,6 @@ await run(
     '--',
     '--nocapture',
   ],
-  { timeoutMs: 45 * 60_000 },
+  { timeoutMs: 75 * 60_000 },
 );
 process.stdout.write('[v3 test] PASS\n');

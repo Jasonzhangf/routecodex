@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 export const MAX_DEBUG_BYTES = 2147483648;
 const CLEANUP_FAILURE_EXIT = 86;
-export const CARGO_TEST_TIMEOUT_MS = 40 * 60 * 1000;
+export const CARGO_TEST_TIMEOUT_MS = 75 * 60 * 1000;
 export const PROCESS_GROUP_UNREAPED = 'V3_CARGO_TEST_PROCESS_GROUP_UNREAPED';
 const CARGO_TEST_KILL_GRACE_MS = 5_000;
 const STALE_LOCK_GRACE_MS = 60_000;

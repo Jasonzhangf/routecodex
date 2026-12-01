@@ -1854,6 +1854,9 @@ mod direct_sse_observability_none_tests {
         servers.insert(server.id.clone(), server.clone());
         let manifest = Arc::new(V3Config05ManifestPublished {
             version: 3,
+            scope_fingerprint: Default::default(),
+            provider_scope_fingerprint: Default::default(),
+            listener_scope_fingerprints: Default::default(),
             hub_v1: None,
             servers,
             providers: BTreeMap::new(),

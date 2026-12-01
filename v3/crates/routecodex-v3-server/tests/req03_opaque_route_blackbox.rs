@@ -721,12 +721,12 @@ async fn req03_provider_exhaustion_projects_only_final_typed_error_blackbox() {
         free_port(),
         &failure_alpha_base_url,
         &failure_beta_base_url,
-        2_000,
+        60_000,
     );
     let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
     let addr = handle.listeners[0].addr;
     let client_observation = timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         client
             .post(format!("http://{addr}/v1/responses"))
             .json(&request_payload)
@@ -735,8 +735,12 @@ async fn req03_provider_exhaustion_projects_only_final_typed_error_blackbox() {
     .await
     .expect("the failing request must reach a terminal transport outcome");
 
-    client_observation
-        .expect_err("the real last-key HTTP error must break transport without client projection");
+    let response = client_observation.expect("complete final provider HTTP error is projected");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        final_provider_error
+    );
 
     let first_failure_capture = timeout(Duration::from_secs(5), captures_rx.recv())
         .await
@@ -748,9 +752,16 @@ async fn req03_provider_exhaustion_projects_only_final_typed_error_blackbox() {
         .expect("the second failed provider must be reached before the deadline")
         .expect("provider capture channel remains live");
     assert_eq!(second_failure_capture.provider, "beta");
+    for provider in ["alpha", "beta", "alpha", "beta"] {
+        let capture = captures_rx
+            .recv()
+            .await
+            .expect("retry-floor provider capture");
+        assert_eq!(capture.provider, provider);
+    }
     assert!(
         captures_rx.try_recv().is_err(),
-        "provider exhaustion must contact each declared candidate exactly once"
+        "provider exhaustion must contact each declared candidate exactly three times"
     );
 
     // The same request must keep its typed artifact and original attempt evidence.

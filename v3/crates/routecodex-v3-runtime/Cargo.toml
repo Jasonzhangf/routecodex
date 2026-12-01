@@ -30,7 +30,6 @@ toml.workspace = true
 pipeline_runtime = { git = "https://github.com/Jasonzhangf/DAGpipe.git", tag = "v0.1.0" }
 routecodex-v3-sse = { path = "../routecodex-v3-sse" }
 thiserror.workspace = true
-tiktoken-rs.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

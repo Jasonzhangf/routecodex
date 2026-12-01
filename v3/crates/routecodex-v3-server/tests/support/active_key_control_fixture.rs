@@ -31,6 +31,7 @@ pub(crate) struct TestHomeGuard {
 }
 
 impl TestHomeGuard {
+    #[allow(dead_code)] // Only sample-audit consumers need this shared helper.
     pub(crate) fn codex_samples_root(&self, port: u16) -> PathBuf {
         self.path
             .join(".rcc")
@@ -135,6 +136,7 @@ pub(crate) async fn closed(address: SocketAddr) -> bool {
     .await
     .is_ok()
 }
+#[allow(dead_code)] // Some consumers use only the asynchronous reader.
 pub(crate) fn read_control_bytes(
     paths: &routecodex_v3_config::V3ActiveKeyControlPaths,
 ) -> Option<Vec<u8>> {
@@ -156,6 +158,7 @@ pub(crate) async fn read_control_bytes_until(
         Err(error) => panic!("read control record {}: {error}", paths.record.display()),
     }
 }
+#[allow(dead_code)] // Shared fixture consumers inspect different receipt fields.
 pub(crate) struct Fixture {
     _refill_override: RefillOverride,
     pub(crate) handle: Option<V3ServerAggregateHandle>,
@@ -180,11 +183,13 @@ impl Drop for RefillOverride {
         routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(None);
     }
 }
+#[allow(dead_code)] // Each consumer exercises a subset of lifecycle exits.
 pub(crate) enum Close {
     Shutdown,
     Drop,
     Exec,
 }
+#[allow(dead_code)] // Shared fixture methods are used by separate test binaries.
 impl Fixture {
     pub(crate) async fn start(bind: IpAddr, fail_publish: bool) -> Self {
         Self::start_with_bind_text(bind, &bind.to_string(), fail_publish).await

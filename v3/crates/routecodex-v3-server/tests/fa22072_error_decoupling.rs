@@ -11,7 +11,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::{mpsc, oneshot, Notify},
+    sync::{mpsc, oneshot},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -29,7 +29,6 @@ static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 
 struct Peer {
     captures: mpsc::UnboundedSender<Value>,
-    release_held_error: Arc<Notify>,
 }
 fn completed() -> Value {
     json!({"id":"resp_owned","object":"response","status":"completed","model":"wire-owned","output":[{"id":"msg_owned","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"business error word survives","annotations":[]}]}]})
@@ -37,9 +36,6 @@ fn completed() -> Value {
 async fn upstream(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Response<Body> {
     peer.captures.send(body.clone()).unwrap();
     let input = body["input"].to_string();
-    if input.contains("held-provider-failure") {
-        peer.release_held_error.notified().await;
-    }
     let (status, media, bytes) = if input.contains("provider-failure")
         && body["model"] != "wire-recover"
     {
@@ -75,7 +71,6 @@ struct Entry {
     captures: mpsc::UnboundedReceiver<Value>,
     shutdown: oneshot::Sender<()>,
     peer: tokio::task::JoinHandle<()>,
-    release_held_error: Arc<Notify>,
 }
 impl Entry {
     fn base(&self) -> String {
@@ -119,11 +114,7 @@ async fn start(process: &str, recovery: bool) -> Entry {
     let upstream_addr = listener.local_addr().unwrap();
     let (captures, rx) = mpsc::unbounded_channel();
     let (shutdown, stop) = oneshot::channel();
-    let release_held_error = Arc::new(Notify::new());
-    let upstream_state = Arc::new(Peer {
-        captures,
-        release_held_error: Arc::clone(&release_held_error),
-    });
+    let upstream_state = Arc::new(Peer { captures });
     let peer = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -186,7 +177,6 @@ codex_samples = true
         captures: rx,
         shutdown,
         peer,
-        release_held_error,
     }
 }
 async fn raw(entry: &Entry, path: &str, header: &str, body: &str) -> Vec<u8> {
@@ -340,7 +330,12 @@ async fn response_decode_failure_aborts_json_and_sse_and_releases_activity() {
                 &body,
             )
             .await;
-            assert!(entry.captures.try_recv().is_ok());
+            for _ in 0..3 {
+                let capture = entry.captures.try_recv().unwrap();
+                assert_eq!(capture["model"], "wire-owned");
+                assert!(capture["input"].to_string().contains("response-failure"));
+            }
+            assert!(entry.captures.try_recv().is_err());
             if !stream {
                 assert!(wire.is_empty());
             } else if !wire.is_empty() {
@@ -355,7 +350,9 @@ async fn response_decode_failure_aborts_json_and_sse_and_releases_activity() {
             }
             internal_chain_receipt(&entry, "response").await;
             drained(&entry).await;
-            entry.captures.recv().await.unwrap();
+            let sibling = entry.captures.recv().await.unwrap();
+            assert!(sibling["input"].to_string().contains("sibling success"));
+            assert!(entry.captures.try_recv().is_err());
         }
         entry.stop().await;
     }
@@ -456,15 +453,17 @@ async fn p0_error_leak_family_precommit_sse_reselect_or_transport_break() {
         let mut exhaustion = start(process, false).await;
         let wire = raw(&exhaustion, "/v1/responses", &headers, &body).await;
         assert_exhaustion_breaks_sse_transport(process, &wire);
-        assert_eq!(
-            exhaustion.captures.recv().await.unwrap()["model"],
-            "wire-owned"
-        );
+        for _ in 0..3 {
+            assert_eq!(
+                exhaustion.captures.recv().await.unwrap()["model"],
+                "wire-owned"
+            );
+        }
         assert!(
             timeout(Duration::from_millis(100), exhaustion.captures.recv())
                 .await
                 .is_err(),
-            "{process}: exhaustion must not invent a successor attempt"
+            "{process}: exhaustion must stop at the three-failure floor"
         );
         internal_chain_receipt(&exhaustion, "family-exhaustion").await;
         drained(&exhaustion).await;
@@ -866,15 +865,33 @@ async fn websocket_three_sources_close_without_business_or_error_frames_and_rele
             let terminal = timeout(Duration::from_secs(5), socket.next())
                 .await
                 .expect("WS failure must terminate");
-            assert!(
-                matches!(terminal, None | Some(Err(_)) | Some(Ok(Message::Close(_)))),
-                "WS failure must close without projecting error frame: {terminal:?}"
-            );
+            if input == "provider-failure" {
+                let Some(Ok(Message::Text(ref text))) = terminal else {
+                    panic!(
+                        "final complete provider HTTP error must project a WS error: {terminal:?}"
+                    );
+                };
+                let projected: Value = serde_json::from_str(text).unwrap();
+                assert_eq!(projected["type"], "error");
+                assert_eq!(projected["status"], 500);
+                assert_eq!(
+                    projected["error"]["message"],
+                    "owned private provider cause"
+                );
+                assert_eq!(projected["error"]["opaque"]["carrier"], "must-survive");
+            } else {
+                assert!(
+                    matches!(terminal, None | Some(Err(_)) | Some(Ok(Message::Close(_)))),
+                    "WS local failure must close without projecting error frame: {terminal:?}"
+                );
+            }
             eprintln!("public-ws process={process} source={input} terminal={terminal:?}");
             if input == "malformed-request" {
                 assert!(entry.captures.try_recv().is_err());
             } else {
-                entry.captures.recv().await.unwrap();
+                for _ in 0..3 {
+                    entry.captures.recv().await.unwrap();
+                }
             }
             drop(socket);
             drained(&entry).await;
@@ -918,7 +935,7 @@ async fn provider_http_failure_recovers_before_client_business_commit() {
 #[tokio::test]
 async fn final_provider_error_projects_native_responses_sse_error_event() {
     let _guard = TEST_LOCK.lock().await;
-    let entry = start("chat", false).await;
+    let mut entry = start("chat", false).await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -926,11 +943,10 @@ async fn final_provider_error_projects_native_responses_sse_error_event() {
         .unwrap();
     let response = client
         .post(format!("{}/v1/responses", entry.base()))
-        .json(&json!({"input":"held-provider-failure","stream":true}))
+        .json(&json!({"input":"provider-failure","stream":true}))
         .send()
         .await
         .unwrap();
-    entry.release_held_error.notify_one();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response
@@ -940,11 +956,26 @@ async fn final_provider_error_projects_native_responses_sse_error_event() {
             .is_some_and(|value| value.starts_with("text/event-stream")),
         "the committed client channel must remain SSE"
     );
-    let body_result = response.text().await;
-    let body_err = body_result.expect_err(
-        "final provider HTTP error must terminate SSE transport without projecting an error event",
+    let body = response.text().await.unwrap();
+    let projected = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .find(|event| event["type"] == "error")
+        .expect("complete final HTTP error must project a native SSE error event");
+    assert_eq!(
+        projected["error"]["message"],
+        "owned private provider cause"
     );
-    eprintln!("public-native-sse-transport-break err={body_err}");
+    assert_eq!(projected["error"]["opaque"]["carrier"], "must-survive");
+    assert!(
+        !body.contains("response.completed") && !body.contains("[DONE]"),
+        "{body}"
+    );
+    for _ in 0..3 {
+        assert_eq!(entry.captures.recv().await.unwrap()["model"], "wire-owned");
+    }
+    assert!(entry.captures.try_recv().is_err());
     drained(&entry).await;
     entry.stop().await;
 }
@@ -985,11 +1016,20 @@ async fn three_failed_requests_do_not_block_concurrent_or_same_identity_followup
         };
         let (wire, ()) = tokio::join!(raw(&entry, "/v1/responses", &headers, &failed), sibling);
         let wire_text = String::from_utf8_lossy(&wire);
-        assert!(
-            wire.is_empty(),
-            "final failure must close before any HTTP head without projecting upstream error: {wire_text}"
-        );
-        let expected_attempts = if origin == "request" { 1 } else { 2 };
+        if origin == "provider-failure" {
+            assert!(wire_text.starts_with("HTTP/1.1 500 "), "{wire_text}");
+            assert!(
+                wire_text.contains("owned private provider cause"),
+                "{wire_text}"
+            );
+            assert!(wire_text.contains("must-survive"), "{wire_text}");
+        } else {
+            assert!(
+                wire.is_empty(),
+                "local failure must close before any HTTP head: {wire_text}"
+            );
+        }
+        let expected_attempts = if origin == "request" { 1 } else { 4 };
         for _ in 0..expected_attempts {
             entry.captures.try_recv().unwrap();
         }

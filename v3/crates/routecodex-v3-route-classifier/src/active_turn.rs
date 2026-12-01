@@ -556,6 +556,22 @@ pub fn project_v3_current_turn_entries_from_value(request: &Value) -> V3CurrentT
     V3CurrentTurnEntries::Empty
 }
 
+/// Allocation-free predicate matching `ChatTurnRole::User` in `project_chat_entries`.
+pub fn is_chat_user_entry(message: &Value) -> bool {
+    let Some(role) = message.get("role").and_then(Value::as_str) else {
+        return false;
+    };
+    if !role.trim().eq_ignore_ascii_case("user") {
+        return false;
+    }
+    let Some(parts) = message.get("content").and_then(Value::as_array) else {
+        return true;
+    };
+    !parts
+        .iter()
+        .any(|part| part.as_object().is_some_and(is_tool_output_part_obj))
+}
+
 fn project_chat_entries(messages: &[Value]) -> Vec<ChatTurnEntry> {
     messages
         .iter()
@@ -630,6 +646,21 @@ fn project_chat_parts(value: Option<&Value>, tool_output: bool) -> Vec<TurnPart>
     }
 }
 
+#[inline]
+fn is_tool_output_part_obj(obj: &serde_json::Map<String, Value>) -> bool {
+    if obj.get("functionResponse").is_some() || obj.get("function_response").is_some() {
+        return true;
+    }
+    obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+        let trimmed = t.trim();
+        trimmed.eq_ignore_ascii_case("tool_result")
+            || trimmed.eq_ignore_ascii_case("tool_output")
+            || trimmed.eq_ignore_ascii_case("function_call_output")
+            || trimmed.eq_ignore_ascii_case("function_response")
+            || trimmed.eq_ignore_ascii_case("functionresponse")
+    })
+}
+
 fn project_chat_part(value: &Value) -> TurnPart {
     let mut part = TurnPart::default();
     if let Some(obj) = value.as_object() {
@@ -639,9 +670,6 @@ fn project_chat_part(value: &Value) -> TurnPart {
             .map(|value| value.trim().to_ascii_lowercase())
             .unwrap_or_default();
         let function_call = obj.get("functionCall").or_else(|| obj.get("function_call"));
-        let function_response = obj
-            .get("functionResponse")
-            .or_else(|| obj.get("function_response"));
         if type_value.contains("image") {
             part.kind = TurnPartKind::Image;
             part.has_image = true;
@@ -657,15 +685,7 @@ fn project_chat_part(value: &Value) -> TurnPart {
         {
             part.kind = TurnPartKind::ToolCall;
         }
-        if matches!(
-            type_value.as_str(),
-            "tool_result"
-                | "tool_output"
-                | "function_call_output"
-                | "function_response"
-                | "functionresponse"
-        ) || function_response.is_some()
-        {
+        if is_tool_output_part_obj(obj) {
             part.kind = TurnPartKind::ToolOutput;
         }
         if part.kind == TurnPartKind::Text || part.kind == TurnPartKind::Other {
@@ -759,6 +779,9 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
     if kind == ResponsesTurnKind::ToolOutput {
         return ResponsesTurnRole::Tool;
     }
+    if is_responses_user_entry(value) {
+        return ResponsesTurnRole::User;
+    }
     if let Some(role) = value.get("role").and_then(Value::as_str) {
         return match role.trim().to_ascii_lowercase().as_str() {
             "user" => ResponsesTurnRole::User,
@@ -772,13 +795,48 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
         return ResponsesTurnRole::Assistant;
     }
     match kind {
-        ResponsesTurnKind::Text | ResponsesTurnKind::Image => ResponsesTurnRole::User,
         ResponsesTurnKind::WebSearch
         | ResponsesTurnKind::ToolCall
         | ResponsesTurnKind::Reasoning => ResponsesTurnRole::Assistant,
         ResponsesTurnKind::ToolOutput => ResponsesTurnRole::Tool,
         _ => ResponsesTurnRole::Other,
     }
+}
+
+/// Allocation-free predicate matching `responses_role_for_value(value) == ResponsesTurnRole::User`.
+pub fn is_responses_user_entry(value: &Value) -> bool {
+    let type_trimmed = value
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if type_trimmed.eq_ignore_ascii_case("function_call_output")
+        || type_trimmed.eq_ignore_ascii_case("tool_call_output")
+        || type_trimmed.eq_ignore_ascii_case("custom_tool_call_output")
+    {
+        return false;
+    }
+    if let Some(role) = value.get("role").and_then(Value::as_str) {
+        return role.trim().eq_ignore_ascii_case("user");
+    }
+    if value.get("type").and_then(Value::as_str) == Some("output_text") {
+        return false;
+    }
+    type_trimmed.eq_ignore_ascii_case("input_text")
+        || type_trimmed.eq_ignore_ascii_case("output_text")
+        || type_trimmed.eq_ignore_ascii_case("text")
+        || type_trimmed.eq_ignore_ascii_case("image")
+        || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"input_image")
+        || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"output_image")
+}
+
+#[inline]
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack.len() >= needle.len()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 fn responses_kind_for_value(value: &Value) -> ResponsesTurnKind {
@@ -920,6 +978,19 @@ fn tool_category_from_call_value(value: &Value) -> Option<String> {
         return Some(classification.category);
     }
     None
+}
+
+/// Allocation-free predicate matching `GeminiTurnRole::User` in `project_gemini_entries`.
+pub fn is_gemini_user_entry(content: &Value) -> bool {
+    if content.get("role").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    let Some(parts) = content.get("parts").and_then(Value::as_array) else {
+        return true;
+    };
+    !parts
+        .iter()
+        .any(|part| part.as_object().is_some_and(is_tool_output_part_obj))
 }
 
 fn project_gemini_entries(contents: &[Value]) -> Vec<GeminiTurnEntry> {

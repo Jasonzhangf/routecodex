@@ -212,7 +212,7 @@ async fn issue127_send(
     marker: &str,
 ) -> Result<reqwest::Response, reqwest::Error> {
     timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(45),
         client
             .post(format!("{base}/v1/responses"))
             .header("session-id", marker)
@@ -308,15 +308,16 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         "the ignored cooldown must not block the first business send"
     );
 
-    // 2) Both declared identities fail, and the final transport terminates
-    //    without client error projection while health stays disabled and writes no cooldown.
+    // 2) Both identities reach the retry floor. The final HTTP error projects
+    //    while disabled health writes no cooldown.
     let response = issue127_send(&client, &base, "main", "issue127-fail-real").await;
-    response.expect_err(
-        "the final real Provider error must break transport without reaching the client",
+    assert_eq!(
+        response.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
     );
     assert!(
-        issue127_receipts(&upstream, "issue127-fail-real").await == 2,
-        "both declared candidates must reach the controlled failing upstream once"
+        issue127_receipts(&upstream, "issue127-fail-real").await == 6,
+        "both declared candidates must reach the three-failure floor"
     );
 
     // 3) A fresh request still reaches the same identity.

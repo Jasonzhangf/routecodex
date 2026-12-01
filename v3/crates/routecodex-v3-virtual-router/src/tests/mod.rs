@@ -17,6 +17,9 @@ fn target(id: &str, priority: i32, weight: u32) -> V3RoutePoolTargetManifest {
 fn manifest(strategy: V3SelectionStrategy) -> V3Config05ManifestPublished {
     V3Config05ManifestPublished {
         version: 3,
+        scope_fingerprint: Default::default(),
+        provider_scope_fingerprint: Default::default(),
+        listener_scope_fingerprints: Default::default(),
         hub_v1: None,
         memory_raw_capture: Default::default(),
         servers: BTreeMap::from([(

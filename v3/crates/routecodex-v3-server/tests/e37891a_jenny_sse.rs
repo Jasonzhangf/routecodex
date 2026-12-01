@@ -72,7 +72,9 @@ fn restore_env(name: &str, value: Option<OsString>) {
 
 #[derive(Clone, Debug)]
 struct Capture {
+    #[allow(dead_code)] // Captured for failure diagnostics in scenarios that inspect other fields.
     authorization: String,
+    #[allow(dead_code)] // Captured for failure diagnostics in scenarios that inspect other fields.
     model: String,
     input: String,
     stream: bool,
@@ -219,6 +221,7 @@ fn provider_sse(label: &str, model: &str) -> Response<Body> {
         .unwrap()
 }
 
+#[allow(dead_code)] // JSON response option for the controlled probe peer.
 fn probe_json(label: &str) -> Response<Body> {
     Response::builder()
         .status(StatusCode::OK)
@@ -570,6 +573,7 @@ fn assert_business_sse(outcome: &ClientOutcome, expected_text: &str) {
     );
 }
 
+#[allow(dead_code)] // Exhaustion assertion helper for the controlled SSE peer.
 fn assert_no_client_error_or_empty_success(outcome: &ClientOutcome) {
     assert!(
         outcome.transport_error.is_some(),

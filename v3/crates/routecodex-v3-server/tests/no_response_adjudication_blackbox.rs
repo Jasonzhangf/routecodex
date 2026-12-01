@@ -148,7 +148,13 @@ async fn e63_review_attempt(
     stop_entry(handle, shutdown).await;
     assert_eq!(
         attempts,
-        if recovery { 2 } else { 1 },
+        if recovery {
+            2
+        } else if matches!(expected, E63ReviewOutcome::Exhaust) {
+            3
+        } else {
+            1
+        },
         "{kind}/{process}/{stream}: {consumed:?}"
     );
     if matches!(expected, E63ReviewOutcome::Exhaust) {
@@ -2585,7 +2591,7 @@ async fn issuee63d2f2_chat_provider_reasoning_only_never_completes_empty() {
             !consumed.body.contains("PRIVATE_REASONING_E63"),
             "{consumed:?}"
         );
-        assert_one_attempt(&mut captures, "wire-test").await;
+        assert_three_attempts(&mut captures, "wire-test").await;
     }
     std::env::remove_var(KEY_ENV);
 }
@@ -2675,15 +2681,15 @@ async fn issue0ff6700_run_body(
         );
         assert_eq!(
             std::iter::from_fn(|| captures.try_recv().ok()).count(),
-            1,
-            "new request must try the same uncooled candidate once"
+            3,
+            "new request must reach the same uncooled candidate's failure floor"
         );
     }
     stop_entry(handle, shutdown).await;
     std::env::remove_var(KEY_ENV);
     assert_eq!(
         attempts,
-        if recover { 2 } else { 1 },
+        if recover { 2 } else { 3 },
         "whole-attempt candidate count: {consumed:?}"
     );
     assert!(
@@ -3243,7 +3249,7 @@ mod empty_attempt_adjudication_blackbox {
             .await;
             assert_incomplete_transport(post_request(&client(), &endpoint, "test.test").await)
                 .await;
-            assert_one_attempt(&mut captures, "wire-test").await;
+            assert_three_attempts(&mut captures, "wire-test").await;
             let body =
                 successful_body(post_request(&client(), &endpoint, "independent.test").await).await;
             stop_entry(handle, shutdown).await;
@@ -3345,7 +3351,7 @@ async fn anthropic_relay_empty_success_is_internal_502_not_normal_completion() {
         "EMPTY_SUCCESS client status={:?} version={:?} transport_error={:?} body={:?}",
         consumed.status, consumed.version, consumed.transport_error, consumed.body
     );
-    assert_one_attempt(&mut captures, "wire-test").await;
+    assert_three_attempts(&mut captures, "wire-test").await;
     stop_entry(handle, shutdown).await;
     assert!(
         consumed.transport_error.is_some(),
@@ -3518,7 +3524,7 @@ async fn direct_sse_memory_only_exhaustion_interrupts_transport() {
     )
     .await;
     let consumed = consume_response(post_request(&client(), &endpoint, "test.test").await).await;
-    assert_one_attempt(&mut captures, "wire-test").await;
+    assert_three_attempts(&mut captures, "wire-test").await;
     stop_entry(handle, shutdown).await;
     assert!(
         consumed.transport_error.is_some(),
@@ -3762,7 +3768,7 @@ async fn direct_sse_memory_item_part_sequences_never_authorize_completion() {
                 "{exit}: memory-only attempt must not commit: {consumed:?}"
             );
         } else {
-            assert_one_attempt(&mut captures, "wire-test").await;
+            assert_three_attempts(&mut captures, "wire-test").await;
             stop_entry(handle, shutdown).await;
             assert!(
                 consumed.transport_error.is_some(),
@@ -6327,7 +6333,7 @@ async fn stop_entry(handle: V3ServerAggregateHandle, shutdown: oneshot::Sender<(
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
         .build()
         .unwrap()
 }
@@ -7613,7 +7619,7 @@ async fn responses_wire_representation_survives_chat_and_anthropic_entries() {
                         )
                         .await;
                         stop_entry(handle, shutdown).await;
-                        assert_one_attempt(&mut captures, "wire-test").await;
+                        assert_three_attempts(&mut captures, "wire-test").await;
                         continue;
                     }
                     let (content_type, body) =
@@ -10329,8 +10335,8 @@ async fn assert_incomplete_transport(result: Result<reqwest::Response, reqwest::
         }
     }
 }
-/// HTTP500 and native HTTP200 SSE errors are distinct failure controls. Neither
-/// may become a client error or a fabricated completion; independent traffic lives.
+/// Complete HTTP errors retain their final witness. Native HTTP200 SSE errors
+/// interrupt transport without a fabricated completion; independent traffic lives.
 #[tokio::test]
 async fn final_http_errors_project_and_native_sse_errors_break_transport() {
     let _guard = TEST_LOCK.lock().await;
@@ -10381,8 +10387,21 @@ async fn final_http_errors_project_and_native_sse_errors_break_transport() {
                 start_entry(kind, process, status, content_type, upstream.clone()).await;
             let client = client();
             let outcome = post_request(&client, &endpoint, "test.test").await;
-            assert_incomplete_transport(outcome).await;
-            assert_one_attempt(&mut captures, "wire-test").await;
+            if status.is_success() {
+                assert_incomplete_transport(outcome).await;
+            } else {
+                let consumed = consume_response(outcome).await;
+                assert!(consumed.transport_error.is_none(), "{consumed:?}");
+                let expected: Value = serde_json::from_str(&upstream).unwrap();
+                let payloads = events(&consumed.body);
+                assert_eq!(payloads.len(), 1, "{consumed:?}");
+                assert_eq!(payloads[0]["error"], expected["error"], "{consumed:?}");
+                assert!(
+                    !consumed.body.contains("response.completed"),
+                    "{consumed:?}"
+                );
+            }
+            assert_three_attempts(&mut captures, "wire-test").await;
             let body =
                 successful_body(post_request(&client, &endpoint, "independent.test").await).await;
             stop_entry(handle, shutdown).await;
@@ -10739,7 +10758,7 @@ async fn assert_chat_json_governance_failure(
                 attempts += 1;
             }
         }
-        assert_eq!(attempts, if recovery { 2 } else { 1 });
+        assert_eq!(attempts, if recovery { 2 } else { 3 });
         if markup && recovery {
             let observed = std::fs::read_to_string(&log).unwrap();
             assert!(
@@ -10948,7 +10967,7 @@ async fn issuee63d2f2_chat_sse_fragmented_orphan_recovers_or_terminates() {
                 attempts += 1;
             }
         }
-        assert_eq!(attempts, if recovery { 2 } else { 1 });
+        assert_eq!(attempts, if recovery { 2 } else { 3 });
         if recovery {
             let observed = std::fs::read_to_string(&log).unwrap();
             assert!(
@@ -11557,6 +11576,9 @@ async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
                 .await;
         let first = recv_attempt(&mut captures).await;
         let second = recv_attempt(&mut captures).await;
+        for _ in 0..4 {
+            assert_provider_declares_exec_command(&recv_attempt(&mut captures).await);
+        }
         let extra = captures.try_recv().ok();
         let first_auth = headers.try_recv().expect("first candidate auth captured");
         let second_auth = headers.try_recv().expect("second candidate auth captured");
@@ -11564,11 +11586,11 @@ async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
         assert_provider_declares_exec_command(&second);
         assert!(
             extra.is_none(),
-            "{content_type}: finite attempts, no repeated failed candidate: {extra:?}"
+            "{content_type}: exactly three failures per candidate: {extra:?}"
         );
         assert_ne!(
             first_auth, second_auth,
-            "{content_type}: each candidate identity is attempted once"
+            "{content_type}: the first two attempts use distinct candidate identities"
         );
         assert!(
             consumed.transport_error.is_some(),
@@ -12190,7 +12212,7 @@ async fn db1f482_truncated_openai_chat_sse_public_case(execution_mode: &str, con
         partial.clone(),
         EntryOptions {
             health_enabled: true,
-            attempt_bodies: vec![partial],
+            attempt_bodies: vec![partial.clone(), partial.clone(), partial],
             auth_entries: vec![("key1".into(), KEY_ENV.into())],
             pin_key: Some("key1".into()),
             execution_mode: Some(execution_mode.to_string()),
@@ -12253,8 +12275,8 @@ async fn db1f482_truncated_openai_chat_sse_public_case(execution_mode: &str, con
         }
     }
     assert_eq!(
-        attempts, 1,
-        "{execution_mode}: the single candidate must be attempted exactly once before terminal"
+        attempts, 3,
+        "{execution_mode}: the single candidate must reach the three-failure floor"
     );
     std::env::remove_var(KEY_ENV);
 }

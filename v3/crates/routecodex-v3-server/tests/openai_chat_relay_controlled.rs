@@ -223,17 +223,29 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         }))
         .send()
         .await;
-    error_result
-        .expect_err("the final provider 429 must break transport without reaching the client");
-    let error_capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
-        .await
-        .expect("provider failure must produce a capture")
-        .unwrap();
+    let error_response = error_result.expect("complete final provider HTTP error is projected");
+    assert_eq!(error_response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        error_capture.body.pointer("/messages/0/content"),
-        Some(&json!("fail"))
+        error_response.json::<Value>().await.unwrap(),
+        json!({
+            "error": {"type": "rate_limit_error", "message": "controlled rate limit"}
+        })
     );
-    assert!(error_capture.body.get("metadata_center").is_none());
+    for _ in 0..3 {
+        let error_capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
+            .await
+            .expect("provider failure must produce a capture")
+            .unwrap();
+        assert_eq!(
+            error_capture.body.pointer("/messages/0/content"),
+            Some(&json!("fail"))
+        );
+        assert!(error_capture.body.get("metadata_center").is_none());
+    }
+    assert!(
+        captures_rx.try_recv().is_err(),
+        "exactly three failed attempts"
+    );
 
     let sse_error_result = client
         .post(&endpoint)
@@ -244,7 +256,8 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         }))
         .send()
         .await;
-    if let Ok(mut response) = sse_error_result {
+    {
+        let mut response = sse_error_result.expect("final HTTP witness reaches the SSE client");
         if response.status() == StatusCode::OK {
             assert_eq!(response.headers()["content-type"], "text/event-stream");
         } else {
@@ -254,53 +267,59 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
             );
         }
         let mut wire = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match response.chunk().await {
                     Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                    Ok(None) => panic!(
-                        "exhausted SSE transport must break cleanly without normal EOF: {}",
-                        String::from_utf8_lossy(&wire)
-                    ),
-                    Err(_) => break,
+                    Ok(None) => break,
+                    Err(error) => panic!("complete final HTTP witness must finish: {error}"),
                 }
             }
         })
         .await
         .expect("streaming provider terminal must settle promptly");
         let wire_text = String::from_utf8_lossy(&wire);
-        assert!(
-            !wire_text.contains("data:")
-                && !wire_text.contains("[DONE]")
-                && !wire_text.contains("\"error\"")
-                && wire_text
-                    .lines()
-                    .all(|line| line.trim().is_empty() || line.starts_with(':')),
-            "exhausted SSE transport must emit only keepalives before closing: {wire_text}"
+        let events: Vec<Value> = wire_text
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|data| serde_json::from_str(data.trim()).expect("projected error JSON"))
+            .collect();
+        assert_eq!(
+            events,
+            vec![json!({"error": {
+                "type": "rate_limit_error", "message": "controlled rate limit"
+            }})]
         );
+        assert!(!wire_text.contains("[DONE]"), "{wire_text}");
     }
-    let sse_failure_capture = loop {
-        let capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
-            .await
-            .expect("stream provider failure must produce a capture")
-            .unwrap();
-        if capture
-            .body
-            .pointer("/messages/0/content")
-            .and_then(Value::as_str)
-            == Some("fail")
-        {
-            break capture;
-        }
-    };
-    assert_eq!(
-        sse_failure_capture
-            .body
-            .pointer("/messages/0/content")
-            .and_then(Value::as_str),
-        Some("fail")
+    for _ in 0..3 {
+        let sse_failure_capture = loop {
+            let capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
+                .await
+                .expect("stream provider failure must produce a capture")
+                .unwrap();
+            if capture
+                .body
+                .pointer("/messages/0/content")
+                .and_then(Value::as_str)
+                == Some("fail")
+            {
+                break capture;
+            }
+        };
+        assert_eq!(
+            sse_failure_capture
+                .body
+                .pointer("/messages/0/content")
+                .and_then(Value::as_str),
+            Some("fail")
+        );
+        assert!(sse_failure_capture.body.get("metadata_center").is_none());
+    }
+    assert!(
+        captures_rx.try_recv().is_err(),
+        "exactly three failed SSE attempts"
     );
-    assert!(sse_failure_capture.body.get("metadata_center").is_none());
 
     let opaque_business = json!({"route":"business-route","requiredCapabilities":["read"]});
     let isolation_response = client

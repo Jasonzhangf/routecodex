@@ -457,6 +457,8 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
         .map(|event| event["details"]["error_chain"].clone())
         .collect();
     let sample_dir = samples_port_dir(listener_port);
+    // Exhaustion can finish before the asynchronous diagnostic writer drains.
+    handle.wait_for_codex_sample_persistence().await.unwrap();
     let mut terminal_sources = Vec::new();
     for entry in std::fs::read_dir(&sample_dir).unwrap().flatten() {
         if !entry.path().join("provider-terminal.json").is_file() {
@@ -477,6 +479,9 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
             let source = &artifact["terminal_source"];
             request_ids.contains(id)
                 && artifact["request_id"].as_str() == Some(id.as_str())
+                && artifact["attempts"]
+                    .as_array()
+                    .is_some_and(|attempts| attempts.len() == 3)
                 && source["source_kind"] == "provider_failure"
                 && source["source_stage"] == "V3ProviderReqOutbound09TransportRequest"
                 && source["code"] == "provider_error"
@@ -615,7 +620,8 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
         format!("json_detail={runtime_json_detail:?} sse_detail={runtime_sse_detail:?}"),
     );
 
-    let captures_ok = captures.len() == 8
+    // Per protocol: GOOD + runtime DROP x3 + server DROP x3 + GOOD.
+    let captures_ok = captures.len() == 16
         && captures
             .iter()
             .all(|capture| capture.authorization.as_deref() == Some("Bearer owned-fixture-key"))
@@ -628,18 +634,22 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
         format!("count={} captures={:?}", captures.len(), captures),
     );
 
-    let projection_ok = captures.len() == 8
-        && capture_projection(&captures[1]) == capture_projection(&captures[2])
-        && capture_projection(&captures[5]) == capture_projection(&captures[6]);
+    let projection_ok = captures.len() == 16
+        && captures[1..7]
+            .iter()
+            .all(|capture| capture_projection(capture) == capture_projection(&captures[1]))
+        && captures[9..15]
+            .iter()
+            .all(|capture| capture_projection(capture) == capture_projection(&captures[9]));
     record(
         "runtime_server_projection_match",
         projection_ok,
         format!(
             "runtime_json={:?} server_json={:?} runtime_sse={:?} server_sse={:?}",
             captures.get(1).map(capture_projection),
-            captures.get(2).map(capture_projection),
-            captures.get(5).map(capture_projection),
-            captures.get(6).map(capture_projection),
+            captures.get(4).map(capture_projection),
+            captures.get(9).map(capture_projection),
+            captures.get(12).map(capture_projection),
         ),
     );
 

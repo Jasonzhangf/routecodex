@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -17,14 +18,14 @@ pub const V3_PROVIDER_ACTION_SUSTAINED_DELAY_MS: u64 = 5_000;
 
 #[cfg(test)]
 #[test]
-fn issue44cc3af_rate_limit_gate_is_shared_across_sessions_only_for_rate_limits() {
+fn p5_ws2_rate_limit_recovery_does_not_merge_sessions() {
     let first = V3ProviderFailureSessionScope::new("server", "route", "session-a").unwrap();
     let second = V3ProviderFailureSessionScope::new("server", "route", "session-b").unwrap();
     let a =
         V3ProviderActionGateKey::new(&first, "provider:key:model", "provider_http_429").unwrap();
     let b =
         V3ProviderActionGateKey::new(&second, "provider:key:model", "provider_http_429").unwrap();
-    assert_eq!(a, b, "429 capacity must use one global recovery lane");
+    assert_ne!(a, b, "429 recovery must remain session scoped");
     let a = V3ProviderActionGateKey::new(&first, "provider:key:model", "provider_transport_error")
         .unwrap();
     let b = V3ProviderActionGateKey::new(&second, "provider:key:model", "provider_transport_error")
@@ -44,18 +45,6 @@ pub struct V3ProviderActionProviderScope {
 }
 
 impl V3ProviderActionProviderScope {
-    pub(crate) fn rate_limit_global(self) -> Self {
-        Self::rate_limit_identity(self.provider_runtime_identity)
-    }
-
-    pub(crate) fn rate_limit_identity(provider_runtime_identity: String) -> Self {
-        Self {
-            server_id: "rate-limit-global".into(),
-            routing_group: provider_runtime_identity.clone(),
-            session_id: "rate-limit-global".into(),
-            provider_runtime_identity,
-        }
-    }
     pub fn new(
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_runtime_identity: impl Into<String>,
@@ -92,15 +81,10 @@ impl V3ProviderActionGateKey {
         provider_runtime_identity: impl Into<String>,
         normalized_error_family: impl Into<String>,
     ) -> Result<Self, String> {
-        let mut provider_scope =
+        let provider_scope =
             V3ProviderActionProviderScope::new(failure_session_scope, provider_runtime_identity)?;
         let error_family =
             required_scope_part(normalized_error_family.into(), "normalized_error_family")?;
-        // Runtime supplies this family only from a received upstream HTTP 429.
-        // A provider's error-code spelling alone is not status evidence.
-        if error_family == "provider_http_429" {
-            provider_scope = provider_scope.rate_limit_global();
-        }
         Ok(Self {
             session_id: provider_scope.session_id.clone(),
             provider_scope,
@@ -259,6 +243,8 @@ struct V3ProviderActionGateState {
 #[derive(Debug, Default)]
 struct V3ProviderActionGateInner {
     states: Mutex<HashMap<V3ProviderActionGateKey, V3ProviderActionGateState>>,
+    // Publish size changes while holding states; overlapping success may precede a new failure.
+    active_entries: AtomicUsize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -304,7 +290,7 @@ impl V3ProviderActionGate {
     ) -> Result<V3ProviderActionAdmission, String> {
         let now = Instant::now();
         let mut states = self.lock_states()?;
-        let failure = Self::record_failure_with_minimum_delay_locked(&mut states, &key, 0, now)?;
+        let failure = self.record_failure_with_minimum_delay_locked(&mut states, &key, 0, now)?;
         let admission = V3ProviderActionAdmission {
             generation: failure.generation,
             mode: failure.mode,
@@ -393,7 +379,11 @@ impl V3ProviderActionGate {
                 let _ = state.change_tx.send(state.generation);
                 None
             } else {
-                states.remove(key)
+                let removed = states.remove(key);
+                self.inner
+                    .active_entries
+                    .store(states.len(), Ordering::Release);
+                removed
             }
         };
         if let Some(state) = removed {
@@ -406,6 +396,9 @@ impl V3ProviderActionGate {
         &self,
         provider_scope: &V3ProviderActionProviderScope,
     ) -> Result<(), String> {
+        if self.inner.active_entries.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
         let now = Instant::now();
         let removed = {
             let mut states = self.lock_states()?;
@@ -436,6 +429,9 @@ impl V3ProviderActionGate {
                     removed.push(state);
                 }
             }
+            self.inner
+                .active_entries
+                .store(states.len(), Ordering::Release);
             removed
         };
         for state in removed {
@@ -563,7 +559,7 @@ impl V3ProviderActionGate {
     ) -> Result<V3ProviderActionFailureRecorded, String> {
         let now = Instant::now();
         let mut states = self.lock_states()?;
-        Self::record_failure_with_minimum_delay_locked(
+        self.record_failure_with_minimum_delay_locked(
             &mut states,
             key,
             configured_minimum_delay_ms,
@@ -572,6 +568,7 @@ impl V3ProviderActionGate {
     }
 
     fn record_failure_with_minimum_delay_locked(
+        &self,
         states: &mut HashMap<V3ProviderActionGateKey, V3ProviderActionGateState>,
         key: &V3ProviderActionGateKey,
         configured_minimum_delay_ms: u64,
@@ -637,12 +634,16 @@ impl V3ProviderActionGate {
                     .expect("provider action gate state was just inserted")
             }
         };
-        Ok(V3ProviderActionFailureRecorded {
+        let recorded = V3ProviderActionFailureRecorded {
             generation: state.generation,
             mode: state.mode,
             minimum_delay_ms: state.minimum_delay_ms,
             recovery_ticket: V3ProviderActionRecoveryTicket::new(key.clone(), state.generation)?,
-        })
+        };
+        self.inner
+            .active_entries
+            .store(states.len(), Ordering::Release);
+        Ok(recorded)
     }
 
     fn register_waiter(
@@ -929,6 +930,78 @@ fn required_scope_part(value: String, field: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p5_ws2_active_entries_tracks_failure_success_and_idle_pruning() {
+        let gate = V3ProviderActionGate::default();
+        let session = V3ProviderFailureSessionScope::new("server", "route", "session").unwrap();
+        let first = V3ProviderActionGateKey::new(&session, "first", "provider_http_429").unwrap();
+        let second = V3ProviderActionGateKey::new(&session, "second", "provider_http_429").unwrap();
+        gate.record_failure(&first).unwrap();
+        gate.record_failure(&first).unwrap();
+        assert_eq!(gate.inner.active_entries.load(Ordering::Acquire), 1);
+        gate.record_failure_and_commit_terminal_projection(second.clone())
+            .unwrap();
+        assert_eq!(gate.inner.active_entries.load(Ordering::Acquire), 2);
+        gate.record_success(&first).unwrap();
+        assert_eq!(gate.inner.active_entries.load(Ordering::Acquire), 1);
+        gate.record_provider_success(&second.provider_scope)
+            .unwrap();
+        assert_eq!(gate.inner.active_entries.load(Ordering::Acquire), 0);
+
+        gate.record_failure(&first).unwrap();
+        gate.lock_states()
+            .unwrap()
+            .get_mut(&first)
+            .unwrap()
+            .updated_at = Instant::now()
+            - Duration::from_millis(provider_action_defaults().action_idle_ttl_ms + 1);
+        gate.record_failure(&second).unwrap();
+        assert_eq!(gate.inner.active_entries.load(Ordering::Acquire), 1);
+        assert!(!gate.lock_states().unwrap().contains_key(&first));
+        gate.record_provider_success(&second.provider_scope)
+            .unwrap();
+        assert_eq!(gate.inner.active_entries.load(Ordering::Acquire), 0);
+        assert!(gate.lock_states().unwrap().is_empty());
+    }
+
+    #[test]
+    fn p5_ws2_concurrent_success_without_failures_does_not_lock_states() {
+        let gate = V3ProviderActionGate::default();
+        let states = gate.lock_states().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let workers: Vec<_> = (0..8)
+            .map(|session| {
+                let gate = gate.clone();
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let session = V3ProviderFailureSessionScope::new(
+                        "server",
+                        "route",
+                        format!("session-{session}"),
+                    )
+                    .unwrap();
+                    let scope =
+                        V3ProviderActionProviderScope::new(&session, "provider:key:model").unwrap();
+                    tx.send(gate.record_provider_success(&scope)).unwrap();
+                })
+            })
+            .collect();
+        drop(tx);
+        let results: Vec<_> = (0..workers.len())
+            .map(|_| rx.recv_timeout(Duration::from_secs(2)))
+            .collect();
+        drop(states);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        for result in results {
+            result
+                .expect("empty-state success must finish while the mutex is held")
+                .unwrap();
+        }
+        assert!(gate.lock_states().unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn issue44cc3af_matching_success_releases_429_waiters_without_sustained_delay() {

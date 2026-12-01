@@ -98,7 +98,12 @@ async fn upstream(State(peer): State<Peer>, axum::Json(body): axum::Json<Value>)
         text = "MATCHED_TOOL_RESULT_42".to_owned();
         finish = "stop";
     } else {
-        assert_eq!(turn, 0);
+        if !matches!(
+            peer.mode,
+            Mode::Partial | Mode::MinimaxPartial | Mode::PlainInvokePartial
+        ) {
+            assert_eq!(turn, 0);
+        }
         assert!(messages
             .to_vec()
             .iter()
@@ -370,7 +375,10 @@ async fn partial_mode(stream: bool, recover: bool, mode: Mode) {
             "timeout is not terminal transport evidence"
         );
     }
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        if recover { 1 } else { 3 }
+    );
     assert_eq!(
         fallback_calls.load(std::sync::atomic::Ordering::SeqCst),
         usize::from(recover)

@@ -1,492 +1,1049 @@
 // feature_id: v3.virtual_router_full_function
 use serde_json::Value;
-use tiktoken_rs::{
-    cl100k_base_singleton, o200k_base_singleton, p50k_base_singleton, p50k_edit_singleton,
-    r50k_base_singleton, CoreBPE,
-};
+use std::io::Write;
 
-use routecodex_v3_route_classifier::{
-    project_v3_current_turn_entries_from_value, ChatTurnEntry, ChatTurnRole, GeminiTurnRole,
-    ResponsesTurnEntry, ResponsesTurnRole, V3CurrentTurnEntries,
-};
+#[derive(Default)]
+struct ByteCount {
+    ascii: usize,
+    non_ascii: usize,
+}
 
-use crate::nodes::detect_v3_media_kind;
+impl ByteCount {
+    fn add_text(&mut self, text: &str) {
+        for byte in text.bytes() {
+            if byte.is_ascii() {
+                self.ascii += 1;
+            } else {
+                self.non_ascii += 1;
+            }
+        }
+    }
+
+    fn add_text_excluding_json_media(&mut self, text: &str) {
+        let trimmed = trim_rfc8259_ws(text);
+        if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
+            || !is_valid_json_container_cursor(trimmed.as_bytes(), false)
+        {
+            self.add_text(text);
+            return;
+        }
+        self.add_json_excluding_media(text.as_bytes(), false);
+    }
+
+    fn add_json_excluding_media(&mut self, bytes: &[u8], escaped: bool) {
+        let mut cursor = JsonCursor::new(bytes, escaped);
+        let mut expect_inline_data_obj = false;
+        let mut inline_data_brace_depth = 0usize;
+        let mut expect_file_data_obj = false;
+        let mut file_data_brace_depth = 0usize;
+        let mut expect_media_data_value = false;
+        let mut expect_media_url_obj = false;
+        let mut media_url_brace_depth = 0usize;
+        while let Some((b, tok_start, tok_end)) = cursor.next_raw_step() {
+            if b != b'"' {
+                if b == b'{' {
+                    if expect_inline_data_obj && inline_data_brace_depth == 0 {
+                        inline_data_brace_depth = 1;
+                        expect_inline_data_obj = false;
+                    } else if inline_data_brace_depth > 0 {
+                        inline_data_brace_depth += 1;
+                    }
+                    if expect_file_data_obj && file_data_brace_depth == 0 {
+                        file_data_brace_depth = 1;
+                        expect_file_data_obj = false;
+                    } else if file_data_brace_depth > 0 {
+                        file_data_brace_depth += 1;
+                    }
+                    if expect_media_url_obj && media_url_brace_depth == 0 {
+                        media_url_brace_depth = 1;
+                        expect_media_url_obj = false;
+                    } else if media_url_brace_depth > 0 {
+                        media_url_brace_depth += 1;
+                    }
+                } else if b == b'}' {
+                    if inline_data_brace_depth > 0 {
+                        inline_data_brace_depth -= 1;
+                    }
+                    if file_data_brace_depth > 0 {
+                        file_data_brace_depth -= 1;
+                    }
+                    if media_url_brace_depth > 0 {
+                        media_url_brace_depth -= 1;
+                    }
+                } else if !is_rfc8259_ws(b) && b != b':' {
+                    expect_inline_data_obj = false;
+                    expect_file_data_obj = false;
+                    expect_media_data_value = false;
+                    expect_media_url_obj = false;
+                }
+                for &raw in &bytes[tok_start..tok_end] {
+                    self.add_byte(raw);
+                }
+                continue;
+            }
+            let str_start = tok_start;
+            let content_start = tok_end;
+            let content_end = cursor.skip_to_closing_quote();
+            let str_end = cursor.pos();
+            let content = &bytes[content_start..content_end];
+
+            let mut lookahead = cursor.clone();
+            let next_non_ws = lookahead.skip_ws_and_peek();
+            let is_key = next_non_ws == Some(b':');
+            if is_key {
+                let mut key_buf = [0u8; 16];
+                let key_bytes =
+                    decode_json_exact_key_cursor(content, escaped, &mut key_buf).unwrap_or(b"");
+                expect_inline_data_obj = key_bytes == b"inlineData" || key_bytes == b"inline_data";
+                expect_file_data_obj = key_bytes == b"fileData" || key_bytes == b"file_data";
+                expect_media_url_obj = key_bytes == b"image_url"
+                    || key_bytes == b"video_url"
+                    || key_bytes == b"audio_url";
+                expect_media_data_value = (inline_data_brace_depth > 0 && key_bytes == b"data")
+                    || (file_data_brace_depth > 0
+                        && (key_bytes == b"fileUri" || key_bytes == b"file_uri"))
+                    || (media_url_brace_depth > 0 && key_bytes == b"url")
+                    || expect_media_url_obj;
+                for &raw in &bytes[str_start..str_end] {
+                    self.add_byte(raw);
+                }
+            } else if expect_media_data_value || is_data_media_uri_cursor(content, escaped) {
+                expect_media_data_value = false;
+                expect_media_url_obj = false;
+                // Keep only the enclosing quote token bytes so structure count stays intact.
+                self.ascii += if escaped { 4 } else { 2 };
+            } else {
+                expect_inline_data_obj = false;
+                expect_file_data_obj = false;
+                expect_media_data_value = false;
+                expect_media_url_obj = false;
+                if !escaped
+                    && starts_with_container_cursor(content, true)
+                    && is_valid_json_container_cursor(content, true)
+                {
+                    self.ascii += 2;
+                    self.add_json_excluding_media(content, true);
+                } else {
+                    for &raw in &bytes[str_start..str_end] {
+                        self.add_byte(raw);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn add_byte(&mut self, byte: u8) {
+        if byte.is_ascii() {
+            self.ascii += 1;
+        } else {
+            self.non_ascii += 1;
+        }
+    }
+
+    fn tokens(&self) -> u64 {
+        (self.ascii / 4 + self.non_ascii / 2) as u64
+    }
+}
+
+#[derive(Clone)]
+struct JsonCursor<'a> {
+    bytes: &'a [u8],
+    idx: usize,
+    escaped: bool,
+}
+
+impl<'a> JsonCursor<'a> {
+    #[inline]
+    fn new(bytes: &'a [u8], escaped: bool) -> Self {
+        Self {
+            bytes,
+            idx: 0,
+            escaped,
+        }
+    }
+
+    #[inline]
+    fn pos(&self) -> usize {
+        self.idx
+    }
+
+    #[inline]
+    fn peek_logical(&self) -> Option<(u8, usize)> {
+        if self.idx >= self.bytes.len() {
+            return None;
+        }
+        let b = self.bytes[self.idx];
+        if !self.escaped || b != b'\\' {
+            return Some((b, self.idx + 1));
+        }
+        let next = *self.bytes.get(self.idx + 1)?;
+        match next {
+            b'"' | b'\\' | b'/' => Some((next, self.idx + 2)),
+            b'b' => Some((0x08, self.idx + 2)),
+            b'f' => Some((0x0c, self.idx + 2)),
+            b'n' => Some((b'\n', self.idx + 2)),
+            b'r' => Some((b'\r', self.idx + 2)),
+            b't' => Some((b'\t', self.idx + 2)),
+            b'u' => {
+                if self.idx + 5 >= self.bytes.len() {
+                    return None;
+                }
+                let h0 = decode_hex_nibble(self.bytes[self.idx + 2])?;
+                let h1 = decode_hex_nibble(self.bytes[self.idx + 3])?;
+                let h2 = decode_hex_nibble(self.bytes[self.idx + 4])?;
+                let h3 = decode_hex_nibble(self.bytes[self.idx + 5])?;
+                let cp =
+                    ((h0 as u16) << 12) | ((h1 as u16) << 8) | ((h2 as u16) << 4) | (h3 as u16);
+                let out = if cp <= 0x7f { cp as u8 } else { 0xff };
+                Some((out, self.idx + 6))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn next_raw_step(&mut self) -> Option<(u8, usize, usize)> {
+        let start = self.idx;
+        if let Some((b, end)) = self.peek_logical() {
+            self.idx = end;
+            Some((b, start, end))
+        } else if start < self.bytes.len() {
+            self.idx += 1;
+            Some((self.bytes[start], start, self.idx))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn skip_ws_and_peek(&mut self) -> Option<u8> {
+        while let Some((b, next)) = self.peek_logical() {
+            if is_rfc8259_ws(b) {
+                self.idx = next;
+            } else {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn skip_to_closing_quote(&mut self) -> usize {
+        while let Some((b, start, end)) = self.next_raw_step() {
+            if b == b'\\' {
+                let _ = self.next_raw_step();
+                continue;
+            }
+            if b == b'"' {
+                return start;
+            }
+            let _ = end;
+        }
+        self.bytes.len()
+    }
+}
+
+#[inline]
+fn starts_with_container_cursor(bytes: &[u8], escaped: bool) -> bool {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    matches!(cursor.skip_ws_and_peek(), Some(b'[' | b'{'))
+}
+
+#[inline]
+fn is_rfc8259_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+#[inline]
+fn trim_rfc8259_ws(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    while start < bytes.len() && is_rfc8259_ws(bytes[start]) {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    while end > start && is_rfc8259_ws(bytes[end - 1]) {
+        end -= 1;
+    }
+    &text[start..end]
+}
+
+#[inline]
+fn stack_push_bit(stack: &mut [u64; 8], depth: usize, is_object: bool) {
+    let word = depth / 64;
+    let bit = depth % 64;
+    if is_object {
+        stack[word] |= 1u64 << bit;
+    } else {
+        stack[word] &= !(1u64 << bit);
+    }
+}
+
+#[inline]
+fn stack_top_is_object(stack: &[u64; 8], depth: usize) -> bool {
+    let idx = depth - 1;
+    (stack[idx / 64] & (1u64 << (idx % 64))) != 0
+}
+
+#[inline]
+fn is_valid_json_container_cursor(bytes: &[u8], escaped: bool) -> bool {
+    // Stack-only RFC 8259 JSON structural check (zero heap allocations, 64-byte bitset = 512 levels).
+    const MAX_DEPTH: usize = 512;
+    let mut stack = [0u64; 8];
+    let mut depth = 0usize;
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    let mut expect_value = true;
+    let mut expect_key_or_end = false;
+    let mut allow_empty_close = false;
+    let mut expect_colon = false;
+
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        if is_rfc8259_ws(b) {
+            cursor.idx = next_pos;
+            continue;
+        }
+        if expect_colon {
+            if b != b':' {
+                return false;
+            }
+            expect_colon = false;
+            expect_value = true;
+            allow_empty_close = false;
+            cursor.idx = next_pos;
+            continue;
+        }
+        if expect_key_or_end {
+            if b == b'}' {
+                if !allow_empty_close || depth == 0 || !stack_top_is_object(&stack, depth) {
+                    return false;
+                }
+                depth -= 1;
+                expect_key_or_end = false;
+                expect_value = false;
+                allow_empty_close = false;
+                cursor.idx = next_pos;
+                if depth == 0 {
+                    break;
+                }
+                continue;
+            }
+            if b != b'"' {
+                return false;
+            }
+            if !skip_json_string_cursor(&mut cursor) {
+                return false;
+            }
+            expect_key_or_end = false;
+            allow_empty_close = false;
+            expect_colon = true;
+            continue;
+        }
+        if expect_value {
+            match b {
+                b'{' => {
+                    if depth >= MAX_DEPTH {
+                        return false;
+                    }
+                    stack_push_bit(&mut stack, depth, true);
+                    depth += 1;
+                    expect_value = false;
+                    expect_key_or_end = true;
+                    allow_empty_close = true;
+                    cursor.idx = next_pos;
+                }
+                b'[' => {
+                    if depth >= MAX_DEPTH {
+                        return false;
+                    }
+                    stack_push_bit(&mut stack, depth, false);
+                    depth += 1;
+                    expect_value = true;
+                    allow_empty_close = true;
+                    cursor.idx = next_pos;
+                }
+                b']' => {
+                    if !allow_empty_close || depth == 0 || stack_top_is_object(&stack, depth) {
+                        return false;
+                    }
+                    depth -= 1;
+                    expect_value = false;
+                    allow_empty_close = false;
+                    cursor.idx = next_pos;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                b'"' => {
+                    if !skip_json_string_cursor(&mut cursor) {
+                        return false;
+                    }
+                    expect_value = false;
+                    allow_empty_close = false;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                b't' => {
+                    if !consume_literal_cursor(&mut cursor, b"true") {
+                        return false;
+                    }
+                    expect_value = false;
+                    allow_empty_close = false;
+                }
+                b'f' => {
+                    if !consume_literal_cursor(&mut cursor, b"false") {
+                        return false;
+                    }
+                    expect_value = false;
+                    allow_empty_close = false;
+                }
+                b'n' => {
+                    if !consume_literal_cursor(&mut cursor, b"null") {
+                        return false;
+                    }
+                    expect_value = false;
+                    allow_empty_close = false;
+                }
+                b'-' | b'0'..=b'9' => {
+                    if !skip_json_number_cursor(&mut cursor) {
+                        return false;
+                    }
+                    expect_value = false;
+                    allow_empty_close = false;
+                }
+                _ => return false,
+            }
+            continue;
+        }
+        match b {
+            b',' => {
+                if depth == 0 {
+                    return false;
+                }
+                if stack_top_is_object(&stack, depth) {
+                    expect_key_or_end = true;
+                } else {
+                    expect_value = true;
+                }
+                allow_empty_close = false;
+                cursor.idx = next_pos;
+            }
+            b'}' => {
+                if depth == 0 || !stack_top_is_object(&stack, depth) {
+                    return false;
+                }
+                depth -= 1;
+                cursor.idx = next_pos;
+                if depth == 0 {
+                    break;
+                }
+            }
+            b']' => {
+                if depth == 0 || stack_top_is_object(&stack, depth) {
+                    return false;
+                }
+                depth -= 1;
+                cursor.idx = next_pos;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => return false,
+        }
+    }
+    if depth != 0 || expect_value || expect_key_or_end || expect_colon {
+        return false;
+    }
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        if !is_rfc8259_ws(b) {
+            return false;
+        }
+        cursor.idx = next_pos;
+    }
+    cursor.idx == bytes.len()
+}
+
+#[inline]
+fn consume_literal_cursor(cursor: &mut JsonCursor<'_>, lit: &[u8]) -> bool {
+    for &expected in lit {
+        let Some((b, next_pos)) = cursor.peek_logical() else {
+            return false;
+        };
+        if b != expected {
+            return false;
+        }
+        cursor.idx = next_pos;
+    }
+    true
+}
+
+#[inline]
+fn skip_json_string_cursor(cursor: &mut JsonCursor<'_>) -> bool {
+    let Some((b'"', next_pos)) = cursor.peek_logical() else {
+        return false;
+    };
+    cursor.idx = next_pos;
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
+        if b < 0x20 {
+            return false;
+        }
+        if b == b'\\' {
+            let Some((esc, esc_next)) = cursor.peek_logical() else {
+                return false;
+            };
+            cursor.idx = esc_next;
+            match esc {
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                b'u' => {
+                    for _ in 0..4 {
+                        let Some((hex, h_next)) = cursor.peek_logical() else {
+                            return false;
+                        };
+                        if !hex.is_ascii_hexdigit() {
+                            return false;
+                        }
+                        cursor.idx = h_next;
+                    }
+                }
+                _ => return false,
+            }
+            continue;
+        }
+        if b == b'"' {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
+fn skip_json_number_cursor(cursor: &mut JsonCursor<'_>) -> bool {
+    if let Some((b'-', next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
+    }
+    match cursor.peek_logical() {
+        Some((b'0', next_pos)) => {
+            cursor.idx = next_pos;
+            if cursor
+                .peek_logical()
+                .is_some_and(|(b, _)| b.is_ascii_digit())
+            {
+                return false;
+            }
+        }
+        Some((b'1'..=b'9', next_pos)) => {
+            cursor.idx = next_pos;
+            while let Some((b, n)) = cursor.peek_logical() {
+                if !b.is_ascii_digit() {
+                    break;
+                }
+                cursor.idx = n;
+            }
+        }
+        _ => return false,
+    }
+    if let Some((b'.', next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
+        let Some((d, d_next)) = cursor.peek_logical() else {
+            return false;
+        };
+        if !d.is_ascii_digit() {
+            return false;
+        }
+        cursor.idx = d_next;
+        while let Some((b, n)) = cursor.peek_logical() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            cursor.idx = n;
+        }
+    }
+    if let Some((b'e' | b'E', next_pos)) = cursor.peek_logical() {
+        cursor.idx = next_pos;
+        if let Some((b'+' | b'-', s_next)) = cursor.peek_logical() {
+            cursor.idx = s_next;
+        }
+        let Some((d, d_next)) = cursor.peek_logical() else {
+            return false;
+        };
+        if !d.is_ascii_digit() {
+            return false;
+        }
+        cursor.idx = d_next;
+        while let Some((b, n)) = cursor.peek_logical() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            cursor.idx = n;
+        }
+    }
+    true
+}
+
+#[inline]
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[inline]
+fn decode_json_exact_key_cursor<'a>(
+    bytes: &[u8],
+    escaped: bool,
+    out: &'a mut [u8],
+) -> Option<&'a [u8]> {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    let mut out_len = 0usize;
+    while let Some((b, next_pos)) = cursor.peek_logical() {
+        if out_len >= out.len() {
+            return None;
+        }
+        cursor.idx = next_pos;
+        if b == b'\\' {
+            let (esc, esc_next) = cursor.peek_logical()?;
+            if esc == b'u' {
+                cursor.idx = esc_next;
+                let cp = read_four_hex_cursor(&mut cursor)?;
+                if cp > 0x7f {
+                    return None;
+                }
+                out[out_len] = cp as u8;
+                out_len += 1;
+                continue;
+            }
+            let mapped = match esc {
+                b'/' => b'/',
+                b'\\' => b'\\',
+                b'"' => b'"',
+                _ => return None,
+            };
+            cursor.idx = esc_next;
+            out[out_len] = mapped;
+            out_len += 1;
+            continue;
+        }
+        if !b.is_ascii() {
+            return None;
+        }
+        out[out_len] = b;
+        out_len += 1;
+    }
+    Some(&out[..out_len])
+}
+
+#[inline]
+fn decode_json_string_prefix_cursor<'a>(
+    bytes: &[u8],
+    escaped: bool,
+    out: &'a mut [u8],
+) -> &'a [u8] {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    let mut out_len = 0usize;
+    while out_len < out.len() {
+        let Some((b, next_pos)) = cursor.peek_logical() else {
+            break;
+        };
+        cursor.idx = next_pos;
+        if b == b'\\' {
+            if let Some((esc, esc_next)) = cursor.peek_logical() {
+                if esc == b'u' {
+                    cursor.idx = esc_next;
+                    if let Some(cp) = read_four_hex_cursor(&mut cursor) {
+                        if cp <= 0x7f {
+                            out[out_len] = cp as u8;
+                            out_len += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                let mapped = match esc {
+                    b'/' => Some(b'/'),
+                    b'\\' => Some(b'\\'),
+                    b'"' => Some(b'"'),
+                    _ => None,
+                };
+                if let Some(ch) = mapped {
+                    cursor.idx = esc_next;
+                    out[out_len] = ch;
+                    out_len += 1;
+                    continue;
+                }
+            }
+        }
+        out[out_len] = b;
+        out_len += 1;
+    }
+    &out[..out_len]
+}
+
+#[inline]
+fn read_four_hex_cursor(cursor: &mut JsonCursor<'_>) -> Option<u16> {
+    let mut acc = 0u16;
+    for _ in 0..4 {
+        let (b, next_pos) = cursor.peek_logical()?;
+        let nib = decode_hex_nibble(b)?;
+        cursor.idx = next_pos;
+        acc = (acc << 4) | (nib as u16);
+    }
+    Some(acc)
+}
+
+#[inline]
+fn is_data_media_uri_cursor(bytes: &[u8], escaped: bool) -> bool {
+    let mut cursor = JsonCursor::new(bytes, escaped);
+    let _ = cursor.skip_ws_and_peek();
+    let mut prefix = [0u8; 12];
+    let head = decode_json_string_prefix_cursor(&bytes[cursor.pos()..], escaped, &mut prefix);
+    starts_with_ignore_ascii_case(head, b"data:image/")
+        || starts_with_ignore_ascii_case(head, b"data:video/")
+        || starts_with_ignore_ascii_case(head, b"data:audio/")
+}
+
+#[inline]
+fn starts_with_ignore_ascii_case(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+#[inline]
+fn is_media_object(map: &serde_json::Map<String, Value>) -> bool {
+    if map.contains_key("inlineData")
+        || map.contains_key("inline_data")
+        || map.contains_key("fileData")
+        || map.contains_key("file_data")
+    {
+        return true;
+    }
+    if let Some(kind) = map.get("type").and_then(Value::as_str) {
+        if kind.eq_ignore_ascii_case("input_image")
+            || kind.eq_ignore_ascii_case("image_url")
+            || kind.eq_ignore_ascii_case("input_video")
+            || kind.eq_ignore_ascii_case("video_url")
+            || kind.eq_ignore_ascii_case("input_audio")
+            || kind.eq_ignore_ascii_case("audio_url")
+            || kind.eq_ignore_ascii_case("image")
+            || kind.eq_ignore_ascii_case("video")
+            || kind.eq_ignore_ascii_case("audio")
+        {
+            return true;
+        }
+    }
+    for key in ["image_url", "video_url", "audio_url", "url", "data"] {
+        if let Some(value) = map.get(key) {
+            if let Some(text) = value.as_str() {
+                if is_data_media_uri_cursor(text.as_bytes(), false) {
+                    return true;
+                }
+            } else if let Some(inner_url) = value.get("url").and_then(Value::as_str) {
+                if is_data_media_uri_cursor(inner_url.as_bytes(), false) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 
 pub(crate) fn estimate_v3_request_tokens(body: &Value) -> u64 {
-    let encoder = select_v3_request_encoder(body);
-    let mut total_tokens: usize = 0;
+    let mut count = ByteCount::default();
     if let Some(messages) = body.get("messages").and_then(Value::as_array) {
         for message in messages {
-            total_tokens += count_v3_message_tokens(message, encoder);
+            count_message(message, &mut count);
         }
     }
     if let Some(contents) = body.get("contents").and_then(Value::as_array) {
         for content in contents {
             if let Some(role) = content.get("role").and_then(Value::as_str) {
-                total_tokens += count_v3_text_tokens(role, encoder);
+                count.add_text(role);
             }
             if let Some(parts) = content.get("parts") {
-                total_tokens += count_v3_content_tokens(parts, encoder);
+                count_content(parts, &mut count);
             }
         }
     }
-    let request_extras = count_v3_request_extras_tokens(body, encoder);
-    total_tokens += request_extras;
-    let responses_context_tokens = count_v3_responses_context_tokens(body, encoder);
-    total_tokens.max(responses_context_tokens + request_extras) as u64
+    let mut responses = ByteCount::default();
+    if let Some(input) = body.get("input") {
+        count_responses_context(input, &mut responses);
+    }
+    if let Some(input) = body
+        .get("semantics")
+        .and_then(|semantics| semantics.get("responses"))
+        .and_then(|responses| responses.get("context"))
+        .and_then(|context| context.get("input"))
+        .and_then(Value::as_array)
+    {
+        let mut semantic = ByteCount::default();
+        for item in input {
+            count_responses_context(item, &mut semantic);
+        }
+        if semantic.tokens() > responses.tokens() {
+            responses = semantic;
+        }
+    }
+    let mut extras = ByteCount::default();
+    count_request_extras(body, &mut extras);
+    count.tokens().max(responses.tokens()) + extras.tokens()
 }
 
 pub(crate) fn estimate_v3_current_turn_tokens(body: &Value) -> u64 {
-    let entries = project_v3_current_turn_entries_from_value(body);
-    let mut current_turn = body.clone();
-    let Some(object) = current_turn.as_object_mut() else {
-        return 0;
-    };
+    let mut count = ByteCount::default();
+    let semantic_input = body
+        .get("semantics")
+        .and_then(|semantics| semantics.get("responses"))
+        .and_then(|responses| responses.get("context"))
+        .and_then(|context| context.get("input"))
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty());
 
-    match entries {
-        V3CurrentTurnEntries::Chat(entries) => {
-            let Some(messages) = body.get("messages").and_then(Value::as_array) else {
-                return 0;
-            };
-            let start = chat_current_turn_start(&entries);
-            object.remove("input");
-            object.remove("semantics");
-            object.insert(
-                "messages".to_string(),
-                Value::Array(messages[start..].to_vec()),
-            );
-        }
-        V3CurrentTurnEntries::Responses(entries) => {
-            let start = responses_current_turn_start(&entries);
-            object.remove("messages");
-            if let Some(input) = body.get("input") {
-                match input {
-                    Value::Array(items) if !items.is_empty() => {
-                        object.remove("semantics");
-                        object.insert("input".to_string(), Value::Array(items[start..].to_vec()));
-                    }
-                    Value::String(raw) if !raw.trim().is_empty() => {
-                        object.remove("semantics");
-                        match value_as_array(input) {
-                            Some(items) if !items.is_empty() => {
-                                object.insert(
-                                    "input".to_string(),
-                                    Value::Array(items[start..].to_vec()),
-                                );
-                            }
-                            Some(_) | None => {}
-                        }
-                    }
-                    _ => {
-                        let Some(items) = responses_semantic_context_input(body) else {
-                            return 0;
-                        };
-                        object.remove("semantics");
-                        object.insert("input".to_string(), Value::Array(items[start..].to_vec()));
-                    }
-                }
-            } else {
-                let Some(items) = responses_semantic_context_input(body) else {
-                    return 0;
-                };
-                object.remove("semantics");
-                object.insert("input".to_string(), Value::Array(items[start..].to_vec()));
-            };
-        }
-        V3CurrentTurnEntries::Gemini(entries) => {
-            let Some(contents) = body.get("contents").and_then(Value::as_array) else {
-                return 0;
-            };
-            let mut start = entries
-                .iter()
-                .rposition(|entry| entry.role == GeminiTurnRole::User)
-                .unwrap_or(0);
-            while start > 0 && entries[start - 1].role == GeminiTurnRole::User {
-                start -= 1;
-            }
-            object.insert(
-                "contents".to_string(),
-                Value::Array(contents[start..].to_vec()),
-            );
-        }
-        V3CurrentTurnEntries::PromptText(_) => {
-            return estimate_v3_request_tokens(body);
-        }
-        V3CurrentTurnEntries::Empty => return 0,
-    }
-
-    estimate_v3_request_tokens(&current_turn)
-}
-
-fn chat_current_turn_start(entries: &[ChatTurnEntry]) -> usize {
-    let latest_user_index = entries
-        .iter()
-        .rposition(|entry| matches!(entry.role, ChatTurnRole::User));
-    let Some(mut start) = latest_user_index else {
-        return 0;
-    };
-    while start > 0 && matches!(entries[start - 1].role, ChatTurnRole::User) {
-        start -= 1;
-    }
-    start
-}
-
-fn responses_current_turn_start(entries: &[ResponsesTurnEntry]) -> usize {
-    let latest_user_index = entries
-        .iter()
-        .rposition(|entry| matches!(entry.role, ResponsesTurnRole::User));
-    let Some(mut start) = latest_user_index else {
-        return 0;
-    };
-    while start > 0 {
-        let previous = &entries[start - 1];
-        if previous.role != ResponsesTurnRole::User {
-            break;
-        }
-        start -= 1;
-    }
-    start
-}
-
-fn value_as_array(value: &Value) -> Option<Vec<Value>> {
-    if let Some(items) = value.as_array() {
-        return Some(items.clone());
-    }
-    let raw = value.as_str()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    serde_json::from_str::<Value>(raw)
-        .ok()
-        .and_then(|parsed| parsed.as_array().cloned())
-}
-
-fn responses_semantic_context_input(body: &Value) -> Option<Vec<Value>> {
-    body.pointer("/semantics/responses/context/input")
+    if let Some(messages) = body
+        .get("messages")
         .and_then(Value::as_array)
         .filter(|items| !items.is_empty())
-        .cloned()
-}
-
-fn select_v3_request_encoder(body: &Value) -> &'static CoreBPE {
-    let model = body
-        .get("model")
+    {
+        let start = current_chat_start(messages);
+        for message in &messages[start..] {
+            count_message(message, &mut count);
+        }
+    } else if let Some(input) = body
+        .get("input")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    {
+        let start = current_responses_start(input);
+        for item in &input[start..] {
+            count_responses_context(item, &mut count);
+        }
+    } else if let Some(input) = body
+        .get("input")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    match v3_tiktoken_encoding_name(model) {
-        "o200k_base" => o200k_base_singleton(),
-        "p50k_base" => p50k_base_singleton(),
-        "p50k_edit" => p50k_edit_singleton(),
-        "r50k_base" | "gpt2" => r50k_base_singleton(),
-        _ => cl100k_base_singleton(),
-    }
-}
-
-fn v3_tiktoken_encoding_name(model: &str) -> &'static str {
-    match model {
-        "gpt-4o"
-        | "gpt-4o-2024-05-13"
-        | "gpt-4o-2024-08-06"
-        | "gpt-4o-2024-11-20"
-        | "gpt-4o-mini-2024-07-18"
-        | "gpt-4o-mini"
-        | "gpt-4o-search-preview"
-        | "gpt-4o-search-preview-2025-03-11"
-        | "gpt-4o-mini-search-preview"
-        | "gpt-4o-mini-search-preview-2025-03-11"
-        | "gpt-4o-audio-preview"
-        | "gpt-4o-audio-preview-2024-12-17"
-        | "gpt-4o-audio-preview-2024-10-01"
-        | "gpt-4o-mini-audio-preview"
-        | "gpt-4o-mini-audio-preview-2024-12-17"
-        | "o1"
-        | "o1-2024-12-17"
-        | "o1-mini"
-        | "o1-mini-2024-09-12"
-        | "o1-preview"
-        | "o1-preview-2024-09-12"
-        | "o1-pro"
-        | "o1-pro-2025-03-19"
-        | "o3"
-        | "o3-2025-04-16"
-        | "o3-mini"
-        | "o3-mini-2025-01-31"
-        | "o4-mini"
-        | "o4-mini-2025-04-16"
-        | "chatgpt-4o-latest"
-        | "gpt-4o-realtime"
-        | "gpt-4o-realtime-preview-2024-10-01"
-        | "gpt-4o-realtime-preview-2024-12-17"
-        | "gpt-4o-mini-realtime-preview"
-        | "gpt-4o-mini-realtime-preview-2024-12-17"
-        | "gpt-4.1"
-        | "gpt-4.1-2025-04-14"
-        | "gpt-4.1-mini"
-        | "gpt-4.1-mini-2025-04-14"
-        | "gpt-4.1-nano"
-        | "gpt-4.1-nano-2025-04-14"
-        | "gpt-4.5-preview"
-        | "gpt-4.5-preview-2025-02-27"
-        | "gpt-5"
-        | "gpt-5-2025-08-07"
-        | "gpt-5-nano"
-        | "gpt-5-nano-2025-08-07"
-        | "gpt-5-mini"
-        | "gpt-5-mini-2025-08-07"
-        | "gpt-5-chat-latest" => "o200k_base",
-        "text-davinci-003" | "text-davinci-002" | "code-davinci-002" | "code-davinci-001"
-        | "code-cushman-002" | "code-cushman-001" | "davinci-codex" | "cushman-codex" => {
-            "p50k_base"
+        .filter(|text| !text.trim().is_empty())
+    {
+        count.add_text_excluding_json_media(input);
+    } else if let Some(input) = semantic_input {
+        let start = current_responses_start(input);
+        for item in &input[start..] {
+            count_responses_context(item, &mut count);
         }
-        "text-davinci-edit-001" | "code-davinci-edit-001" => "p50k_edit",
-        "text-davinci-001"
-        | "text-curie-001"
-        | "text-babbage-001"
-        | "text-ada-001"
-        | "davinci"
-        | "curie"
-        | "babbage"
-        | "ada"
-        | "text-similarity-davinci-001"
-        | "text-similarity-curie-001"
-        | "text-similarity-babbage-001"
-        | "text-similarity-ada-001"
-        | "text-search-davinci-doc-001"
-        | "text-search-curie-doc-001"
-        | "text-search-babbage-doc-001"
-        | "text-search-ada-doc-001"
-        | "code-search-babbage-code-001"
-        | "code-search-ada-code-001" => "r50k_base",
-        "gpt2" => "gpt2",
-        _ => "cl100k_base",
-    }
-}
-
-fn count_v3_message_tokens(message: &Value, encoder: &CoreBPE) -> usize {
-    let mut total = 0;
-    if let Some(role) = message.get("role").and_then(Value::as_str) {
-        total += count_v3_text_tokens(role, encoder);
-    }
-    if let Some(content) = message.get("content") {
-        total += count_v3_content_tokens(content, encoder);
-    }
-    if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
-        for call in tool_calls {
-            total += count_v3_json_value_as_text_tokens(call, encoder);
+    } else if let Some(contents) = body
+        .get("contents")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    {
+        let start = current_gemini_start(contents);
+        for content in &contents[start..] {
+            if let Some(role) = content.get("role").and_then(Value::as_str) {
+                count.add_text(role);
+            }
+            if let Some(parts) = content.get("parts") {
+                count_content(parts, &mut count);
+            }
         }
+    } else if let Some(prompt) = body.get("prompt").and_then(Value::as_str) {
+        count.add_text(prompt);
     }
-    if let Some(name) = message.get("name").and_then(Value::as_str) {
-        total += count_v3_text_tokens(name, encoder);
-    }
-    if let Some(tool_call_id) = message.get("tool_call_id").and_then(Value::as_str) {
-        total += count_v3_text_tokens(tool_call_id, encoder);
-    }
-    total
+    let mut extras = ByteCount::default();
+    count_request_extras(body, &mut extras);
+    count.tokens() + extras.tokens()
 }
 
-fn count_v3_request_extras_tokens(body: &Value, encoder: &CoreBPE) -> usize {
-    let mut total = 0;
+fn count_request_extras(body: &Value, count: &mut ByteCount) {
     if let Some(tools) = body.get("tools").and_then(Value::as_array) {
         for tool in tools {
-            total += count_v3_json_value_as_text_tokens(tool, encoder);
+            count_structured(tool, count);
         }
     }
     if let Some(parameters) = body.get("parameters") {
-        total += count_v3_json_value_as_text_tokens(parameters, encoder);
+        count_structured(parameters, count);
     }
     if let Some(instructions) = body.get("instructions") {
-        total += count_v3_content_tokens(instructions, encoder);
+        count_content(instructions, count);
     }
-    total
 }
 
-fn count_v3_responses_context_tokens(body: &Value, encoder: &CoreBPE) -> usize {
-    let top_level = body
-        .get("input")
-        .map(|input| count_v3_structured_tokens(input, encoder))
-        .unwrap_or(0);
-    let semantic_context = if let Some(input) = body
-        .pointer("/semantics/responses/context/input")
-        .and_then(Value::as_array)
-    {
-        input
-            .iter()
-            .map(|entry| count_v3_structured_tokens(entry, encoder))
-            .sum()
-    } else {
-        0
+fn current_chat_start(items: &[Value]) -> usize {
+    let Some(mut start) = items
+        .iter()
+        .rposition(routecodex_v3_route_classifier::is_chat_user_entry)
+    else {
+        return 0;
     };
-    top_level.max(semantic_context)
-}
-
-fn count_v3_content_tokens(content: &Value, encoder: &CoreBPE) -> usize {
-    match content {
-        Value::String(text) => count_v3_content_string_tokens(text, encoder),
-        Value::Array(items) => items
-            .iter()
-            .map(|part| count_v3_content_part_tokens(part, encoder))
-            .sum(),
-        Value::Object(map) => count_v3_content_object_tokens(map, encoder),
-        _ => 0,
+    while start > 0 && routecodex_v3_route_classifier::is_chat_user_entry(&items[start - 1]) {
+        start -= 1;
     }
+    start
 }
 
-fn count_v3_content_string_tokens(raw: &str, encoder: &CoreBPE) -> usize {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+fn current_responses_start(items: &[Value]) -> usize {
+    let Some(mut start) = items
+        .iter()
+        .rposition(routecodex_v3_route_classifier::is_responses_user_entry)
+    else {
         return 0;
+    };
+    while start > 0 && routecodex_v3_route_classifier::is_responses_user_entry(&items[start - 1]) {
+        start -= 1;
     }
-    let likely_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
-    if likely_json {
-        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-            return count_v3_content_tokens(&parsed, encoder);
+    start
+}
+
+fn current_gemini_start(items: &[Value]) -> usize {
+    let Some(mut start) = items
+        .iter()
+        .rposition(routecodex_v3_route_classifier::is_gemini_user_entry)
+    else {
+        return 0;
+    };
+    while start > 0 && routecodex_v3_route_classifier::is_gemini_user_entry(&items[start - 1]) {
+        start -= 1;
+    }
+    start
+}
+
+fn count_message(message: &Value, count: &mut ByteCount) {
+    if let Some(role) = message.get("role").and_then(Value::as_str) {
+        count.add_text(role);
+    }
+    if let Some(content) = message.get("content") {
+        count_content(content, count);
+    }
+    if let Some(tool_calls) = message.get("tool_calls") {
+        count_structured(tool_calls, count);
+    }
+    for key in ["name", "tool_call_id"] {
+        if let Some(value) = message.get(key).and_then(Value::as_str) {
+            count.add_text(value);
         }
     }
-    count_v3_text_tokens(raw, encoder)
 }
 
-fn count_v3_content_part_tokens(part: &Value, encoder: &CoreBPE) -> usize {
-    match part {
-        Value::String(text) => count_v3_text_tokens(text, encoder),
-        Value::Object(map) => count_v3_content_object_tokens(map, encoder),
-        _ => count_v3_structured_tokens(part, encoder),
-    }
-}
-
-fn count_v3_content_object_tokens(
-    map: &serde_json::Map<String, Value>,
-    encoder: &CoreBPE,
-) -> usize {
-    if detect_v3_media_kind(map).is_some()
-        || map.contains_key("inlineData")
-        || map.contains_key("inline_data")
-        || map.contains_key("fileData")
-        || map.contains_key("file_data")
-    {
-        return 0;
-    }
-    if let Some(text) = map.get("text").and_then(Value::as_str) {
-        return count_v3_text_tokens(text, encoder);
-    }
-    if let Some(content) = map.get("content").and_then(Value::as_str) {
-        return count_v3_text_tokens(content, encoder);
-    }
-    count_v3_json_value_as_text_tokens(&Value::Object(map.clone()), encoder)
-}
-
-fn count_v3_structured_tokens(value: &Value, encoder: &CoreBPE) -> usize {
+fn count_responses_context(value: &Value, count: &mut ByteCount) {
     match value {
-        Value::Null => 0,
-        Value::Bool(v) => count_v3_text_tokens(&v.to_string(), encoder),
-        Value::Number(v) => count_v3_text_tokens(&v.to_string(), encoder),
-        Value::String(v) => count_v3_content_string_tokens(v, encoder),
-        Value::Array(values) => values
-            .iter()
-            .map(|entry| count_v3_structured_tokens(entry, encoder))
-            .sum(),
         Value::Object(map) => {
-            if detect_v3_media_kind(map).is_some() {
-                let type_tokens = map
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .map(|v| count_v3_text_tokens(v, encoder))
-                    .unwrap_or_else(|| count_v3_text_tokens("media", encoder));
-                return type_tokens + count_v3_text_tokens("[omitted_media]", encoder);
+            if is_media_object(map) {
+                if let Some(kind) = map.get("type").and_then(Value::as_str) {
+                    count.add_text(kind);
+                }
+                return;
             }
-            if let Some(tokens) = count_v3_responses_item_tokens(map, encoder) {
-                return tokens;
+            match map.get("type").and_then(Value::as_str) {
+                Some("message") => {
+                    if let Some(role) = map.get("role").and_then(Value::as_str) {
+                        count.add_text(role);
+                    }
+                    if let Some(content) = map.get("content") {
+                        count_content(content, count);
+                    }
+                }
+                Some("function_call") => {
+                    for key in ["name", "arguments"] {
+                        if let Some(value) = map.get(key).and_then(Value::as_str) {
+                            count.add_text(value);
+                        }
+                    }
+                }
+                Some("function_call_output") | Some("tool_call_output") => {
+                    if let Some(output) = map.get("output") {
+                        count_content(output, count);
+                    }
+                }
+                Some("custom_tool_call") => {
+                    if let Some(name) = map.get("name").and_then(Value::as_str) {
+                        count.add_text(name);
+                    }
+                    if let Some(input) = map.get("input") {
+                        count_content(input, count);
+                    }
+                }
+                Some("custom_tool_call_output") => {
+                    if let Some(output) = map.get("output") {
+                        count_content(output, count);
+                    }
+                }
+                Some("reasoning") => {
+                    if let Some(summary) = map.get("summary") {
+                        count_content(summary, count);
+                    }
+                    if let Some(content) = map.get("content") {
+                        count_content(content, count);
+                    }
+                }
+                Some("input_text") | Some("text") => {
+                    if let Some(text) = map.get("text") {
+                        count_content(text, count);
+                    }
+                }
+                _ => count_structured(value, count),
             }
-            map.iter()
-                .map(|(key, entry)| {
-                    count_v3_text_tokens(key, encoder) + count_v3_structured_tokens(entry, encoder)
-                })
-                .sum()
+        }
+        Value::Array(items) => {
+            for item in items {
+                count_responses_context(item, count);
+            }
+        }
+        _ => match value {
+            Value::String(text) => count.add_text_excluding_json_media(text),
+            _ => count_content(value, count),
+        },
+    }
+}
+
+fn count_content(value: &Value, count: &mut ByteCount) {
+    match value {
+        Value::String(text) => count.add_text_excluding_json_media(text),
+        Value::Array(items) => {
+            for item in items {
+                count_content(item, count);
+            }
+        }
+        Value::Object(map) => {
+            if is_media_object(map) {
+                return;
+            }
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                count.add_text_excluding_json_media(text);
+            } else if let Some(content) = map.get("content").and_then(Value::as_str) {
+                count.add_text_excluding_json_media(content);
+            } else {
+                count_structured(value, count);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn count_structured(value: &Value, count: &mut ByteCount) {
+    match value {
+        Value::Null => {}
+        Value::Bool(value) => count.add_text(if *value { "true" } else { "false" }),
+        Value::Number(value) => {
+            // A finite JSON number's shortest decimal representation fits in 32 bytes.
+            let mut buffer = [0u8; 32];
+            let mut remaining = &mut buffer[..];
+            write!(&mut remaining, "{value}").expect("JSON number fits the stack buffer");
+            count.ascii += 32 - remaining.len();
+        }
+        Value::String(value) => count.add_text(value),
+        Value::Array(values) => {
+            for value in values {
+                count_structured(value, count);
+            }
+        }
+        Value::Object(map) => {
+            if is_media_object(map) {
+                return;
+            }
+            for (key, value) in map {
+                count.add_text(key);
+                count_structured(value, count);
+            }
         }
     }
-}
-
-fn count_v3_responses_item_tokens(
-    map: &serde_json::Map<String, Value>,
-    encoder: &CoreBPE,
-) -> Option<usize> {
-    let item_type = map.get("type").and_then(Value::as_str)?;
-    match item_type {
-        "message" => Some(
-            map.get("role")
-                .and_then(Value::as_str)
-                .map(|role| count_v3_text_tokens(role, encoder))
-                .unwrap_or(0)
-                + map
-                    .get("content")
-                    .map(|content| count_v3_content_tokens(content, encoder))
-                    .unwrap_or(0),
-        ),
-        "function_call" => Some(
-            map.get("name")
-                .and_then(Value::as_str)
-                .map(|name| count_v3_text_tokens(name, encoder))
-                .unwrap_or(0)
-                + map
-                    .get("arguments")
-                    .and_then(Value::as_str)
-                    .map(|arguments| count_v3_text_tokens(arguments, encoder))
-                    .unwrap_or(0),
-        ),
-        "function_call_output" | "tool_call_output" => Some(
-            map.get("output")
-                .map(|output| count_v3_content_tokens(output, encoder))
-                .unwrap_or(0),
-        ),
-        "custom_tool_call" => Some(
-            map.get("name")
-                .and_then(Value::as_str)
-                .map(|name| count_v3_text_tokens(name, encoder))
-                .unwrap_or(0)
-                + map
-                    .get("input")
-                    .map(|input| count_v3_content_tokens(input, encoder))
-                    .unwrap_or(0),
-        ),
-        "custom_tool_call_output" => Some(
-            map.get("output")
-                .map(|output| count_v3_content_tokens(output, encoder))
-                .unwrap_or(0),
-        ),
-        "reasoning" => Some(
-            map.get("summary")
-                .map(|summary| count_v3_content_tokens(summary, encoder))
-                .unwrap_or(0)
-                + map
-                    .get("content")
-                    .map(|content| count_v3_content_tokens(content, encoder))
-                    .unwrap_or(0),
-        ),
-        "web_search_call" => Some(
-            map.get("action")
-                .map(|action| count_v3_structured_tokens(action, encoder))
-                .unwrap_or(0)
-                + map
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(|status| count_v3_text_tokens(status, encoder))
-                    .unwrap_or(0),
-        ),
-        _ => None,
-    }
-}
-
-fn count_v3_json_value_as_text_tokens(value: &Value, encoder: &CoreBPE) -> usize {
-    let text = serde_json::to_string(value).expect("serde_json::Value serialization cannot fail");
-    count_v3_text_tokens(&text, encoder)
-}
-
-fn count_v3_text_tokens(text: &str, encoder: &CoreBPE) -> usize {
-    if text.trim().is_empty() {
-        return 0;
-    }
-    encoder.count_with_special_tokens(text)
 }
 
 #[cfg(test)]
@@ -495,245 +1052,143 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn v3_token_estimate_uses_o200k_for_gpt4o_family() {
-        let request = json!({
-            "model": "gpt-4o",
-            "messages": [{ "role": "user", "content": "hello world" }]
-        });
-        let tokens = estimate_v3_request_tokens(&request);
-        assert!(tokens > 0 && tokens < 16, "unexpected estimate: {tokens}");
+    fn p5_ws2_large_json_string_tool_output_counts_borrowed_bytes() {
+        let output = serde_json::to_string(&json!({"result":"abcd".repeat(262_144)})).unwrap();
+        let expected = (output.len() / 4) as u64;
+        let request = json!({"input":[{"type":"function_call_output","output":output}]});
+        assert_eq!(estimate_v3_request_tokens(&request), expected);
+        assert_eq!(estimate_v3_current_turn_tokens(&request), expected);
     }
 
     #[test]
-    fn v3_token_estimate_falls_back_to_cl100k_for_unknown_models() {
-        let request = json!({
-            "model": "glm-4.7",
-            "messages": [{ "role": "user", "content": "hello world" }]
-        });
-        assert!(estimate_v3_request_tokens(&request) > 0);
+    fn p5_ws2_structured_numbers_match_decimal_byte_count() {
+        for value in [
+            json!(i64::MIN),
+            json!(u64::MAX),
+            json!(f64::MAX),
+            json!(1.25),
+            json!(-0.0),
+        ] {
+            let mut count = ByteCount::default();
+            count_structured(&value, &mut count);
+            assert_eq!(count.ascii, value.to_string().len());
+            assert_eq!(count.non_ascii, 0);
+        }
     }
 
     #[test]
-    fn v3_token_estimate_counts_tools_and_parameters_as_extras() {
-        let base = json!({
-            "model": "gpt-4o",
-            "messages": [{ "role": "user", "content": "run the tool" }]
-        });
-        let with_extras = json!({
-            "model": "gpt-4o",
-            "messages": [{ "role": "user", "content": "run the tool" }],
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": "get_weather",
-                    "description": "Look up the current weather for a city",
-                    "parameters": { "type": "object", "properties": { "city": { "type": "string" } } }
-                }
-            }],
-            "parameters": { "temperature": 0.7 }
-        });
-        assert!(estimate_v3_request_tokens(&with_extras) > estimate_v3_request_tokens(&base));
+    fn p5_ws2_token_ascii_non_ascii_byte_formula() {
+        for (text, expected) in [("abcd", 1), ("中文", 3), ("abcd中文", 4)] {
+            let mut bytes = ByteCount::default();
+            bytes.add_text(text);
+            assert_eq!(bytes.tokens(), expected);
+            // The request estimator also counts the four-byte role.
+            assert_eq!(
+                estimate_v3_request_tokens(&json!({"messages":[{"role":"user","content":text}]})),
+                expected + 1
+            );
+        }
     }
 
     #[test]
-    fn v3_token_estimate_merges_chat_and_responses_context_with_max() {
-        let long_text = "alpha beta gamma delta ".repeat(64);
-        let chat_only = json!({
-            "model": "gpt-4o",
-            "messages": [{ "role": "user", "content": long_text.clone() }]
-        });
-        let responses_only = json!({
-            "model": "gpt-4o",
-            "input": [{ "role": "user", "content": [{ "type": "input_text", "text": long_text.clone() }] }]
-        });
-        let both = json!({
-            "model": "gpt-4o",
-            "messages": [{ "role": "user", "content": "short" }],
-            "input": [{ "role": "user", "content": [{ "type": "input_text", "text": long_text }] }]
-        });
-        let chat_tokens = estimate_v3_request_tokens(&chat_only);
-        let responses_tokens = estimate_v3_request_tokens(&responses_only);
-        let both_tokens = estimate_v3_request_tokens(&both);
-        assert!(chat_tokens > 0 && responses_tokens > 0);
+    fn p5_ws2_token_current_turn_borrows_chat_slice() {
+        let request = json!({"messages":[{"role":"user","content":"old"},{"role":"assistant","content":"answer"},{"role":"user","content":"current"}]});
+        assert!(estimate_v3_current_turn_tokens(&request) < estimate_v3_request_tokens(&request));
+    }
+
+    #[test]
+    fn p5_ws2_token_current_turn_borrows_responses_slice() {
+        let request = json!({"input":[{"role":"user","content":"old"},{"role":"assistant","content":"answer"},{"role":"user","content":"current"},{"type":"function_call_output","output":"result"}]});
+        assert!(estimate_v3_current_turn_tokens(&request) > 0);
+    }
+
+    #[test]
+    fn p5_ws2_token_gemini_and_prompt_paths_remain_supported() {
         assert!(
-            both_tokens >= responses_tokens,
-            "max merge must keep the larger responses context; both={both_tokens}, responses={responses_tokens}"
+            estimate_v3_current_turn_tokens(
+                &json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}]})
+            ) > 0
         );
+        assert!(estimate_v3_current_turn_tokens(&json!({"prompt":"hello"})) > 0);
     }
 
     #[test]
-    fn v3_token_estimate_omits_media_payload_bytes() {
-        let base = json!({
-            "model": "gpt-4o",
-            "input": [{
-                "role": "user",
-                "content": [{ "type": "input_text", "text": "Describe this image." }]
-            }]
-        });
-        let with_image = json!({
-            "model": "gpt-4o",
-            "input": [{
-                "role": "user",
-                "content": [
-                    { "type": "input_text", "text": "Describe this image." },
-                    {
-                        "type": "input_image",
-                        "image_url": { "url": format!("data:image/png;base64,{}", "A".repeat(1_200_000)) }
+    fn p5_ws2_token_semantic_only_and_anthropic_tool_result_preserve_current_turn() {
+        for base in [
+            json!({}),
+            json!({"input": []}),
+            json!({"input": ""}),
+            json!({"input": "   "}),
+        ] {
+            let mut semantic_only = base;
+            semantic_only["semantics"] = json!({
+                "responses": {
+                    "context": {
+                        "input": [
+                            {"role": "user", "content": "x".repeat(800_000)}
+                        ]
                     }
+                }
+            });
+            assert!(estimate_v3_current_turn_tokens(&semantic_only) >= 180_000);
+        }
+
+        let anthropic_tool_continuation = json!({
+            "messages": [
+                {"role": "user", "content": "y".repeat(800_000)},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}
+            ]
+        });
+        assert!(estimate_v3_current_turn_tokens(&anthropic_tool_continuation) >= 180_000);
+
+        for current in [
+            json!({"type": "input_text", "text": "short"}),
+            json!({"type": "text", "text": "short"}),
+            json!({"type": "OUTPUT_TEXT", "text": "short"}),
+            json!({"type": " output_text ", "text": "short"}),
+        ] {
+            let roleless_current_turn = json!({
+                "input": [
+                    {"role": "user", "content": "z".repeat(800_000)},
+                    {"role": "assistant", "content": "ok"},
+                    current
                 ]
-            }]
-        });
-        let base_tokens = estimate_v3_request_tokens(&base);
-        let image_tokens = estimate_v3_request_tokens(&with_image);
-        assert!(
-            image_tokens <= base_tokens + 8,
-            "media bytes must be omitted; base={base_tokens}, image={image_tokens}"
+            });
+            assert!(estimate_v3_request_tokens(&roleless_current_turn) >= 180_000);
+            assert!(estimate_v3_current_turn_tokens(&roleless_current_turn) < 100);
+        }
+
+        for non_user in [
+            json!({"type": "output_text", "text": "assistant reply"}),
+            json!({"type": "input_audio", "input_audio": {"data": "abc", "format": "wav"}}),
+            json!({"type": "input_video", "video_url": "data:video/mp4;base64,AAAA"}),
+        ] {
+            assert!(!routecodex_v3_route_classifier::is_responses_user_entry(
+                &non_user
+            ));
+            let non_user_turn = json!({
+                "input": [
+                    {"role": "user", "content": "z".repeat(800_000)},
+                    {"role": "assistant", "content": "ok"},
+                    non_user
+                ]
+            });
+            assert!(estimate_v3_current_turn_tokens(&non_user_turn) >= 180_000);
+        }
+
+        let mut key_buf = [0u8; 16];
+        assert_eq!(
+            decode_json_exact_key_cursor(b"image_url", false, &mut key_buf),
+            Some(&b"image_url"[..])
         );
-    }
-
-    #[test]
-    fn v3_token_estimate_counts_instructions() {
-        let base = json!({
-            "model": "gpt-4o",
-            "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }]
-        });
-        let with_instructions = json!({
-            "model": "gpt-4o",
-            "instructions": "You are a meticulous assistant that always answers in French.",
-            "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }]
-        });
-        assert!(estimate_v3_request_tokens(&with_instructions) > estimate_v3_request_tokens(&base));
-    }
-
-    #[test]
-    fn v3_token_estimate_counts_responses_semantic_content_not_protocol_wrapper_keys() {
-        let tool_output = "alpha beta gamma delta ".repeat(24_000);
-        let encrypted_content = "rsn_pollution_".repeat(8_000);
-        let request = json!({
-            "model": "gpt-5.5",
-            "input": [
-                {
-                    "type": "reasoning",
-                    "summary": [{ "type": "summary_text", "text": "small summary" }],
-                    "encrypted_content": encrypted_content
-                },
-                {
-                    "type": "function_call",
-                    "call_id": "call_large",
-                    "name": "exec_command",
-                    "arguments": "{\"cmd\":\"printf hi\"}"
-                },
-                {
-                    "type": "function_call_output",
-                    "call_id": "call_large",
-                    "output": tool_output
-                }
-            ],
-            "tools": [{
-                "type": "function",
-                "name": "exec_command",
-                "parameters": { "type": "object" }
-            }]
-        });
-        let estimate = estimate_v3_request_tokens(&request);
-        assert!(
-            estimate < 120_000,
-            "Responses routing estimate must not count protocol wrapper keys or encrypted_content as context tokens; estimate={estimate}"
+        assert_eq!(
+            decode_json_exact_key_cursor("image_urlé".as_bytes(), false, &mut key_buf),
+            None
         );
-        assert!(
-            estimate > 80_000,
-            "Responses routing estimate must still count real tool output text; estimate={estimate}"
-        );
-    }
-
-    #[test]
-    fn gemini_current_turn_estimate_excludes_history_and_counts_consecutive_users() {
-        let request = json!({"contents": [
-            {"role":"user","parts":[{"text":"old history ".repeat(4000)}]},
-            {"role":"model","parts":[{"text":"old answer"}]},
-            {"role":"user","parts":[{"text":"current request ".repeat(2000)}]},
-            {"role":"user","parts":[{"text":"followup"}]}
-        ]});
-        let full = estimate_v3_request_tokens(&request);
-        let current = estimate_v3_current_turn_tokens(&request);
-        assert!(current > 1000, "current turn must be counted: {current}");
-        assert!(
-            full > current,
-            "history must count only in the full estimate: full={full} current={current}"
-        );
-    }
-
-    #[test]
-    fn v3_current_turn_estimate_excludes_completed_history() {
-        let request = json!({
-            "model": "gpt-5.5",
-            "input": [
-                {"role":"user","content":"alpha beta gamma delta ".repeat(4_000)},
-                {"role":"assistant","content":"history response"},
-                {"role":"user","content":"short current request"}
-            ]
-        });
-
-        let full = estimate_v3_request_tokens(&request);
-        let current = estimate_v3_current_turn_tokens(&request);
-
-        assert!(full > 1_000, "full request estimate lost: {full}");
-        assert!(
-            current < 100,
-            "completed history leaked into current-turn estimate: {current}"
-        );
-    }
-
-    #[test]
-    fn v3_current_turn_estimate_counts_active_tool_segment() {
-        let request = json!({
-            "model": "gpt-5.5",
-            "input": [
-                {"role":"user","content":"short history"},
-                {"role":"assistant","content":"history response"},
-                {"role":"user","content":"inspect the current result"},
-                {
-                    "type":"function_call",
-                    "call_id":"call_current",
-                    "name":"exec_command",
-                    "arguments":"{\"cmd\":\"cargo test\"}"
-                },
-                {
-                    "type":"function_call_output",
-                    "call_id":"call_current",
-                    "output":"alpha beta gamma delta ".repeat(4_000)
-                }
-            ]
-        });
-
-        let current = estimate_v3_current_turn_tokens(&request);
-
-        assert!(
-            current > 1_000,
-            "active current-turn tool output must count toward the estimate: {current}"
-        );
-    }
-
-    #[test]
-    fn v3_current_turn_estimate_merges_consecutive_user_messages() {
-        let request = json!({
-            "model": "gpt-5.5",
-            "input": [
-                {"role":"user","content":"search the first part ".repeat(3_000)},
-                {"role":"user","content":"and the second part"}
-            ]
-        });
-
-        let full = estimate_v3_request_tokens(&request);
-        let current = estimate_v3_current_turn_tokens(&request);
-
-        assert!(
-            current > 1_000,
-            "consecutive user messages must merge into the current-turn estimate: {current}"
-        );
-        assert!(
-            current >= full,
-            "merged current turn must not drop the earlier user message: current={current} full={full}"
+        assert_eq!(
+            decode_json_exact_key_cursor(br#"image_url\u00e9"#, false, &mut key_buf),
+            None
         );
     }
 }

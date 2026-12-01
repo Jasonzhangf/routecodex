@@ -260,32 +260,38 @@ targets = [{kind="provider_model",provider="controlled",model="wire",key="B",pri
         .await;
         entry.script("B", &[Outcome::Account(400, "invalid_request_error"); 4]);
         let mut setup = Vec::new();
-        for index in 0..4 {
+        for index in 0..2 {
             let response =
                 request_model(&entry, &format!("hold-default-{index}"), "default-only").await;
             setup.push(response);
         }
         let held = entry.queue().await;
-        entry.script("A", &[Outcome::Account(401, "authentication_error")]);
+        entry.script("A", &[Outcome::Account(401, "authentication_error"); 3]);
         let final_error = request_model(&entry, "legacy-final", "client").await;
         let healthy_again = request_model(&entry, "legacy-health-neutral", "client").await;
         let calls = entry.calls();
         entry.stop().await;
         for response in setup {
-            response.expect_err(
-                "exhausted setup rejection must terminate transport without HTTP error projection",
+            let (status, body) = response.expect("complete setup rejection projects HTTP");
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap()["error"]["code"],
+                "invalid_request_error"
             );
         }
         assert_eq!(pool(&held, "default")["held"][0]["auth_alias"], "B");
-        final_error.expect_err(
-            "exhausted final 401 must terminate transport without HTTP error projection",
+        let (status, body) = final_error.expect("complete final 401 projects HTTP");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"]["code"],
+            "authentication_error"
         );
         let healthy_again = healthy_again.expect("health-neutral next request");
         assert_eq!(healthy_again.0, StatusCode::OK, "{}", healthy_again.1);
         assert_eq!(text(&healthy_again.1), "A");
         assert_eq!(
             calls,
-            ["B", "B", "B", "B", "A", "A"],
+            ["B", "B", "B", "B", "A", "A", "A", "A"],
             "a held default must neither receive a send nor remove final health neutrality"
         );
     }
@@ -327,7 +333,12 @@ targets=[{{kind="provider_model",provider="controlled",model="wire",key="A",prio
                 "default-only"
             };
             let mut setup = Vec::new();
-            for index in 0..4 {
+            for index in 0..if active_primary { 4 } else { 2 } {
+                if active_primary {
+                    // Only the primary occurrence charges the active queue;
+                    // its legacy successor still observes the retry floor.
+                    entry.script("A", &[Outcome::Account(400, "invalid_request_error"); 3]);
+                }
                 let response =
                     request_model(&entry, &format!("overlap-hold-{index}"), hold_model).await;
                 setup.push((response, entry.calls().len()));
@@ -344,11 +355,20 @@ targets=[{{kind="provider_model",provider="controlled",model="wire",key="A",prio
             let calls = entry.calls();
             entry.stop().await;
             for (index, (response, sends)) in setup.into_iter().enumerate() {
-                response.expect_err("exhausted overlap rejection must terminate transport without HTTP error projection");
+                let (status, body) = response.expect("complete overlap rejection projects HTTP");
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).unwrap()["error"]["code"],
+                    "invalid_request_error"
+                );
                 assert_eq!(
                     sends,
-                    index + 1,
-                    "closed failure excludes the identity across declarations within this request"
+                    if active_primary {
+                        3 * (index + 1)
+                    } else {
+                        [3, 4][index]
+                    },
+                    "the retry floor precedes fourth-failure hold across declarations"
                 );
             }
             assert_eq!(pool(&held, active_pool)["held"][0]["auth_alias"], "A");
@@ -356,7 +376,7 @@ targets=[{{kind="provider_model",provider="controlled",model="wire",key="A",prio
                 legacy_success.expect("independent legacy occurrence remains eligible");
             assert_eq!(legacy_success.0, StatusCode::OK, "{}", legacy_success.1);
             assert_eq!(text(&legacy_success.1), "A");
-            assert_eq!(calls, ["A", "A", "A", "A", "A"]);
+            assert_eq!(calls, vec!["A"; if active_primary { 13 } else { 5 }]);
             assert_eq!(
                 pool(&state_after, active_pool)["held"][0]["auth_alias"],
                 "A",

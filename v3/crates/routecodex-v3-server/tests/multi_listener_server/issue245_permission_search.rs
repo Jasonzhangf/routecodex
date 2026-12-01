@@ -217,7 +217,7 @@ async fn issue245_witness(stream: bool) {
     let base = format!("http://{}", handle.listeners[0].addr);
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(45))
         .build()
         .unwrap();
 
@@ -347,39 +347,28 @@ async fn issue245_witness(stream: bool) {
         .json(&search_request("ISSUE245_EXHAUST", stream))
         .send()
         .await;
-    match exhausted {
-        Ok(mut response) if stream && response.status() == StatusCode::OK => {
-            let mut wire = Vec::new();
-            loop {
-                match response.chunk().await {
-                    Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                    Ok(None) => panic!(
-                        "exhausted SSE request must terminate transport without normal EOF: {}",
-                        String::from_utf8_lossy(&wire)
-                    ),
-                    Err(_) => break,
-                }
-            }
-            let wire_text = String::from_utf8_lossy(&wire);
-            assert!(
-                !wire_text.contains("data:")
-                    && !wire_text.contains("event:")
-                    && !wire_text.contains("\"error\"")
-                    && wire_text
-                        .lines()
-                        .all(|line| line.trim().is_empty() || line.starts_with(':')),
-                "exhausted SSE request must emit only keepalives before closing: {wire_text}"
-            );
+    let response = exhausted.expect("complete final HTTP error must project");
+    assert_eq!(
+        response.status(),
+        if stream {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
         }
-        Ok(response) => {
-            let status = response.status();
-            let body = response.text().await;
-            panic!("exhausted request must terminate transport without client HTTP error, got status={status} body={body:?}");
-        }
-        Err(_) => {}
+    );
+    let wire = response.text().await.unwrap();
+    assert!(
+        wire.contains("Illegal API invocation from an unapproved channel"),
+        "{wire}"
+    );
+    if stream {
+        assert_eq!(wire.matches("event: error").count(), 1, "{wire}");
+        assert!(!wire.contains("response.completed"), "{wire}");
     }
-    capture(&mut receiver, PROVIDER_A).await;
-    capture(&mut receiver, PROVIDER_B).await;
+    for _ in 0..3 {
+        capture(&mut receiver, PROVIDER_A).await;
+        capture(&mut receiver, PROVIDER_B).await;
+    }
     hosted_success(&client, &base, &mut receiver).await;
     assert!(
         receiver.try_recv().is_err(),

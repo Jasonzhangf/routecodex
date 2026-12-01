@@ -527,8 +527,8 @@ async fn idle_timeout_terminates_uncommitted_direct_sse_with_typed_error_and_sur
     eprintln!("e041a3b-red sibling={sibling}");
 
     assert!(
-        elapsed <= Duration::from_millis(2000),
-        "idle request took {elapsed:?}; expected the 250ms provider idle timeout"
+        elapsed <= Duration::from_secs(6),
+        "idle request took {elapsed:?}; expected the retry floor and backoff to finish"
     );
     assert!(
         elapsed >= Duration::from_millis(200),

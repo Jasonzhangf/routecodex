@@ -101,7 +101,7 @@ async fn run_relay_consumer(
     handoff: V3ResponsesProtocolRelayHandoff,
 ) -> RelayOutcome {
     tokio::time::timeout(
-        std::time::Duration::from_secs(8),
+        std::time::Duration::from_secs(30),
         execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff(
             manifest,
             V3OpenAiChatRelayRuntimeInput {
@@ -185,6 +185,19 @@ fn expected_pair() -> Vec<Value> {
         serde_json::to_value(expected_direct_a()).unwrap(),
         serde_json::to_value(expected_relay_b()).unwrap(),
     ]
+}
+
+fn expected_terminal_sources() -> Vec<Value> {
+    let mut sources = expected_pair();
+    let mut relay_a = serde_json::to_value(expected_relay_b()).unwrap();
+    relay_a["message"] = json!("OWNED_A_503_PRIVATE");
+    relay_a["external_error"]["message"] = json!("OWNED_A_503_PRIVATE");
+    relay_a["external_error"]["provider_id"] = json!("alpha");
+    for _ in 0..2 {
+        sources.push(relay_a.clone());
+        sources.push(serde_json::to_value(expected_relay_b()).unwrap());
+    }
+    sources
 }
 
 /// Reads the exact request-qualified artifact and returns `(dirs, artifact)`.

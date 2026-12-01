@@ -799,7 +799,23 @@ fn responses_claude_provider_request_replaces_system_with_claude_code_prompt_blo
             }
         ]
     }))
-    .expect("Claude model Anthropic wire must inject the Claude Code prompt");
+    .expect("standard Anthropic projection must preserve the supplied instructions");
+    assert_eq!(
+        provider_request["system"],
+        "replace this transient instruction"
+    );
+    let provider_request = provider_compat_core::run_req_outbound_stage3_compat(
+        provider_compat_core::ReqOutboundCompatInput {
+            payload: provider_request,
+            adapter_context: provider_compat_core::AdapterContext {
+                provider_protocol: Some("anthropic-messages".into()),
+                ..Default::default()
+            },
+            explicit_profile: Some("anthropic:claude-cli".into()),
+        },
+    )
+    .expect("Claude CLI private compat must inject the prompt")
+    .payload;
 
     let system = provider_request["system"]
         .as_array()
