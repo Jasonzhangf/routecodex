@@ -3648,9 +3648,9 @@ Manifest: `docs/architecture/dagpipe/v3.operation_runner.response.graph.json`
 ```mermaid
 flowchart TD
   subgraph c_87_v3_operation_runner_dagpipe_response_m_v3_runtime["v3-runtime"]
-    c_87_v3_operation_runner_dagpipe_response_6["v3-runtime<br/>run_precompiled_response_graph<br/><small>routecodex-v3-runtime/src/operation_runner/precompiled.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_9["v3-runtime<br/>execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_10["v3-runtime<br/>begin_refill_execution<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_7["v3-runtime<br/>run_precompiled_response_graph<br/><small>routecodex-v3-runtime/src/operation_runner/precompiled.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_10["v3-runtime<br/>execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_11["v3-runtime<br/>begin_refill_execution<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
   end
   subgraph c_87_v3_operation_runner_dagpipe_response_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
     c_87_v3_operation_runner_dagpipe_response_0["v3-runtime::hub_v1<br/>normalize_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small>"]
@@ -3659,15 +3659,16 @@ flowchart TD
     c_87_v3_operation_runner_dagpipe_response_3["v3-runtime::hub_v1<br/>govern_v3_hub_relay_response_via_operator<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small>"]
     c_87_v3_operation_runner_dagpipe_response_4["v3-runtime::hub_v1<br/>run_json_response_hooks_with_invocation_source<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small>"]
     c_87_v3_operation_runner_dagpipe_response_5["v3-runtime::hub_v1<br/>build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload<br/><small>routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_7["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_8["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_6["v3-runtime::hub_v1<br/>run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_8["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_9["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small>"]
   end
   c_87_v3_operation_runner_dagpipe_response_0 -->|v3-op-runner-resp-01<br/>V3OperationRunnerCompatResponse → V3OperationRunnerNormalizeResponse| c_87_v3_operation_runner_dagpipe_response_1
   c_87_v3_operation_runner_dagpipe_response_2 -->|v3-op-runner-resp-02<br/>V3OperationRunnerNormalizeResponse → V3OperationRunnerGovernResponse| c_87_v3_operation_runner_dagpipe_response_3
   c_87_v3_operation_runner_dagpipe_response_4 -->|v3-op-runner-resp-03<br/>V3OperationRunnerGovernResponse → V3OperationRunnerInverseProjectClient| c_87_v3_operation_runner_dagpipe_response_5
-  c_87_v3_operation_runner_dagpipe_response_4 -->|v3-op-runner-resp-04<br/>V3OperationRunnerInverseProjectClient → V3OperationRunnerFrameClient| c_87_v3_operation_runner_dagpipe_response_6
-  c_87_v3_operation_runner_dagpipe_response_7 -->|v3-op-runner-refill-reentry-relay-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_8
-  c_87_v3_operation_runner_dagpipe_response_9 -->|v3-op-runner-refill-reentry-direct-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_10
+  c_87_v3_operation_runner_dagpipe_response_6 -->|v3-op-runner-resp-04<br/>V3OperationRunnerInverseProjectClient → V3OperationRunnerFrameClient| c_87_v3_operation_runner_dagpipe_response_7
+  c_87_v3_operation_runner_dagpipe_response_8 -->|v3-op-runner-refill-reentry-relay-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_9
+  c_87_v3_operation_runner_dagpipe_response_10 -->|v3-op-runner-refill-reentry-direct-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_11
 ```
 
 | Step | Node edge | Status | Caller | Callee | Owner |
@@ -3675,7 +3676,7 @@ flowchart TD
 | `v3-op-runner-resp-01` | `V3OperationRunnerCompatResponse` → `V3OperationRunnerNormalizeResponse` | runtime_bound | normalize_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id<br/><small>routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-resp-02` | `V3OperationRunnerNormalizeResponse` → `V3OperationRunnerGovernResponse` | runtime_bound | V3HubRelayResponseHookRegistry::govern<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | govern_v3_hub_relay_response_via_operator<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-resp-03` | `V3OperationRunnerGovernResponse` → `V3OperationRunnerInverseProjectClient` | runtime_bound | run_json_response_hooks_with_invocation_source<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small> | build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload<br/><small>routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs</small> | `v3.unified_operation_runner_design` |
-| `v3-op-runner-resp-04` | `V3OperationRunnerInverseProjectClient` → `V3OperationRunnerFrameClient` | runtime_bound | run_json_response_hooks_with_invocation_source<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small> | run_precompiled_response_graph<br/><small>routecodex-v3-runtime/src/operation_runner/precompiled.rs</small> | `v3.unified_operation_runner_design` |
+| `v3-op-runner-resp-04` | `V3OperationRunnerInverseProjectClient` → `V3OperationRunnerFrameClient` | runtime_bound | run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | run_precompiled_response_graph<br/><small>routecodex-v3-runtime/src/operation_runner/precompiled.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-refill-reentry-relay-01` | `V3OperationRunnerGovernResponse` → `V3OperationRunnerCaptureClientJson` | runtime_bound | execute_v3_responses_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs</small> | execute_v3_responses_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-refill-reentry-direct-01` | `V3OperationRunnerGovernResponse` → `V3OperationRunnerCaptureClientJson` | runtime_bound | execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small> | begin_refill_execution<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small> | `v3.unified_operation_runner_design` |
 
