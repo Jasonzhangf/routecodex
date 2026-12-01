@@ -817,11 +817,15 @@ async fn final_provider_error_stays_health_neutral_and_terminal() {
         &ErrorTransport,
     )
     .await
-    .expect("a final eligible provider failure must terminate without recovery wait");
-    assert_eq!(output.provider_failure_attempts.len(), 1);
+    .expect("a final eligible provider failure must terminate after the three-failure floor");
+    assert_eq!(output.provider_failure_attempts.len(), 3);
+    assert!(output
+        .provider_failure_attempts
+        .iter()
+        .all(|failure| failure.cooldown_until_ms.is_none()));
     let failure = output
         .provider_failure_attempts
-        .first()
+        .last()
         .expect("the final provider attempt must be recorded");
     assert_eq!(failure.status, 429);
     assert_eq!(failure.health_state, "last_candidate_terminal");
@@ -831,10 +835,10 @@ async fn final_provider_error_stays_health_neutral_and_terminal() {
     assert!(
         matches!(
             output.terminal_disposition,
-            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(ref witness))
+            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(ref witness))
                 if witness.status() == 429
         ),
-        "the final real provider 429 must stay internal for diagnostics after passthrough retirement"
+        "the complete final provider 429 must qualify for protocol projection"
     );
     assert!(
         output

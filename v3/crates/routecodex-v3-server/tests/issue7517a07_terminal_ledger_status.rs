@@ -352,7 +352,7 @@ impl Entry {
 }
 
 async fn start() -> Entry {
-    start_with(300, 5000, 5000).await
+    start_with(15000, 5000, 5000).await
 }
 
 async fn start_with(residence_ms: u64, request_timeout_ms: u64, first_frame_ms: u64) -> Entry {
@@ -805,7 +805,7 @@ async fn issue7517a07_body_timeout_not_provider_502() {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     // The fixture fails the upstream body read directly, before the idle guard.
-    let entry = start_with(3000, 600, 500).await;
+    let entry = start_with(15000, 600, 500).await;
     let server_port = entry.handle.listeners[0].addr.port();
 
     let client = reqwest::Client::builder()
@@ -881,36 +881,16 @@ async fn issue7517a07_genuine_provider_502_keeps_502() {
         .json(&json!({
             "model": CLIENT_MODEL,
             "input": "provider-502 genuine 502 regression",
-            "stream": true
+            "stream": false
         }))
         .send()
         .await;
-    let err = match response {
-        Ok(mut reply) => {
-            assert_eq!(reply.status(), StatusCode::OK);
-            let mut wire = Vec::new();
-            let stream_err = loop {
-                match reply.chunk().await {
-                    Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                    Ok(None) => panic!("the final real Provider HTTP 502 must break transport without normal EOF: {}", String::from_utf8_lossy(&wire)),
-                    Err(error) => break error,
-                }
-            };
-            let wire_text = String::from_utf8_lossy(&wire);
-            assert!(
-                !wire_text.contains("data:")
-                    && !wire_text.contains("event:")
-                    && !wire_text.contains("\"error\"")
-                    && wire_text
-                        .lines()
-                        .all(|line| line.trim().is_empty() || line.starts_with(':')),
-                "exhausted SSE stream must contain only keepalives before termination: {wire_text}"
-            );
-            stream_err
-        }
-        Err(error) => error,
-    };
-    eprintln!("[issue7517a07-502] client_outcome=transport_break({err})");
+    let response = response.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        response.text().await.unwrap(),
+        r#"{"error":{"type":"server_error","message":"controlled provider 502"}}"#
+    );
 
     let path = request_records_path(&home, server_port);
     let rows = wait_terminal(&path, Duration::from_secs(15)).await;
@@ -922,7 +902,7 @@ async fn issue7517a07_genuine_provider_502_keeps_502() {
     );
     let kept = terminals.iter().any(|terminal| {
         terminal["meta"]["provider_status"] == json!(502)
-            && terminal["meta"]["error_category"] == json!("http_502")
+            && terminal["meta"]["error_category"] == json!("provider_http_502")
     });
     assert!(
         kept,

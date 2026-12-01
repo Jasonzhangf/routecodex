@@ -221,16 +221,20 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         }))
         .send()
         .await;
-    // Final provider HTTP error passthrough is retired: exhaustion breaks only
-    // client transport without projecting upstream error status or payload.
-    error_result.expect_err(
-        "the final Gemini provider error must break transport without reaching the client",
+    let error_response = error_result.unwrap();
+    assert_eq!(error_response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        error_response.text().await.unwrap(),
+        r#"{"error":{"code":429,"message":"controlled rate limit","status":"RESOURCE_EXHAUSTED"}}"#
     );
-    let _error_capture = captures_rx.recv().await.unwrap();
-    while tokio::time::timeout(Duration::from_millis(25), captures_rx.recv())
-        .await
-        .is_ok()
-    {}
+    for _ in 0..3 {
+        let capture = captures_rx.recv().await.unwrap();
+        assert_eq!(capture.body["contents"][0]["parts"][0]["text"], "fail");
+    }
+    assert!(
+        captures_rx.try_recv().is_err(),
+        "exhaustion requires exactly three failed attempts"
+    );
 
     let opaque_business = json!({"route":"business-route","requiredCapabilities":["read"]});
     let isolation_response = client

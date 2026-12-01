@@ -229,7 +229,7 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     );
 
     // 6. At the extended deadline the pinned identity may try again and
-    //    terminate transport without client error passthrough. Its sibling stays independent.
+    //    project the final HTTP error. Its sibling stays independent.
     schedule_real_trial(&client, &base).await;
     clock.0.store(extended_deadline + 1, Ordering::SeqCst);
     let exhausted = tokio::spawn(send_for_outcome(
@@ -262,12 +262,9 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     match timeout(Duration::from_secs(5), exhausted).await {
         Err(_) => panic!("singleton terminal failure must not wait for future recovery"),
         Ok(Err(join_error)) => panic!("exhausted request task must not fail: {join_error}"),
-        Ok(Ok(ClientOutcome::TransportBreak)) => {}
+        Ok(Ok(ClientOutcome::TransportBreak)) => panic!("complete final HTTP error must project"),
         Ok(Ok(ClientOutcome::Response(response))) => {
-            panic!(
-                "exhausted singleton must break transport without client HTTP error: status={}",
-                response.status()
-            );
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         }
     }
 

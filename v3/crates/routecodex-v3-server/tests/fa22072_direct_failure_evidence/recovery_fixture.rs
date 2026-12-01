@@ -247,7 +247,7 @@ pub(super) async fn raw_post_chat(port: u16, body: &Value) -> Vec<u8> {
         .unwrap();
     socket.flush().await.unwrap();
     let mut bytes = Vec::new();
-    let result = tokio::time::timeout(Duration::from_secs(3), socket.read_to_end(&mut bytes))
+    let result = tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut bytes))
         .await
         .expect("exhausted request transport must close without waiting for recovery");
     if let Err(error) = result {

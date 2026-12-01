@@ -181,7 +181,7 @@ async fn upstream(
 ) -> Response<Body> {
     let turn = peer.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     assert_provider_declaration(&body, peer.case);
-    let output = if turn == 0 {
+    let output = if turn == 0 || peer.case == DsmlCase::MinimaxPartial {
         if peer.case.plain_invoke() {
             let text = if peer.case == DsmlCase::PlainInvokeProse {
                 format!("{PLAIN_INVOKE_TEXT}{INVOKE_PROSE}")
@@ -1297,7 +1297,7 @@ async fn responses_direct_dsml_f665809_partial_attempt_exhaustion_is_transport_f
                 }
             }
         }
-        assert_eq!(peer.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(peer.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         let health = reqwest::get(format!("http://{}/health", handle.listeners[0].addr))
             .await
             .unwrap();

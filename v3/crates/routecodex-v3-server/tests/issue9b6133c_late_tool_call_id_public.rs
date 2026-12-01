@@ -465,42 +465,26 @@ async fn responses_relay_preserves_late_tool_call_ids_through_execution_and_foll
         .json(&mismatched_followup)
         .send()
         .await;
-    let err = tokio::time::timeout(Duration::from_secs(10), async {
-        match rejected_response {
-            Ok(mut response) => {
-                assert_eq!(response.status(), StatusCode::OK);
-                let mut wire = Vec::new();
-                let stream_err = loop {
-                    match response.chunk().await {
-                        Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                        Ok(None) => panic!("mismatched follow-up upstream 400 must break transport cleanly without normal EOF: {}", String::from_utf8_lossy(&wire)),
-                        Err(error) => break error,
-                    }
-                };
-                let wire_text = String::from_utf8_lossy(&wire);
-                assert!(
-                    !wire_text.contains("data:")
-                        && !wire_text.contains("event:")
-                        && !wire_text.contains("\"error\"")
-                        && wire_text
-                            .lines()
-                            .all(|line| line.trim().is_empty() || line.starts_with(':')),
-                    "exhausted SSE stream must contain only keepalives before termination: {wire_text}"
-                );
-                stream_err
-            }
-            Err(error) => error,
-        }
-    })
-    .await
-    .expect("mismatched follow-up must settle");
-    let _ = err;
+    let response = rejected_response.expect("complete final HTTP error must be projected");
+    assert_eq!(response.status(), StatusCode::OK);
+    let wire = tokio::time::timeout(Duration::from_secs(10), response.text())
+        .await
+        .expect("mismatched follow-up must settle")
+        .expect("projected error SSE must finish");
+    let events = response_sse_events(&wire);
+    assert_eq!(
+        events.len(),
+        1,
+        "only the final provider error is projected: {wire}"
+    );
+    assert_eq!(events[0]["type"], "error");
     let rejected_upstream = received_capture(&mut captures, "mismatched follow-up").await;
     let reason = rejected_upstream
         .rejection
         .as_deref()
         .expect("controlled provider must reject mismatched paired tool history");
     assert!(reason.contains("controlled upstream history mismatch"));
+    assert_eq!(events[0]["error"]["message"], reason);
     let mut expected_mismatched_history = expected_tool_history();
     expected_mismatched_history[2]["content"] = json!("wrong late id");
     assert_eq!(
@@ -508,6 +492,14 @@ async fn responses_relay_preserves_late_tool_call_ids_through_execution_and_foll
         expected_mismatched_history,
         "the provider must receive the non-empty history with the mismatched result"
     );
+    for _ in 1..3 {
+        let retry = received_capture(&mut captures, "mismatched retry").await;
+        assert_eq!(retry.rejection.as_deref(), Some(reason));
+        assert_eq!(
+            submitted_tool_history(&retry.body),
+            expected_mismatched_history
+        );
+    }
 
     let followup = json!({
         "model":CLIENT_MODEL,

@@ -241,12 +241,18 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
     clock.0.store(until + 10_000, Ordering::SeqCst);
 
     for _ in 0..2 {
-        client
+        clock.0.fetch_add(3_600_000, Ordering::SeqCst);
+        let response = client
             .post(format!("{}/v1/responses", managed.base))
             .json(&json!({"model":"primary.test","input":"terminal trial failure","stream":false}))
             .send()
             .await
-            .expect_err("terminal trial exhaustion must break transport without client HTTP error");
+            .expect("complete terminal trial failure projects its HTTP witness");
+        assert_eq!(response.status(), 503);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"error":{"message":"terminal trial failure"}})
+        );
         assert_eq!(
             timeout(Duration::from_secs(5), rx.recv())
                 .await
@@ -539,14 +545,26 @@ async fn direct_trial_uses_successor_window_at_failure_public_http() {
                 ("Bearer spare-secret".into(), false)
             );
         } else {
-            response.expect_err("closed successor must break transport without projecting 503");
+            let response =
+                response.expect("closed successor retains the complete final HTTP witness");
+            assert_eq!(response.status(), 503);
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"error":{"message":"upstream is still unavailable"}})
+            );
             assert!(rx.try_recv().is_err());
-            client
+            clock.0.fetch_add(3_600_000, Ordering::SeqCst);
+            let response = client
                 .post(format!("{}/v1/responses", managed.base))
                 .json(&json!({"model":"primary.test","input":"terminal trial failure","stream":false}))
                 .send()
                 .await
-                .expect_err("the final trial must preserve immediate eligibility and break transport");
+                .expect("the final trial must preserve immediate eligibility and project HTTP");
+            assert_eq!(response.status(), 503);
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({"error":{"message":"terminal trial failure"}})
+            );
             assert_eq!(
                 rx.try_recv().unwrap(),
                 ("Bearer controlled-secret".into(), false)
@@ -1431,13 +1449,13 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         };
         assert!(settled.contains(expected_key));
     }
-    if refusal_status == 401 {
+    if refusal_status == 401 && (!in_flight_success || late_business_failure) {
         assert!(
             pool_entries(&client, managed.pool_url())
                 .await
                 .iter()
                 .any(|entry| entry["provider_id"] == provider_id && entry["auth_alias"] == "key"),
-            "an older attempt cannot clear the current episode"
+            "an older failed attempt cannot clear the current episode"
         );
         assert!(business(&client, &managed).await.contains("spare-secret"));
 
@@ -1465,6 +1483,17 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
             .await
             .iter()
             .all(|entry| entry["provider_id"] != provider_id || entry["auth_alias"] != "key"));
+    } else if refusal_status == 401 {
+        assert!(
+            pool_entries(&client, managed.pool_url())
+                .await
+                .iter()
+                .all(|entry| entry["provider_id"] != provider_id || entry["auth_alias"] != "key"),
+            "matching accepted business success clears the exact cooldown"
+        );
+        assert!(business(&client, &managed)
+            .await
+            .contains("controlled-secret"));
     } else if refusal_status == 503 {
         assert!(business(&client, &managed)
             .await

@@ -153,10 +153,11 @@ fn evidence_body_text(evidence: &Value) -> String {
 }
 
 fn assert_final_http_error(outcome: &ClientOutcome, evidence: &Value, expected_status: u16) {
-    assert!(
-        matches!(outcome, ClientOutcome::TransportError(_)),
-        "final exhaustion must terminate transport without client error projection: {outcome:?}"
-    );
+    let ClientOutcome::Http { status, body } = outcome else {
+        panic!("final provider HTTP error must project its external witness: {outcome:?}");
+    };
+    assert_eq!(*status, expected_status);
+    assert_eq!(body, &evidence_body_text(evidence));
     assert_eq!(evidence["kind"], "external_http");
     assert_eq!(evidence["status"], expected_status);
     assert_eq!(
@@ -1221,7 +1222,7 @@ async fn issue0afb440_idle_timeout_after_recovery_relay() {
 }
 
 async fn wait_for_terminal_evidence(samples_root: &std::path::Path) -> Value {
-    for _ in 0..200 {
+    for _ in 0..2400 {
         if let Ok(entries) = std::fs::read_dir(samples_root) {
             for entry in entries.flatten() {
                 let path = entry.path().join("provider-terminal.json");
@@ -1238,7 +1239,7 @@ async fn wait_for_terminal_evidence(samples_root: &std::path::Path) -> Value {
 }
 
 async fn wait_for_failed_attempt_evidence(samples_root: &std::path::Path) -> Value {
-    for _ in 0..200 {
+    for _ in 0..800 {
         if let Ok(entries) = std::fs::read_dir(samples_root) {
             for entry in entries.flatten() {
                 let path = entry.path().join("provider-failed-attempts.json");
@@ -1708,7 +1709,7 @@ targets = [{ kind = "provider_model", provider = "only", model = "model", key = 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn final_provider_final_key_projects_real_http_error() {
-    let (home, _guard) = TEST_LOCK.lock().await;
+    let (_home, _guard) = TEST_LOCK.lock().await;
     std::env::set_var(AUTH_ENV, AUTH_SECRET);
     let peer = spawn_peer("final").await;
     peer.rejected_keys
@@ -1727,11 +1728,8 @@ targets = [{ kind = "provider_model", provider = "final", model = "model", key =
     .await
     .unwrap();
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
-    let port = handle.listeners[0].addr.port();
-
     let outcome = send_request(&client(), &endpoint, "target").await;
     let captures = peer.captures.lock().await.clone();
-    let evidence = wait_for_terminal_evidence(&home.codex_samples_root(port)).await;
     handle.shutdown().await;
     stop_peer(peer).await;
     std::env::remove_var(AUTH_ENV);
@@ -1741,10 +1739,17 @@ targets = [{ kind = "provider_model", provider = "final", model = "model", key =
             .iter()
             .filter(|capture| capture.input == "target")
             .count(),
-        1,
-        "the only declared key must be attempted exactly once: {captures:?}"
+        3,
+        "the only declared key must satisfy the three-failure retry floor: {captures:?}"
     );
-    assert_final_http_error(&outcome, &evidence, 418);
+    let ClientOutcome::Http { status, body } = outcome else {
+        panic!("final provider must project its complete HTTP witness: {outcome:?}");
+    };
+    assert_eq!(status, 418);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"error":{"message":"owned-real-key-failure","http_status":418}})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1814,28 +1819,39 @@ targets = [{ kind = "provider_model", provider = "final429", model = "model", ke
                 .iter()
                 .filter(|capture| capture.input == input)
                 .count(),
-            1,
-            "the final key must receive one attempt for each new request: {input}"
+            3,
+            "the final key must satisfy the retry floor for each new request: {input}"
         );
         assert_final_http_error(outcome, &terminal, 429);
     }
     let attempts = failed_attempts["attempts"]
         .as_array()
         .expect("failed attempts must be an array");
-    assert_eq!(attempts.len(), 1, "{failed_attempts}");
+    assert_eq!(attempts.len(), 3, "{failed_attempts}");
     assert_eq!(
-        attempts[0]["health_state"], "last_candidate_terminal",
+        attempts
+            .last()
+            .and_then(|attempt| attempt["health_state"].as_str()),
+        Some("last_candidate_terminal"),
         "the final 429 identity must stay health-neutral: {failed_attempts}"
     );
     let entries = pool["entries"].as_array().expect("cooldown entries");
-    assert!(
-        entries.iter().all(|entry| {
-            !(entry["provider_id"] == "final429"
+    let matching_entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry["provider_id"] == "final429"
                 && entry["interface_id"] == "default"
                 && entry["auth_alias"].as_str() == Some("key")
-                && entry["model_id"].as_str() == Some("model"))
-        }),
-        "the final 429 exact identity must not acquire a cooldown/probe/recovery entry: {entries:?}"
+                && entry["model_id"].as_str() == Some("model")
+        })
+        .collect();
+    assert_eq!(matching_entries.len(), 1, "{entries:?}");
+    // The first two failures in each request precede the retry floor and
+    // count toward health. The third, terminal failure remains neutral.
+    assert_eq!(
+        matching_entries[0]["failure_count"],
+        outcomes.len() * 2,
+        "only non-terminal retry failures may affect health: {entries:?}"
     );
 }
 
@@ -1895,7 +1911,7 @@ targets = [
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn last_of_two_failing_keys_projects_only_its_own_error() {
-    let (home, _guard) = TEST_LOCK.lock().await;
+    let (_home, _guard) = TEST_LOCK.lock().await;
     std::env::set_var(AUTH_ENV, AUTH_SECRET);
     std::env::set_var(SECOND_AUTH_ENV, SECOND_AUTH_SECRET);
     let peer = spawn_peer("finalkeys").await;
@@ -1917,19 +1933,24 @@ targets = [
   { kind = \"provider_model\", provider = \"finalkeys\", model = \"model\", key = \"key2\", priority = 1 }
 ]
 ";
-    let handle = spawn_v3_server_aggregate(manifest_with_provider_blocks(
+    // Both keys must reach three failures, including the 1/2/5/10-second
+    // retry backoffs, before the final complete HTTP error can be projected.
+    let handle = spawn_v3_server_aggregate(manifest_with_execution(
         free_port(),
+        &test_declaration(false),
         &provider_blocks,
         route_pools,
+        "attempt_store = { residence_timeout_ms = 30000 }",
     ))
     .await
     .unwrap();
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
-    let port = handle.listeners[0].addr.port();
-
-    let outcome = send_request(&client(), &endpoint, "target").await;
+    let retry_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(40))
+        .build()
+        .unwrap();
+    let outcome = send_request(&retry_client, &endpoint, "target").await;
     let captures = peer.captures.lock().await.clone();
-    let evidence = wait_for_terminal_evidence(&home.codex_samples_root(port)).await;
     handle.shutdown().await;
     stop_peer(peer).await;
     std::env::remove_var(AUTH_ENV);
@@ -1944,11 +1965,22 @@ targets = [
         keys,
         [
             &format!("Bearer {AUTH_SECRET}"),
+            &format!("Bearer {SECOND_AUTH_SECRET}"),
+            &format!("Bearer {AUTH_SECRET}"),
+            &format!("Bearer {SECOND_AUTH_SECRET}"),
+            &format!("Bearer {AUTH_SECRET}"),
             &format!("Bearer {SECOND_AUTH_SECRET}")
         ],
-        "the first failed key and final key must each be attempted once in order"
+        "each candidate remains eligible through the request failure floor"
     );
-    assert_final_http_error(&outcome, &evidence, 418);
+    let ClientOutcome::Http { status, body } = outcome else {
+        panic!("final key must project its complete HTTP witness: {outcome:?}");
+    };
+    assert_eq!(status, 418);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"error":{"message":"owned-real-key-failure","http_status":418}})
+    );
 }
 
 async fn run_issue0afb440_ninth_visible_candidate(relay: bool) {

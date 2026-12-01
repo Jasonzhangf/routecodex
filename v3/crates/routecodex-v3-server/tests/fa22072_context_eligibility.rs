@@ -280,8 +280,8 @@ async fn context_estimate_exceeded_reaches_default_provider_for_alias_and_model(
             .as_u64()
             .unwrap();
         assert!(
-            tokens <= 1000 && tokens * 2 > 1000,
-            "fixture must exceed only the scaled context window: {tokens}"
+            tokens > 1000,
+            "fixture must exceed the scaled context window: {tokens}"
         );
         let (status, body) = outcome.unwrap_or_else(|error| {
             panic!("{request_model}: healthy provider must receive the request: {error}")

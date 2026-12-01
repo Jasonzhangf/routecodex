@@ -93,9 +93,10 @@ async fn fa22072_pinned_direct_step5_known_failure_evidence_public_entry() {
             .iter()
             .filter(|c| c.body.to_string().contains(&marker))
             .collect();
-        if business.len() != 1 {
+        let expected_business = if drop { 3 } else { 1 };
+        if business.len() != expected_business {
             controls.push(format!(
-                "case{case}: pinned single candidate must send exactly one business request, got {}",
+                "case{case}: pinned candidate must send {expected_business} business requests, got {}",
                 business.len()
             ));
         }
@@ -163,12 +164,14 @@ async fn fa22072_pinned_direct_step5_known_failure_evidence_public_entry() {
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let attempt_ok = evidence.as_ref().is_some_and(|a| {
                 a["attempts"].as_array().is_some_and(|attempts| {
-                    attempts.len() == 1
-                        && attempts[0]["diagnostic_source"]["source_kind"] == "provider_failure"
-                        && attempts[0]["diagnostic_source"]["message"]
-                            .as_str()
-                            .is_some_and(|s| !s.is_empty() && s != "provider_error")
-                        && attempts[0]["provider_status"].is_null()
+                    attempts.len() == 3
+                        && attempts.iter().all(|attempt| {
+                            attempt["diagnostic_source"]["source_kind"] == "provider_failure"
+                                && attempt["diagnostic_source"]["message"]
+                                    .as_str()
+                                    .is_some_and(|s| !s.is_empty() && s != "provider_error")
+                                && attempt["provider_status"].is_null()
+                        })
                 })
             });
             let terminal_ok = evidence

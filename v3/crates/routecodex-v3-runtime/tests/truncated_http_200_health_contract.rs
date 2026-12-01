@@ -323,8 +323,13 @@ async fn truncated_http_200_keeps_last_candidate_health_neutral() {
         .observability
         .as_ref()
         .expect("console observability");
-    assert_eq!(observability.provider_failure_events.len(), 1);
-    let event = &observability.provider_failure_events[0];
+    assert_eq!(observability.provider_failure_events.len(), 3);
+    assert_eq!(transport.captures.lock().unwrap().len(), 3);
+    assert!(observability
+        .provider_failure_events
+        .iter()
+        .all(|event| event.failure_count == 0 && event.cooldown_until_ms.is_none()));
+    let event = observability.provider_failure_events.last().unwrap();
     assert_eq!(event.provider_key, "limited:default:key1:gpt-5.5");
     assert_eq!(event.status, 502);
     assert_eq!(event.health_state, "request_local_provider_compat");
@@ -377,12 +382,15 @@ async fn complete_http_502_is_health_neutral_when_it_is_the_last_candidate() {
     .expect("a last-candidate HTTP error must project a typed terminal");
 
     assert_eq!(output.status, 502);
+    assert!(matches!(output.terminal_disposition,
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(ref witness))
+            if witness.status() == 502 && witness.body() == b"upstream gateway failure"));
     let observability = output
         .observability
         .as_ref()
         .expect("console observability");
-    assert_eq!(observability.provider_failure_events.len(), 1);
-    let event = &observability.provider_failure_events[0];
+    assert_eq!(observability.provider_failure_events.len(), 3);
+    let event = observability.provider_failure_events.last().unwrap();
     assert_eq!(event.provider_key, "limited:default:key1:gpt-5.5");
     assert_eq!(event.external_error_status, Some(502));
     assert_eq!(event.health_state, "last_candidate_terminal");

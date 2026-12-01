@@ -639,7 +639,7 @@ targets = [
 }
 
 #[tokio::test]
-async fn final_only_account_errors_count_once_each_until_fourth_failure_hold() {
+async fn final_only_account_errors_project_until_fourth_failure_hold() {
     let _home = LOCK.lock().await;
     for chat in paths() {
         for (status, code) in [
@@ -650,7 +650,7 @@ async fn final_only_account_errors_count_once_each_until_fourth_failure_hold() {
             let entry = Entry::start_with_members("active_queue", 3, "hold", chat, &["A"]).await;
             entry.script("A", &[Outcome::Account(status, code); 4]);
             let mut responses = Vec::new();
-            for request in 0..4 {
+            for request in 0..2 {
                 responses.push(
                     entry
                         .send(&format!("single-{request}"), json!("controlled input"))
@@ -664,9 +664,12 @@ async fn final_only_account_errors_count_once_each_until_fourth_failure_hold() {
             let calls = entry.calls();
             entry.stop().await;
             for response in responses {
-                assert!(
-                    response.is_err(),
-                    "exhausted sole-candidate HTTP {status} must break transport without client error projection: {response:?}"
+                let (actual, body) =
+                    response.expect("complete account error projects its HTTP witness");
+                assert_eq!(actual.as_u16(), status);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).unwrap(),
+                    json!({"error":{"message":"controlled account failure","type":code,"code":code}})
                 );
             }
             assert_eq!(calls, ["A", "A", "A", "A"]);
@@ -1035,15 +1038,18 @@ async fn nonretryable_http_failures_accumulate_without_unchanged_same_key_retrie
 async fn exhausted_final_complete_http_error_preserves_actual_status_and_body() {
     let _home = LOCK.lock().await;
     for chat in paths() {
-        let entry = Entry::start("active_queue", 3, "tail", chat).await;
+        let entry = Entry::start("active_queue", 3, "hold", chat).await;
         entry.script("A", &[Outcome::Http(500); 4]);
         entry.script("B", &[Outcome::Http(503); 4]);
         let response = entry.send("final-http", json!("controlled input")).await;
         let calls = entry.calls();
         entry.stop().await;
-        assert!(
-            response.is_err(),
-            "exhausted complete HTTP error must terminate transport without client projection: {response:?}"
+        let (status, body) =
+            response.expect("complete final HTTP error projects its actual witness");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"error":{"message":"ordinary controlled upstream failure alias=B status=503","type":"server_error"}})
         );
         assert_eq!(calls, ["A", "A", "A", "A", "B", "B", "B", "B"]);
     }
@@ -1053,7 +1059,7 @@ async fn exhausted_final_complete_http_error_preserves_actual_status_and_body() 
 async fn actual_final_truncation_never_projects_an_earlier_http_error_or_cycles() {
     let _home = LOCK.lock().await;
     for chat in paths() {
-        let entry = Entry::start("active_queue", 3, "tail", chat).await;
+        let entry = Entry::start("active_queue", 3, "hold", chat).await;
         entry.script("A", &[Outcome::Http(500); 4]);
         entry.script("B", &[Outcome::Truncated; 4]);
         let response = entry.send("terminal", json!("controlled input")).await;

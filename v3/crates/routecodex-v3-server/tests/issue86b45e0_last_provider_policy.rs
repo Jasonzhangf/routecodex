@@ -80,6 +80,23 @@ struct ClientResponse {
     body: String,
 }
 
+fn assert_final_http_error(reply: Result<ClientResponse, reqwest::Error>) {
+    let reply = reply.expect("complete final HTTP error must be projected");
+    let body: Value = if reply.status == StatusCode::OK {
+        assert!(reply.body.contains("event: error\n"), "{}", reply.body);
+        let payload = reply
+            .body
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("projected SSE error payload");
+        serde_json::from_str(payload).expect("provider error SSE JSON")
+    } else {
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        serde_json::from_str(&reply.body).expect("provider error JSON")
+    };
+    assert_eq!(body["error"]["message"], "controlled provider failure");
+}
+
 impl Entry {
     async fn start(two: bool) -> Self {
         Self::start_with_b_failure(two, false).await
@@ -152,7 +169,7 @@ targets = {targets}
     }
     async fn request_stream(&self, stream: bool) -> Result<String, reqwest::Error> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .build()
             .unwrap();
         client
@@ -165,7 +182,7 @@ targets = {targets}
     }
     async fn request_response(&self, stream: bool) -> Result<ClientResponse, reqwest::Error> {
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .build()
             .unwrap();
         let response = client
@@ -237,18 +254,15 @@ async fn i86_single_stale_cooldown_bypass() {
     let second = entry.a.calls.load(Ordering::SeqCst);
     entry.stop().await;
     assert_eq!(
-        first, 1,
+        first, 3,
         "single candidate's old automatic cooldown must not block real business send"
     );
     assert_eq!(
-        second, 2,
-        "a new request must send again without retrying the failed request"
+        second, 6,
+        "each new request must exhaust the three-failure floor independently"
     );
     for reply in [one, two] {
-        assert!(
-            reply.is_err(),
-            "final Provider HTTP 503 must break transport without reaching the client: {reply:?}"
-        );
+        assert_final_http_error(reply);
     }
 }
 
@@ -303,12 +317,10 @@ async fn i86_single_active_exact_cooldown_requires_release() {
         after["entries"][0]["until_ms"]
     );
     assert_eq!(
-        calls, 1,
+        calls, 3,
         "operator release must restore the next real request"
     );
-    reply.expect_err(
-        "the final real Provider HTTP 503 must break transport without reaching the client",
-    );
+    assert_final_http_error(reply);
     assert!(
         released_pool["entries"].as_array().unwrap().is_empty(),
         "the final candidate failure must remain health-neutral: {released_pool}"
@@ -341,17 +353,15 @@ async fn i86_last_eligible_failure_is_terminal() {
     let pool = entry.cooldown().await;
     entry.stop().await;
     assert_eq!(
-        calls, 3,
-        "each new request sends once; no automatic retries or health exclusion"
+        calls, 9,
+        "each new request reaches the retry floor without health exclusion"
     );
     assert!(
         pool["entries"].as_array().unwrap().is_empty(),
         "last candidate must not acquire cooldown: {pool}"
     );
     for reply in replies {
-        reply.expect_err(
-            "the final real Provider HTTP 503 must break transport without reaching the client",
-        );
+        assert_final_http_error(reply);
     }
 }
 
@@ -371,16 +381,11 @@ async fn i86_multi_last_eligible_stays_routable() {
     entry.stop().await;
     assert_eq!(
         calls,
-        (0, 2),
-        "last eligible B must remain usable on the next request without retrying A"
+        (6, 6),
+        "B remains routable and cooled A joins recovery rotation until both reach the retry floor"
     );
-    let one = one.expect_err(
-        "the final real Provider HTTP 503 must break transport without reaching the client",
-    );
-    let two = two.expect_err(
-        "the final real Provider HTTP 503 must break transport without reaching the client",
-    );
-    let _ = (one, two);
+    assert_final_http_error(one);
+    assert_final_http_error(two);
     assert!(
         pool["entries"]
             .as_array()
@@ -408,10 +413,12 @@ async fn i86_exhaustion_is_request_local() {
         let pool = entry.cooldown().await;
         entry.stop().await;
         sibling.stop().await;
-        assert_eq!(calls, (1, 1), "each failed candidate is sent once");
-        failed.expect_err(
-            "the final real Provider HTTP 503 must break transport without reaching the client",
+        assert_eq!(
+            calls,
+            (3, 3),
+            "each failed candidate reaches the retry floor"
         );
+        assert_final_http_error(failed);
         assert!(
             healthy.unwrap().contains("BUSINESS_B"),
             "failure must not terminate an independent request"
@@ -447,16 +454,11 @@ async fn i86_relay_switch_and_last_terminal() {
     let pool = single.cooldown().await;
     single.stop().await;
     assert_eq!(
-        calls, 2,
-        "Relay must send each new request once without terminal retry"
+        calls, 6,
+        "Relay must reach the retry floor for each new request"
     );
-    let one = one.expect_err(
-        "the final real Anthropic Relay HTTP 503 must break transport without reaching the client",
-    );
-    let two = two.expect_err(
-        "the final real Anthropic Relay HTTP 503 must break transport without reaching the client",
-    );
-    let _ = (one, two);
+    assert_final_http_error(one);
+    assert_final_http_error(two);
     assert!(
         pool["entries"].as_array().unwrap().is_empty(),
         "Relay last candidate cannot cool: {pool}"

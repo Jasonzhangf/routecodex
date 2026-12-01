@@ -195,7 +195,7 @@ async fn raw_chat(port: u16, model: &str, marker: &str, stream: bool) -> Vec<u8>
     let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     socket.write_all(format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
-    let result = timeout(Duration::from_secs(2), socket.read_to_end(&mut bytes))
+    let result = timeout(Duration::from_secs(15), socket.read_to_end(&mut bytes))
         .await
         .expect("failed request transport must close without waiting for future provider recovery");
     if let Err(error) = result {
@@ -474,8 +474,7 @@ async fn public_recovery_witness_with_generation(
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["choices"][0]["message"]["content"], "step5 complete");
     if let Some(earlier_business) = earlier_business {
-        // Final real provider HTTP error passthrough is retired: the failed
-        // request closes transport cleanly while probe A remains authenticated and held.
+        // The complete final HTTP witness projects while probe A stays held.
         peer.business_release.add_permits(1);
         let bytes = timeout(Duration::from_secs(2), earlier_business)
             .await
@@ -483,12 +482,12 @@ async fn public_recovery_witness_with_generation(
             .unwrap();
         let projected = String::from_utf8_lossy(&bytes);
         assert!(
-            !projected.contains("owned earlier business forbidden")
-                && !projected.starts_with("HTTP/1.1 403 "),
-            "final real provider 403 must not project onto client wire: {projected}"
+            projected.contains("owned earlier business forbidden")
+                && projected.starts_with("HTTP/1.1 403 "),
+            "final real provider 403 must preserve its HTTP witness: {projected}"
         );
         assert_eq!(peer.probe_release.available_permits(), 0);
-        eprintln!("same-identity earlier business403 settled without client projection; healthy content already complete");
+        eprintln!("same-identity earlier business403 projected; healthy content already complete");
     }
     let mut retained = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let before_exit = timeout(
@@ -594,14 +593,14 @@ async fn public_recovery_witness_with_generation(
             .json(&json!({"model":"cooled.step-5-preview","messages":[{"role":"user","content":"all cooled marker"}],"stream":false}))
             .send().await
     });
-    let exhausted_result = timeout(Duration::from_millis(500), &mut exhausted).await;
+    let exhausted_result = timeout(Duration::from_secs(15), &mut exhausted).await;
     let settled_promptly = match exhausted_result {
-        Ok(Ok(Err(_error))) => true,
+        Ok(Ok(Err(error))) => panic!("complete final HTTP error must project: {error}"),
         Ok(Ok(Ok(response))) => {
-            panic!(
-                "exhausted request must terminate transport without HTTP response: {}",
-                response.status()
-            );
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["error"]["message"], "owned exhausted business request");
+            true
         }
         Ok(Err(_error)) => true,
         Err(_) => {
@@ -624,8 +623,8 @@ async fn public_recovery_witness_with_generation(
         eprintln!("all-cooled nonstream client bytes={}", all_cooled_raw.len());
         let raw = String::from_utf8_lossy(&all_cooled_raw);
         assert!(
-            !raw.contains("503 ")
-                && !raw.contains("owned exhausted business request")
+            raw.starts_with("HTTP/1.1 503 ")
+                && raw.contains("owned exhausted business request")
                 && !raw.contains("owned failed probe"),
             "{raw}"
         );
@@ -633,10 +632,10 @@ async fn public_recovery_witness_with_generation(
         let stream_text = String::from_utf8_lossy(&stream_raw);
         eprintln!("all-cooled stream wire={stream_text:?}");
         assert!(
-            !stream_text.contains("owned exhausted business request")
+            stream_text.contains("owned exhausted business request")
                 && !stream_text.contains("owned failed probe")
                 && !stream_text.contains("[DONE]"),
-            "the client must not receive error frames or [DONE]: {stream_text}"
+            "the client must receive the final provider error without [DONE]: {stream_text}"
         );
         let captures = peer.captures.lock().await;
         for marker in ["all cooled marker", "all cooled raw", "all cooled stream"] {
@@ -647,8 +646,8 @@ async fn public_recovery_witness_with_generation(
                         call.provider == "cooled" && call.body["messages"][0]["content"] == marker
                     })
                     .count(),
-                1,
-                "must capture one business attempt for {marker}"
+                3,
+                "must reach the three-failure floor for {marker}"
             );
         }
         drop(captures);
@@ -662,9 +661,9 @@ async fn public_recovery_witness_with_generation(
         eprintln!("actual upstream403 client bytes={}", forbidden_raw.len());
         let projected_403 = String::from_utf8_lossy(&forbidden_raw);
         assert!(
-            !projected_403.contains("403 ")
-                && !projected_403.contains("owned upstream forbidden"),
-            "final real provider 403 must terminate transport without client projection: {projected_403}"
+            projected_403.starts_with("HTTP/1.1 403 ")
+                && projected_403.contains("owned upstream forbidden"),
+            "final real provider 403 must preserve its HTTP witness: {projected_403}"
         );
         assert!(
             peer.captures.lock().await.iter().any(|call| {
@@ -705,7 +704,7 @@ async fn public_recovery_witness_with_generation(
     let _ = upstream.await;
     assert!(
         settled_promptly,
-        "the request must settle promptly via transport break after the failed probe"
+        "the request must settle after the three-failure floor and backoff"
     );
     if require_pending_healthy_progress {
         assert!(attempted_before_release, "healthy Step5 was blocked by the owned pending rescue probe; releasing that probe restored the same request");
