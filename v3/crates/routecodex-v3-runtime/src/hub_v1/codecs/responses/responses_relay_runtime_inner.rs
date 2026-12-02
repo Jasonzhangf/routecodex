@@ -719,7 +719,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 handle_provider_request_failure!(error);
             }
             trace.push("V3ProviderReqOutbound09TransportRequest");
-            let provider_request_snapshot = transport_request.provider_request_projection();
+            let provider_request_snapshot =
+                crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
             let attempt_images = request_execution_control
                 .image_history
                 .as_ref()
@@ -768,7 +769,15 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &selected_target_provider_id,
                     transport_request.stream_intent(),
                 ),
-                transport.send(transport_request),
+                crate::attempt_recovery::send_with_recovery(
+                    transport,
+                    transport_request,
+                    manifest,
+                    &selected.candidate,
+                    &provider_health,
+                    &input.failure_session_scope,
+                    &request_execution_control,
+                ),
             )
             .await
             {
@@ -817,7 +826,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     failure.failed_attempt_evidence = Some(
                         build_v3_runtime_provider_failed_attempt_evidence_from_response(
                             provider_send_attempts,
-                            Some(provider_request_snapshot.clone()),
+                            Some(provider_request_snapshot.value()),
                             response.status,
                             &response.headers,
                             &response.body,
@@ -860,7 +869,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     let failed_attempt_evidence =
                         build_v3_runtime_provider_failed_attempt_evidence_from_error(
                             provider_send_attempts,
-                            Some(provider_request_snapshot.clone()),
+                            Some(provider_request_snapshot.value()),
                             &error,
                         );
                     let mut failure = provider_runtime_failure(

@@ -691,7 +691,7 @@ where
             }
         };
         trace.push("V3Transport13ResponsesHttpRequest");
-        provider_request_snapshot = Some(transport_request.provider_request_projection());
+        provider_request_snapshot = crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
         if !request_is_compaction
             && provider_health.provider_blocked_until_compact(
                 &direct_failure_session_scope,
@@ -760,7 +760,7 @@ where
                 &C::policy_target(&policy).candidate.provider_id,
                 transport_request.stream_intent(),
             ),
-            transport.send(transport_request),
+            crate::attempt_recovery::send_with_recovery(transport, transport_request, manifest, &selected.candidate, &provider_health, &direct_failure_session_scope, &request_execution_control),
         )
         .await
         .unwrap_or_else(|_elapsed| {
@@ -776,7 +776,7 @@ where
                 let failed_attempt_evidence = {
                     crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_error(
                         total_attempts(&accumulator, send_attempts),
-                        provider_request_snapshot.clone(),
+                        Some(provider_request_snapshot.value()),
                         &error,
                     )
                 };
@@ -818,7 +818,7 @@ where
                                 trace,
                                 &crate::hooks::register_responses_direct_hooks(),
                                 Some(observability),
-                                provider_request_snapshot,
+                                Some(provider_request_snapshot.value()),
                                 None,
                             );
                     }
@@ -934,7 +934,7 @@ where
                             last_external_http,
                             trace,
                             Some(observability),
-                            provider_request_snapshot,
+                            Some(provider_request_snapshot.value()),
                             provider_response_snapshot,
                         );
                     }
@@ -967,7 +967,7 @@ where
         // replaces this with the fuller witness.
         last_external_http = Some(crate::hub_v1::external_http_witness_head(&provider_raw));
         if let Some(body) = provider_raw.json_body() {
-            provider_response_snapshot = Some(json!({
+            provider_response_snapshot = crate::attempt_recovery::diagnostics_triggered(&request_execution_control).then(|| json!({
                 "status": provider_raw.status(),
                 "providerId": provider_raw.provider_id(),
                 "bodyKind": "json",
@@ -1153,7 +1153,7 @@ where
                         last_external_http,
                         trace,
                         Some(observability),
-                        provider_request_snapshot,
+                        Some(provider_request_snapshot.value()),
                         provider_response_snapshot,
                     );
                 }
@@ -1202,7 +1202,7 @@ where
                     trace,
                     &crate::hooks::register_responses_direct_hooks(),
                     None,
-                    provider_request_snapshot,
+                    Some(provider_request_snapshot.value()),
                     provider_response_snapshot,
                 );
             }
@@ -1222,7 +1222,7 @@ where
                         trace,
                         &crate::hooks::register_responses_direct_hooks(),
                         None,
-                        provider_request_snapshot,
+                        Some(provider_request_snapshot.value()),
                         provider_response_snapshot,
                     );
                 }
@@ -1318,7 +1318,7 @@ where
                             last_external_http,
                             trace,
                             Some(observability),
-                            provider_request_snapshot,
+                            Some(provider_request_snapshot.value()),
                             provider_response_snapshot,
                         );
                     }
@@ -1519,7 +1519,7 @@ where
                                     last_external_http,
                                     trace,
                                     Some(observability),
-                                    provider_request_snapshot,
+                                    Some(provider_request_snapshot.value()),
                                     provider_response_snapshot,
                                 );
                             }
@@ -1661,7 +1661,7 @@ where
                                     last_external_http,
                                     trace,
                                     Some(observability),
-                                    provider_request_snapshot,
+                                    Some(provider_request_snapshot.value()),
                                     provider_response_snapshot,
                                 );
                             }
@@ -1803,7 +1803,7 @@ where
             terminal_disposition: None,
             diagnostic_source: None,
             diagnostic_cause: None,
-            provider_request_snapshot,
+            provider_request_snapshot: None,
             provider_response_snapshot,
             node_trace: trace,
             error_chain: None,

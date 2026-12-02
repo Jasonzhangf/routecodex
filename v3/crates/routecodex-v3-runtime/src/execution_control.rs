@@ -157,6 +157,10 @@ pub struct V3RequestExecutionControl {
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
+    pub(crate) recovery_episodes:
+        Arc<Mutex<BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>>>,
+    pub(crate) flight_record: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>,
+    pub(crate) wire_dispatch_ordinal: Arc<AtomicU32>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
 }
 
@@ -187,6 +191,27 @@ impl fmt::Debug for V3RequestExecutionControl {
 }
 
 impl V3RequestExecutionControl {
+    /// Server supplies the actual ingress allocation; Runtime never recreates raw input.
+    pub fn attach_flight_record(&self, mut capture: routecodex_v3_debug::FlightRecordCapture) {
+        if routecodex_v3_debug::FlightRecordCapture::take_debug_header(&mut capture.client_headers)
+        {
+            capture.trigger(routecodex_v3_debug::FlightRecordTrigger::ExplicitDebug);
+        }
+        *self.flight_record.lock().expect("flight record custody") = Some(capture);
+    }
+
+    /// The request completion owner takes at most one bundle for the existing writer.
+    pub fn finish_flight_record(
+        &self,
+        outcome: routecodex_v3_debug::FlightRecordOutcome,
+    ) -> Option<routecodex_v3_debug::FlightRecordBundle> {
+        self.flight_record
+            .lock()
+            .expect("flight record custody")
+            .take()?
+            .finish(outcome)
+    }
+
     pub(crate) fn begin_actual_send(&self) {
         self.failure.lock().expect("request failure custody").take();
     }
@@ -241,6 +266,9 @@ impl V3RequestExecutionControl {
             failure: Arc::default(),
             compaction_generation: Arc::default(),
             image_history: None,
+            recovery_episodes: Arc::default(),
+            flight_record: Arc::default(),
+            wire_dispatch_ordinal: Arc::default(),
         })
     }
 

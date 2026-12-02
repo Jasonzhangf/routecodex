@@ -1474,7 +1474,8 @@ where
             transport_request
         };
         trace.push("V3ProviderReqOutbound09TransportRequest");
-        let provider_request_snapshot = transport_request.provider_request_projection();
+        let provider_request_snapshot =
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
         if selected.route.estimated_history_turns.is_some()
             && provider_health.provider_blocked_until_compact(
                 &failure_context.failure_session_scope,
@@ -1517,109 +1518,119 @@ where
         last_external_http = None;
         request_execution_control.begin_actual_send();
         active_attempt_dispatched = true;
-        let provider_raw =
-            match tokio::time::timeout_at(attempt_deadline, transport.send(transport_request))
+        let provider_raw = match tokio::time::timeout_at(
+            attempt_deadline,
+            crate::attempt_recovery::send_with_recovery(
+                transport,
+                transport_request,
+                manifest,
+                &selected.candidate,
+                &provider_health,
+                &failure_session_scope,
+                &request_execution_control,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_elapsed| {
+            // provider 挂起（响应头等待超时）：归一化为 Transport 错误进入错误链
+            // （记录 provider failure + reselect 切 provider + 连续失败拉黑），
+            // 避免客户端无限重试命中同一挂起 provider。
+            Err(V3ProviderError::Transport {
+                request_id: request_id.to_string(),
+                provider_id: selected_target_provider_id.clone(),
+                reason: "provider response header timed out (suspected hang)".to_string(),
+            })
+        }) {
+            Ok(raw) => raw,
+            Err(V3ProviderError::HttpStatus { response }) => {
+                last_external_http = Some(
+                    crate::hub_v1::relay_runtime_shared::external_http_witness(&response),
+                );
+                let mut failure = if response.body_read_failure.is_some() {
+                    crate::hub_v1::relay_runtime_shared::provider_http_body_read_failure(
+                        &response,
+                        &selected_target_provider_id,
+                    )
+                } else {
+                    C::provider_http_failure(
+                        response.status,
+                        &response.body,
+                        &selected_target_provider_id,
+                    )
+                };
+                failure.failed_attempt_evidence = Some(
+                    build_v3_runtime_provider_failed_attempt_evidence_from_response(
+                        transport_attempt,
+                        Some(provider_request_snapshot.value()),
+                        response.status,
+                        &response.headers,
+                        &response.body,
+                        response.body_read_failure.as_deref(),
+                    ),
+                );
+                runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
+                if let Some(failure) = active_failure!(
+                    &failure_context,
+                    selected,
+                    failure,
+                    &mut V3RelayProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                        last_external_http: &mut last_external_http,
+                    },
+                    &mut retry_selected,
+                    failure_events,
+                )
                 .await
-                .unwrap_or_else(|_elapsed| {
-                    // provider 挂起（响应头等待超时）：归一化为 Transport 错误进入错误链
-                    // （记录 provider failure + reselect 切 provider + 连续失败拉黑），
-                    // 避免客户端无限重试命中同一挂起 provider。
-                    Err(V3ProviderError::Transport {
-                        request_id: request_id.to_string(),
-                        provider_id: selected_target_provider_id.clone(),
-                        reason: "provider response header timed out (suspected hang)".to_string(),
-                    })
-                }) {
-                Ok(raw) => raw,
-                Err(V3ProviderError::HttpStatus { response }) => {
-                    last_external_http = Some(
-                        crate::hub_v1::relay_runtime_shared::external_http_witness(&response),
-                    );
-                    let mut failure = if response.body_read_failure.is_some() {
-                        crate::hub_v1::relay_runtime_shared::provider_http_body_read_failure(
-                            &response,
-                            &selected_target_provider_id,
-                        )
-                    } else {
-                        C::provider_http_failure(
-                            response.status,
-                            &response.body,
-                            &selected_target_provider_id,
-                        )
-                    };
-                    failure.failed_attempt_evidence = Some(
-                        build_v3_runtime_provider_failed_attempt_evidence_from_response(
-                            transport_attempt,
-                            Some(provider_request_snapshot.clone()),
-                            response.status,
-                            &response.headers,
-                            &response.body,
-                            response.body_read_failure.as_deref(),
-                        ),
-                    );
-                    runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
-                    if let Some(failure) = active_failure!(
-                        &failure_context,
-                        selected,
+                .map_err(V3RelayCoreError::Target)?
+                {
+                    return Ok(C::assemble_failure_output(
                         failure,
-                        &mut V3RelayProviderFailurePolicyState {
-                            failed_candidates: &mut failed_candidates,
-                            trace: &mut trace,
-                            last_external_http: &mut last_external_http,
-                        },
-                        &mut retry_selected,
-                        failure_events,
-                    )
-                    .await
-                    .map_err(V3RelayCoreError::Target)?
-                    {
-                        return Ok(C::assemble_failure_output(
-                            failure,
-                            trace,
-                            std::mem::take(failure_events),
-                        ));
-                    }
-                    continue;
+                        trace,
+                        std::mem::take(failure_events),
+                    ));
                 }
-                Err(error) => {
-                    if let Some(witness) =
-                        crate::hub_v1::external_http_witness_from_provider_error(&error)
-                    {
-                        last_external_http = Some(witness);
-                    }
-                    let failed_attempt_evidence =
-                        build_v3_runtime_provider_failed_attempt_evidence_from_error(
-                            transport_attempt,
-                            Some(provider_request_snapshot.clone()),
-                            &error,
-                        );
-                    let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
-                    failure.failed_attempt_evidence = failed_attempt_evidence;
-                    runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
-                    if let Some(failure) = active_failure!(
-                        &failure_context,
-                        selected,
+                continue;
+            }
+            Err(error) => {
+                if let Some(witness) =
+                    crate::hub_v1::external_http_witness_from_provider_error(&error)
+                {
+                    last_external_http = Some(witness);
+                }
+                let failed_attempt_evidence =
+                    build_v3_runtime_provider_failed_attempt_evidence_from_error(
+                        transport_attempt,
+                        Some(provider_request_snapshot.value()),
+                        &error,
+                    );
+                let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
+                failure.failed_attempt_evidence = failed_attempt_evidence;
+                runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
+                if let Some(failure) = active_failure!(
+                    &failure_context,
+                    selected,
+                    failure,
+                    &mut V3RelayProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                        last_external_http: &mut last_external_http,
+                    },
+                    &mut retry_selected,
+                    failure_events,
+                )
+                .await
+                .map_err(V3RelayCoreError::Target)?
+                {
+                    return Ok(C::assemble_failure_output(
                         failure,
-                        &mut V3RelayProviderFailurePolicyState {
-                            failed_candidates: &mut failed_candidates,
-                            trace: &mut trace,
-                            last_external_http: &mut last_external_http,
-                        },
-                        &mut retry_selected,
-                        failure_events,
-                    )
-                    .await
-                    .map_err(V3RelayCoreError::Target)?
-                    {
-                        return Ok(C::assemble_failure_output(
-                            failure,
-                            trace,
-                            std::mem::take(failure_events),
-                        ));
-                    }
-                    continue;
+                        trace,
+                        std::mem::take(failure_events),
+                    ));
                 }
-            };
+                continue;
+            }
+        };
         // The upstream answered: from this instant its head is real evidence,
         // whatever the body turns out to be. Recorded before the body is
         // interpreted so a stream whose payload never decodes is never reported
@@ -1675,7 +1686,9 @@ where
                         continue;
                     }
                 };
-                let provider_response_snapshot = provider_value.clone();
+                let provider_response_snapshot =
+                    crate::attempt_recovery::diagnostics_triggered(&request_execution_control)
+                        .then(|| provider_value.clone());
                 let has_business_content =
                     v3_provider_json_attempt_has_deliverable_business_content(
                         provider_wire_protocol,
@@ -1802,8 +1815,11 @@ where
                     trace,
                     observability,
                     V3RelayProviderSnapshots {
-                        provider_request: Some(provider_request_snapshot),
-                        provider_response: Some(provider_response_snapshot),
+                        provider_request: crate::attempt_recovery::diagnostics_triggered(
+                            &request_execution_control,
+                        )
+                        .then(|| provider_request_snapshot.value()),
+                        provider_response: provider_response_snapshot,
                     },
                 );
                 return C::finalize_buffered_output(
@@ -1890,15 +1906,19 @@ where
                     }
                     continue;
                 }
-                let provider_response_snapshot = serde_json::json!({
-                    "object": "routecodex.v3.provider_response_snapshot",
-                    "stage": "provider-response",
-                    "bodyKind": "sse",
-                    "rawSse": chunks
-                        .iter()
-                        .map(|chunk| String::from_utf8_lossy(chunk).to_string())
-                        .collect::<String>(),
-                });
+                let provider_response_snapshot =
+                    crate::attempt_recovery::diagnostics_triggered(&request_execution_control)
+                        .then(|| {
+                            serde_json::json!({
+                                "object": "routecodex.v3.provider_response_snapshot",
+                                "stage": "provider-response",
+                                "bodyKind": "sse",
+                                "rawSse": chunks
+                                    .iter()
+                                    .map(|chunk| String::from_utf8_lossy(chunk).to_string())
+                                    .collect::<String>(),
+                            })
+                        });
                 let attempt_drop_context = drop_ctx
                     .clone()
                     .with_attempt_target(&selected.route.pool_id, &selected_target_provider_id);
@@ -2002,8 +2022,11 @@ where
                     trace,
                     observability,
                     V3RelayProviderSnapshots {
-                        provider_request: Some(provider_request_snapshot),
-                        provider_response: Some(provider_response_snapshot),
+                        provider_request: crate::attempt_recovery::diagnostics_triggered(
+                            &request_execution_control,
+                        )
+                        .then(|| provider_request_snapshot.value()),
+                        provider_response: provider_response_snapshot,
                     },
                 );
                 return C::finalize_buffered_output(
@@ -2163,7 +2186,10 @@ where
                     };
                     let projection = match provider_value {
                         Ok(value) => {
-                            let snapshot = value.clone();
+                            let snapshot = crate::attempt_recovery::diagnostics_triggered(
+                                &request_execution_control,
+                            )
+                            .then(|| value.clone());
                             refill.round = None;
                             match C::project_json_response(
                                 request_id,
@@ -2259,8 +2285,11 @@ where
                         trace,
                         observability,
                         V3RelayProviderSnapshots {
-                            provider_request: Some(provider_request_snapshot),
-                            provider_response: Some(provider_response_snapshot),
+                            provider_request: crate::attempt_recovery::diagnostics_triggered(
+                                &request_execution_control,
+                            )
+                            .then(|| provider_request_snapshot.value()),
+                            provider_response: provider_response_snapshot,
                         },
                     ));
                 }
@@ -2634,7 +2663,10 @@ where
                     observability,
                     stream_observation,
                     V3RelayProviderSnapshots {
-                        provider_request: Some(provider_request_snapshot),
+                        provider_request: crate::attempt_recovery::diagnostics_triggered(
+                            &request_execution_control,
+                        )
+                        .then(|| provider_request_snapshot.value()),
                         provider_response: None,
                     },
                 ));

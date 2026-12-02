@@ -10,8 +10,9 @@ use provider_compat_core::opencode_zen_tcm::{
 };
 use provider_compat_core::req_outbound_stage3_compat::{AdapterContext, ReqOutboundCompatInput};
 use provider_compat_core::{
-    compile_custom_tool_function_binding, run_req_outbound_stage3_compat_with_drops,
-    CustomToolFunctionBinding, CUSTOM_TOOL_FUNCTION_PROFILE,
+    apply_request_compat, compile_custom_tool_function_binding,
+    run_req_outbound_stage3_compat_with_drops, CompatProfileSpec, CompatRequestContext,
+    CustomToolFunctionBinding, ToolTransport, CUSTOM_TOOL_FUNCTION_PROFILE,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -148,6 +149,14 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         .eq_ignore_ascii_case(CUSTOM_TOOL_FUNCTION_PROFILE)
         && provider_protocol == V3HubProviderWireProtocol::Responses)
         .then(|| compile_custom_tool_function_binding(&payload));
+    let compiled_custom = custom_tool_function_binding.is_some();
+    // The core declaration owns reversible custom transport. Legacy profiles
+    // retain their IDs and private behavior during the staged migration.
+    let legacy_profile = if compiled_custom {
+        None
+    } else {
+        profile.as_optional_string()
+    };
     let provider_key = format!(
         "{}:{}:{}:{}",
         selected.provider_id, selected.interface_id, selected.auth_alias, selected.model_id
@@ -156,7 +165,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         run_req_outbound_stage3_compat_with_drops(ReqOutboundCompatInput {
             payload,
             adapter_context: AdapterContext {
-                compatibility_profile: profile.as_optional_string(),
+                compatibility_profile: legacy_profile.clone(),
                 provider_protocol: Some(provider_protocol_compat_id(provider_protocol)),
                 model_id: Some(selected.model_id.clone()),
                 original_model_id: Some(selected.wire_model.clone()),
@@ -169,7 +178,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
                 custom_tool_function_binding: custom_tool_function_binding.clone(),
                 ..Default::default()
             },
-            explicit_profile: profile.as_optional_string(),
+            explicit_profile: legacy_profile,
         })
         .map_err(|reason| classify_v3_provider_compat_error("request", profile, reason))?;
     drops.extend(omission_paths.into_iter().map(|path| {
@@ -182,6 +191,30 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         )
     }));
     let mut result = result.payload;
+    if compiled_custom {
+        let spec = CompatProfileSpec {
+            protocol: Some("openai-responses".into()),
+            tool_transport: ToolTransport::CustomFunction,
+            ..Default::default()
+        }
+        .compile()
+        .map_err(|error| {
+            classify_v3_provider_compat_error("request", profile, error.to_string())
+        })?;
+        let _restore_plan = apply_request_compat(
+            &mut result,
+            &spec,
+            &CompatRequestContext {
+                provider_id: &selected.provider_id,
+                model_id: &selected.model_id,
+                protocol: &provider_protocol_compat_id(provider_protocol),
+                learned_denylist: None,
+            },
+        )
+        .map_err(|error| {
+            classify_v3_provider_compat_error("request", profile, error.to_string())
+        })?;
+    }
     if selected
         .pool_ids
         .first()

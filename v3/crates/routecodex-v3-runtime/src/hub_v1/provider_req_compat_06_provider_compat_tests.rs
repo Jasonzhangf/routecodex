@@ -1536,3 +1536,30 @@ fn default_text_target_replaces_latest_image_with_placeholder() {
 mod provider_req_compat_06_extra_tests {
     include!("operators/provider_compat/provider_req_compat_06_provider_compat/tests/provider_req_compat_06_extra_tests.rs");
 }
+
+#[test]
+fn p5_ws3_compiled_custom_compat_preserves_profile_protocol_and_unknown_fields() {
+    let mut selected = selected_candidate(V3HubProviderWireProtocol::Responses);
+    selected.compatibility_profile = Some(CUSTOM_TOOL_FUNCTION_PROFILE.into());
+    let payload = json!({"model":"provider-wire-model", "input":[], "opaque":{"nested":[1,"two",null]},
+        "tools":[{"type":"custom","name":"patch","description":"keep"}]});
+    let (result, binding) = apply_v3_provider_req_compat_to_provider_payload(
+        payload.clone(),
+        &selected,
+        V3HubProviderWireProtocol::Responses,
+        &V3ProviderCompatProfileId::from_config(Some(CUSTOM_TOOL_FUNCTION_PROFILE)),
+    )
+    .unwrap();
+    assert_eq!(result["opaque"], payload["opaque"]);
+    assert_eq!(result["tools"][0]["type"], "function");
+    assert!(binding.is_some());
+    let (untouched, binding) = apply_v3_provider_req_compat_to_provider_payload(
+        payload.clone(),
+        &selected,
+        V3HubProviderWireProtocol::Anthropic,
+        &V3ProviderCompatProfileId::from_config(Some(CUSTOM_TOOL_FUNCTION_PROFILE)),
+    )
+    .unwrap();
+    assert_eq!(untouched, payload);
+    assert!(binding.is_none());
+}

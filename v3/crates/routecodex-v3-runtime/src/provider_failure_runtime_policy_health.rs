@@ -118,6 +118,7 @@ impl V3ProviderFailureRuntimeHealth {
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
+            learned_compat: Default::default(),
             observation_clock: None,
         }
     }
@@ -129,6 +130,7 @@ impl V3ProviderFailureRuntimeHealth {
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
+            learned_compat: Default::default(),
             observation_clock: None,
         }
     }
@@ -149,6 +151,7 @@ impl V3ProviderFailureRuntimeHealth {
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
+            learned_compat: Default::default(),
             observation_clock: None,
         }
     }
@@ -166,6 +169,7 @@ impl V3ProviderFailureRuntimeHealth {
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
+            learned_compat: Default::default(),
             observation_clock: None,
         }
     }
