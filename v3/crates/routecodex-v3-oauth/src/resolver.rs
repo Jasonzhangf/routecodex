@@ -13,7 +13,58 @@ const CODEX_REFRESH_SCOPE: &str = "openid profile email offline_access https://a
 #[derive(Default)]
 struct IdentityState {
     credential: Option<V3OAuthCredential>,
+    rejected_refresh_failure: Option<(
+        V3OAuthCredentialGeneration,
+        std::time::Instant,
+        V3OAuthError,
+    )>,
 }
+
+/// Opaque comparison handle for the credential used by one dispatch. Its
+/// private value also compares across processes after reloading a file store.
+/// Diagnostic serialization deliberately does not expose credential material.
+#[derive(Clone, PartialEq, Eq)]
+pub struct V3OAuthCredentialGeneration(V3OAuthCredential);
+
+impl std::fmt::Debug for V3OAuthCredentialGeneration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("V3OAuthCredentialGeneration([REDACTED])")
+    }
+}
+
+impl serde::Serialize for V3OAuthCredentialGeneration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str("[REDACTED]")
+    }
+}
+
+/// Resolved bearer and its rejection comparison handle. Only the explicit
+/// accessor exposes the bearer; Debug and serialization are safe diagnostics.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct V3OAuthResolution {
+    credential_generation: V3OAuthCredentialGeneration,
+}
+
+impl V3OAuthResolution {
+    pub fn access_token(&self) -> &str {
+        self.credential_generation.0.access_token()
+    }
+
+    pub fn credential_generation(&self) -> &V3OAuthCredentialGeneration {
+        &self.credential_generation
+    }
+}
+
+impl From<V3OAuthCredential> for V3OAuthResolution {
+    fn from(credential: V3OAuthCredential) -> Self {
+        Self {
+            credential_generation: V3OAuthCredentialGeneration(credential),
+        }
+    }
+}
+
+// Queued rejections share a failed refresh, but a later request can retry.
+const REJECTED_REFRESH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn identity_registry() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<IdentityState>>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<IdentityState>>>>> =
@@ -146,6 +197,46 @@ pub async fn resolve_oauth_access_token_with_client<C>(
 where
     C: V3OAuthRefreshClient,
 {
+    Ok(resolve_oauth_with_client(declaration, client)
+        .await?
+        .access_token()
+        .to_owned())
+}
+
+/// Resolve OAuth credentials with an opaque handle to retain for a possible
+/// genuine HTTP 401. The token-only API remains available to existing callers.
+pub async fn resolve_oauth_with_client<C>(
+    declaration: &V3OAuthDeclaration,
+    client: &C,
+) -> Result<V3OAuthResolution, V3OAuthError>
+where
+    C: V3OAuthRefreshClient,
+{
+    resolve_oauth(declaration, None, client).await
+}
+
+/// Refresh a rejected generation once under the identity and store locks.
+/// A rotation already persisted by another caller wins over the rejection.
+/// Dropping this future releases both locks, including during refresh I/O.
+pub async fn refresh_oauth_after_unauthorized_with_client<C>(
+    declaration: &V3OAuthDeclaration,
+    rejected_credential_generation: &V3OAuthCredentialGeneration,
+    client: &C,
+) -> Result<V3OAuthResolution, V3OAuthError>
+where
+    C: V3OAuthRefreshClient,
+{
+    resolve_oauth(declaration, Some(rejected_credential_generation), client).await
+}
+
+async fn resolve_oauth<C>(
+    declaration: &V3OAuthDeclaration,
+    rejected: Option<&V3OAuthCredentialGeneration>,
+    client: &C,
+) -> Result<V3OAuthResolution, V3OAuthError>
+where
+    C: V3OAuthRefreshClient,
+{
     let store_path = match &declaration.oauth_store {
         V3OAuthStore::File { path } => Some(canonical_or_absolute(Path::new(path))?),
         V3OAuthStore::Memory => None,
@@ -164,14 +255,41 @@ where
     if credential.access_token().is_empty() {
         return Err(V3OAuthError::MissingCredential);
     }
-    if needs_refresh(credential.expires_at(), declaration.refresh_before_seconds) {
-        credential = refresh_credential(declaration, client, &credential).await?;
-        store_credential(declaration, &credential, store_path.as_deref()).await?;
-        state.credential = Some(credential.clone());
-    } else if state.credential.is_none() {
-        state.credential = Some(credential.clone());
+    let generation = V3OAuthCredentialGeneration(credential.clone());
+    // Always reload before comparison: memory may lag another file-store user.
+    state.credential = Some(credential.clone());
+    if rejected.is_some_and(|rejected| rejected != &generation) {
+        state.rejected_refresh_failure = None;
+        return Ok(credential.into());
     }
-    Ok(credential.access_token().to_string())
+    if let Some((failed_generation, at, error)) = &state.rejected_refresh_failure {
+        if failed_generation == &generation && at.elapsed() < REJECTED_REFRESH_RETRY_DELAY {
+            return Err(error.clone());
+        }
+    }
+    if rejected.is_some()
+        || needs_refresh(credential.expires_at(), declaration.refresh_before_seconds)
+    {
+        let refreshed = async {
+            let refreshed = refresh_credential(declaration, client, &credential).await?;
+            store_credential(declaration, &refreshed, store_path.as_deref()).await?;
+            Ok::<_, V3OAuthError>(refreshed)
+        }
+        .await;
+        match refreshed {
+            Ok(refreshed) => credential = refreshed,
+            Err(error) => {
+                if rejected.is_some() {
+                    state.rejected_refresh_failure =
+                        Some((generation, std::time::Instant::now(), error.clone()));
+                }
+                return Err(error);
+            }
+        }
+    }
+    state.rejected_refresh_failure = None;
+    state.credential = Some(credential.clone());
+    Ok(credential.into())
 }
 
 async fn load_credential(
@@ -244,12 +362,14 @@ fn decode_credential(bytes: &[u8]) -> Result<V3OAuthCredential, serde_json::Erro
             "empty access token",
         )));
     }
-    Ok(V3OAuthCredential::new(
+    let mut credential = V3OAuthCredential::new(
         stored.access_token,
         stored.refresh_token,
         stored.id_token,
         stored.expires_at,
-    ))
+    );
+    credential.generation = stored.generation;
+    Ok(credential)
 }
 
 async fn store_credential(
@@ -277,6 +397,7 @@ async fn write_store(path: &Path, credential: &V3OAuthCredential) -> Result<(), 
         refresh_token: credential.refresh_token().map(ToOwned::to_owned),
         id_token: credential.id_token().map(ToOwned::to_owned),
         expires_at: credential.expires_at(),
+        generation: credential.generation.clone(),
     };
     let bytes = serde_json::to_vec(&stored).map_err(|_| V3OAuthError::StoreWrite)?;
     let temp_path = store_staging_path(path);
@@ -299,7 +420,10 @@ async fn write_store_with_temp_path(
     if write_private_file(temp_path, bytes).await.is_err() {
         return Err(V3OAuthError::StoreWrite);
     }
-    if tokio::fs::rename(temp_path, path).await.is_err() {
+    // A Tokio filesystem rename can finish on its blocking worker after this
+    // future is dropped and the store lock released. Commit synchronously so
+    // cancellation cannot let an old write overwrite a later locked rotation.
+    if std::fs::rename(temp_path, path).is_err() {
         let _ = tokio::fs::remove_file(temp_path).await;
         return Err(V3OAuthError::StoreWrite);
     }
@@ -471,7 +595,7 @@ where
     // Never inherit the previous access token's expiry: an opaque replacement
     // with no parseable `exp` is explicitly unknown, not still old.
     let expires_at = jwt_exp(&access_token);
-    Ok(V3OAuthCredential::new(
+    let mut credential = V3OAuthCredential::new(
         access_token,
         response
             .refresh_token
@@ -482,7 +606,20 @@ where
             .filter(|token| !token.is_empty())
             .or_else(|| current.id_token().map(ToOwned::to_owned)),
         expires_at,
-    ))
+    );
+    // A successful refresh is a new generation even if the endpoint reissues
+    // identical token bytes. Persist it so other store users observe rotation.
+    static GENERATION_NONCE: AtomicU64 = AtomicU64::new(0);
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    credential.generation = Some(format!(
+        "{}-{timestamp}-{}",
+        std::process::id(),
+        GENERATION_NONCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    Ok(credential)
 }
 
 fn jwt_exp(token: &str) -> Option<i64> {
@@ -501,6 +638,8 @@ struct StoredCredential {
     id_token: Option<String>,
     #[serde(default)]
     expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
 }
 
 #[cfg(test)]
@@ -616,6 +755,404 @@ mod tests {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
         let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#).as_bytes());
         format!("{header}.{payload}.signature")
+    }
+
+    #[tokio::test]
+    async fn p5_ws3_unexpired_rejection_refreshes_once_and_late_401_reuses_rotation() {
+        let dir = temp_dir("p5-ws3-unexpired");
+        let source = write_codex_auth(
+            &dir,
+            "rejected-access",
+            Some("refresh-secret"),
+            None,
+            Some(4_000_000_000),
+        );
+        let declaration = declaration(&source, V3OAuthStore::Memory, 300);
+        let client = MockRefreshClient::with_response(
+            200,
+            br#"{"access_token":"new-access","refresh_token":"new-refresh"}"#,
+        );
+        let original = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+        assert_eq!(client.call_count(), 0);
+        let refreshed = refresh_oauth_after_unauthorized_with_client(
+            &declaration,
+            original.credential_generation(),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(refreshed.access_token(), "new-access");
+        assert_ne!(
+            original.credential_generation(),
+            refreshed.credential_generation()
+        );
+        let late = refresh_oauth_after_unauthorized_with_client(
+            &declaration,
+            original.credential_generation(),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            late.credential_generation(),
+            refreshed.credential_generation()
+        );
+        assert_eq!(client.call_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn p5_ws3_concurrent_401s_share_one_refresh() {
+        let dir = temp_dir("p5-ws3-concurrent");
+        let source = write_codex_auth(&dir, "old-access", Some("old-refresh"), None, None);
+        let declaration = declaration(&source, V3OAuthStore::Memory, 300);
+        let client = MockRefreshClient {
+            delay: std::time::Duration::from_millis(20),
+            ..MockRefreshClient::with_response(
+                200,
+                br#"{"access_token":"new-access","refresh_token":"rotated-refresh"}"#,
+            )
+        };
+        let original = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+        let refresh = || {
+            refresh_oauth_after_unauthorized_with_client(
+                &declaration,
+                original.credential_generation(),
+                &client,
+            )
+        };
+        let (a, b, c) = tokio::join!(refresh(), refresh(), refresh());
+        for result in [a, b, c] {
+            assert_eq!(result.unwrap().access_token(), "new-access");
+        }
+        assert_eq!(client.call_count(), 1);
+        assert_eq!(client.bodies()[0]["refresh_token"], "old-refresh");
+    }
+
+    #[tokio::test]
+    async fn p5_ws3_identical_refreshed_tokens_still_replace_the_generation() {
+        let dir = temp_dir("p5-ws3-identical-tokens");
+        let source = write_codex_auth(&dir, "same-access", Some("same-refresh"), None, None);
+        let store_path = dir.path().join("store.json");
+        let declaration = declaration(
+            &source,
+            V3OAuthStore::File {
+                path: store_path.display().to_string(),
+            },
+            300,
+        );
+        let client = MockRefreshClient::with_response(
+            200,
+            br#"{"access_token":"same-access","refresh_token":"same-refresh"}"#,
+        );
+        let original = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+        let refreshed = refresh_oauth_after_unauthorized_with_client(
+            &declaration,
+            original.credential_generation(),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_ne!(
+            original.credential_generation(),
+            refreshed.credential_generation()
+        );
+        let reloaded = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+        assert_eq!(
+            reloaded.credential_generation(),
+            refreshed.credential_generation()
+        );
+        let late = refresh_oauth_after_unauthorized_with_client(
+            &declaration,
+            original.credential_generation(),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            late.credential_generation(),
+            refreshed.credential_generation()
+        );
+        assert_eq!(client.call_count(), 1);
+    }
+
+    struct RendezvousRefreshClient {
+        barrier: tokio::sync::Barrier,
+    }
+
+    impl V3OAuthRefreshClient for RendezvousRefreshClient {
+        async fn refresh(
+            &self,
+            _endpoint: &str,
+            _body: &serde_json::Value,
+        ) -> Result<(u16, Vec<u8>), V3OAuthError> {
+            self.barrier.wait().await;
+            Ok((
+                200,
+                br#"{"access_token":"independent-new-access"}"#.to_vec(),
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn p5_ws3_distinct_identities_refresh_independently() {
+        let a_dir = temp_dir("p5-ws3-identity-a");
+        let b_dir = temp_dir("p5-ws3-identity-b");
+        let a_source = write_codex_auth(&a_dir, "a-access", Some("a-refresh"), None, None);
+        let b_source = write_codex_auth(&b_dir, "b-access", Some("b-refresh"), None, None);
+        let a = declaration(&a_source, V3OAuthStore::Memory, 300);
+        let b = declaration(&b_source, V3OAuthStore::Memory, 300);
+        let client = RendezvousRefreshClient {
+            barrier: tokio::sync::Barrier::new(2),
+        };
+        let a_original = resolve_oauth_with_client(&a, &client).await.unwrap();
+        let b_original = resolve_oauth_with_client(&b, &client).await.unwrap();
+        let (a_result, b_result) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(
+                refresh_oauth_after_unauthorized_with_client(
+                    &a,
+                    a_original.credential_generation(),
+                    &client
+                ),
+                refresh_oauth_after_unauthorized_with_client(
+                    &b,
+                    b_original.credential_generation(),
+                    &client
+                ),
+            )
+        })
+        .await
+        .expect("independent identities must both reach refresh");
+        assert_eq!(a_result.unwrap().access_token(), "independent-new-access");
+        assert_eq!(b_result.unwrap().access_token(), "independent-new-access");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn p5_ws3_file_lock_protects_rotation_across_identity_states() {
+        let dir = temp_dir("p5-ws3-file-lock");
+        let source = write_codex_auth(&dir, "source-access", Some("source-refresh"), None, None);
+        let source_before = std::fs::read(&source).unwrap();
+        let store_path = dir.path().join("shared-store.json");
+        let store = V3OAuthStore::File {
+            path: store_path.display().to_string(),
+        };
+        let a = declaration(&source, store.clone(), 300);
+        let mut b = declaration(&source, store, 300);
+        b.client_id = "different-identity".to_owned();
+        let client = MockRefreshClient {
+            delay: std::time::Duration::from_millis(20),
+            ..MockRefreshClient::with_response(
+                200,
+                br#"{"access_token":"new-access","refresh_token":"rotated-refresh"}"#,
+            )
+        };
+        let a_original = resolve_oauth_with_client(&a, &client).await.unwrap();
+        let b_original = resolve_oauth_with_client(&b, &client).await.unwrap();
+        let (first, second) = tokio::join!(
+            refresh_oauth_after_unauthorized_with_client(
+                &a,
+                a_original.credential_generation(),
+                &client
+            ),
+            refresh_oauth_after_unauthorized_with_client(
+                &b,
+                b_original.credential_generation(),
+                &client
+            ),
+        );
+        assert_eq!(first.unwrap().access_token(), "new-access");
+        assert_eq!(second.unwrap().access_token(), "new-access");
+        assert_eq!(client.call_count(), 1);
+        let stored = read_store_or_initialize(&a, &store_path).await.unwrap();
+        assert_eq!(stored.refresh_token(), Some("rotated-refresh"));
+        // Simulate another process atomically publishing an even newer token.
+        write_store(
+            &store_path,
+            &V3OAuthCredential::new(
+                "external-access",
+                Some("external-refresh".to_owned()),
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        let late = refresh_oauth_after_unauthorized_with_client(
+            &a,
+            a_original.credential_generation(),
+            &client,
+        )
+        .await
+        .unwrap();
+        assert_eq!(late.access_token(), "external-access");
+        assert_eq!(client.call_count(), 1);
+        assert_eq!(std::fs::read(&source).unwrap(), source_before);
+        assert_eq!(
+            read_store_or_initialize(&a, &store_path)
+                .await
+                .unwrap()
+                .refresh_token(),
+            Some("external-refresh")
+        );
+    }
+
+    #[tokio::test]
+    async fn p5_ws3_refresh_failure_is_shared_without_storm_and_can_retry_later() {
+        let dir = temp_dir("p5-ws3-failure");
+        let source = write_codex_auth(&dir, "old-access", Some("old-refresh"), None, None);
+        let store_path = dir.path().join("store.json");
+        let declaration = declaration(
+            &source,
+            V3OAuthStore::File {
+                path: store_path.display().to_string(),
+            },
+            300,
+        );
+        let client = MockRefreshClient {
+            delay: std::time::Duration::from_millis(20),
+            ..MockRefreshClient::with_response(401, b"secret-provider-body")
+        };
+        let original = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+        let stored_before = std::fs::read(&store_path).unwrap();
+        let refresh = || {
+            refresh_oauth_after_unauthorized_with_client(
+                &declaration,
+                original.credential_generation(),
+                &client,
+            )
+        };
+        let (a, b, c) = tokio::join!(refresh(), refresh(), refresh());
+        for result in [a, b, c] {
+            assert_eq!(
+                result.unwrap_err(),
+                V3OAuthError::RefreshRejected { status: 401 }
+            );
+        }
+        assert_eq!(client.call_count(), 1);
+        assert_eq!(std::fs::read(&store_path).unwrap(), stored_before);
+        // Advance the recorded failure age without a real retry-delay sleep.
+        let identity = identity_lock(&declaration).unwrap();
+        identity
+            .lock()
+            .await
+            .rejected_refresh_failure
+            .as_mut()
+            .unwrap()
+            .1 = std::time::Instant::now() - REJECTED_REFRESH_RETRY_DELAY;
+        client
+            .responses
+            .lock()
+            .unwrap()
+            .push((200, br#"{"access_token":"recovered-access"}"#.to_vec()));
+        assert_eq!(refresh().await.unwrap().access_token(), "recovered-access");
+        assert_eq!(client.call_count(), 2);
+    }
+
+    struct BlockingRefreshClient {
+        entered: tokio::sync::Notify,
+    }
+
+    impl V3OAuthRefreshClient for BlockingRefreshClient {
+        async fn refresh(
+            &self,
+            _endpoint: &str,
+            _body: &serde_json::Value,
+        ) -> Result<(u16, Vec<u8>), V3OAuthError> {
+            self.entered.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn p5_ws3_cancellation_releases_identity_and_file_locks() {
+        let dir = temp_dir("p5-ws3-cancel");
+        let source = write_codex_auth(&dir, "old-access", Some("old-refresh"), None, None);
+        let store_path = dir.path().join("store.json");
+        let declaration = declaration(
+            &source,
+            V3OAuthStore::File {
+                path: store_path.display().to_string(),
+            },
+            300,
+        );
+        let blocking = BlockingRefreshClient {
+            entered: tokio::sync::Notify::new(),
+        };
+        let original = resolve_oauth_with_client(&declaration, &blocking)
+            .await
+            .unwrap();
+        {
+            let refreshing = refresh_oauth_after_unauthorized_with_client(
+                &declaration,
+                original.credential_generation(),
+                &blocking,
+            );
+            tokio::pin!(refreshing);
+            tokio::select! {
+                _ = blocking.entered.notified() => {},
+                _ = &mut refreshing => panic!("refresh must remain pending"),
+            }
+            assert!(identity_lock(&declaration).unwrap().try_lock().is_err());
+        }
+        let client =
+            MockRefreshClient::with_response(200, br#"{"access_token":"after-cancellation"}"#);
+        let recovered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let resolved = resolve_oauth_with_client(&declaration, &client)
+                .await
+                .unwrap();
+            assert_eq!(resolved.access_token(), "old-access");
+            refresh_oauth_after_unauthorized_with_client(
+                &declaration,
+                original.credential_generation(),
+                &client,
+            )
+            .await
+            .unwrap()
+        })
+        .await
+        .expect("cancellation must release both locks");
+        assert_eq!(recovered.access_token(), "after-cancellation");
+        assert_eq!(client.call_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn p5_ws3_diagnostics_never_expose_tokens() {
+        let dir = temp_dir("p5-ws3-redaction");
+        let secrets = ["access-sentinel", "refresh-sentinel", "id-sentinel"];
+        let source = write_codex_auth(&dir, secrets[0], Some(secrets[1]), Some(secrets[2]), None);
+        let declaration = declaration(&source, V3OAuthStore::Memory, 300);
+        let client = MockRefreshClient::with_response(400, secrets.join(" ").as_bytes());
+        let resolved = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+        let error = refresh_oauth_after_unauthorized_with_client(
+            &declaration,
+            resolved.credential_generation(),
+            &client,
+        )
+        .await
+        .unwrap_err();
+        let diagnostic = format!(
+            "{resolved:?} {:?} {} {} {error:?} {error}",
+            resolved.credential_generation(),
+            serde_json::to_string(&resolved).unwrap(),
+            serde_json::to_string(resolved.credential_generation()).unwrap(),
+        );
+        for secret in secrets {
+            assert!(!diagnostic.contains(secret));
+        }
+        assert!(diagnostic.contains("[REDACTED]"));
     }
 
     #[tokio::test]

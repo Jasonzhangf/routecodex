@@ -25,6 +25,12 @@ const V3_CODEX_SAMPLE_PERSIST_JOB_OVERHEAD_BYTES: u32 = 4096;
 const V3_CODEX_SAMPLE_PERSIST_FAILURE_LIMIT: usize = 256;
 
 enum V3CodexSamplePersistQueueMessage {
+    FlightRecord {
+        root: PathBuf,
+        bundle: crate::flight_record::FlightRecordBundle,
+        reply: tokio::sync::oneshot::Sender<crate::flight_record::FlightRecordWriteReceipt>,
+        _payload_permit: tokio::sync::OwnedSemaphorePermit,
+    },
     Persist {
         job: V3CodexSamplePersistJob,
         _payload_permit: tokio::sync::OwnedSemaphorePermit,
@@ -253,6 +259,68 @@ impl V3CodexSampleStore {
             )),
             persist_failures: Mutex::new(V3CodexSamplePersistFailureLedger::default()),
         }
+    }
+
+    /// Bundle jobs share the existing worker, byte budget and lifecycle barriers.
+    pub fn enqueue_flight_record(
+        self: &Arc<Self>,
+        root: PathBuf,
+        bundle: crate::flight_record::FlightRecordBundle,
+    ) -> tokio::sync::oneshot::Receiver<crate::flight_record::FlightRecordWriteReceipt> {
+        use crate::flight_record::{FlightRecordFailure, FlightRecordWriteReceipt};
+        let (reply, result) = tokio::sync::oneshot::channel();
+        let request_id = bundle.capture.request_id.clone();
+        let admission = self.enqueue.read().ok();
+        let permit = u32::try_from(
+            bundle
+                .retained_bytes()
+                .saturating_add(V3_CODEX_SAMPLE_PERSIST_JOB_OVERHEAD_BYTES as usize),
+        )
+        .ok()
+        .and_then(|bytes| {
+            Arc::clone(&self.queued_payload_bytes)
+                .try_acquire_many_owned(bytes)
+                .ok()
+        });
+        let sender = admission
+            .as_ref()
+            .filter(|a| !a.quiesced)
+            .and_then(|a| a.sender.as_ref());
+        if let (Some(sender), Some(permit)) = (sender, permit) {
+            let message = V3CodexSamplePersistQueueMessage::FlightRecord {
+                root,
+                bundle,
+                reply,
+                _payload_permit: permit,
+            };
+            if let Err(tokio::sync::mpsc::error::SendError(
+                V3CodexSamplePersistQueueMessage::FlightRecord { reply, .. },
+            )) = sender.send(message)
+            {
+                self.record_persist_failure(
+                    request_id,
+                    "manifest.json".into(),
+                    "flight record queue unavailable".into(),
+                );
+                let _ = reply.send(FlightRecordWriteReceipt {
+                    directory: None,
+                    replay_complete: false,
+                    failure: Some(FlightRecordFailure::Shutdown),
+                });
+            }
+        } else {
+            self.record_persist_failure(
+                request_id,
+                "manifest.json".into(),
+                "flight record queue rejected".into(),
+            );
+            let _ = reply.send(FlightRecordWriteReceipt {
+                directory: None,
+                replay_complete: false,
+                failure: Some(FlightRecordFailure::QueueRejected),
+            });
+        }
+        result
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -613,6 +681,33 @@ async fn run_v3_codex_sample_persist_worker(
             } => {
                 persist_v3_codex_sample_persist_job(Arc::clone(&store), job).await;
             }
+            V3CodexSamplePersistQueueMessage::FlightRecord {
+                root,
+                bundle,
+                reply,
+                _payload_permit,
+            } => {
+                let request_id = bundle.capture.request_id.clone();
+                let retention = store.retention;
+                let receipt = tokio::task::spawn_blocking(move || {
+                    let _permit = _payload_permit;
+                    crate::flight_record_store::write_bundle(&root, retention, bundle)
+                })
+                .await
+                .unwrap_or(crate::flight_record::FlightRecordWriteReceipt {
+                    directory: None,
+                    replay_complete: false,
+                    failure: Some(crate::flight_record::FlightRecordFailure::WriteFailed),
+                });
+                if let Some(failure) = &receipt.failure {
+                    store.record_persist_failure(
+                        request_id,
+                        "manifest.json".into(),
+                        format!("flight record {failure:?}"),
+                    );
+                }
+                let _ = reply.send(receipt);
+            }
             V3CodexSamplePersistQueueMessage::Barrier { reply } => {
                 let _ = reply.send(store.persist_failure_snapshot());
             }
@@ -862,7 +957,7 @@ pub fn v3_codex_sample_request_dir_in(
 // Startup retention and persistence share this directory across stores and
 // processes. Keep the lock inode outside the request directories that retention
 // removes; closing the File releases the lock on every success/error path.
-fn lock_v3_codex_sample_filesystem(samples_root: &Path) -> Result<fs::File, String> {
+pub(crate) fn lock_v3_codex_sample_filesystem(samples_root: &Path) -> Result<fs::File, String> {
     fs::create_dir_all(samples_root).map_err(|error| error.to_string())?;
     let path = samples_root.join(".retention.lock");
     let file = fs::OpenOptions::new()
