@@ -300,11 +300,15 @@ pub struct V3ManagedLifecycle {
 #[derive(Debug)]
 struct OperationLock {
     path: PathBuf,
+    file: File,
 }
 
 impl Drop for OperationLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        unsafe {
+            libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.file), libc::LOCK_UN);
+        }
     }
 }
 
