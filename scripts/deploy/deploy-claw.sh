@@ -14,7 +14,7 @@
 # ~/.config/routecodex/claw-deploy.env, mode 0600) which is not tracked.
 # See scripts/deploy/README.md.
 #
-# POSIX sh only: scripts/verify-fast.mjs runs `sh -n` over changed shell files
+# POSIX sh only: the Rust fast gate runs `sh -n` over changed shell files
 # and /bin/sh is dash on the Linux CI runner.
 #
 # Usage:

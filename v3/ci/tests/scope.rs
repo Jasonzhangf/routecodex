@@ -1,0 +1,449 @@
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::process::Stdio;
+
+use support::{combined, require, Repo, NEW_REF, SOURCE, VERIFIER};
+
+fn workflow_scope(repo: &Repo, base: &str, head: &str, event: &str) -> BTreeMap<String, String> {
+    let output = repo.path().join("outputs");
+    let result = repo
+        .command(VERIFIER)
+        .env("ROUTECODEX_GATE_DIFF_BASE", base)
+        .env("ROUTECODEX_GATE_DIFF_HEAD", head)
+        .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
+        .env("ROUTECODEX_GATE_EVENT_NAME", event)
+        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+        .output()
+        .unwrap();
+    require(&result, true);
+    let scopes = fs::read_to_string(&output).unwrap();
+    fs::remove_file(output).unwrap();
+    scopes
+        .lines()
+        .map(|line| {
+            let (key, value) = line.split_once('=').unwrap();
+            (key.to_owned(), value.to_owned())
+        })
+        .collect()
+}
+
+const GATES: &[&str] = &[
+    "v3_architecture",
+    "v3_build",
+    "v3_provider",
+    "v3_session",
+    "v3_debug",
+    "v3_router",
+    "v3_tool",
+];
+
+#[test]
+fn v3_path_decisions_use_the_public_gate() {
+    let rows: &[(&str, bool, &[&str])] = &[
+        ("note.md", false, &[]),
+        ("docs/design/v3-gate.md", true, &["v3_architecture"]),
+        ("docs/goals/v3-gate.md", true, &["v3_architecture"]),
+        ("docs/schemas/v3-gate.yml", true, &["v3_architecture"]),
+        (".agents/skills/gate/SKILL.md", false, &[]),
+        ("scripts/unrelated-tool.mjs", false, &[]),
+        (
+            "scripts/architecture/verify-runtime-lifecycle-pid-rebase.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        (
+            "scripts/architecture/architecture-wiki-lib.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        (
+            "scripts/architecture/verify-architecture-mainline-call-map.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        (
+            "scripts/architecture/verify-runtime-responses-provider-compat.mjs",
+            true,
+            &["v3_architecture", "v3_provider"],
+        ),
+        (
+            "scripts/architecture/verify-sse-architecture-boundary.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        (
+            "scripts/architecture/verify-agent-collab-protocol.mjs",
+            false,
+            &[],
+        ),
+        (
+            "scripts/architecture/verify-agent-p0-payload-control-guard.mjs",
+            false,
+            &[],
+        ),
+        (
+            "scripts/install-global.sh",
+            true,
+            &["v3_architecture", "v3_build"],
+        ),
+        (
+            "scripts/install-release.sh",
+            true,
+            &["v3_architecture", "v3_build"],
+        ),
+        ("scripts/run-v3-cargo-test.mjs", true, &["v3_architecture"]),
+        ("v3/scripts/run-v3-cargo-test.mjs", true, &["v3_build"]),
+        (
+            "v3/scripts/tests/v3-cargo-test-stack-env-regression.mjs",
+            true,
+            &["v3_build"],
+        ),
+        ("v3/scripts/verify-ci.mjs", true, &["v3_architecture"]),
+        ("v3/scripts/unrelated-test-helper.mjs", true, &[]),
+        (
+            "scripts/tests/v3-scope-fixture.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        ("scripts/ci/unrelated-check.mjs", false, &[]),
+        ("scripts/ci/repo-sanity.mjs", true, &[]),
+        ("scripts/ci/mempalace-scan-artifact-audit.mjs", true, &[]),
+        (
+            "scripts/tests/repository-filesystem-governance-red-fixtures.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        (
+            "scripts/tests/agent-collab-protocol-red-fixtures.mjs",
+            false,
+            &[],
+        ),
+        (
+            "scripts/tests/agent-p0-payload-control-guard-red-fixtures.mjs",
+            false,
+            &[],
+        ),
+        (
+            "scripts/ensure-cli-command-shim.mjs",
+            true,
+            &["v3_architecture", "v3_build"],
+        ),
+        (
+            "scripts/ensure-cli-executable.mjs",
+            true,
+            &["v3_architecture", "v3_build"],
+        ),
+        (
+            "scripts/install-v3-cli.mjs",
+            true,
+            &["v3_architecture", "v3_build"],
+        ),
+        (
+            "tests/scripts/v3-cli-distribution.spec.mjs",
+            true,
+            &["v3_architecture"],
+        ),
+        (
+            "v3/crates/routecodex-v3-provider-responses/src/lib.rs",
+            true,
+            &["v3_build", "v3_provider"],
+        ),
+        (
+            "v3/crates/routecodex-v3-runtime/src/session_admission.rs",
+            true,
+            &["v3_build", "v3_session"],
+        ),
+        (
+            "v3/crates/routecodex-v3-debug/src/lib.rs",
+            true,
+            &["v3_build", "v3_debug"],
+        ),
+        (
+            "v3/crates/routecodex-v3-virtual-router/src/lib.rs",
+            true,
+            &["v3_build", "v3_router"],
+        ),
+        ("v3/ci/src/main.rs", true, &[]),
+    ];
+    let repo = Repo::new();
+    let base = repo.commit();
+    for &(path, v3, gates) in rows {
+        repo.git(&["reset", "--hard", &base]);
+        let content = if path == "note.md" {
+            "Large task evidence\n".repeat(100_000)
+        } else {
+            "\n".into()
+        };
+        repo.write(path, content);
+        repo.git(&["add", path]);
+        let head = repo.commit();
+        let scopes = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(scopes["v3"], v3.to_string(), "{path}");
+        for gate in GATES {
+            assert_eq!(
+                scopes[*gate],
+                gates.contains(gate).to_string(),
+                "{path}: {gate}"
+            );
+        }
+    }
+}
+
+#[test]
+fn package_and_workflow_changes_select_their_own_gates() {
+    let repo = Repo::new();
+    let base = repo.commit();
+    let rows: &[(&str, &str, bool, &[&str])] = &[
+        ("package.json", "{\"description\":\"scope fixture\"}\n", false, &[]),
+        ("package-lock.json", "{\"lockfileVersion\":3}\n", false, &[]),
+        ("package.json", "{\"scripts\":{\"verify:v3\":\"npm --prefix v3 run verify:ci\"}}\n", true, &["v3_architecture"]),
+        ("package.json", "{\"scripts\":{\"verify:fallback-hardcode\":\"npm run verify:no-fallback-all\"}}\n", true, &[]),
+        (".github/workflows/release.yml", "name: release\n", true, &["v3_architecture"]),
+        (".github/workflows/test.yml", "  - name: V3 gate\n    run: npm run verify:v3\n", true, &["v3_architecture"]),
+        (".github/workflows/test.yml", "  - name: Installed V3 matrix\n    run: node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs\n", true, &["v3_architecture", "v3_build"]),
+        (".github/workflows/test.yml", "  - name: V3 cargo test stack environment regression\n    run: npm --prefix v3 run --silent test:v3-cargo-test-stack-env-regression\n", true, &["v3_architecture", "v3_build"]),
+        (".github/workflows/test.yml", "  timeout-minutes: 10\n", true, GATES),
+    ];
+    for &(path, content, v3, gates) in rows {
+        repo.git(&["reset", "--hard", &base]);
+        repo.write(path, content);
+        repo.git(&["add", path]);
+        let head = repo.commit();
+        let scopes = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(scopes["v3"], v3.to_string(), "{content}");
+        for gate in GATES {
+            assert_eq!(
+                scopes[*gate],
+                gates.contains(gate).to_string(),
+                "{content}: {gate}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
+    let repo = Repo::new();
+    let base = repo.commit();
+    for (name, expected) in [
+        ("routecodex-v3-cli", "-p routecodex-v3-cli"),
+        ("routecodex-v3-lifecycle", "-p routecodex-v3-lifecycle"),
+        ("routecodex-v3-server", "-p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"),
+        ("routecodex-v3-admin", "-p routecodex-v3-admin -p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"),
+        ("routecodex-v3-runtime", "--workspace"),
+        ("provider-compat-core", "--workspace"),
+    ] {
+        repo.git(&["reset", "--hard", &base]);
+        let path = format!("v3/crates/{name}/src/lib.rs");
+        repo.write(&path, "pub const FIXTURE: bool = true;\n");
+        repo.git(&["add", &path]);
+        let head = repo.commit();
+        assert_eq!(workflow_scope(&repo, &base, &head, "pull_request")["v3_test_args"], expected);
+        assert_eq!(workflow_scope(&repo, &base, &head, "push")["v3_test_args"], "--workspace");
+    }
+}
+
+#[test]
+fn deletions_select_scope_in_index_range_and_new_ref() {
+    let repo = Repo::new();
+    let path = "v3/crates/routecodex-v3-server/src/old frame.rs";
+    repo.write(path, "\n");
+    repo.git(&["add", path]);
+    let base = repo.commit();
+    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    repo.git(&["rm", "-q", path]);
+    let output = repo.path().join("staged-scope");
+    let result = repo
+        .command(VERIFIER)
+        .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
+        .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
+        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+        .output()
+        .unwrap();
+    require(&result, true);
+    assert!(combined(&result).contains(path));
+    assert!(fs::read_to_string(output)
+        .unwrap()
+        .contains("v3_build=true"));
+    let head = repo.commit();
+    let scope = workflow_scope(&repo, &base, &head, "pull_request");
+    assert_eq!(
+        scope["v3_test_args"],
+        "-p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"
+    );
+    assert_eq!(
+        workflow_scope(&repo, NEW_REF, &head, "push")["v3_build"],
+        "true"
+    );
+    assert_eq!(
+        workflow_scope(&repo, &base, &base, "push")["changed"],
+        "false"
+    );
+}
+
+#[test]
+fn non_utf8_git_path_does_not_hide_a_scoped_change() {
+    let repo = Repo::new();
+    let base = repo.commit();
+    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    let valid_json = repo.write("source.json", b"{\"valid\":true}\n");
+    let blob = repo.git(&["hash-object", "-w", "source.json"]);
+    fs::remove_file(valid_json).unwrap();
+    let mut index = repo
+        .command("git")
+        .args(["update-index", "-z", "--index-info"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut name = format!("100644 {blob}\t").into_bytes();
+    name.extend_from_slice(b"opaque-\xff.json\0");
+    index.stdin.take().unwrap().write_all(&name).unwrap();
+    assert!(index.wait().unwrap().success());
+    repo.write("docs/design/normal.md", "valid\n");
+    repo.git(&["add", "docs/design/normal.md"]);
+    let staged = repo
+        .command(VERIFIER)
+        .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
+        .output()
+        .unwrap();
+    require(&staged, true);
+    let head = repo.commit();
+    for base in [&base, NEW_REF] {
+        assert_eq!(
+            workflow_scope(&repo, base, &head, "pull_request")["v3_architecture"],
+            "true"
+        );
+    }
+}
+
+#[test]
+fn a_rename_preserves_existing_whitespace_but_rejects_new_whitespace() {
+    let repo = Repo::new();
+    repo.git(&["config", "diff.renames", "true"]);
+    let old = "docs/design/original.md";
+    let new = "renamed.md";
+    let original = "Existing whitespace \n".to_owned() + &"Unchanged text\n".repeat(10);
+    repo.write(old, &original);
+    repo.git(&["add", old]);
+    let base = repo.commit();
+    repo.git(&["mv", old, new]);
+    let run = || {
+        repo.command(VERIFIER)
+            .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
+            .output()
+            .unwrap()
+    };
+    require(&run(), true);
+    let head = repo.commit();
+    assert_eq!(
+        workflow_scope(&repo, &base, &head, "pull_request")["v3_architecture"],
+        "true"
+    );
+    repo.write(new, original + "Added whitespace \n");
+    repo.git(&["add", new]);
+    let failure = run();
+    require(&failure, false);
+    assert!(combined(&failure).contains("trailing whitespace"));
+}
+
+#[test]
+fn missing_ci_base_fails_and_keeps_scope_unpublished() {
+    let repo = Repo::new();
+    let output = repo.path().join("outputs");
+    let result = repo
+        .command(VERIFIER)
+        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+        .output()
+        .unwrap();
+    require(&result, false);
+    assert!(combined(&result).contains("base/head is missing"));
+    assert!(!output.exists());
+}
+
+#[test]
+fn shell_and_json_syntax_are_checked_from_the_index() {
+    let repo = Repo::new();
+    for (index, (name, content, expected)) in [
+        ("bash.sh", "#!/usr/bin/env bash\nitems=(alpha beta)\n", true),
+        ("bash.sh", "#!/bin/bash\nif true; then\n", false),
+        ("shell.sh", "#!/bin/sh\necho ok\n", true),
+        ("shell.sh", "#!/bin/sh\nif true; then\n", false),
+        ("package.json", "{\"ok\":true}\n", true),
+        ("package.json", "{invalid}\n", false),
+        ("code.mjs", "export const test = 1;\n", true),
+        ("code.mjs", "export const = 1;\n", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("check{index}/{name}");
+        repo.write(&path, content);
+        repo.git(&["add", &path]);
+        let result = repo
+            .command(VERIFIER)
+            .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
+            .output()
+            .unwrap();
+        require(&result, expected);
+        repo.git(&["rm", "-f", &path]);
+    }
+}
+
+#[test]
+fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
+    let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
+    assert!(workflow.contains("steps.changed.outputs.v3_test_args"));
+    assert_eq!(workflow.matches("ROUTECODEX_GATE_SCOPE_OUTPUT").count(), 1);
+    assert!(
+        step(&workflow, "Changed-path fast gate and scope classification")
+            .contains("sh v3/ci/cargo.sh run --quiet --locked")
+    );
+    let canonical = fs::read_to_string(format!("{SOURCE}/v3/scripts/verify.mjs")).unwrap();
+    assert_eq!(canonical.matches("label: 'architecture-ci'").count(), 1);
+    assert!(!workflow
+        .lines()
+        .any(|line| line.trim() == "run: npm run verify:v3-architecture-ci"));
+    for (name, key) in [
+        ("Fallback and internal policy hardcode gate", "v3"),
+        ("V3 Responses session admission behavior", "v3_session"),
+        ("V3 provider action gate", "v3_provider"),
+        ("V3 provider action architecture gate", "v3_provider"),
+        ("V3 provider action red fixtures", "v3_provider"),
+        ("V3 5520 duplicate response tool identity", "v3_tool"),
+        ("V3 debug side-channel contract", "v3_debug"),
+        ("V3 debug payload budget", "v3_debug"),
+        ("V3 debug payload budget red fixtures", "v3_debug"),
+        ("V3 route-classifier semantic gate", "v3_router"),
+        ("V3 cargo test stack environment regression", "v3_build"),
+    ] {
+        assert!(
+            step(&workflow, name).contains(&format!("needs.scope.outputs.{key} == 'true'")),
+            "{name}"
+        );
+    }
+    for name in [
+        "Build (release)",
+        "Install direct V3 CLI binary",
+        "Install built V3 CLI shim",
+        "Run host tests after install",
+    ] {
+        assert!(!step(&workflow, name).contains("!cancelled()"), "{name}");
+    }
+    assert!(
+        step(&workflow, "V3 cargo test stack environment regression")
+            .contains("test:v3-cargo-test-stack-env-regression")
+    );
+}
+
+fn step<'a>(workflow: &'a str, name: &str) -> &'a str {
+    workflow
+        .split_once(&format!("      - name: {name}\n"))
+        .unwrap()
+        .1
+        .split("\n      - ")
+        .next()
+        .unwrap()
+}
