@@ -294,6 +294,107 @@ struct RotateCredential {
     declaration: routecodex_v3_oauth::V3OAuthDeclaration,
     generations: Mutex<Vec<routecodex_v3_oauth::V3OAuthCredentialGeneration>>,
 }
+
+struct RejectedCredential;
+
+#[async_trait::async_trait]
+impl ResponsesTransport for RejectedCredential {
+    async fn send(
+        &self,
+        _request: V3Transport13ResponsesRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        Err(V3ProviderError::HttpStatus {
+            response: Box::new(V3ProviderHttpFailure {
+                request_id: "ws3".into(),
+                provider_id: "primary".into(),
+                status: 401,
+                headers: vec![V3ProviderResponseHeader {
+                    name: "www-authenticate".into(),
+                    value: b"Bearer error=invalid_token".to_vec(),
+                }],
+                body: br#"{"error":{"message":"original provider rejection"}}"#.to_vec(),
+                body_read_failure: None,
+            }),
+        })
+    }
+}
+
+#[tokio::test]
+async fn oauth_refresh_failure_preserves_original_provider_http_witness() {
+    use routecodex_v3_oauth::{V3OAuthDeclaration, V3OAuthSource, V3OAuthStore};
+    let (mut manifest, mut candidate, health, scope, control) = fixture();
+    let dir = std::env::temp_dir().join(format!("ws3-refresh-failure-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.json");
+    // A usable access token permits dispatch; the absent refresh token makes
+    // refresh fail locally without contacting an OAuth endpoint.
+    std::fs::write(
+        &source,
+        br#"{"tokens":{"access_token":"original-test-token","expires_at":4000000000}}"#,
+    )
+    .unwrap();
+    let declaration = V3OAuthDeclaration {
+        oauth_source: V3OAuthSource::CodexAuthJson {
+            path: source.display().to_string(),
+        },
+        refresh_endpoint: "http://127.0.0.1:1/never-called".into(),
+        client_id: "ws3".into(),
+        refresh_before_seconds: 300,
+        oauth_store: V3OAuthStore::File {
+            path: dir.join("store.json").display().to_string(),
+        },
+    };
+    let provider = manifest.providers.get_mut("primary").unwrap();
+    provider.auth.auth_type = routecodex_v3_config::V3ProviderAuthType::OAuth;
+    provider.auth.entries[0].api_key = None;
+    provider.auth.entries[0].oauth_declaration = Some(declaration.clone());
+    candidate.oauth_declaration = Some(declaration.clone());
+    candidate.api_key = None;
+    let request = build_v3_transport_13_responses_http_request_from_parts(
+        "ws3",
+        "primary",
+        "http://provider.invalid/v1/responses",
+        V3ProviderAuthHandle {
+            alias: "key".into(),
+            secret: V3ProviderAuthSecretHandle::OAuth(declaration),
+        },
+        V3ResponsesStreamIntent::Json,
+        payload(),
+    )
+    .unwrap();
+    control.attach_flight_record(capture());
+    let result = send_with_recovery(
+        &RejectedCredential,
+        request,
+        &manifest,
+        &candidate,
+        &health,
+        &scope,
+        &control,
+    )
+    .await;
+    std::fs::remove_dir_all(&dir).unwrap();
+    let Err(V3ProviderError::HttpStatus { response }) = result else {
+        panic!("refresh failure must retain the provider HTTP error: {result:?}");
+    };
+    assert_eq!(response.status, 401);
+    assert_eq!(response.headers[0].name, "www-authenticate");
+    assert_eq!(response.headers[0].value, b"Bearer error=invalid_token");
+    assert_eq!(
+        response.body,
+        br#"{"error":{"message":"original provider rejection"}}"#
+    );
+    assert!(response.body_read_failure.is_none());
+    assert_eq!(control.wire_dispatch_ordinal.load(Ordering::Relaxed), 1);
+    let bundle = control
+        .finish_flight_record(FlightRecordOutcome::ProviderHttpError { status: 401 })
+        .unwrap();
+    assert_eq!(bundle.capture.attempts[0].upstream_status, Some(401));
+    assert_eq!(
+        bundle.capture.attempts[0].refresh_replay_outcome.as_deref(),
+        Some("refresh_failed")
+    );
+}
 #[async_trait::async_trait]
 impl ResponsesTransport for RotateCredential {
     async fn send(
@@ -452,4 +553,68 @@ async fn p5_ws3_stream_cut_keeps_shared_preceding_chunks_and_one_trigger() {
         .capture
         .triggers
         .contains(&FlightRecordTrigger::AbnormalStreamTermination));
+}
+
+#[tokio::test]
+async fn snapshot_capture_respects_stage_selection_and_debug_scope() {
+    let (mut manifest, _, _, _, _) = fixture();
+    manifest.debug.snapshots = false;
+    let mut diagnostic_clones = 0;
+    for stage in ["provider-request", "provider-response"] {
+        assert!(capture_snapshot_stage(&manifest, stage)
+            .then(|| diagnostic_clones += 1)
+            .is_none());
+    }
+    assert_eq!(diagnostic_clones, 0);
+
+    manifest.debug.snapshots = true;
+    manifest.debug.snapshot_stages = Some("all".into());
+    assert!(capture_snapshot_stage(&manifest, "provider-request"));
+    assert!(capture_snapshot_stage(&manifest, "provider-response"));
+    manifest.debug.snapshot_stages = Some("provider-request".into());
+    assert!(capture_snapshot_stage(&manifest, "provider-request"));
+    assert!(!capture_snapshot_stage(&manifest, "provider-response"));
+
+    // A supplied debug runtime can select different stages than the manifest.
+    scope_snapshot_capture(false, true, async {
+        assert!(!capture_snapshot_stage(&manifest, "provider-request"));
+        assert!(capture_snapshot_stage(&manifest, "provider-response"));
+    })
+    .await;
+    assert!(capture_snapshot_stage(&manifest, "provider-request"));
+    assert!(!capture_snapshot_stage(&manifest, "provider-response"));
+}
+
+#[tokio::test]
+async fn ingress_flight_record_is_shared_by_planning_and_protocol_controls() {
+    let (manifest, _, _, _, ingress) = fixture();
+    let mut record = capture();
+    record.trigger(FlightRecordTrigger::ExplicitDebug);
+    ingress.attach_flight_record(record);
+    ingress
+        .scope_flight_record(async {
+            let planned = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+            let protocol = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+            assert!(Arc::ptr_eq(&ingress.flight_record, &planned.flight_record));
+            assert!(Arc::ptr_eq(&ingress.flight_record, &protocol.flight_record));
+            trigger(&protocol, FlightRecordTrigger::ProviderHttpError);
+        })
+        .await;
+    let bundle = ingress
+        .finish_flight_record(FlightRecordOutcome::ProviderHttpError { status: 401 })
+        .expect("ingress retains capture even when planning returns no control");
+    assert!(bundle
+        .capture
+        .triggers
+        .contains(&FlightRecordTrigger::ExplicitDebug));
+    assert!(bundle
+        .capture
+        .triggers
+        .contains(&FlightRecordTrigger::ProviderHttpError));
+    let unrelated = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+    assert!(!Arc::ptr_eq(
+        &ingress.flight_record,
+        &unrelated.flight_record
+    ));
+    assert!(unrelated.flight_record.lock().unwrap().is_none());
 }

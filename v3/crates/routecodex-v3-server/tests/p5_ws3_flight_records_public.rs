@@ -296,10 +296,19 @@ async fn stream_break_creates_bundle_with_preceding_chunk() {
         .send()
         .await
         .unwrap();
-    let body = response.text().await.unwrap();
+    let mut response = response;
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Err(_) => break,
+            Ok(None) => panic!("stream break must be detectable by the client"),
+        }
+    }
+    let body = String::from_utf8(body).unwrap();
     assert!(
-        body.contains("before-cut"),
-        "client should receive the preceding frame: {body}"
+        !body.contains("data:"),
+        "failed attempt leaked a business frame: {body}"
     );
     fixture
         .handle
@@ -308,8 +317,8 @@ async fn stream_break_creates_bundle_with_preceding_chunk() {
         .unwrap();
     let records = bundles(&fixture.samples());
     assert_eq!(records.len(), 1, "{records:?}");
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(records[0].join("manifest.json")).unwrap()).unwrap();
-    assert!(manifest.to_string().contains("before-cut"), "{manifest}");
+    let artifact =
+        std::fs::read_to_string(records[0].join("attempts/1/provider-response.sse")).unwrap();
+    assert!(artifact.contains("before-cut"), "{artifact}");
     fixture.stop().await;
 }

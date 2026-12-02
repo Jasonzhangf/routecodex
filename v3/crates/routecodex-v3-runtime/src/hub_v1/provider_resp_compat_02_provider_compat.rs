@@ -108,6 +108,12 @@ pub(super) fn apply_v3_provider_resp_compat(
     })
     .map(|result| result.payload)
     .map_err(|reason| classify_v3_provider_compat_error("response", profile, reason))?;
+    if let Some(plan) = &input.restore_plan {
+        provider_compat_core::restore_response_compat(&mut payload, &plan.0).map_err(|error| {
+            classify_v3_provider_compat_error("response", profile, error.to_string())
+        })?;
+        return Ok(payload);
+    }
     let mut restore_plan = CompatRestorePlan::default();
     if profile
         .as_str()

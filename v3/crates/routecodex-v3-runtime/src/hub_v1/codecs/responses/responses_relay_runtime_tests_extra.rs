@@ -453,6 +453,7 @@ fn responses_provider_json_restores_declared_mcp_identity_for_tool_followup() {
     let (response, _) = run_json_response_hooks(
         V3ResponsesRelayJsonResponseHookInput {
             session_id: "mcp-json-roundtrip",
+            restore_plan: None,
             opencode_zen_tcm_bridge: None,
             request_id: "mcp-json-roundtrip",
             provider_value: &provider_response,
@@ -543,6 +544,7 @@ fn relay_control_marker_sole_labels_map_to_typed_empty_semantic_failure() {
     let error = run_json_response_hooks(
         V3ResponsesRelayJsonResponseHookInput {
             session_id: "relay-control-empty",
+            restore_plan: None,
             request_id: "relay-control-empty",
             provider_value: &provider_response,
             provider_semantic_body: &request,
@@ -612,6 +614,7 @@ async fn responses_provider_sse_restores_declared_mcp_identity_for_tool_followup
     let (response, _) = run_json_response_hooks(
         V3ResponsesRelayJsonResponseHookInput {
             session_id: "mcp-sse-roundtrip",
+            restore_plan: None,
             request_id: "mcp-sse-roundtrip",
             provider_value: &response,
             provider_semantic_body: &request,
@@ -1089,6 +1092,7 @@ fn anthropic_sse_minimax_profile_still_harvests_text_tool_calls() {
     let (response, _) = run_json_response_hooks(
         V3ResponsesRelayJsonResponseHookInput {
             session_id: "anthropic-sse-minimax",
+            restore_plan: None,
             opencode_zen_tcm_bridge: None,
             request_id: "anthropic-sse-minimax",
             namespace_registry:
@@ -1141,6 +1145,7 @@ fn anthropic_json_relay_keeps_literal_control_text_unchanged() {
     let (response, _) = run_json_response_hooks(
         V3ResponsesRelayJsonResponseHookInput {
             session_id: "anthropic-json-literal",
+            restore_plan: None,
             opencode_zen_tcm_bridge: None,
             request_id: "anthropic-json-literal",
             namespace_registry:
@@ -1196,6 +1201,7 @@ fn anthropic_sse_thinking_harvest_preserves_quoted_literal() {
         let (response, _) = run_json_response_hooks(
         V3ResponsesRelayJsonResponseHookInput {
             session_id: "anthropic-sse-thinking-literal",
+            restore_plan: None,
             opencode_zen_tcm_bridge: None,
             request_id: "anthropic-sse-thinking-literal",
             namespace_registry:

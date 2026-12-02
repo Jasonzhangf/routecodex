@@ -263,7 +263,10 @@ where
         return Ok(credential.into());
     }
     if let Some((failed_generation, at, error)) = &state.rejected_refresh_failure {
-        if failed_generation == &generation && at.elapsed() < REJECTED_REFRESH_RETRY_DELAY {
+        if rejected.is_some()
+            && failed_generation == &generation
+            && at.elapsed() < REJECTED_REFRESH_RETRY_DELAY
+        {
             return Err(error.clone());
         }
     }
@@ -277,7 +280,10 @@ where
         }
         .await;
         match refreshed {
-            Ok(refreshed) => credential = refreshed,
+            Ok(refreshed) => {
+                credential = refreshed;
+                state.rejected_refresh_failure = None;
+            }
             Err(error) => {
                 if rejected.is_some() {
                     state.rejected_refresh_failure =
@@ -287,7 +293,6 @@ where
             }
         }
     }
-    state.rejected_refresh_failure = None;
     state.credential = Some(credential.clone());
     Ok(credential.into())
 }
@@ -1056,6 +1061,50 @@ mod tests {
             .push((200, br#"{"access_token":"recovered-access"}"#.to_vec()));
         assert_eq!(refresh().await.unwrap().access_token(), "recovered-access");
         assert_eq!(client.call_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn unexpired_credential_bypasses_rejected_refresh_cooldown_for_ordinary_resolve() {
+        let dir = temp_dir("rcc-oauth-ordinary-resolve-after-rejection");
+        let source = write_codex_auth(
+            &dir,
+            "current-access",
+            Some("current-refresh"),
+            None,
+            Some(4_000_000_000),
+        );
+        let declaration = declaration(&source, V3OAuthStore::Memory, 300);
+        let client = MockRefreshClient::with_response(401, b"rejected");
+        let current = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            refresh_oauth_after_unauthorized_with_client(
+                &declaration,
+                current.credential_generation(),
+                &client,
+            )
+            .await
+            .unwrap_err(),
+            V3OAuthError::RefreshRejected { status: 401 }
+        );
+        let ordinary = resolve_oauth_with_client(&declaration, &client)
+            .await
+            .unwrap();
+
+        assert_eq!(ordinary.access_token(), "current-access");
+        assert_eq!(
+            refresh_oauth_after_unauthorized_with_client(
+                &declaration,
+                current.credential_generation(),
+                &client,
+            )
+            .await
+            .unwrap_err(),
+            V3OAuthError::RefreshRejected { status: 401 }
+        );
+        assert_eq!(client.call_count(), 1);
     }
 
     struct BlockingRefreshClient {

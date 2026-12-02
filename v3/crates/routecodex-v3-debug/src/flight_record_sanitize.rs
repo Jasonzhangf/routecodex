@@ -28,9 +28,8 @@ pub fn is_credential_field(name: &str) -> bool {
             | "credentials"
             | "authentication"
             | "authenticationdiagnostics"
-    ) || compact.ends_with("apikey")
-        || compact.ends_with("accesstoken")
-        || compact.ends_with("refreshtoken")
+    ) || (compact != "keyalias"
+        && (compact.ends_with("token") || compact.ends_with("secret") || compact.ends_with("key")))
 }
 
 #[derive(Default)]
@@ -116,7 +115,8 @@ impl FlightRecordSanitizer {
     }
 
     /// Recognizes URL userinfo/query credentials and labelled credentials in
-    /// diagnostics. Known credentials are replaced even when echoed unlabelled.
+    /// diagnostics, plus unlabelled auth schemes and API tokens. Known
+    /// credentials are replaced even when echoed unlabelled.
     pub fn clean_text(&mut self, input: &str) -> String {
         let mut output = input.to_string();
         // Work backwards so byte offsets remain valid. ASCII delimiters are
@@ -199,14 +199,20 @@ impl FlightRecordSanitizer {
                     }
                 }
                 if key.eq_ignore_ascii_case("bearer") || key.eq_ignore_ascii_case("basic") {
-                    let begin = pos + usize::from(bytes.get(pos) == Some(&b' '));
+                    let mut begin = pos;
+                    while begin < bytes.len() && bytes[begin].is_ascii_whitespace() {
+                        begin += 1;
+                    }
                     let mut end = begin;
-                    while end < bytes.len() && !b" \t\r\n\"',;<>}".contains(&bytes[end]) {
+                    while end < bytes.len() && !b" \t\r\n\"',;<>}])".contains(&bytes[end]) {
                         end += 1;
                     }
                     if begin > pos && end > begin {
                         spans.push((begin, end));
                     }
+                }
+                if (key.starts_with("sk-") || key.starts_with("rk-")) && key.len() > 3 {
+                    spans.push((start, pos));
                 }
             } else {
                 pos += 1;
@@ -273,5 +279,63 @@ impl FlightRecordSanitizer {
             output.push('\n');
         }
         Ok(output.into_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_fields_include_auth_aliases_but_preserve_business_fields() {
+        for field in [
+            "x-auth-token",
+            "x-client-secret",
+            "auth_token",
+            "client_secret",
+            "secret",
+            "key",
+            "customToken",
+            "custom_secret",
+            "custom-key",
+        ] {
+            assert!(is_credential_field(field), "{field}");
+        }
+        for field in [
+            "max_tokens",
+            "completion_tokens",
+            "prompt_tokens",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "tool_call_id",
+            "key_alias",
+        ] {
+            assert!(!is_credential_field(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn clean_text_scrubs_unlabelled_credentials() {
+        let mut sanitizer = FlightRecordSanitizer::default();
+        assert_eq!(
+            sanitizer.clean_text(
+                "é Bearer bearer-value, Basic\tYmFzaWM=; (sk-private_123) rk-private-456"
+            ),
+            "é Bearer [REDACTED], Basic\t[REDACTED]; ([REDACTED]) [REDACTED]"
+        );
+        assert_eq!(sanitizer.clean_text("echo bearer-value"), "echo [REDACTED]");
+    }
+
+    #[test]
+    fn json_redacts_key_and_preserves_key_alias_and_usage() {
+        let mut sanitizer = FlightRecordSanitizer::default();
+        let result = sanitizer
+            .json(br#"{"key":"private-value","key_alias":"public-alias","max_tokens":42}"#)
+            .unwrap();
+        let value: Value = serde_json::from_slice(&result).unwrap();
+        assert_eq!(value["key"], REDACTED);
+        assert_eq!(value["key_alias"], "public-alias");
+        assert_eq!(value["max_tokens"], 42);
     }
 }

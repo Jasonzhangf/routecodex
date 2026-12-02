@@ -16,6 +16,36 @@ use std::{
     time::Duration,
 };
 
+tokio::task_local! {
+    static SNAPSHOT_CAPTURE: (bool, bool);
+}
+
+pub(crate) async fn scope_snapshot_capture<F: std::future::Future>(
+    request: bool,
+    response: bool,
+    future: F,
+) -> F::Output {
+    SNAPSHOT_CAPTURE.scope((request, response), future).await
+}
+
+pub(crate) fn capture_snapshot_stage(manifest: &V3Config05ManifestPublished, stage: &str) -> bool {
+    SNAPSHOT_CAPTURE
+        .try_with(|capture| {
+            if stage == "provider-request" {
+                capture.0
+            } else {
+                capture.1
+            }
+        })
+        .unwrap_or_else(|_| {
+            manifest.debug.snapshots
+                && routecodex_v3_debug::should_capture_v3_snapshot_stage(
+                    manifest.debug.snapshot_stages.as_deref(),
+                    stage,
+                )
+        })
+}
+
 #[derive(Default)]
 pub(crate) struct Episode {
     compat_replay_used: bool,
@@ -339,7 +369,12 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
                     }
                     Err(error) => {
                         trace.refresh_replay_outcome = Some("refresh_failed".into());
-                        Some(Err(error))
+                        trace
+                            .routing_transitions
+                            .push(format!("oauth_refresh_failed:{error}"));
+                        // Refresh diagnostics must not replace the genuine HTTP
+                        // witness or change Error's provider-health classification.
+                        None
                     }
                 }
             }

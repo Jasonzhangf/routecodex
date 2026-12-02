@@ -685,6 +685,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     }
                 };
             let upstream_requires_sse = outbound_graph.upstream_requires_sse;
+            let restore_plan = outbound_graph.restore_plan;
             let opencode_zen_tcm_bridge = outbound_graph.opencode_zen_tcm_bridge;
             let custom_tool_function_binding = outbound_graph.custom_tool_function_binding;
             let namespace_registry = outbound_graph.namespace_registry;
@@ -1077,6 +1078,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 source_provider_protocol: provider_wire_protocol,
                                 namespace_registry: &namespace_registry,
                                 opencode_zen_tcm_bridge: opencode_zen_tcm_bridge.as_ref(),
+                                restore_plan: restore_plan.as_ref(),
                                 custom_tool_function_binding: custom_tool_function_binding.as_ref(),
                                 provider_response_transport_intent: V3HubTransportIntent::Json,
                                 tool_thinking_enabled: request_tool_thinking_enabled,
@@ -1364,6 +1366,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 source_provider_protocol: provider_wire_protocol,
                                 namespace_registry: &namespace_registry,
                                 opencode_zen_tcm_bridge: opencode_zen_tcm_bridge.as_ref(),
+                                restore_plan: restore_plan.as_ref(),
                                 custom_tool_function_binding: custom_tool_function_binding.as_ref(),
                                 provider_response_transport_intent: V3HubTransportIntent::Sse,
                                 tool_thinking_enabled: request_tool_thinking_enabled,

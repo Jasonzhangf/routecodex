@@ -84,7 +84,7 @@ fn p5_ws3_sanitization_and_fail_closed() {
         assert!(!result.contains(secret), "{secret}: {result}");
     }
     assert!(result.contains("call_id"));
-    assert!(result.contains("business-key"));
+    assert!(!result.contains("business-key"));
     assert!(result.contains("ok=yes"));
     assert!(sanitizer.json(b"not json secret123").is_err());
     assert!(sanitizer.sse(b"data: not-json\n\n").is_err());

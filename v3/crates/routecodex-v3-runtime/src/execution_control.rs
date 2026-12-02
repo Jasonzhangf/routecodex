@@ -46,6 +46,9 @@ impl fmt::Debug for V3SharedProviderAttemptSseStream {
 }
 
 const V3_COMMITTED_SSE_ATTEMPT_MAX_BYTES: usize = 64 * 1024 * 1024;
+tokio::task_local! {
+    static INGRESS_FLIGHT_RECORD: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>;
+}
 const V3_COMMITTED_SSE_ATTEMPT_MAX_FRAMES: usize = 262_144;
 const V3_COMMITTED_SSE_REQUEST_MAX_BYTES: usize = 64 * 1024 * 1024;
 const V3_COMMITTED_SSE_PROCESS_MAX_BYTES: usize = 512 * 1024 * 1024;
@@ -191,6 +194,13 @@ impl fmt::Debug for V3RequestExecutionControl {
 }
 
 impl V3RequestExecutionControl {
+    /// Share ingress evidence across every protocol entry and planning branch.
+    pub async fn scope_flight_record<F: std::future::Future>(&self, future: F) -> F::Output {
+        INGRESS_FLIGHT_RECORD
+            .scope(self.flight_record.clone(), future)
+            .await
+    }
+
     /// Server supplies the actual ingress allocation; Runtime never recreates raw input.
     pub fn attach_flight_record(&self, mut capture: routecodex_v3_debug::FlightRecordCapture) {
         if routecodex_v3_debug::FlightRecordCapture::take_debug_header(&mut capture.client_headers)
@@ -263,7 +273,7 @@ impl V3RequestExecutionControl {
             (None, None) => (None, None, None),
         }
     }
-    pub(crate) fn from_manifest(
+    pub fn from_manifest(
         manifest: &routecodex_v3_config::V3Config05ManifestPublished,
         server_id: &str,
     ) -> Result<Self, V3AttemptStoreError> {
@@ -275,7 +285,9 @@ impl V3RequestExecutionControl {
             compaction_generation: Arc::default(),
             image_history: None,
             recovery_episodes: Arc::default(),
-            flight_record: Arc::default(),
+            flight_record: INGRESS_FLIGHT_RECORD
+                .try_with(Arc::clone)
+                .unwrap_or_default(),
             wire_dispatch_ordinal: Arc::default(),
         })
     }

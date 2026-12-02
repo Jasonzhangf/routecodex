@@ -75,6 +75,38 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         Err(response) => return *response,
     };
     let request_id = request_identity.request_id.clone();
+    let ingress_control =
+        match V3RequestExecutionControl::from_manifest(&state.manifest, &state.server.id) {
+            Ok(control) => control,
+            Err(error) => {
+                return error_output_response_for_server_with_project_path(
+                    &state.server,
+                    &path,
+                    &request_id,
+                    project_v3_server_boundary_error_via_sdk(
+                        V3ErrorSourceKind::RuntimeFailure,
+                        "V3RequestExecutionControl",
+                        "request_execution_control_failed",
+                        error.to_string(),
+                        Some(598),
+                    ),
+                    None,
+                )
+            }
+        };
+    ingress_control.attach_flight_record(build_v3_flight_record_capture(
+        &state,
+        &request_headers,
+        &method,
+        &path,
+        &request_id,
+        raw_client_request,
+    ));
+    request_headers.remove("x-routecodex-debug");
+    *flight_record_control
+        .lock()
+        .expect("flight record control custody") = Some(ingress_control.clone());
+    ingress_control.scope_flight_record(async move {
     let request_console_identity =
         resolve_v3_console_log_identity_from_parts(&request_headers, &payload, &request_id);
     if let Some(client_disconnect_slot) = &client_disconnect_slot {
@@ -234,15 +266,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         .await;
         let plan = match plan_result {
             Ok((plan, control)) => {
-                control.attach_flight_record(build_v3_flight_record_capture(
-                    &state,
-                    &request_headers,
-                    &method,
-                    &path,
-                    &request_id,
-                    Arc::clone(&raw_client_request),
-                ));
-                request_headers.remove("x-routecodex-debug");
                 *flight_record_control
                     .lock()
                     .expect("flight record control custody") = Some(control.clone());
@@ -971,6 +994,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             request_console_project_path.as_deref(),
         )
     }
+    }).await
 }
 
 #[path = "endpoint_trace.rs"]

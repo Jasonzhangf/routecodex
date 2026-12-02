@@ -41,6 +41,10 @@ pub fn resolve_optional_path(payload: &Value, rejected: &str) -> Option<CompatPa
         "messages",
         "input",
         "tools",
+        "tool_choice",
+        "previous_response_id",
+        "stream",
+        "response_format",
         "contents",
         "system",
         "system_instruction",
@@ -80,6 +84,36 @@ pub fn resolve_optional_path(payload: &Value, rejected: &str) -> Option<CompatPa
         return None;
     }
     Some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn learned_compat_cannot_remove_execution_continuation_or_response_controls() {
+        for field in [
+            "tool_choice",
+            "previous_response_id",
+            "stream",
+            "response_format",
+            "instructions",
+        ] {
+            let payload = json!({(field): "protected", "optional_extension": true});
+            assert!(resolve_optional_path(&payload, field).is_none(), "{field}");
+            assert!(
+                recognize_unsupported_parameter(
+                    400,
+                    &json!({"error": {"message": format!("Unknown parameter: '{field}'")}}),
+                    &payload,
+                )
+                .is_none(),
+                "{field}"
+            );
+            assert!(resolve_optional_path(&payload, "optional_extension").is_some());
+        }
+    }
 }
 
 pub fn recognize_unsupported_parameter(

@@ -2101,6 +2101,12 @@ fn build_v3_flight_record_capture(
         attempts: Vec::new(),
         triggers: Default::default(),
     };
+    if headers
+        .get("x-routecodex-debug")
+        .is_some_and(|value| value == "1")
+    {
+        capture.trigger(routecodex_v3_debug::FlightRecordTrigger::ExplicitDebug);
+    }
     routecodex_v3_debug::FlightRecordCapture::take_debug_header(&mut capture.client_headers);
     capture
 }

@@ -967,7 +967,7 @@ where
         // replaces this with the fuller witness.
         last_external_http = Some(crate::hub_v1::external_http_witness_head(&provider_raw));
         if let Some(body) = provider_raw.json_body() {
-            provider_response_snapshot = crate::attempt_recovery::diagnostics_triggered(&request_execution_control).then(|| json!({
+            provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response") || crate::attempt_recovery::diagnostics_triggered(&request_execution_control)).then(|| json!({
                 "status": provider_raw.status(),
                 "providerId": provider_raw.provider_id(),
                 "bodyKind": "json",
@@ -1803,7 +1803,7 @@ where
             terminal_disposition: None,
             diagnostic_source: None,
             diagnostic_cause: None,
-            provider_request_snapshot: None,
+            provider_request_snapshot: crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-request").then(|| provider_request_snapshot.value()),
             provider_response_snapshot,
             node_trace: trace,
             error_chain: None,

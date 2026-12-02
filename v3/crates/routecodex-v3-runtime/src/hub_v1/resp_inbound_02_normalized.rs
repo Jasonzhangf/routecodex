@@ -71,6 +71,7 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
         None
     };
     let raw_context = V3ProviderRespInbound01RawContext {
+        restore_plan: input.raw().restore_plan.clone(),
         entry_protocol: input.raw().entry_protocol,
         provider_protocol: input.raw().provider_protocol,
         source_provider_protocol: input.raw().source_provider_protocol,

@@ -316,12 +316,16 @@ async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<
         return debug_error_output("V3Debug02RawRequestCaptured", error, &hook_registry);
     }
 
-    let output = execute_v3_responses_direct_runtime_kernel_core(
-        state,
-        manifest,
-        raw,
-        hook_registry,
-        transport,
+    let output = crate::attempt_recovery::scope_snapshot_capture(
+        debug.should_capture_snapshot_stage("provider-request"),
+        debug.should_capture_snapshot_stage("provider-response"),
+        execute_v3_responses_direct_runtime_kernel_core(
+            state,
+            manifest,
+            raw,
+            hook_registry,
+            transport,
+        ),
     )
     .await;
 

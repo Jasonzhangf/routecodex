@@ -19,8 +19,20 @@ use std::sync::Arc;
 
 use routecodex_v3_target::V3TargetCandidate;
 
+/// Clones share this attempt's restore state, including SSE assembly.
+#[derive(Debug, Clone)]
+pub(crate) struct V3CompatRestorePlan(pub(crate) Arc<provider_compat_core::CompatRestorePlan>);
+
+impl PartialEq for V3CompatRestorePlan {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for V3CompatRestorePlan {}
+
 #[derive(Debug)]
 struct AdjustProviderPrivateRequestOutcome {
+    restore_plan: Option<V3CompatRestorePlan>,
     opencode_zen_tcm_bridge: Option<OpencodeZenTcmBridgeBinding>,
     custom_tool_function_binding: Option<CustomToolFunctionBinding>,
     projection_drops: Vec<V3ProjectionDropRecord>,
@@ -28,6 +40,7 @@ struct AdjustProviderPrivateRequestOutcome {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderReqCompat06ProviderCompat {
+    pub(crate) restore_plan: Option<V3CompatRestorePlan>,
     pub(crate) previous: V3HubReqOutbound07ProviderSemantic,
     pub(crate) profile: V3ProviderCompatProfileId,
     pub(crate) payload: V3HubOpaquePayload,
@@ -56,6 +69,7 @@ pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     let namespace_registry = input.namespace_registry.clone();
     let mut drops = input.drops.clone();
     let AdjustProviderPrivateRequestOutcome {
+        restore_plan,
         opencode_zen_tcm_bridge,
         custom_tool_function_binding,
         projection_drops,
@@ -63,6 +77,7 @@ pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     drops.extend(projection_drops);
     Ok(ProviderReqCompat06Projected {
         node: ProviderReqCompat06ProviderCompat {
+            restore_plan,
             previous: input,
             profile,
             payload: V3HubOpaquePayload(Arc::new(output)),
@@ -84,7 +99,7 @@ fn apply_provider_private_request(
     execution_mode: super::V3HubExecutionMode,
     entry_protocol: super::V3HubEntryProtocol,
 ) -> Result<(Value, AdjustProviderPrivateRequestOutcome), V3ProviderCompatError> {
-    let (mut payload, custom_tool_function_binding, projection_drops) =
+    let (mut payload, custom_tool_function_binding, projection_drops, mut restore_plan) =
         apply_v3_provider_req_compat_to_provider_payload_with_drops(
             payload,
             selected_target,
@@ -104,10 +119,14 @@ fn apply_provider_private_request(
     };
     if let Some(binding) = &opencode_zen_tcm_bridge {
         apply_opencode_zen_tcm_request(&mut payload, binding);
+        restore_plan
+            .get_or_insert_with(Default::default)
+            .zen_tcm_binding = Some(binding.clone());
     }
     Ok((
         payload,
         AdjustProviderPrivateRequestOutcome {
+            restore_plan: restore_plan.map(|plan| V3CompatRestorePlan(Arc::new(plan))),
             opencode_zen_tcm_bridge,
             custom_tool_function_binding,
             projection_drops,
@@ -121,12 +140,13 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload(
     provider_protocol: V3HubProviderWireProtocol,
     profile: &V3ProviderCompatProfileId,
 ) -> Result<(Value, Option<CustomToolFunctionBinding>), V3ProviderCompatError> {
-    let (projected, binding, _drops) = apply_v3_provider_req_compat_to_provider_payload_with_drops(
-        payload,
-        selected,
-        provider_protocol,
-        profile,
-    )?;
+    let (projected, binding, _drops, _restore_plan) =
+        apply_v3_provider_req_compat_to_provider_payload_with_drops(
+            payload,
+            selected,
+            provider_protocol,
+            profile,
+        )?;
     Ok((projected, binding))
 }
 
@@ -140,6 +160,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         Value,
         Option<CustomToolFunctionBinding>,
         Vec<V3ProjectionDropRecord>,
+        Option<provider_compat_core::CompatRestorePlan>,
     ),
     V3ProviderCompatError,
 > {
@@ -191,7 +212,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         )
     }));
     let mut result = result.payload;
-    if compiled_custom {
+    let restore_plan = if compiled_custom {
         let spec = CompatProfileSpec {
             protocol: Some("openai-responses".into()),
             tool_transport: ToolTransport::CustomFunction,
@@ -201,7 +222,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         .map_err(|error| {
             classify_v3_provider_compat_error("request", profile, error.to_string())
         })?;
-        let _restore_plan = apply_request_compat(
+        let restore_plan = apply_request_compat(
             &mut result,
             &spec,
             &CompatRequestContext {
@@ -214,7 +235,10 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
         .map_err(|error| {
             classify_v3_provider_compat_error("request", profile, error.to_string())
         })?;
-    }
+        Some(restore_plan)
+    } else {
+        None
+    };
     if selected
         .pool_ids
         .first()
@@ -254,7 +278,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
             V3HubProviderWireProtocol::Anthropic | V3HubProviderWireProtocol::Gemini => {}
         }
     }
-    Ok((result, custom_tool_function_binding, drops))
+    Ok((result, custom_tool_function_binding, drops, restore_plan))
 }
 
 #[path = "operators/provider_compat/provider_req_compat_06_output_cap.rs"]
