@@ -113,24 +113,35 @@ pub(crate) fn acquire_operation_lock(
     instance_dir: &Path,
     operation: &str,
 ) -> Result<OperationLock, V3LifecycleError> {
+    use std::os::unix::fs::MetadataExt;
     ensure_private_dir(instance_dir)?;
     let path = instance_dir.join("lifecycle.lock");
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .open(&path)?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::WouldBlock {
-            return Err(V3LifecycleError::OperationLocked(operation.to_string()));
+    for _ in 0..4 {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .open(&path)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                return Err(V3LifecycleError::OperationLocked(operation.to_string()));
+            }
+            return Err(V3LifecycleError::Io(err));
         }
-        return Err(V3LifecycleError::Io(err));
+        let fd_meta = file.metadata()?;
+        let Ok(path_meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if fd_meta.dev() != path_meta.dev() || fd_meta.ino() != path_meta.ino() {
+            continue;
+        }
+        file.set_len(0)?;
+        writeln!(file, "operation={operation} pid={}", std::process::id())?;
+        return Ok(OperationLock { path, file });
     }
-    file.set_len(0)?;
-    writeln!(file, "operation={operation} pid={}", std::process::id())?;
-    Ok(OperationLock { path, file })
+    Err(V3LifecycleError::OperationLocked(operation.to_string()))
 }
 
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), V3LifecycleError> {

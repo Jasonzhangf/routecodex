@@ -102,7 +102,14 @@ function renderTopologyBar() {
   const pools = Array.isArray(topo.pools) ? topo.pools : [];
   const clsCount = pools.filter(p => p.tier === "classification").reduce((n, p) => n + (p.targets?.length || 0), 0);
   const defCount = pools.filter(p => p.tier === "default").reduce((n, p) => n + (p.targets?.length || 0), 0);
-  const inFlight = pools.reduce((n, p) => n + (p.targets || []).reduce((m, t) => m + (t.in_flight || 0), 0), 0);
+  const inFlightSeen = new Map();
+  for (const p of pools) {
+    for (const t of p.targets || []) {
+      const k = `${t.provider_id}:${t.key_alias || ""}`;
+      if (!inFlightSeen.has(k)) inFlightSeen.set(k, t.in_flight || 0);
+    }
+  }
+  const inFlight = Array.from(inFlightSeen.values()).reduce((a, b) => a + b, 0);
   const healed = [];
   for (const p of pools) {
     for (const t of p.targets || []) {
@@ -118,13 +125,13 @@ function renderTopologyBar() {
   host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Classification (${clsCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Default (${defCount})</span><span class="topology-arrow">→</span><span class="topology-tier ${topo.cooldown_count ? "has-cooldown" : ""}">Cooldown Revival (${topo.cooldown_count || 0})</span></div>${badgesHtml ? `<div class="topology-badges">${badgesHtml}</div>` : ""}`;
 }
 
-async function loadTopology() {
-  if (!state.activeServer) return;
+async function loadTopology(serverId = state.activeServer) {
+  if (!serverId) return;
   try {
-    const topo = await api(`/api/routes/topology?server_id=${encodeURIComponent(state.activeServer)}`);
-    state.topology.set(state.activeServer, topo);
+    const topo = await api(`/api/routes/topology?server_id=${encodeURIComponent(serverId)}`);
+    state.topology.set(serverId, topo);
   } catch {
-    state.topology.delete(state.activeServer);
+    state.topology.delete(serverId);
   }
   renderTopologyBar();
 }
@@ -199,6 +206,7 @@ async function loadQueue(serverId = state.activeServer) {
   try {
     const data = await api(`/api/routes/active-keys?server_id=${encodeURIComponent(serverId)}`);
     state.queues.set(serverId, { data });
+    await loadTopology(serverId);
   } catch (error) {
     state.queues.set(serverId, { error: error.message });
     announce("err", `Queue load failed: ${error.message}`);

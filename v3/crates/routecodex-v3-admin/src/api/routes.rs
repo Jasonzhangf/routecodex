@@ -115,19 +115,28 @@ async fn routing_topology(
             "http://127.0.0.1:{}/_routecodex/routing/topology",
             server.port
         );
-        if let Ok(resp) = reqwest::Client::new()
-            .get(&url)
+        if let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_millis(800))
-            .send()
-            .await
+            .build()
         {
-            if resp.status().is_success() {
-                if let Ok(bytes) = resp.bytes().await {
-                    return Response::builder()
-                        .status(200)
-                        .header("content-type", "application/json")
-                        .body(Body::from(bytes))
-                        .unwrap();
+            if let Ok(resp) = client.get(&url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes().await {
+                        if bytes.len() <= 1024 * 1024 {
+                            if let Ok(projection) = serde_json::from_slice::<
+                                routecodex_v3_runtime::V3RoutingTopologyProjection,
+                            >(&bytes)
+                            {
+                                if projection.server_id == server_id
+                                    && projection.port == server.port
+                                {
+                                    return Json(projection).into_response();
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

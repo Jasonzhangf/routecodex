@@ -3,28 +3,28 @@
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::{V3Config05ManifestPublished, V3RouteTargetKind};
 use routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V3RoutingTopologyProjection {
     pub server_id: String,
     pub port: u16,
     pub routing_group: String,
     pub now_ms: u64,
-    pub overflow_tiers: Vec<&'static str>,
+    pub overflow_tiers: Vec<String>,
     pub pools: Vec<V3RoutingPoolSummary>,
     pub cooldown_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V3RoutingPoolSummary {
     pub pool_id: String,
-    pub tier: &'static str,
+    pub tier: String,
     pub targets: Vec<V3RoutingTargetNode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V3RoutingTargetNode {
     pub provider_id: String,
     pub interface_id: String,
@@ -38,12 +38,13 @@ pub struct V3RoutingTargetNode {
 }
 
 /// Offline fallback projection from a compiled manifest when no listener is live.
+/// Uses an isolated in-memory health store so read-only calls never mutate disk state.
 pub fn project_v3_routing_topology_from_manifest(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
     now_ms: u64,
 ) -> Option<V3RoutingTopologyProjection> {
-    let health = V3ProviderFailureRuntimeHealth::from_manifest(manifest);
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(manifest);
     project_v3_routing_topology(manifest, server_id, &health, now_ms)
 }
 
@@ -58,11 +59,13 @@ pub fn project_v3_routing_topology(
     let server = manifest.servers.get(server_id)?;
     let group = manifest.route_groups.get(&server.routing_group)?;
 
-    let mut cooldown_by_identity: BTreeMap<(String, String, String), i64> = BTreeMap::new();
+    let mut cooldown_by_identity: BTreeMap<(String, String, Option<String>, String), i64> =
+        BTreeMap::new();
     for entry in health.store().cooldown_entries(now_ms) {
         let key = (
             entry.provider_id,
             entry.interface_id,
+            entry.model_id,
             entry.auth_alias.unwrap_or_default(),
         );
         if let Some(remaining) = entry.remaining_ms {
@@ -80,9 +83,9 @@ pub fn project_v3_routing_topology(
     let mut cooldown_count = 0usize;
     for (pool_id, pool) in &group.pools {
         let tier = if pool_id == "default" {
-            "default"
+            "default".to_string()
         } else {
-            "classification"
+            "classification".to_string()
         };
         let mut targets = Vec::new();
         for target in &pool.targets {
@@ -97,7 +100,20 @@ pub fn project_v3_routing_topology(
                 .clone()
                 .unwrap_or_else(|| "default".to_string());
             let cooldown_remaining_ms = cooldown_by_identity
-                .get(&(provider_id.clone(), interface_id.clone(), key_alias.clone()))
+                .get(&(
+                    provider_id.clone(),
+                    interface_id.clone(),
+                    Some(model_id.clone()),
+                    key_alias.clone(),
+                ))
+                .or_else(|| {
+                    cooldown_by_identity.get(&(
+                        provider_id.clone(),
+                        interface_id.clone(),
+                        None,
+                        key_alias.clone(),
+                    ))
+                })
                 .copied();
             let routable = cooldown_remaining_ms.is_none();
             if !routable {
@@ -132,7 +148,11 @@ pub fn project_v3_routing_topology(
         port: server.port,
         routing_group: server.routing_group.clone(),
         now_ms,
-        overflow_tiers: vec!["classification", "default", "cooldown"],
+        overflow_tiers: vec![
+            "classification".to_string(),
+            "default".to_string(),
+            "cooldown".to_string(),
+        ],
         pools,
         cooldown_count,
     })

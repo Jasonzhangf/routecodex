@@ -20,6 +20,7 @@ const api = async (path, options) => {
   calls.push({ path, options });
   if (path === "/api/routes") return { servers: [structuredClone(server)] };
   if (path.startsWith("/api/routes/active-keys?")) return { pools: [{ routing_group_id: "test", pool_id: "default", strategy: "active_queue", configured_members: [{ provider: "p", alias: "a" }], order: [], held: [identity], health: [{ ...identity, eligible: false, reason: "cooldown" }] }] };
+  if (path.startsWith("/api/routes/topology?")) return { server_id: "test", tiers: [], nodes: [] };
   if (path === "/api/routes/active-keys/release") return { ok: true };
   throw new Error(`unexpected API: ${path}`);
 };
@@ -46,7 +47,7 @@ assert.match(node("route-tree").innerHTML, /Release to tail/);
 await vm.runInContext("releaseKey(state.servers[0].pools[0], 0)", context);
 const release = calls.find(call => call.path.endsWith("/release"));
 assert.deepEqual(JSON.parse(release.options.body), { server_id: "test", routing_group_id: "test", pool_id: "default", ...identity });
-assert.ok(calls.at(-1).path.includes("active-keys?"), "release reloads Runtime state");
+assert.ok(calls.slice(calls.indexOf(release) + 1).some(call => call.path.includes("active-keys?")), "release reloads Runtime state");
 const beforeRemovalReload = calls.length;
 node("route-tree").handlers.click({ target: { closest() { return { dataset: { action: "legacy-keys", pool: "0" } }; } } });
 assert.equal(vm.runInContext("state.servers[0].pools[0].active_keys", context), null);

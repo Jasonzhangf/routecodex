@@ -132,7 +132,9 @@ export function renderDetailBody() {
   exportFlight.disabled = !flightReqId;
   exportFlight.addEventListener("click", () => {
     if (!flightReqId) return;
-    window.open(`/api/debug/flight-records/${encodeURIComponent(flightReqId)}?export=1`, "_blank", "noopener");
+    const params = new URLSearchParams({ export: "1" });
+    if (row.scope?.port != null) params.set("port", String(row.scope.port));
+    window.open(`/api/debug/flight-records/${encodeURIComponent(flightReqId)}?${params}`, "_blank", "noopener");
   });
   actions.append(copyId, copyError, exportFlight);
   body.replaceChildren(
