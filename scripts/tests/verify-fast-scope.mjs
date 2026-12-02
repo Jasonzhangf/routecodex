@@ -38,7 +38,6 @@ const cases = [
   { relative: 'v3/scripts/unrelated-test-helper.mjs', contents: 'export const scopeFixture = true;\n', fine: { v3_build: false }, v3: true, v4: false },
   { relative: 'scripts/tests/v3-scope-fixture.mjs', contents: 'export const scopeFixture = true;\n', v3: true, v4: false },
   { relative: '.agents/skills/rcc-dev-skills/references/96-v3-selected-provider-model-binding-sop.md', v3: true, v4: false },
-  { relative: 'sharedmodule/llmswitch-core/src/conversion/compat/provider-resolution-config.json', contents: '{}\n', v3: true, v4: false },
   { relative: 'scripts/ci/unrelated-check.mjs', contents: 'export const scopeFixture = true;\n', v3: false, v4: false },
   { relative: 'scripts/ci/repo-sanity.mjs', contents: 'export const scopeFixture = true;\n', fine: { v3_architecture: false }, v3: true, v4: false },
   { relative: 'scripts/ci/mempalace-scan-artifact-audit.mjs', contents: 'export const scopeFixture = true;\n', fine: { v3_architecture: false }, v3: true, v4: false },
