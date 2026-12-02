@@ -127,7 +127,14 @@ export function renderDetailBody() {
     const ok = await copyText(errorDetailText(row, detail));
     showStatus(ok ? "ok" : "err", ok ? "Copied error detail." : "Clipboard unavailable (browser permission denied).");
   });
-  actions.append(copyId, copyError);
+  const exportFlight = el("button", "btn", "Export flight record");
+  const flightReqId = row.meta?.request_id || row.request_key;
+  exportFlight.disabled = !flightReqId;
+  exportFlight.addEventListener("click", () => {
+    if (!flightReqId) return;
+    window.open(`/api/debug/flight-records/${encodeURIComponent(flightReqId)}?export=1`, "_blank", "noopener");
+  });
+  actions.append(copyId, copyError, exportFlight);
   body.replaceChildren(
     actions,
     detailGrid(row),
@@ -353,7 +360,20 @@ export function renderDetailWaterfall() {
     bar.style.width = `${Math.max(8, Math.round((ms / maxMs) * 100))}%`;
     wrap.appendChild(bar);
     item.appendChild(wrap);
-    item.appendChild(el("span", "muted mono", `${attempt?.meta?.provider ?? attempt?.provider_id ?? "—"} · ${fmtMs(ms)}`));
+    item.appendChild(el("span", "muted mono", `${attempt?.meta?.provider ?? attempt?.provider_id ?? attempt?.provider ?? "—"} · ${fmtMs(ms)}`));
+    const tags = [];
+    if (Array.isArray(attempt?.compat_patches) && attempt.compat_patches.length) {
+      tags.push(`self-heal:${attempt.compat_patches.map((p) => p?.path || p).join(",")}`);
+    }
+    if (attempt?.refresh_replay_outcome) {
+      tags.push(`oauth:${attempt.refresh_replay_outcome}`);
+    }
+    if (Array.isArray(attempt?.routing_transitions) && attempt.routing_transitions.length) {
+      tags.push(attempt.routing_transitions.join(" -> "));
+    }
+    if (tags.length) {
+      item.appendChild(el("span", "badge neutral", tags.join(" · ")));
+    }
     wf.appendChild(item);
   });
   const sampleRef = row.raw_artifact_ref || (row.meta?.request_id ? `~/.rcc/codex-samples/.../${row.meta.request_id}` : null);

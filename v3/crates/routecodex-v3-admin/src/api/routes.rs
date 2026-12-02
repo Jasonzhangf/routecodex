@@ -17,6 +17,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/routes/validate", post(validate_routes))
         .route("/api/routes/active-keys", get(active_keys))
         .route("/api/routes/active-keys/release", post(release_active_key))
+        .route("/api/routes/topology", get(routing_topology))
 }
 
 #[derive(serde::Deserialize)]
@@ -85,6 +86,66 @@ fn control_record_path(
     server_id: &str,
 ) -> std::io::Result<routecodex_v3_config::V3ActiveKeyControlPaths> {
     routecodex_v3_config::v3_active_key_control_paths(config_path, server_id)
+}
+
+async fn routing_topology(
+    State(state): State<AppState>,
+    Query(query): Query<ListenerQuery>,
+) -> Response {
+    let Ok(authoring) = state.store.read_authoring() else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "failed to read config authoring"})),
+        )
+            .into_response();
+    };
+    let Ok(manifest) = state.store.validate(&authoring) else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "failed to compile manifest"})),
+        )
+            .into_response();
+    };
+    let server_id = query
+        .server_id
+        .or_else(|| manifest.servers.keys().next().cloned())
+        .unwrap_or_else(|| "main".to_string());
+    if let Some(server) = manifest.servers.get(&server_id) {
+        let url = format!(
+            "http://127.0.0.1:{}/_routecodex/routing/topology",
+            server.port
+        );
+        if let Ok(resp) = reqwest::Client::new()
+            .get(&url)
+            .timeout(std::time::Duration::from_millis(800))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(bytes) = resp.bytes().await {
+                    return Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Body::from(bytes))
+                        .unwrap();
+                }
+            }
+        }
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0);
+    match routecodex_v3_runtime::project_v3_routing_topology_from_manifest(
+        &manifest, &server_id, now_ms,
+    ) {
+        Some(projection) => Json(projection).into_response(),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "server routing group not found"})),
+        )
+            .into_response(),
+    }
 }
 
 async fn active_keys(
