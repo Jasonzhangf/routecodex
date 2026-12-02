@@ -25,7 +25,7 @@ jobs:
       v3_debug: ${{ steps.changed.outputs.v3_debug }}
       v3_router: ${{ steps.changed.outputs.v3_router }}
       v3_tool: ${{ steps.changed.outputs.v3_tool }}
-      v3_test_args: ${{ steps.crate_scope.outputs.v3_test_args }}
+      v3_test_args: ${{ steps.changed.outputs.v3_test_args }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,12 +33,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install scope dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Git hook behavior regression
-        run: npm run --silent test:git-hooks
+      - name: CI and Git hook behavior regressions
+        run: sh v3/ci/cargo.sh test --locked
       - name: Changed-path fast gate and scope classification
         id: changed
         env:
@@ -46,68 +42,9 @@ jobs:
           ROUTECODEX_GATE_DIFF_HEAD: ${{ github.sha }}
           ROUTECODEX_GATE_REMOTE_NAME: origin
           ROUTECODEX_GATE_SCOPE_ONLY: '1'
+          ROUTECODEX_GATE_EVENT_NAME: ${{ github.event_name }}
         run: |
-          ROUTECODEX_GATE_SCOPE_OUTPUT="$GITHUB_OUTPUT" npm run --silent verify:fast
-      - name: Compute affected V3 cargo test scope
-        id: crate_scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          DIFF_HEAD: ${{ github.sha }}
-        run: |
-          node -e '
-            const { execFileSync } = require("child_process");
-            const fs = require("fs");
-            const out = process.env.GITHUB_OUTPUT;
-            const emit = (v) => fs.appendFileSync(out, `v3_test_args=${v}\n`);
-            if (process.env.EVENT_NAME !== "pull_request" || !process.env.DIFF_BASE) {
-              emit("--workspace");
-              process.exit(0);
-            }
-            const files = execFileSync("git", ["diff", "--name-only", process.env.DIFF_BASE, process.env.DIFF_HEAD], { encoding: "utf8" })
-              .split(/\r?\n/).filter(Boolean);
-            const sharedRoots = new Set([
-              "routecodex-v3-config",
-              "routecodex-v3-error",
-              "routecodex-v3-hooks",
-              "provider-compat-core",
-              "routecodex-v3-route-classifier",
-              "routecodex-v3-sse",
-              "routecodex-v3-agent-memory",
-              "routecodex-v3-debug",
-              "routecodex-v3-oauth",
-              "routecodex-v3-config-mgmt",
-              "routecodex-v3-provider-responses",
-              "routecodex-v3-target",
-              "routecodex-v3-virtual-router",
-              "routecodex-v3-runtime",
-            ]);
-            const crates = new Set();
-            for (const f of files) {
-              if (!f.startsWith("v3/")) continue;
-              const m = f.match(/^v3\/crates\/([^/]+)\//);
-              if (!m || sharedRoots.has(m[1])) {
-                emit("--workspace");
-                process.exit(0);
-              }
-              crates.add(m[1]);
-              if (m[1] === "routecodex-v3-server") {
-                crates.add("routecodex-v3-cli");
-                crates.add("routecodex-v3-lifecycle");
-              } else if (m[1] === "routecodex-v3-admin") {
-                crates.add("routecodex-v3-server");
-                crates.add("routecodex-v3-cli");
-                crates.add("routecodex-v3-lifecycle");
-              }
-            }
-            if (crates.size === 0) {
-              emit("--workspace");
-            } else {
-              emit([...crates].sort().map((c) => `-p ${c}`).join(" "));
-            }
-          '
-      - name: Scope classifier regression
-        run: npm run test:verify-fast-scope
+          ROUTECODEX_GATE_SCOPE_OUTPUT="$GITHUB_OUTPUT" sh v3/ci/cargo.sh run --quiet --locked
       - name: Scope decision
         run: |
           echo "[verify:scope] false scope outputs are SKIPPED_OUT_OF_SCOPE, never PASS"
