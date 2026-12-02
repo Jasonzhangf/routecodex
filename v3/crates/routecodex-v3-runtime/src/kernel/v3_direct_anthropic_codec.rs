@@ -553,6 +553,7 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
                 plan_index: 0,
             },
             active_selection: None,
+            account_rotation: None,
         }
     }
 

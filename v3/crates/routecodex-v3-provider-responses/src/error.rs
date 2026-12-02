@@ -80,6 +80,12 @@ pub enum V3ProviderError {
         provider_id: String,
         reason: String,
     },
+    #[error("provider request {request_id} for {provider_id} was not sent: {reason}")]
+    NotSent {
+        request_id: String,
+        provider_id: String,
+        reason: String,
+    },
     #[error(
         "internal provider transport failure for request {request_id} and provider {provider_id}: {reason}"
     )]

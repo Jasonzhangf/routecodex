@@ -890,6 +890,7 @@ impl V3LiveSnapProviderSnapshotRecorder {
         error: &V3ProviderError,
     ) -> Result<(), V3ProviderError> {
         match error {
+            V3ProviderError::NotSent { .. } => Ok(()),
             V3ProviderError::HttpStatus { response } => self.record_json_provider_response(
                 attempt,
                 &response.request_id,

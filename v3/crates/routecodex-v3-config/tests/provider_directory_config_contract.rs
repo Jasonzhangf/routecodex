@@ -131,6 +131,91 @@ fn native_v3_root_loads_referenced_provider_files() {
 }
 
 #[test]
+fn directory_account_rotation_preserves_order_and_can_omit_the_period() {
+    let root = temp_root("rotation");
+    let token = write_token(&root, "external");
+    let path = write_provider(
+        &root,
+        "external",
+        "responses",
+        "gpt-test",
+        &token,
+        r#"account_rotation = { members = ["key2", "key1"] }"#,
+    );
+    let mut provider: toml::Value = fs::read_to_string(&path).unwrap().parse().unwrap();
+    let entries = provider["provider"]["auth"]["entries"]
+        .as_array_mut()
+        .unwrap();
+    let mut second = entries[0].clone();
+    second["alias"] = toml::Value::String("key2".into());
+    entries.push(second);
+    fs::write(path, toml::to_string(&provider).unwrap()).unwrap();
+    let config_path = root.join("config.v3.toml");
+    fs::write(&config_path, directory_root_config("external", "gpt-test")).unwrap();
+    let manifest = V3ConfigStore::new(&config_path).load_snapshot().unwrap();
+    let rotation = manifest.providers["external"]
+        .account_rotation
+        .as_ref()
+        .unwrap();
+    assert_eq!(rotation.members, ["key2", "key1"]);
+    assert_eq!(rotation.period_ms, None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn directory_account_rotation_rejects_invalid_members_period_and_conflicting_pool_policy() {
+    let root = temp_root("rotation-invalid");
+    let token = write_token(&root, "external");
+    let config_path = root.join("config.v3.toml");
+    let default_config = directory_root_config("external", "gpt-test");
+    fs::write(&config_path, &default_config).unwrap();
+    for declaration in [
+        "account_rotation = { members = [] }",
+        r#"account_rotation = { members = ["key1", "key1"] }"#,
+        r#"account_rotation = { members = ["unknown"] }"#,
+        r#"account_rotation = { members = ["key1"], period_ms = 0 }"#,
+    ] {
+        write_provider(
+            &root,
+            "external",
+            "responses",
+            "gpt-test",
+            &token,
+            declaration,
+        );
+        let error = V3ConfigStore::new(&config_path)
+            .load_snapshot()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("account_rotation"), "{declaration}: {error}");
+    }
+    write_provider(
+        &root,
+        "external",
+        "responses",
+        "gpt-test",
+        &token,
+        r#"account_rotation = { members = ["key1"] }"#,
+    );
+    let conflict_config = default_config.replace(
+        "[route_groups.primary.pools.default]\nselection = { strategy = \"priority\" }",
+        r#"[route_groups.primary.pools.default]
+selection = { strategy = "active_queue" }
+active_keys = { members = [{ provider = "external", alias = "key1" }] }"#,
+    );
+    fs::write(&config_path, conflict_config).unwrap();
+    let error = V3ConfigStore::new(&config_path)
+        .load_snapshot()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("active_keys cannot select provider"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn provider_directory_responses_omitted_block_preserves_absence() {
     // A Responses provider that omits the whole Responses subconfiguration must
     // take the same-protocol Direct default instead of the force-Relay "chat"

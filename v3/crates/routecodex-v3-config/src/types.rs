@@ -522,6 +522,8 @@ pub struct V3ProviderAuthoringConfig {
     pub interfaces: BTreeMap<String, V3ProviderInterfaceAuthoringConfig>,
     pub default_model: String,
     pub auth: V3ProviderAuthAuthoringConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_rotation: Option<V3ProviderAccountRotation>,
     pub models: BTreeMap<String, V3ProviderModelAuthoringConfig>,
     #[serde(default)]
     pub responses: Option<V3ProviderResponsesAuthoringConfig>,
@@ -560,6 +562,13 @@ pub struct V3ProviderAuthoringConfig {
     pub sse_first_frame_timeout_ms: Option<u64>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct V3ProviderAccountRotation {
+    pub members: Vec<String>,
+    pub period_ms: Option<u64>,
 }
 
 /// Provider 请求建立和非流式 body 的默认超时（毫秒）。
@@ -1266,6 +1275,7 @@ pub struct V3ProviderManifest {
     pub responses: Option<V3ProviderResponsesAuthoringConfig>,
     pub default_model: String,
     pub auth: V3ProviderAuthManifest,
+    pub account_rotation: Option<V3ProviderAccountRotation>,
     pub models: BTreeMap<String, V3ProviderModelManifest>,
     pub concurrency: Option<V3ProviderConcurrencyAuthoringConfig>,
     pub health: Option<V3ProviderHealthAuthoringConfig>,

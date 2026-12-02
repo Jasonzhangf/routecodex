@@ -561,6 +561,7 @@ mod tests {
                     plan_index: 0,
                 },
                 active_selection: None,
+                account_rotation: None,
             },
             request_id: "request-gemini".to_string(),
             request_body: json!({

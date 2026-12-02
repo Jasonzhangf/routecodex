@@ -88,6 +88,7 @@ fn direct_policy_with_models(
                 plan_index: 0,
             },
             active_selection: None,
+            account_rotation: None,
             route: V3Router07OpaqueTargetHitOnce {
                 server_id: "direct-model-binding".to_string(),
                 routing_group_id: "direct-model-binding".to_string(),

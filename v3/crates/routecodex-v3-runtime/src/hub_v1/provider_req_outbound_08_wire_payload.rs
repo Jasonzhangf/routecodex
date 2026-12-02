@@ -1,4 +1,5 @@
 use super::{ProviderReqCompat06ProviderCompat, V3ProviderCompatProfileId};
+use crate::operation_runner::provider_request::ProviderRequestStage;
 use provider_compat_core::{
     namespace_tools::NamespaceToolIdentityRegistry, CustomToolFunctionBinding,
 };
@@ -40,23 +41,52 @@ pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     ),
     V3ProviderReqOutbound08Error,
 > {
-    verify_target_matches_selection(&input, &target)?;
-    let wire = build_provider_wire_payload(
-        request_id.into(),
-        target.clone(),
+    let node = build_v3_provider_req_outbound_08_with_trace(
+        input,
+        request_id,
+        target,
         stream_intent,
+        None,
+    )?;
+    let wire = node
+        .wire
+        .clone()
+        .ok_or(V3ProviderReqOutbound08Error::MissingSideOutput)?;
+    Ok((node, wire))
+}
+
+pub(crate) fn build_v3_provider_req_outbound_08_with_trace(
+    input: ProviderReqCompat06ProviderCompat,
+    request_id: impl Into<String>,
+    target: V3ResponsesProviderTarget,
+    stream_intent: Option<V3ResponsesStreamIntent>,
+    trace: Option<&mut Vec<&'static str>>,
+) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
+    verify_target_matches_selection(&input, &target)?;
+    let request_id = request_id.into();
+    let binding = input.custom_tool_function_binding().cloned();
+    let registry = input.namespace_registry.clone();
+    let (body, mut wire) = ProviderRequestStage::Wire.run(
         input.provider_semantic_payload().clone(),
-        input.custom_tool_function_binding().cloned(),
-        input.namespace_registry.clone(),
-    )
-    .map_err(V3ProviderReqOutbound08Error::Provider)?;
-    Ok((
-        V3ProviderReqOutbound08WirePayload {
-            previous: input,
-            wire: Some(wire.clone()),
+        trace,
+        move |body| {
+            let mut wire = build_provider_wire_payload(
+                request_id,
+                target,
+                stream_intent,
+                body,
+                binding,
+                registry,
+            )?;
+            Ok((std::mem::take(wire.body_mut()), wire))
         },
-        wire,
-    ))
+        V3ProviderReqOutbound08Error::Runner,
+    )?;
+    *wire.body_mut() = body;
+    Ok(V3ProviderReqOutbound08WirePayload {
+        previous: input,
+        wire: Some(wire),
+    })
 }
 
 fn verify_target_matches_selection(
@@ -117,6 +147,7 @@ impl V3ProviderReqOutbound08WirePayload {
         self.previous.profile()
     }
 
+    #[cfg(test)]
     pub(crate) fn provider_wire(&self) -> Option<&V3Provider12ResponsesWirePayload> {
         self.wire.as_ref()
     }

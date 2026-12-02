@@ -4,7 +4,7 @@ use routecodex_v3_config::{
     V3RoutePoolManifest, V3RoutePoolTargetManifest, V3RouteTargetKind,
 };
 use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
-use routecodex_v3_target::{V3TargetCandidate, V3TargetInterpreter};
+use routecodex_v3_target::{V3ActiveKeySelectionState, V3TargetCandidate, V3TargetInterpreter};
 use routecodex_v3_virtual_router::V3VirtualRouter;
 use serde_json::{json, Value};
 
@@ -57,6 +57,24 @@ pub fn project_v3_virtual_router_dry_run<R: V3ProviderAvailabilityReader>(
     availability: &R,
     now_ms: u64,
 ) -> Result<Value, String> {
+    project_v3_virtual_router_dry_run_with_account_state(
+        manifest,
+        server_id,
+        input,
+        availability,
+        now_ms,
+        None,
+    )
+}
+
+pub fn project_v3_virtual_router_dry_run_with_account_state<R: V3ProviderAvailabilityReader>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    input: &Value,
+    availability: &R,
+    now_ms: u64,
+    account_state: Option<&V3ActiveKeySelectionState>,
+) -> Result<Value, String> {
     let request = input.get("request").unwrap_or(input);
     let metadata = input.get("metadata").unwrap_or(&Value::Null);
     let endpoint = read_dry_run_endpoint(input, metadata).unwrap_or("/v1/responses");
@@ -108,7 +126,7 @@ pub fn project_v3_virtual_router_dry_run<R: V3ProviderAvailabilityReader>(
             })
         })
         .collect::<Vec<Value>>();
-    let selection = target.select_available(expanded, availability, now_ms);
+    let selection = target.preview_available(expanded, availability, now_ms, account_state);
     let decision = match selection {
         Ok(selected) => {
             let reasoning = if selected.route.pool_id == "direct" {

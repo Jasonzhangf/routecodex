@@ -105,7 +105,7 @@ use routecodex_v3_runtime::{
     project_v3_gemini_relay_runtime_failure, project_v3_http_boundary_error_via_sdk,
     project_v3_openai_chat_relay_runtime_failure, project_v3_protocol_execution_plan_failure,
     project_v3_responses_relay_runtime_failure, project_v3_server_boundary_error_via_sdk,
-    project_v3_virtual_router_dry_run, project_v3_virtual_router_status,
+    project_v3_virtual_router_dry_run_with_account_state, project_v3_virtual_router_status,
     register_responses_direct_hooks, V3AnthropicRelayClientHeader, V3AnthropicRelayRuntimeInput,
     V3AnthropicRelayRuntimeOutput, V3ChatDirectCodec, V3ClientBody, V3ClientSseStream,
     V3CommittedClientSseStream, V3CommittedSseTerminal, V3Execution11ProtocolDecisionMode,
@@ -995,25 +995,37 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     // Load required holds before spawning any listener task. Corrupt state
     // must never silently release keys, and legacy listeners do not load it.
     let mut active_key_states = std::collections::BTreeMap::new();
+    let has_account_rotation = manifest
+        .providers
+        .values()
+        .any(|provider| provider.enabled && provider.account_rotation.is_some());
     for (server, _, addr) in &bound {
-        if !manifest
+        let has_active_keys = manifest
             .route_groups
             .get(&server.routing_group)
-            .is_some_and(|group| group.pools.values().any(|pool| pool.active_keys.is_some()))
-        {
+            .is_some_and(|group| group.pools.values().any(|pool| pool.active_keys.is_some()));
+        if !has_active_keys && !has_account_rotation {
             continue;
         }
-        let config_path = canonical_admin_config_path.as_ref().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "active keys require a canonical config path",
-            )
-        })?;
-        let file_name = format!("active-keys-{}.json", addr.to_string().replace(':', "_"));
-        let state = V3ActiveKeySelectionState::from_file(config_path.with_file_name(file_name))
-            .map_err(std::io::Error::other)?;
-        configure_listener_active_keys(&manifest, server, &state)?;
-        active_key_states.insert(server.id.clone(), Arc::new(state));
+        let state = if has_active_keys {
+            let config_path = canonical_admin_config_path.as_ref().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "active keys require a canonical config path",
+                )
+            })?;
+            let file_name = format!("active-keys-{}.json", addr.to_string().replace(':', "_"));
+            let state = V3ActiveKeySelectionState::from_file(config_path.with_file_name(file_name))
+                .map_err(std::io::Error::other)?;
+            configure_listener_active_keys(&manifest, server, &state)?;
+            state
+        } else {
+            V3ActiveKeySelectionState::default()
+        };
+        if has_account_rotation {
+            state.configure_provider_accounts(&manifest.providers);
+        }
+        active_key_states.insert(server.id.clone(), (Arc::new(state), has_active_keys));
     }
     let mut listeners = Vec::with_capacity(bound.len());
     let mut observability_writers = Vec::with_capacity(bound.len());
@@ -1088,7 +1100,11 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
             if let Some(clock) = observation_clock.as_ref() {
                 listener_health = listener_health.with_observation_clock(clock.clone());
             }
-            let active_keys = active_key_states.remove(&server.id);
+            let (active_keys, has_active_keys) = active_key_states
+                .remove(&server.id)
+                .map_or((None, false), |(state, has_active_keys)| {
+                    (Some(state), has_active_keys)
+                });
             let listener_provider_health =
                 Arc::new(listener_health.with_active_keys(active_keys.clone()));
             provider_health_handles.push(Arc::clone(&listener_provider_health));
@@ -1112,7 +1128,7 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 front_transport_broker: front_transport_broker.clone(),
                 webui_observability,
             });
-            if listener_state.active_keys.is_some() {
+            if has_active_keys {
                 pending_active_key_controls.push((Arc::clone(&listener_state), addr));
             }
             build_v3_listener_router((*listener_state).clone())
@@ -1522,12 +1538,13 @@ async fn virtual_router_dry_run(
             );
         }
     };
-    match project_v3_virtual_router_dry_run(
+    match project_v3_virtual_router_dry_run_with_account_state(
         &state.manifest,
         &state.server.id,
         &payload,
         &state.provider_health.store(),
         current_epoch_ms(),
+        state.active_keys.as_deref(),
     ) {
         Ok(diagnostics) => json_response(
             200,

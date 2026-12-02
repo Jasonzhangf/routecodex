@@ -545,9 +545,10 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
             }
         });
 
+    let observe = manifest.debug.snapshots || manifest.debug.codex_samples;
     let req_compat = super::provider_req_compat_06_drop::record_projected_drops(
         drop_context,
-        super::build_provider_req_compat_06_from_v3_hub_req_outbound_07(req07)
+        super::build_provider_req_compat_06_with_trace(req07, observe.then_some(&mut *trace))
             .map_err(V3RelayRequestGraphError::Compat)?,
     );
     trace.push("ProviderReqCompat06ProviderCompat");
@@ -555,11 +556,12 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
     let namespace_registry = req_compat.namespace_registry.clone();
 
-    let (mut req08, _) = super::build_v3_provider_req_outbound_08_wire_from_compat_06(
+    let mut req08 = super::build_v3_provider_req_outbound_08_with_trace(
         req_compat,
         request_id,
         target,
         stream_intent,
+        observe.then_some(&mut *trace),
     )
     .map_err(V3RelayRequestGraphError::Wire)?;
     if retain_response_cipher {
@@ -572,9 +574,12 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     }
     trace.push("V3ProviderReqOutbound08WirePayload");
 
-    let transport_request =
-        super::build_v3_provider_req_outbound_09_transport_from_wire(req08, header_overrides)
-            .map_err(V3RelayRequestGraphError::Transport)?;
+    let transport_request = super::build_v3_provider_req_outbound_09_with_trace(
+        req08,
+        header_overrides,
+        observe.then_some(&mut *trace),
+    )
+    .map_err(V3RelayRequestGraphError::Transport)?;
     if emit_req09_trace {
         trace.push("V3ProviderReqOutbound09TransportRequest");
     }
@@ -1502,11 +1507,6 @@ where
         {
             continue;
         }
-        let transport_attempt = attempt_budget.admit_transport_attempt().map_err(|error| {
-            V3RelayCoreError::Target(format!(
-                "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
-            ))
-        })?;
         runtime_timing.start_external_nonfatal(request_id, "relay_transport_send");
         let attempt_timeout = v3_relay_transport_send_timeout(
             manifest,
@@ -1514,11 +1514,15 @@ where
             transport_request.stream_intent(),
         );
         let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
-        last_external_http = None;
-        request_execution_control.begin_actual_send();
-        active_attempt_dispatched = true;
-        let provider_raw =
-            match tokio::time::timeout_at(attempt_deadline, transport.send(transport_request))
+        use crate::provider_failure_runtime_policy::account_rotation;
+        let (transport_request, rotation_started) = account_rotation::bind_dispatch(
+            transport_request,
+            &selected,
+            active_keys.as_ref(),
+            &request_execution_control,
+        );
+        let mut transport_result =
+            tokio::time::timeout_at(attempt_deadline, transport.send(transport_request))
                 .await
                 .unwrap_or_else(|_elapsed| {
                     // provider 挂起（响应头等待超时）：归一化为 Transport 错误进入错误链
@@ -1529,97 +1533,122 @@ where
                         provider_id: selected_target_provider_id.clone(),
                         reason: "provider response header timed out (suspected hang)".to_string(),
                     })
-                }) {
-                Ok(raw) => raw,
-                Err(V3ProviderError::HttpStatus { response }) => {
-                    last_external_http = Some(
-                        crate::hub_v1::relay_runtime_shared::external_http_witness(&response),
-                    );
-                    let mut failure = if response.body_read_failure.is_some() {
-                        crate::hub_v1::relay_runtime_shared::provider_http_body_read_failure(
-                            &response,
-                            &selected_target_provider_id,
-                        )
-                    } else {
-                        C::provider_http_failure(
-                            response.status,
-                            &response.body,
-                            &selected_target_provider_id,
-                        )
-                    };
-                    failure.failed_attempt_evidence = Some(
-                        build_v3_runtime_provider_failed_attempt_evidence_from_response(
-                            transport_attempt,
-                            Some(provider_request_snapshot.clone()),
-                            response.status,
-                            &response.headers,
-                            &response.body,
-                            response.body_read_failure.as_deref(),
-                        ),
-                    );
-                    runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
-                    if let Some(failure) = active_failure!(
-                        &failure_context,
-                        selected,
-                        failure,
-                        &mut V3RelayProviderFailurePolicyState {
-                            failed_candidates: &mut failed_candidates,
-                            trace: &mut trace,
-                            last_external_http: &mut last_external_http,
-                        },
-                        &mut retry_selected,
-                        failure_events,
+                });
+        if !account_rotation::observe_dispatch_result(
+            &mut transport_result,
+            &selected,
+            active_keys.as_deref(),
+            &request_execution_control,
+            rotation_started.as_deref(),
+            &mut failed_candidates,
+        )
+        .map_err(V3RelayCoreError::Target)?
+        {
+            runtime_timing.finish_external_nonfatal(request_id, "relay_transport_send");
+            continue;
+        }
+        active_attempt_dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
+        let transport_attempt = if active_attempt_dispatched {
+            last_external_http = None;
+            attempt_budget.admit_transport_attempt().map_err(|error| {
+                V3RelayCoreError::Target(format!(
+                    "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
+                ))
+            })?
+        } else {
+            attempt_budget.transport_attempts()
+        };
+        let provider_raw = match transport_result {
+            Ok(raw) => raw,
+            Err(V3ProviderError::HttpStatus { response }) => {
+                last_external_http = Some(
+                    crate::hub_v1::relay_runtime_shared::external_http_witness(&response),
+                );
+                let mut failure = if response.body_read_failure.is_some() {
+                    crate::hub_v1::relay_runtime_shared::provider_http_body_read_failure(
+                        &response,
+                        &selected_target_provider_id,
                     )
-                    .await
-                    .map_err(V3RelayCoreError::Target)?
-                    {
-                        return Ok(C::assemble_failure_output(
-                            failure,
-                            trace,
-                            std::mem::take(failure_events),
-                        ));
-                    }
-                    continue;
-                }
-                Err(error) => {
-                    if let Some(witness) =
-                        crate::hub_v1::external_http_witness_from_provider_error(&error)
-                    {
-                        last_external_http = Some(witness);
-                    }
-                    let failed_attempt_evidence =
-                        build_v3_runtime_provider_failed_attempt_evidence_from_error(
-                            transport_attempt,
-                            Some(provider_request_snapshot.clone()),
-                            &error,
-                        );
-                    let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
-                    failure.failed_attempt_evidence = failed_attempt_evidence;
-                    runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
-                    if let Some(failure) = active_failure!(
-                        &failure_context,
-                        selected,
-                        failure,
-                        &mut V3RelayProviderFailurePolicyState {
-                            failed_candidates: &mut failed_candidates,
-                            trace: &mut trace,
-                            last_external_http: &mut last_external_http,
-                        },
-                        &mut retry_selected,
-                        failure_events,
+                } else {
+                    C::provider_http_failure(
+                        response.status,
+                        &response.body,
+                        &selected_target_provider_id,
                     )
-                    .await
-                    .map_err(V3RelayCoreError::Target)?
-                    {
-                        return Ok(C::assemble_failure_output(
-                            failure,
-                            trace,
-                            std::mem::take(failure_events),
-                        ));
-                    }
-                    continue;
+                };
+                failure.failed_attempt_evidence = Some(
+                    build_v3_runtime_provider_failed_attempt_evidence_from_response(
+                        transport_attempt,
+                        Some(provider_request_snapshot.clone()),
+                        response.status,
+                        &response.headers,
+                        &response.body,
+                        response.body_read_failure.as_deref(),
+                    ),
+                );
+                runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
+                if let Some(failure) = active_failure!(
+                    &failure_context,
+                    selected,
+                    failure,
+                    &mut V3RelayProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                        last_external_http: &mut last_external_http,
+                    },
+                    &mut retry_selected,
+                    failure_events,
+                )
+                .await
+                .map_err(V3RelayCoreError::Target)?
+                {
+                    return Ok(C::assemble_failure_output(
+                        failure,
+                        trace,
+                        std::mem::take(failure_events),
+                    ));
                 }
-            };
+                continue;
+            }
+            Err(error) => {
+                if let Some(witness) =
+                    crate::hub_v1::external_http_witness_from_provider_error(&error)
+                {
+                    last_external_http = Some(witness);
+                }
+                let failed_attempt_evidence =
+                    build_v3_runtime_provider_failed_attempt_evidence_from_error(
+                        transport_attempt,
+                        Some(provider_request_snapshot.clone()),
+                        &error,
+                    );
+                let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
+                failure.failed_attempt_evidence = failed_attempt_evidence;
+                runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
+                if let Some(failure) = active_failure!(
+                    &failure_context,
+                    selected,
+                    failure,
+                    &mut V3RelayProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                        last_external_http: &mut last_external_http,
+                    },
+                    &mut retry_selected,
+                    failure_events,
+                )
+                .await
+                .map_err(V3RelayCoreError::Target)?
+                {
+                    return Ok(C::assemble_failure_output(
+                        failure,
+                        trace,
+                        std::mem::take(failure_events),
+                    ));
+                }
+                continue;
+            }
+        };
         // The upstream answered: from this instant its head is real evidence,
         // whatever the body turns out to be. Recorded before the body is
         // interpreted so a stream whose payload never decodes is never reported

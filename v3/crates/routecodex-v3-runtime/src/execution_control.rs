@@ -3,7 +3,7 @@ use futures_util::Stream;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -153,6 +153,7 @@ pub(crate) struct V3AttemptBudget {
 #[derive(Clone)]
 pub struct V3RequestExecutionControl {
     failure: Arc<Mutex<Option<V3RequestFailure>>>,
+    upstream_stream_rotation_failed: Arc<AtomicBool>,
     attempt_budget: V3AttemptBudget,
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
@@ -189,6 +190,18 @@ impl fmt::Debug for V3RequestExecutionControl {
 impl V3RequestExecutionControl {
     pub(crate) fn begin_actual_send(&self) {
         self.failure.lock().expect("request failure custody").take();
+        self.upstream_stream_rotation_failed
+            .store(false, Ordering::Release);
+    }
+
+    pub(crate) fn record_upstream_stream_rotation_failure(&self) {
+        self.upstream_stream_rotation_failed
+            .store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_upstream_stream_rotation_failure(&self) -> bool {
+        self.upstream_stream_rotation_failed
+            .swap(false, Ordering::AcqRel)
     }
 
     pub(crate) fn record_failure(
@@ -239,6 +252,7 @@ impl V3RequestExecutionControl {
             refill_excluded_candidates: Arc::default(),
             business_recovery_trial: Arc::new(Mutex::new(None)),
             failure: Arc::default(),
+            upstream_stream_rotation_failed: Arc::default(),
             compaction_generation: Arc::default(),
             image_history: None,
         })
