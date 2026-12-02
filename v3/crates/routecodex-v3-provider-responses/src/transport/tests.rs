@@ -1,5 +1,183 @@
 use super::*;
 
+fn p5_ws3_oauth_auth(dir: &tempfile::TempDir, endpoint: String) -> V3ProviderAuthHandle {
+    use routecodex_v3_oauth::{V3OAuthDeclaration, V3OAuthSource, V3OAuthStore};
+    let path = dir.path().join("auth.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "tokens": {"access_token":"ws3-original", "refresh_token":"ws3-refresh",
+                "expires_at":4_000_000_000_i64}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    V3ProviderAuthHandle {
+        alias: "oauth".into(),
+        secret: V3ProviderAuthSecretHandle::OAuth(V3OAuthDeclaration {
+            oauth_source: V3OAuthSource::CodexAuthJson {
+                path: path.display().to_string(),
+            },
+            refresh_endpoint: endpoint,
+            client_id: "ws3-client".into(),
+            refresh_before_seconds: 300,
+            oauth_store: V3OAuthStore::Memory,
+        }),
+    }
+}
+
+fn p5_ws3_request(auth: V3ProviderAuthHandle, url: &str) -> V3Transport13ResponsesRequest {
+    build_v3_transport_13_responses_http_request_from_parts(
+        "ws3-request",
+        "ws3-provider",
+        url,
+        auth,
+        V3ResponsesStreamIntent::Json,
+        json!({"model":"ws3", "input":[{"role":"user","content":"preserve me"}]}),
+    )
+    .unwrap()
+}
+
+#[derive(Default)]
+struct P5Ws3RefreshClient(std::sync::atomic::AtomicUsize);
+
+impl routecodex_v3_oauth::V3OAuthRefreshClient for P5Ws3RefreshClient {
+    async fn refresh(
+        &self,
+        _endpoint: &str,
+        body: &Value,
+    ) -> Result<(u16, Vec<u8>), routecodex_v3_oauth::V3OAuthError> {
+        assert_eq!(body["refresh_token"], "ws3-refresh");
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok((
+            200,
+            br#"{"access_token":"ws3-rotated","refresh_token":"ws3-next"}"#.to_vec(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn p5_ws3_oauth_generation_propagates_and_401_delegates_refresh_for_replay() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let auth = p5_ws3_oauth_auth(&dir, "https://token.example/refresh".into());
+    let request = p5_ws3_request(auth, "http://127.0.0.1:1/responses");
+    let original = request
+        .resolve_auth(Some(Duration::from_secs(5)))
+        .await
+        .unwrap();
+    assert!(original.is_oauth);
+    assert!(original.oauth_generation.is_some());
+    assert_eq!(original.secret(), "ws3-original");
+    assert!(!format!("{original:?}").contains("ws3-original"));
+    let client = P5Ws3RefreshClient::default();
+    assert!(request
+        .refresh_oauth_with_client(403, &original, None, &client)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(client.0.load(Ordering::SeqCst), 0);
+    let refreshed = request
+        .refresh_oauth_with_client(401, &original, Some(Duration::from_secs(5)), &client)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(original.oauth_generation, refreshed.oauth_generation);
+    assert_eq!(refreshed.secret(), "ws3-rotated");
+    let late = request
+        .refresh_oauth_with_client(401, &original, None, &client)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(late.oauth_generation, refreshed.oauth_generation);
+    assert_eq!(client.0.load(Ordering::SeqCst), 1);
+    let body = request.body().clone();
+    let request = request.with_resolved_auth(refreshed);
+    assert_eq!(request.body(), &body);
+    // Build real reqwest authorization from the exact credential transport uses.
+    let wire = reqwest::Client::new()
+        .post(request.url())
+        .bearer_auth(request.resolved_auth.as_ref().unwrap().secret())
+        .json(request.body())
+        .build()
+        .unwrap();
+    assert_eq!(
+        wire.headers()[reqwest::header::AUTHORIZATION],
+        "Bearer ws3-rotated"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(wire.body().unwrap().as_bytes().unwrap()).unwrap(),
+        body
+    );
+}
+
+#[tokio::test]
+async fn p5_ws3_api_key_401_and_403_are_not_oauth_recovery() {
+    let request = p5_ws3_request(
+        V3ProviderAuthHandle {
+            alias: "key".into(),
+            secret: V3ProviderAuthSecretHandle::ApiKey("ws3-api-key".into()),
+        },
+        "http://127.0.0.1:1/responses",
+    );
+    let resolved = request.resolve_auth(None).await.unwrap();
+    assert!(!resolved.is_oauth);
+    assert!(resolved.oauth_generation.is_none());
+    for status in [401, 403] {
+        assert!(request
+            .refresh_oauth_after_unauthorized(status, &resolved, None)
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
+struct P5Ws3PendingRefreshClient;
+
+impl routecodex_v3_oauth::V3OAuthRefreshClient for P5Ws3PendingRefreshClient {
+    async fn refresh(
+        &self,
+        _endpoint: &str,
+        _body: &Value,
+    ) -> Result<(u16, Vec<u8>), routecodex_v3_oauth::V3OAuthError> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn p5_ws3_refresh_preserves_budget_cancellation_and_typed_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = p5_ws3_request(
+        p5_ws3_oauth_auth(&dir, "https://token.example/refresh".into()),
+        "http://127.0.0.1:1/responses",
+    );
+    let original = request.resolve_auth(None).await.unwrap();
+    let error = request
+        .refresh_oauth_with_client(
+            401,
+            &original,
+            Some(Duration::from_millis(10)),
+            &P5Ws3PendingRefreshClient,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        V3ProviderError::OAuthCredential {
+            reason: routecodex_v3_oauth::V3OAuthError::RefreshTransport,
+            ..
+        }
+    ));
+    let cancellation = V3ProviderCancellation::new();
+    cancellation.cancel();
+    let request = request.with_cancellation(cancellation);
+    let error = request
+        .refresh_oauth_with_client(401, &original, None, &P5Ws3PendingRefreshClient)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, V3ProviderError::ClientDisconnect { .. }));
+}
+
 #[test]
 fn provider_default_http_read_timeout_matches_fifteen_minute_local_budget() {
     assert_eq!(

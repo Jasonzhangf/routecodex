@@ -42,6 +42,7 @@ impl ProviderResponsesTransport {
                 &provider_id,
                 url,
                 auth,
+                None,
                 auth_carrier,
                 stream_intent,
                 body,

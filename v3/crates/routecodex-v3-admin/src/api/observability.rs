@@ -14,6 +14,7 @@ mod provider_usage;
 mod store_cache;
 mod stream;
 
+pub(crate) use self::artifacts::resolve_v3_obs_sample_dirs;
 use self::artifacts::{
     artifact_content, artifacts, list_v3_obs_artifacts, resolve_v3_obs_sample_dir,
 };
@@ -67,6 +68,7 @@ mod query_parse;
 mod row_projection;
 
 pub(crate) use self::dto::*;
+pub(crate) use self::query_parse::query_params;
 use self::query_parse::*;
 use self::row_projection::*;
 use super::timeseries::{system_epoch_ms, usage_is_countable};

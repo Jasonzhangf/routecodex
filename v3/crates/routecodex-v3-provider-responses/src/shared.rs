@@ -5,7 +5,9 @@ use bytes::Bytes;
 use futures_util::{stream, Stream, StreamExt};
 use reqwest::header::HeaderMap;
 use routecodex_v3_oauth::{
-    resolve_oauth_access_token_with_client, V3OAuthDeclaration, V3OAuthError, V3OAuthRefreshClient,
+    refresh_oauth_after_unauthorized_with_client, resolve_oauth_with_client,
+    V3OAuthCredentialGeneration, V3OAuthDeclaration, V3OAuthError, V3OAuthRefreshClient,
+    V3OAuthResolution,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseIncrementalDecoder,
@@ -18,10 +20,10 @@ use std::time::{Duration, Instant};
 const OAUTH_REFRESH_TIMEOUT_SECS: u64 = 30;
 const OAUTH_REFRESH_MAX_TIMEOUT_SECS: u64 = 30;
 
-struct ReqwestOAuthRefreshClient {
+pub(crate) struct ReqwestOAuthRefreshClient {
     /// `Some` when the caller knows the remaining request budget. The budget
     /// caps the refresh; `OAUTH_REFRESH_MAX_TIMEOUT_SECS` caps both branches.
-    request_budget: Option<Duration>,
+    pub(crate) request_budget: Option<Duration>,
 }
 
 impl V3OAuthRefreshClient for ReqwestOAuthRefreshClient {
@@ -52,30 +54,26 @@ impl V3OAuthRefreshClient for ReqwestOAuthRefreshClient {
     }
 }
 
-pub(crate) async fn resolve_oauth_access_token_with_reqwest(
+pub(crate) async fn resolve_oauth_with_budget<C: V3OAuthRefreshClient>(
     declaration: &V3OAuthDeclaration,
     request_budget: Option<Duration>,
-) -> Result<String, V3OAuthError> {
+    rejected_generation: Option<&V3OAuthCredentialGeneration>,
+    client: &C,
+) -> Result<V3OAuthResolution, V3OAuthError> {
     let budget = request_budget
         .unwrap_or_else(|| Duration::from_secs(OAUTH_REFRESH_MAX_TIMEOUT_SECS))
         .min(Duration::from_secs(OAUTH_REFRESH_MAX_TIMEOUT_SECS));
-    // The budget bounds the whole resolution, not only the refresh round trip:
-    // identity-lock wait, store lock, source read, refresh, and store write all
-    // share the same deadline as the provider request they serve.
-    match tokio::time::timeout(
-        budget,
-        resolve_oauth_access_token_with_client(
-            declaration,
-            &ReqwestOAuthRefreshClient {
-                request_budget: Some(budget),
-            },
-        ),
-    )
+    // Bound identity/store lock wait, source read, refresh, and store write.
+    tokio::time::timeout(budget, async {
+        match rejected_generation {
+            Some(generation) => {
+                refresh_oauth_after_unauthorized_with_client(declaration, generation, client).await
+            }
+            None => resolve_oauth_with_client(declaration, client).await,
+        }
+    })
     .await
-    {
-        Ok(result) => result,
-        Err(_) => Err(V3OAuthError::RefreshTransport),
-    }
+    .unwrap_or(Err(V3OAuthError::RefreshTransport))
 }
 
 pub(crate) fn collect_response_headers(headers: &HeaderMap) -> Vec<V3ProviderResponseHeader> {

@@ -1,6 +1,7 @@
 // feature_id: v3.admin_api
 pub mod dashboard;
 pub mod deploy;
+pub mod flight_records;
 pub mod observability;
 pub mod providers;
 pub mod reload;
@@ -15,6 +16,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .merge(dashboard::routes())
         .merge(observability::routes())
+        .merge(flight_records::routes())
         .merge(routes::routes())
         .merge(providers::routes())
         .merge(crate::provider_onboarding::routes())
