@@ -1125,6 +1125,8 @@ features:
   owner_files:
   - v3/crates/routecodex-v3-target/src/lib.rs
   - v3/crates/routecodex-v3-target/src/active_keys.rs
+  - v3/crates/routecodex-v3-target/src/account_rotation.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/account_rotation.rs
   - v3/crates/routecodex-v3-target/tests/active_key_store.rs
   - v3/crates/routecodex-v3-target/tests/active_pool_declarations.rs
   - v3/crates/routecodex-v3-server/tests/active_key_selection_public.rs
@@ -1158,6 +1160,8 @@ features:
   - v3.target.active_candidate_set
   - v3.target.active_key_state
   - v3.target.active_key_attempt
+  - v3.target.provider_account_rotation
+  - v3.target.provider_account_selection
   - v3.provider.availability_projection
   - v3.error.action_plan
   mainline_bindings:

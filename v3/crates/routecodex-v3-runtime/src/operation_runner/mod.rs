@@ -17,6 +17,7 @@ pub use lifecycle::{
     V3RequestOriginKind, V3RequestScopedResource,
 };
 mod operators;
+pub(crate) mod provider_request;
 #[cfg(test)]
 pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;

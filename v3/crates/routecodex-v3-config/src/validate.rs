@@ -693,6 +693,22 @@ fn compile_providers(
             }
         }
         let auth = compile_auth(&id, provider.auth)?;
+        if let Some(rotation) = &provider.account_rotation {
+            if rotation.period_ms == Some(0) || rotation.members.is_empty() {
+                return Err(validation(format!(
+                    "provider {id} account_rotation requires members and a positive period_ms when set"
+                )));
+            }
+            let mut aliases = BTreeSet::new();
+            for alias in &rotation.members {
+                if !aliases.insert(alias) || !auth.entries.iter().any(|entry| &entry.alias == alias)
+                {
+                    return Err(validation(format!(
+                        "provider {id} account_rotation member {alias:?} must be a unique declared auth alias"
+                    )));
+                }
+            }
+        }
         let models = compile_models(&id, provider.models)?;
         let interfaces = compile_provider_interfaces(
             &id,
@@ -751,6 +767,7 @@ fn compile_providers(
                 interfaces,
                 default_model: provider.default_model,
                 auth,
+                account_rotation: provider.account_rotation,
                 models,
                 responses,
                 concurrency: provider.concurrency,
@@ -1284,10 +1301,16 @@ fn validate_active_keys(
                 member.provider, member.alias
             )));
         }
-        if !providers.contains_key(&member.provider) {
+        let Some(provider) = providers.get(&member.provider) else {
             return Err(validation(format!(
                 "active_keys references unknown provider {}",
                 member.provider
+            )));
+        };
+        if provider.account_rotation.is_some() {
+            return Err(validation(format!(
+                "pool {} active_keys cannot select provider {} with provider account_rotation",
+                pool.id, member.provider
             )));
         }
         validate_auth_alias_ref(

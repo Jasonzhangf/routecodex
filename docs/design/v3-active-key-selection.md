@@ -3,6 +3,30 @@
 This design implements the opt-in behavior in `routecodex-active-key-queue` v2.
 Production activation is separate from source integration and candidate acceptance.
 
+## Provider account rotation
+
+Set `account_rotation` on the Provider to give one account all new business
+attempts on each listener. Routes, models and interfaces share that account.
+List the declared auth aliases in rotation order.
+
+```toml
+[providers.example]
+account_rotation = { members = ["account_a", "account_b", "account_c", "account_d", "account_e", "account_f"], period_ms = 14400000 }
+```
+
+For a directory-based Provider, set the same field in `[provider.v3]` in the
+Provider file. Omit `period_ms` to use the active account until an account
+failure or an upstream connectivity failure. With a period, the first actual
+send starts the window. The first eligible send after expiry starts the next
+account's window. A qualifying failure advances the account immediately.
+An already-started attempt can finish on the previous account.
+
+The current account must match the request's declared route and key
+restrictions. A route without the current account follows its declared
+successors. The listener starts from the first alias after a restart. A
+Provider using account rotation cannot also be a member of a route pool's
+`active_keys`.
+
 ## Configuration
 
 An existing server route pool can select a subset of declared account aliases.

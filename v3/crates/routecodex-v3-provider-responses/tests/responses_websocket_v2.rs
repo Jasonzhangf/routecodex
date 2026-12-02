@@ -362,6 +362,77 @@ async fn websocket_v2_send_fact_distinguishes_handshake_from_business_send() {
 }
 
 #[tokio::test]
+async fn guarded_websocket_upgrade_retains_http_rejections_before_the_first_business_frame() {
+    use routecodex_v3_provider_responses::{
+        V3ProviderTransportSendGuard, V3ProviderTransportSendGuardStage,
+    };
+
+    for status in [400, 429] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let upstream = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let result = accept_hdr_async(socket, move |request: &Request, _: Response| {
+                assert_eq!(
+                    request.headers()["authorization"],
+                    "Bearer websocket-secret"
+                );
+                let mut refusal = ErrorResponse::new(Some("controlled rejection".into()));
+                *refusal.status_mut() = status.try_into().unwrap();
+                refusal
+                    .headers_mut()
+                    .insert("content-length", "20".parse().unwrap());
+                Err(refusal)
+            })
+            .await;
+            assert!(result.is_err());
+        });
+
+        let mut target = target(&format!("ws://{address}/v1/responses"));
+        target.auth.secret = V3ProviderAuthSecretHandle::ApiKey("websocket-secret".into());
+        let wire = build_v3_provider_12_responses_wire_payload(
+            "rotation-upgrade-rejection",
+            target,
+            json!({"model":"model","input":"test","stream":false}),
+        )
+        .unwrap();
+        let request = build_v3_transport_13_responses_request_from_v3_provider_12(wire)
+            .unwrap()
+            .with_handoff_scope(V3ProviderTransportHandoffScope {
+                pipeline_id: "rotation-upgrade".into(),
+                server_id: "rotation-upgrade".into(),
+                port: address.port(),
+                session_scope: "rotation-upgrade".into(),
+                runtime_generation: 1,
+            })
+            .unwrap()
+            .with_send_guard(V3ProviderTransportSendGuard::new(|stage| {
+                assert_eq!(stage, V3ProviderTransportSendGuardStage::WebSocketHandshake);
+                Ok(())
+            }));
+        let transport = ProviderResponsesTransport::default();
+        let control = transport
+            .begin_transport_attempt(&request)
+            .unwrap()
+            .unwrap();
+        let result = transport
+            .send_observed(request, Some(control.clone()))
+            .await;
+        let Err(V3ProviderError::HttpStatus { response }) = result else {
+            panic!("expected actual upgrade rejection, got {result:?}");
+        };
+        assert_eq!(response.status, status);
+        assert_eq!(response.body, b"controlled rejection");
+        assert!(response.body_read_failure.is_none());
+        assert_eq!(
+            control.send_fact().unwrap().phase,
+            V3ProviderTransportSendPhase::NotSent
+        );
+        upstream.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn websocket_v2_reuses_one_connection_for_exact_incremental_continuation() {
     let controlled = start_controlled_websocket(false).await;
     std::env::set_var("V3_WS_KEY", "websocket-secret");

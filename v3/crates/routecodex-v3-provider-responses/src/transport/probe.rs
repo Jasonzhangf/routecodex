@@ -50,6 +50,7 @@ impl ProviderResponsesTransport {
                 deadline,
                 sse_first_frame_timeout_ms,
                 None,
+                None,
                 cancellation.clone(),
                 compatibility_profile.as_deref(),
             )

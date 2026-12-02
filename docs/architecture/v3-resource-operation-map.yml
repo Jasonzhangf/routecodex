@@ -543,6 +543,32 @@ resources:
     may_enter_provider_body: false
     may_enter_client_body: false
     binding_status: anchored
+  - resource_id: v3.target.provider_account_rotation
+    resource_kind: control
+    lifecycle: v3.responses_direct.mainline
+    owner_crate: routecodex-v3-target
+    owner_node: V3ActiveKeySelectionState
+    identity: [listenerIdentity, providerId, activeAlias, generation, windowStart]
+    semantic_contract: Target holds one ordered account cursor per listener and Provider. It previews selection for every declared route occurrence, commits it at actual send, and advances on a qualifying outcome for the active generation. The Provider manifest supplies the ordered aliases and optional time interval. State contains no credentials or payload.
+    allowed_writers: [V3ActiveKeySelectionState::configure_provider_accounts, V3ActiveKeySelectionState::begin_provider_account_dispatch, V3ActiveKeySelectionState::advance_provider_account_after_failure]
+    allowed_readers: [V3TargetInterpreter, V3ActiveKeySelectionState::provider_account_available, V3ActiveKeySelectionState::provider_account_selection_current]
+    forbidden_writers: [routecodex-v3-runtime, routecodex-v3-error, routecodex-v3-provider-responses, MetadataCenter]
+    may_enter_provider_body: false
+    may_enter_client_body: false
+    binding_status: anchored
+  - resource_id: v3.target.provider_account_selection
+    resource_kind: side_channel
+    lifecycle: v3.responses_direct.mainline
+    owner_crate: routecodex-v3-target
+    owner_node: V3ProviderAccountSelection
+    identity: [providerId, authAlias, generation]
+    semantic_contract: Target previews a request-local account witness from the listener store. Runtime binds it to the actual transport guard and sends qualifying failure feedback to the same Target store before successor observation.
+    allowed_writers: [V3TargetInterpreter]
+    allowed_readers: [routecodex-v3-runtime, V3ActiveKeySelectionState]
+    forbidden_writers: [routecodex-v3-server, routecodex-v3-error, routecodex-v3-provider-responses, request.normal_payload, provider.wire_payload]
+    may_enter_provider_body: false
+    may_enter_client_body: false
+    binding_status: anchored
   - resource_id: v3.server.active_key_control_endpoint_record
     resource_kind: control
     lifecycle: v3.active_key_selection_control

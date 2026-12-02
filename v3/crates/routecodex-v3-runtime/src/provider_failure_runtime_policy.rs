@@ -29,6 +29,8 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub(crate) mod account_rotation;
+
 use crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence;
 use crate::operation_runner::{
     run_v3_err01_source_raised_operator, run_v3_error_02_to_05_decision_operators,
@@ -694,6 +696,17 @@ pub(crate) fn selection_invalidation(
         return Some(V3SelectionInvalidation::OccurrenceChanged);
     }
     if expanded
+        .account_rotation_initial_aliases
+        .contains_key(&selected.candidate.provider_id)
+        && !selected.account_rotation.as_ref().is_some_and(|selection| {
+            keys.is_some_and(|keys| {
+                keys.provider_account_selection_current(selection, std::time::Instant::now())
+            })
+        })
+    {
+        return Some(V3SelectionInvalidation::OccurrenceChanged);
+    }
+    if expanded
         .active_pools
         .contains_key(&selected.occurrence.pool_id)
     {
@@ -754,6 +767,12 @@ pub(crate) fn prepare_selected_dispatch(
         return Ok(false);
     }
     let selected_key = v3_relay_provider_candidate_key(candidate);
+    let account_now = std::time::Instant::now();
+    let account_available = |other: &V3TargetCandidate| {
+        keys.is_none_or(|keys| {
+            keys.provider_account_available(&other.provider_id, &other.auth_alias, account_now)
+        })
+    };
     let session_alternative_available = expanded.is_some_and(|expanded| {
         let reader = health.session_bound_availability(session);
         expanded.candidates.iter().any(|other| {
@@ -762,6 +781,7 @@ pub(crate) fn prepare_selected_dispatch(
                 && exclusions.get(&key).copied().unwrap_or(0)
                     < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
                 && V3TargetInterpreter::candidate_admitted(other, now_ms)
+                && account_available(other)
                 && reader
                     .availability_for_interface(
                         &other.provider_id,
@@ -777,7 +797,16 @@ pub(crate) fn prepare_selected_dispatch(
         && exclusions.get(&selected_key).copied().unwrap_or(0)
             < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
         && expanded.is_some_and(|expanded| {
-            V3TargetInterpreter::admitted_candidate_count(expanded, now_ms) > 1
+            expanded
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    V3TargetInterpreter::candidate_admitted(candidate, now_ms)
+                        && account_available(candidate)
+                })
+                .take(2)
+                .count()
+                > 1
         });
     if !health.acquire_business_recovery_trial_with_options(
         control,
@@ -1406,7 +1435,7 @@ async fn reselect_from_captured_target_plan(
     };
     // Error policy observes whether an eligible successor exists. It must not
     // consume an active queue turn or assign a provisional session choice.
-    if !expanded.active_pools.is_empty() {
+    if !expanded.active_pools.is_empty() || !expanded.account_rotation_initial_aliases.is_empty() {
         let observed = observe_v3_target_successors(
             &expanded,
             &context
@@ -1655,6 +1684,13 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         || is_response_processing_failure
         || (!(is_real_http_failure && status == 403)
             && is_health_neutral_request_compat_failure(source_stage, error_type.as_deref()));
+    account_rotation::observe_upstream_stream_failure(
+        &selected,
+        active_keys,
+        context.recovery_control,
+        &attempt_source,
+        state.failed_candidates,
+    );
     let mut excluded_with_failed = state.failed_candidates.clone();
     record_candidate_attempt_failure(&mut excluded_with_failed, candidate_key.clone());
     if session_turn_limit_rejected {

@@ -218,6 +218,40 @@ fn responses_http_target() -> V3ResponsesProviderTarget {
     }
 }
 
+#[tokio::test]
+async fn rejected_send_guard_never_connects_to_the_provider() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut target = responses_http_target();
+    target.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    target.auth.secret = V3ProviderAuthSecretHandle::ApiKey("controlled-key".into());
+    let request = build_v3_transport_13_responses_request_from_wire_parts(
+        "guard-test".into(),
+        target,
+        V3ResponsesStreamIntent::Json,
+        crate::V3ResponsesRequestEndpoint::Responses,
+        json!({"model":"glm-5.2","input":"test"}),
+    )
+    .unwrap()
+    .with_send_guard(V3ProviderTransportSendGuard::new(|stage| {
+        assert_eq!(stage, V3ProviderTransportSendGuardStage::HttpRequest);
+        Err(
+            crate::transport_handoff::V3ProviderTransportSendGuardError {
+                reason: "test selection no longer current".into(),
+            },
+        )
+    }));
+    let transport = ProviderResponsesTransport::default();
+    let result = tokio::time::timeout(Duration::from_secs(2), transport.send(request))
+        .await
+        .expect("rejected guard must return immediately");
+    assert!(matches!(result, Err(V3ProviderError::NotSent { .. })));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn wire_parts_transport_uses_the_supplied_body_and_typed_endpoint() {
     let mut target = responses_http_target();

@@ -9440,29 +9440,40 @@ chains:
         output: standard-provider-request Value plus typed drops and namespace registry
       - node: adjust_provider_private_request
         operator: routecodex.v3.operation.adjust_provider_private_request@1
-        caller_symbol: build_provider_req_compat_06_from_v3_hub_req_outbound_07
+        caller_symbol: build_provider_req_compat_06_with_trace
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs
+        consumer_symbol: run_precompiled_request_node
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - execute_v3_responses_relay_runtime_inner in v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
         output: compatible-provider-request Value plus original typed compat error
       - node: encode_provider_wire
         operator: routecodex.v3.operation.encode_provider_wire@1
-        caller_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
+        caller_symbol: build_v3_provider_req_outbound_08_with_trace
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
+        consumer_symbol: run_precompiled_request_node
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - run_v3_relay_request_outbound_graph in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         output: provider-wire Value plus typed Provider12 wire side output
       - node: construct_transport_request
         operator: routecodex.v3.operation.construct_transport_request@1
-        caller_symbol: build_v3_provider_req_outbound_09_transport_from_wire
+        caller_symbol: build_v3_provider_req_outbound_09_with_trace
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
+        consumer_symbol: run_precompiled_request_node
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - run_v3_relay_request_outbound_graph in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         output: transport-request Value plus typed transport side output
         responses_guard: synchronous construction locals stay outside the large async poll frame; default-stack public replay passes
+    provider_transport_callers:
+      operation: ResponsesTransport::send
+      execution: Runtime awaits the typed transport request at the existing send boundary. A configured Provider account is checked when the HTTP send, WebSocket handshake or WebSocket business frame is about to poll. An obsolete witness re-enters Target without a business send.
+      callers:
+      - execute_v3_responses_direct_runtime_kernel_core_resident in v3/crates/routecodex-v3-runtime/src/kernel.rs
+      - execute_v3_direct_runtime_kernel_core_resident in v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+      - execute_v3_responses_relay_runtime_inner_with_refill in v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
+      - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
       accepted_control_stage_bindings:
       - node: resolve_target
         operator: routecodex.v3.operation.resolve_target@1
@@ -9610,8 +9621,8 @@ chains:
     resource_flow:
       consumes: [v3.route.opaque_target, v3.config.published_manifest]
       produces: [v3.hub.resolved_target, v3.operation_runner.execution_mode]
-      side_channel_reads: [v3.route.opaque_target, v3.provider.health_state, v3.provider.key_health_state, v3.provider.availability_projection, v3.operation_runner.request_local_exclusions]
-      side_channel_writes: [v3.hub.resolved_target, v3.operation_runner.execution_mode]
+      side_channel_reads: [v3.route.opaque_target, v3.target.provider_account_rotation, v3.provider.health_state, v3.provider.key_health_state, v3.provider.availability_projection, v3.operation_runner.request_local_exclusions]
+      side_channel_writes: [v3.hub.resolved_target, v3.operation_runner.execution_mode, v3.target.provider_account_selection]
   - step_id: v3-op-runner-req-04
     from_node: V3OperationRunnerPlanExecution
     to_node: V3OperationRunnerGovernChatRequest
@@ -9643,9 +9654,9 @@ chains:
   - step_id: v3-op-runner-req-06
     from_node: V3OperationRunnerProjectProviderSemantic
     to_node: V3OperationRunnerCompatRequest
-    caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-    callee_symbol: build_provider_req_compat_06_from_v3_hub_req_outbound_07
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: build_provider_req_compat_06_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
@@ -9659,7 +9670,7 @@ chains:
     to_node: V3OperationRunnerEncodeWire
     caller_symbol: run_v3_relay_request_outbound_graph
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
+    callee_symbol: build_v3_provider_req_outbound_08_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_08_wire_payload.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
@@ -9673,7 +9684,7 @@ chains:
     to_node: V3OperationRunnerConstructTransport
     caller_symbol: run_v3_relay_request_outbound_graph
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: build_v3_provider_req_outbound_09_transport_from_wire
+    callee_symbol: build_v3_provider_req_outbound_09_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design

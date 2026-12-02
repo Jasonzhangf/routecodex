@@ -1,8 +1,8 @@
 // provider config text codec for provider/<id>/config.v2.toml
 use crate::{
     provider_directory::V3ProviderDirectorySource, validation, V3ConfigError,
-    V3ProviderAuthAuthoringConfig, V3ProviderAuthEntryAuthoringConfig, V3ProviderAuthType,
-    V3ProviderAuthoringConfig, V3ProviderConcurrencyAuthoringConfig,
+    V3ProviderAccountRotation, V3ProviderAuthAuthoringConfig, V3ProviderAuthEntryAuthoringConfig,
+    V3ProviderAuthType, V3ProviderAuthoringConfig, V3ProviderConcurrencyAuthoringConfig,
     V3ProviderHealthAuthoringConfig, V3ProviderInterfaceAuthoringConfig,
     V3ProviderModelAuthoringConfig, V3ProviderRequestCleanupAuthoringConfig,
     V3ProviderResponsesAuthoringConfig, V3ProviderSemanticErrorPolicyAuthoringConfig,
@@ -147,6 +147,7 @@ pub(crate) fn compile_provider_directory(
                 base_url: provider.base_url,
                 default_model: provider.default_model,
                 auth,
+                account_rotation: v3.account_rotation,
                 models,
                 responses,
                 concurrency: provider.concurrency.map(|concurrency| {
@@ -519,6 +520,12 @@ pub struct V2ProviderConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct V2ProviderV3Config {
+    #[serde(
+        default,
+        rename = "account_rotation",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_rotation: Option<V3ProviderAccountRotation>,
     #[serde(default, rename = "reasoning_effort")]
     pub reasoning_effort: Option<V3ReasoningEffort>,
     #[serde(default)]

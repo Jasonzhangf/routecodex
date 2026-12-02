@@ -244,6 +244,7 @@ struct WebSocketSseState {
     request_id: String,
     provider_id: String,
     cancellation: Option<V3ProviderCancellation>,
+    classify_io_errors: bool,
     emit_done: bool,
     finished: bool,
 }
@@ -261,12 +262,14 @@ pub(super) fn websocket_sse_stream(
     request_id: String,
     provider_id: String,
     cancellation: Option<V3ProviderCancellation>,
+    classify_io_errors: bool,
 ) -> V3ProviderSseStream {
     let state = WebSocketSseState {
         connection,
         request_id,
         provider_id,
         cancellation,
+        classify_io_errors,
         emit_done: false,
         finished: false,
     };
@@ -288,6 +291,7 @@ pub(super) fn websocket_sse_stream(
                         state.cancellation.clone(),
                         &state.request_id,
                         &state.provider_id,
+                        state.classify_io_errors,
                     )
                     .await
                 }
@@ -339,10 +343,11 @@ pub(super) fn websocket_sse_stream(
                         *state.connection = None;
                         state.finished = true;
                         return Some((
-                            Err(websocket_transport_error(
+                            Err(websocket_io_error(
                                 &state.request_id,
                                 &state.provider_id,
                                 error,
+                                state.classify_io_errors,
                             )),
                             state,
                         ));
@@ -429,6 +434,7 @@ async fn next_websocket_message(
     cancellation: Option<V3ProviderCancellation>,
     request_id: &str,
     provider_id: &str,
+    classify_io_errors: bool,
 ) -> Result<Option<Message>, V3ProviderError> {
     let next = match cancellation {
         Some(cancellation) => {
@@ -446,7 +452,70 @@ async fn next_websocket_message(
         None => socket.next().await,
     };
     next.transpose()
-        .map_err(|error| websocket_transport_error(request_id, provider_id, error))
+        .map_err(|error| websocket_io_error(request_id, provider_id, error, classify_io_errors))
+}
+
+pub(super) fn websocket_upgrade_error(
+    request_id: &str,
+    provider_id: &str,
+    error: tokio_tungstenite::tungstenite::Error,
+    classify_io_errors: bool,
+) -> V3ProviderError {
+    use tokio_tungstenite::tungstenite::{
+        http::header::{CONTENT_LENGTH, TRANSFER_ENCODING},
+        Error,
+    };
+    let Error::Http(response) = error else {
+        return websocket_io_error(request_id, provider_id, error, classify_io_errors);
+    };
+    if !classify_io_errors {
+        return websocket_transport_error(request_id, provider_id, Error::Http(response));
+    }
+    let (parts, body) = response.into_parts();
+    let body = body.unwrap_or_default();
+    // Tungstenite returns only the bytes left over from reading the upgrade
+    // head. Without complete framing we cannot classify or project the body.
+    let length = parts
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.trim().parse::<usize>().ok());
+    let complete = !parts.headers.contains_key(TRANSFER_ENCODING)
+        && parts.headers.get_all(CONTENT_LENGTH).iter().count() == 1
+        && length == Some(body.len());
+    V3ProviderError::HttpStatus {
+        response: Box::new(V3ProviderHttpFailure {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            status: parts.status.as_u16(),
+            headers: collect_response_headers(&parts.headers),
+            body,
+            body_read_failure: (!complete)
+                .then(|| "WebSocket upgrade rejection body framing was incomplete".to_string()),
+        }),
+    }
+}
+
+pub(super) fn websocket_io_error(
+    request_id: &str,
+    provider_id: &str,
+    error: tokio_tungstenite::tungstenite::Error,
+    classify_io_errors: bool,
+) -> V3ProviderError {
+    use tokio_tungstenite::tungstenite::{error::ProtocolError, Error};
+    if !classify_io_errors
+        || matches!(
+            error,
+            Error::Io(_)
+                | Error::Tls(_)
+                | Error::ConnectionClosed
+                | Error::AlreadyClosed
+                | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)
+        )
+    {
+        websocket_transport_error(request_id, provider_id, error)
+    } else {
+        websocket_protocol_error(request_id, provider_id, error)
+    }
 }
 
 pub(super) fn websocket_server_event_error(

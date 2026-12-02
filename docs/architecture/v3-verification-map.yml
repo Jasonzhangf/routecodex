@@ -1524,6 +1524,36 @@ features:
     forbidden_claim: Do not claim P5 Router/Target selection, P6 Responses Provider request, P7 relay/protocol support, real ~/.rcc mutation, or global install from P3/P4 evidence.
 - feature_id: v3.virtual_router_target_interpreter
   status: p5_source_and_live_verified
+  provider_account_rotation_blackbox:
+    command: npm run test:v3-active-key-selection
+    test_design: docs/design/v3-active-key-selection.md
+    test_ids:
+    - account_rotation::first_account_failure_switches_routed_and_explicit_requests
+    - account_rotation::periodic_rotation_keeps_order_and_wraps_after_idle_windows
+    - account_rotation::request_failure_keeps_the_current_account
+    - account_rotation::upstream_header_timeout_advances_to_the_next_account
+    - account_rotation::a_late_success_cannot_return_the_current_account_to_the_previous_one
+    - account_rotation::an_upstream_stream_disconnect_reselects_without_committing_the_failed_attempt
+    - account_rotation::account_rotation_is_shared_across_routes_and_isolated_between_listeners
+    - account_rotation::a_stale_websocket_selection_rebuilds_the_request_before_sending_a_frame
+    - account_rotation::websocket_connection_refusal_switches_to_the_next_account
+    - account_rotation::ordinary_websocket_upgrade_rejections_leave_the_current_account_in_place
+    - account_rotation::incomplete_websocket_upgrade_body_cannot_rotate_or_project_a_final_http_error
+    - account_rotation::websocket_business_io_distinguishes_a_reset_from_an_invalid_frame
+    - account_rotation::websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiting
+    - account_rotation::a_reselected_websocket_account_reconnects_after_a_failed_reused_send
+    - account_rotation::a_stale_websocket_selection_preserves_the_previous_http_failure
+    provider_send_guard:
+      command: cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --lib rejected_send_guard
+      test_id: transport::tests::rejected_send_guard_never_connects_to_the_provider
+    websocket_upgrade:
+      command: cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test responses_websocket_v2
+      test_id: guarded_websocket_upgrade_retains_http_rejections_before_the_first_business_frame
+    directory_config:
+      command: cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-config --test provider_directory_config_contract
+      test_ids:
+      - directory_account_rotation_preserves_order_and_can_omit_the_period
+      - directory_account_rotation_rejects_invalid_members_period_and_conflicting_pool_policy
   active_key_selection_blackbox:
     requirement: routecodex-active-key-queue v2
     command: npm run test:v3-active-key-selection
@@ -4569,7 +4599,7 @@ features:
   - Direct-to-Relay handoff reuses the in-flight captured value and existing request_execution_control; it does not re-enter Server ingress or recapture
   - the candidate binds normalize_request_losslessly through V3HubRelayRequestHooks::run and build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01; Direct retains V3Server03HttpRequestRaw/C::build_standardized and does not claim the Relay binding
   - the candidate binds request transforms through run_v3_single_node_operator, which selects the canonical graph node, creates an SDK Registry, calls pipeline_runtime::compile, and executes Runtime::run
-  - the real request callers bind adjust_provider_private_request, encode_provider_wire, and construct_transport_request from execute_v3_relay_runtime_core, construct_responses_relay_transport_request, and execute_v3_relay_runtime_core
+  - the two Relay request callers execute adjust_provider_private_request, encode_provider_wire and construct_transport_request in run_v3_relay_request_outbound_graph through compiled SDK slices; successful SDK events appear in the existing opt-in request trace
   - the Responses request helper is synchronous so SDK execution does not enlarge the async transport poll frame
   - the real response callers bind adjust_provider_private_response, normalize_provider_response, and govern_chat_response through build_provider_resp_compat_02_from_v3_provider_resp_inbound_01, build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id, and V3HubRelayResponseHookRegistry::govern
   - request and response operator instance fields carry typed context outside business JSON; declared side outputs are consumed, and original typed errors remain errors
@@ -4655,15 +4685,18 @@ features:
   candidate_test_bindings:
   - node: adjust_provider_private_request
     tests:
+    - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
     - provider_req_compat_06_provider_compat::tests::private_request_operator_preserves_original_typed_error
     - provider_req_compat_06_provider_compat::tests::custom_tool_function_binding_is_retained_from_private_request_operator
   - node: encode_provider_wire
     tests:
+    - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
     - provider_req_outbound_08_wire_payload::tests::sdk_wire_preserves_body_model_namespace_and_stream
     - provider_req_outbound_08_wire_payload::tests::r08_fallible_builder_consumes_sdk_body_and_rejects_target_drift
     - provider_req_outbound_08_wire_payload::tests::r08_invalid_stream_flag_is_typed_failure_without_wire_side_output
   - node: construct_transport_request
     tests:
+    - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
     - provider_req_outbound_09_transport_request::tests::construct_transport_request_consumes_sdk_input_not_captured_wire_body
     - provider_req_outbound_09_transport_request::tests::construct_transport_request_requires_typed_wire_side_output
   - node: adjust_provider_private_response

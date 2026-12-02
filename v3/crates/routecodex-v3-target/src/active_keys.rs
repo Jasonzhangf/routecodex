@@ -128,9 +128,102 @@ pub struct V3ActiveKeySelectionState {
 #[derive(Debug, Default)]
 struct Store {
     pools: BTreeMap<V3ActiveKeyScope, Pool>,
+    provider_accounts: BTreeMap<String, super::account_rotation::ProviderAccount>,
     retained: BTreeMap<V3ActiveKeyScope, BTreeSet<V3ActiveKeyIdentity>>,
     tick: u64,
     persistence_error: Option<String>,
+}
+
+impl V3ActiveKeySelectionState {
+    pub fn configure_provider_accounts(
+        &self,
+        providers: &BTreeMap<String, routecodex_v3_config::V3ProviderManifest>,
+    ) {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .provider_accounts = providers
+            .iter()
+            .filter_map(|(id, provider)| {
+                let policy = provider.account_rotation.as_ref()?;
+                provider.enabled.then(|| {
+                    (
+                        id.clone(),
+                        super::account_rotation::ProviderAccount::new(policy.clone()),
+                    )
+                })
+            })
+            .collect();
+    }
+
+    pub(crate) fn preview_provider_accounts<'a>(
+        &self,
+        provider_ids: impl Iterator<Item = &'a String>,
+        now: std::time::Instant,
+    ) -> BTreeMap<String, super::V3ProviderAccountSelection> {
+        let store = self.store.lock().expect("active key state lock");
+        provider_ids
+            .filter_map(|id| {
+                let account = store.provider_accounts.get(id)?;
+                Some((id.clone(), account.preview(id, now)))
+            })
+            .collect()
+    }
+
+    pub fn begin_provider_account_dispatch(
+        &self,
+        selection: &super::V3ProviderAccountSelection,
+        now: std::time::Instant,
+    ) -> bool {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .provider_accounts
+            .get_mut(selection.provider_id())
+            .is_some_and(|account| account.begin(selection, now))
+    }
+
+    pub fn advance_provider_account_after_failure(
+        &self,
+        selection: &super::V3ProviderAccountSelection,
+    ) {
+        if let Some(account) = self
+            .store
+            .lock()
+            .expect("active key state lock")
+            .provider_accounts
+            .get_mut(selection.provider_id())
+        {
+            account.fail(selection);
+        }
+    }
+
+    pub fn provider_account_selection_current(
+        &self,
+        selection: &super::V3ProviderAccountSelection,
+        now: std::time::Instant,
+    ) -> bool {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .provider_accounts
+            .get(selection.provider_id())
+            .is_some_and(|account| account.preview(selection.provider_id(), now) == *selection)
+    }
+
+    pub fn provider_account_available(
+        &self,
+        provider: &str,
+        alias: &str,
+        now: std::time::Instant,
+    ) -> bool {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .provider_accounts
+            .get(provider)
+            .is_none_or(|account| account.preview(provider, now).alias() == alias)
+    }
 }
 
 #[derive(Debug)]

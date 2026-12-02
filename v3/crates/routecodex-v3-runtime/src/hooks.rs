@@ -1049,6 +1049,7 @@ pub(crate) fn build_v3_provider_error_source(
             )
         }
         V3ProviderError::InvalidBaseUrl { .. }
+        | V3ProviderError::NotSent { .. }
         | V3ProviderError::MissingAuthSecret { .. }
         | V3ProviderError::AuthSecretRead { .. }
         | V3ProviderError::OAuthCredential { .. } => crate::shared_parts::direct_source_error(
@@ -1107,7 +1108,8 @@ pub(crate) fn build_v3_provider_error_source(
 
 pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -> String {
     match error {
-        V3ProviderError::HttpStatus { response } => {
+        V3ProviderError::NotSent { .. } => "provider_not_sent".to_string(),
+        V3ProviderError::HttpStatus { response } if response.body_read_failure.is_none() => {
             serde_json::from_slice::<serde_json::Value>(&response.body)
                 .ok()
                 .and_then(|body| {
@@ -1116,6 +1118,7 @@ pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -
                 })
                 .unwrap_or_else(|| format!("provider_http_{}", response.status))
         }
+        V3ProviderError::HttpStatus { response } => format!("provider_http_{}", response.status),
         V3ProviderError::Transport { .. }
         | V3ProviderError::WebSocketTransport { .. }
         | V3ProviderError::ResponseBodyUnreadable { .. } => "provider_transport_error".to_string(),
@@ -1282,6 +1285,7 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             message: Some(reason.to_string()),
         },
         V3ProviderError::InvalidWireBody { .. }
+        | V3ProviderError::NotSent { .. }
         | V3ProviderError::ProviderModelBindingMismatch { .. }
         | V3ProviderError::InvalidStreamIntent { .. }
         | V3ProviderError::InvalidDataImage { .. }

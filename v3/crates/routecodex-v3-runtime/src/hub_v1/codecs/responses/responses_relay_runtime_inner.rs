@@ -757,15 +757,15 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             {
                 continue;
             }
-            provider_send_attempts =
-                handle_error_before_resp03!(attempt_budget.admit_transport_attempt().map_err(
-                    |error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
-                ));
             runtime_timing.start_external_nonfatal(&input.request_id, "responses_relay");
-            last_external_http = None;
-            request_execution_control.begin_actual_send();
-            active_attempt_dispatched = true;
-            let transport_result = match tokio::time::timeout(
+            use crate::provider_failure_runtime_policy::account_rotation;
+            let (transport_request, rotation_started) = account_rotation::bind_dispatch(
+                transport_request,
+                &selected,
+                active_keys.as_ref(),
+                &request_execution_control,
+            );
+            let mut transport_result = match tokio::time::timeout(
                 v3_relay_transport_send_timeout(
                     manifest,
                     &selected_target_provider_id,
@@ -790,6 +790,28 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 }),
                 Ok(result) => result,
             };
+            if !account_rotation::observe_dispatch_result(
+                &mut transport_result,
+                &selected,
+                active_keys.as_deref(),
+                &request_execution_control,
+                rotation_started.as_deref(),
+                &mut failed_candidates,
+            )
+            .map_err(V3ResponsesRelayRuntimeError::Target)?
+            {
+                runtime_timing.finish_external_nonfatal(&input.request_id, "responses_relay");
+                continue;
+            }
+            active_attempt_dispatched =
+                account_rotation::dispatch_started(rotation_started.as_deref());
+            if active_attempt_dispatched {
+                last_external_http = None;
+                provider_send_attempts =
+                    handle_error_before_resp03!(attempt_budget.admit_transport_attempt().map_err(
+                        |error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
+                    ));
+            }
             let provider_raw = match transport_result {
                 Ok(raw) => raw,
                 Err(V3ProviderError::HttpStatus { response }) => {

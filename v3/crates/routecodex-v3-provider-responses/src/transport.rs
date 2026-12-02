@@ -8,7 +8,8 @@ use crate::shared::{
     validated_sse_stream,
 };
 use crate::transport_handoff::{
-    V3ProviderTransportAttemptControl, V3ProviderTransportAttemptState,
+    start_provider_send, V3ProviderTransportAttemptControl, V3ProviderTransportAttemptState,
+    V3ProviderTransportSendGuard, V3ProviderTransportSendGuardStage,
 };
 use crate::wire::{
     V3Provider12ResponsesWirePayload, V3ProviderAuthHandle, V3ResponsesStreamIntent,
@@ -136,6 +137,7 @@ pub struct V3Transport13ResponsesRequest {
     pub(crate) kind: V3Transport13ResponsesRequestKind,
     handoff_scope: Option<crate::transport_handoff::V3ProviderTransportHandoffScope>,
     transport_attempt_control: Option<V3ProviderTransportAttemptControl>,
+    send_guard: Option<V3ProviderTransportSendGuard>,
     auth_carrier: V3ProviderHttpAuthCarrier,
     client_identity_headers_forwarded: bool,
     resolved_auth: Option<V3ResolvedProviderAuth>,
@@ -246,6 +248,13 @@ impl V3Transport13ResponsesRequest {
         control: V3ProviderTransportAttemptControl,
     ) -> Self {
         self.transport_attempt_control = Some(control);
+        self
+    }
+
+    /// Bind the Runtime-owned generation guard to this request. The guard is
+    /// control-plane state and is never projected onto provider wire.
+    pub fn with_send_guard(mut self, guard: V3ProviderTransportSendGuard) -> Self {
+        self.send_guard = Some(guard);
         self
     }
 
@@ -554,6 +563,7 @@ pub(crate) fn v3_transport_13_request(
         kind,
         handoff_scope: None,
         transport_attempt_control: None,
+        send_guard: None,
         auth_carrier: V3ProviderHttpAuthCarrier::ExistingBearer,
         client_identity_headers_forwarded: false,
         resolved_auth: None,
@@ -1020,6 +1030,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
     ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
         let request_id = request.request_id().to_string();
         let provider_id = request.provider_id().to_string();
+        let send_guard = request.send_guard.take();
         let attempt_control = match request.transport_attempt_control.take() {
             Some(attempt_control) => {
                 if !attempt_control.is_bound_to(
@@ -1103,6 +1114,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     timeout,
                     sse_first_frame_timeout_ms,
                     attempt_control.as_ref(),
+                    send_guard.as_ref(),
                     cancellation,
                     compatibility_profile,
                 ))
@@ -1130,6 +1142,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     event,
                     websocket_connection.expect("WebSocket request must own its session slot"),
                     attempt_control.as_ref(),
+                    send_guard.as_ref(),
                     cancellation,
                     compatibility_profile,
                 ))
@@ -1267,22 +1280,6 @@ fn hold_sse_handoff(
         .with_sse_first_frame_elapsed_ms(sse_first_frame_elapsed_ms)
 }
 
-/// Constructing this future does not mark the phase. Its body runs only when
-/// the wrapped original send future is polled. A cancellation branch that wins
-/// before that poll therefore leaves the attempt as NotSent.
-async fn mark_send_started_when_polled<F>(
-    future: F,
-    attempt_control: Option<&V3ProviderTransportAttemptControl>,
-) -> F::Output
-where
-    F: std::future::Future,
-{
-    if let Some(attempt_control) = attempt_control {
-        attempt_control.mark_send_started();
-    }
-    future.await
-}
-
 impl ProviderResponsesTransport {
     #[allow(clippy::too_many_arguments)]
     async fn send_http_headers(
@@ -1300,6 +1297,7 @@ impl ProviderResponsesTransport {
         deadline: Option<Instant>,
         sse_first_frame_timeout_ms: Option<u64>,
         attempt_control: Option<&V3ProviderTransportAttemptControl>,
+        send_guard: Option<&V3ProviderTransportSendGuard>,
         cancellation: Option<V3ProviderCancellation>,
         compatibility_profile: Option<&str>,
     ) -> Result<reqwest::Response, V3ProviderError> {
@@ -1371,13 +1369,31 @@ impl ProviderResponsesTransport {
                 request = request.header(header.name(), header.value());
             }
         }
-        let send = mark_send_started_when_polled(request.json(&body).send(), attempt_control);
+        let request = request.json(&body).build().map_err(|error| {
+            let reason = crate::shared::format_v3_provider_transport_error(&error);
+            if send_guard.is_some() {
+                V3ProviderError::InternalTransport {
+                    request_id: request_id.to_string(),
+                    provider_id: provider_id.to_string(),
+                    lane: V3ProviderInternalTransportLane::Request,
+                    reason,
+                }
+            } else {
+                V3ProviderError::Transport {
+                    request_id: request_id.to_string(),
+                    provider_id: provider_id.to_string(),
+                    reason,
+                }
+            }
+        })?;
         send_http_await(
             request_id.to_string(),
             provider_id.to_string(),
-            send,
+            client.execute(request),
             cancellation.clone(),
             header_timeout,
+            attempt_control,
+            send_guard,
         )
         .await
     }
@@ -1398,6 +1414,7 @@ impl ProviderResponsesTransport {
         timeout: Option<Duration>,
         sse_first_frame_timeout_ms: Option<u64>,
         attempt_control: Option<&V3ProviderTransportAttemptControl>,
+        send_guard: Option<&V3ProviderTransportSendGuard>,
         cancellation: Option<V3ProviderCancellation>,
         compatibility_profile: Option<String>,
     ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
@@ -1417,6 +1434,7 @@ impl ProviderResponsesTransport {
                 deadline,
                 sse_first_frame_timeout_ms,
                 attempt_control,
+                send_guard,
                 cancellation.clone(),
                 compatibility_profile.as_deref(),
             )
@@ -1534,6 +1552,7 @@ impl ProviderResponsesTransport {
         event: Value,
         mut connection: OwnedMutexGuard<Option<ResponsesWebSocket>>,
         attempt_control: Option<&V3ProviderTransportAttemptControl>,
+        send_guard: Option<&V3ProviderTransportSendGuard>,
         cancellation: Option<V3ProviderCancellation>,
         compatibility_profile: Option<String>,
     ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
@@ -1566,19 +1585,38 @@ impl ProviderResponsesTransport {
                 HeaderValue::from_static(RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE),
             );
             // Keep handshake state off the nested Server/Relay poll stack.
-            let connect = Box::pin(connect_async(handshake));
+            let connect = Box::pin(async {
+                if send_guard.is_some() {
+                    start_provider_send(
+                        &request_id,
+                        &provider_id,
+                        V3ProviderTransportSendGuardStage::WebSocketHandshake,
+                        None,
+                        send_guard,
+                    )?;
+                }
+                connect_async(handshake).await.map_err(|error| {
+                    websocket::websocket_upgrade_error(
+                        &request_id,
+                        &provider_id,
+                        error,
+                        send_guard.is_some(),
+                    )
+                })
+            });
             let connected = match cancellation.clone() {
                 Some(cancellation) => {
                     tokio::select! {
                         _ = cancellation.cancelled() => {
-                            return Err(V3ProviderError::ClientDisconnect { request_id, provider_id });
+                            return Err(V3ProviderError::ClientDisconnect {
+                                request_id: request_id.clone(), provider_id: provider_id.clone(),
+                            });
                         }
                         connected = connect => connected,
                     }
                 }
                 None => connect.await,
-            }
-            .map_err(|error| websocket_transport_error(&request_id, &provider_id, error))?;
+            }?;
             *connection = Some(connected.0);
         }
 
@@ -1587,22 +1625,44 @@ impl ProviderResponsesTransport {
             .expect("WebSocket connection initialized");
         let encoded = serde_json::to_string(&event)
             .map_err(|error| websocket_protocol_error(&request_id, &provider_id, error))?;
-        let send =
-            mark_send_started_when_polled(socket.send(Message::Text(encoded)), attempt_control);
-        match cancellation.clone() {
+        let send = async {
+            start_provider_send(
+                &request_id,
+                &provider_id,
+                V3ProviderTransportSendGuardStage::WebSocketBusinessFrame,
+                attempt_control,
+                send_guard,
+            )?;
+            socket.send(Message::Text(encoded)).await.map_err(|error| {
+                websocket::websocket_io_error(
+                    &request_id,
+                    &provider_id,
+                    error,
+                    send_guard.is_some(),
+                )
+            })
+        };
+        let sent = match cancellation.clone() {
             Some(cancellation) => {
                 tokio::select! {
                     _ = cancellation.cancelled() => {
                         let _ = socket.close(None).await;
                         *connection = None;
-                        return Err(V3ProviderError::ClientDisconnect { request_id, provider_id });
+                        return Err(V3ProviderError::ClientDisconnect {
+                            request_id: request_id.clone(), provider_id: provider_id.clone(),
+                        });
                     }
                     result = send => result,
                 }
             }
             None => send.await,
+        };
+        if let Err(error) = sent {
+            if send_guard.is_some() && !matches!(error, V3ProviderError::NotSent { .. }) {
+                *connection = None;
+            }
+            return Err(error);
         }
-        .map_err(|error| websocket_transport_error(&request_id, &provider_id, error))?;
 
         if stream_intent == V3ResponsesStreamIntent::Sse {
             return Ok(V3ProviderResp14Raw::from_sse(
@@ -1610,7 +1670,13 @@ impl ProviderResponsesTransport {
                 provider_id.clone(),
                 200,
                 vec![content_type_header("text/event-stream")],
-                websocket::websocket_sse_stream(connection, request_id, provider_id, cancellation),
+                websocket::websocket_sse_stream(
+                    connection,
+                    request_id,
+                    provider_id,
+                    cancellation,
+                    send_guard.is_some(),
+                ),
             )
             .with_compatibility_profile(compatibility_profile));
         }
@@ -1642,7 +1708,12 @@ impl ProviderResponsesTransport {
                 Ok(message) => message,
                 Err(error) => {
                     *connection = None;
-                    return Err(websocket_transport_error(&request_id, &provider_id, error));
+                    return Err(websocket::websocket_io_error(
+                        &request_id,
+                        &provider_id,
+                        error,
+                        send_guard.is_some(),
+                    ));
                 }
             };
             let bytes = match message {
@@ -1651,7 +1722,12 @@ impl ProviderResponsesTransport {
                 Message::Ping(payload) => {
                     if let Err(error) = socket.send(Message::Pong(payload)).await {
                         *connection = None;
-                        return Err(websocket_transport_error(&request_id, &provider_id, error));
+                        return Err(websocket::websocket_io_error(
+                            &request_id,
+                            &provider_id,
+                            error,
+                            send_guard.is_some(),
+                        ));
                     }
                     continue;
                 }

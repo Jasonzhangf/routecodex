@@ -1,3 +1,7 @@
+use crate::transport_handoff::{
+    start_provider_send, V3ProviderTransportAttemptControl, V3ProviderTransportSendGuard,
+    V3ProviderTransportSendGuardStage,
+};
 use crate::{
     V3ProviderCancellation, V3ProviderError, V3ProviderResponseHeader, V3ProviderSseStream,
 };
@@ -124,19 +128,43 @@ pub(crate) async fn send_http_await(
     send: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>> + Send,
     cancellation: Option<V3ProviderCancellation>,
     header_timeout: Option<(Duration, &'static str)>,
+    attempt_control: Option<&V3ProviderTransportAttemptControl>,
+    send_guard: Option<&V3ProviderTransportSendGuard>,
 ) -> Result<reqwest::Response, V3ProviderError> {
+    let pending = async {
+        start_provider_send(
+            &request_id,
+            &provider_id,
+            V3ProviderTransportSendGuardStage::HttpRequest,
+            attempt_control,
+            send_guard,
+        )?;
+        send.await.map_err(|error| V3ProviderError::Transport {
+            request_id: request_id.clone(),
+            provider_id: provider_id.clone(),
+            reason: format_v3_provider_transport_error(&error),
+        })
+    };
+    let send = async {
+        match cancellation {
+            Some(cancellation) => tokio::select! {
+                _ = cancellation.cancelled() => Err(V3ProviderError::ClientDisconnect {
+                    request_id: request_id.clone(), provider_id: provider_id.clone(),
+                }),
+                response = pending => response,
+            },
+            None => pending.await,
+        }
+    };
     match header_timeout {
-        Some((header_timeout, reason)) => tokio::time::timeout(
-            header_timeout,
-            send_http_await_inner(request_id.clone(), provider_id.clone(), send, cancellation),
-        )
-        .await
-        .map_err(|_| V3ProviderError::Transport {
-            request_id,
-            provider_id,
-            reason: format!("{reason} ({}ms)", header_timeout.as_millis()),
-        })?,
-        _ => send_http_await_inner(request_id, provider_id, send, cancellation).await,
+        Some((header_timeout, reason)) => tokio::time::timeout(header_timeout, send)
+            .await
+            .map_err(|_| V3ProviderError::Transport {
+                request_id,
+                provider_id,
+                reason: format!("{reason} ({}ms)", header_timeout.as_millis()),
+            })?,
+        _ => send.await,
     }
 }
 
@@ -154,29 +182,6 @@ pub(crate) fn remaining_timeout(
         });
     }
     Ok(remaining)
-}
-
-async fn send_http_await_inner(
-    request_id: String,
-    provider_id: String,
-    send: impl std::future::Future<Output = Result<reqwest::Response, reqwest::Error>> + Send,
-    cancellation: Option<V3ProviderCancellation>,
-) -> Result<reqwest::Response, V3ProviderError> {
-    match cancellation {
-        Some(cancellation) => tokio::select! {
-            _ = cancellation.cancelled() => Err(V3ProviderError::ClientDisconnect { request_id, provider_id }),
-            response = send => response.map_err(|error| V3ProviderError::Transport {
-                request_id,
-                provider_id,
-                reason: format_v3_provider_transport_error(&error),
-            }),
-        },
-        None => send.await.map_err(|error| V3ProviderError::Transport {
-            request_id,
-            provider_id,
-            reason: format_v3_provider_transport_error(&error),
-        }),
-    }
 }
 
 struct SseState {
@@ -411,6 +416,8 @@ mod tests {
             "req-transport-cause".to_string(),
             "provider-transport-cause".to_string(),
             request.send(),
+            None,
+            None,
             None,
             None,
         )
