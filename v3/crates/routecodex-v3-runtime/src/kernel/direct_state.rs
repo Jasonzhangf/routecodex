@@ -282,6 +282,9 @@ pub struct V3ResponsesDirectRuntimeOutput {
     pub observability: Option<V3RuntimeObservability>,
     pub stream_observation: Option<V3RuntimeStreamObservation>,
     pub protocol_relay_handoff: Option<V3ResponsesProtocolRelayHandoff>,
+    /// Request-local control handle that remains available after Direct completes.
+    /// Server uses it to finalize flight records through the existing writer.
+    pub request_execution_control: Option<V3RequestExecutionControl>,
 }
 
 #[derive(Debug)]

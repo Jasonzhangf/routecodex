@@ -1774,6 +1774,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             node_trace: trace,
             error_chain: None,
             protocol_relay_handoff: None,
+            request_execution_control: Some(request_execution_control),
         };
     }
 }

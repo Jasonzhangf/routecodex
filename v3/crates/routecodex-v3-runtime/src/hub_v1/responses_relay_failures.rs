@@ -715,6 +715,7 @@ pub(crate) fn provider_failure_output_with_observation(
             finalized_response: None,
             provider_snapshots: None,
             protocol_direct_handoff: None,
+            request_execution_control: None,
         };
     }
     let projected = failure
@@ -746,6 +747,7 @@ pub(crate) fn provider_failure_output_with_observation(
         finalized_response: None,
         provider_snapshots: None,
         protocol_direct_handoff: None,
+        request_execution_control: None,
     }
 }
 
@@ -803,6 +805,7 @@ pub(super) fn local_error_output_from_projection(
                 finalized_response: None,
                 provider_snapshots: None,
                 protocol_direct_handoff: None,
+                request_execution_control: None,
             }
         }
     };
@@ -820,6 +823,7 @@ pub(super) fn local_error_output_from_projection(
         finalized_response: None,
         provider_snapshots: None,
         protocol_direct_handoff: None,
+        request_execution_control: None,
     }
 }
 

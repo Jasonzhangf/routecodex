@@ -165,7 +165,7 @@ async fn p5_ws3_bundle_write_read_permissions_and_queue() {
     assert!(!read.manifest.replay_complete);
     assert!(!read.artifacts.contains_key("client-request.json"));
     assert!(String::from_utf8_lossy(&read.artifacts["replay.sh"]).contains("replay refused"));
-    assert!(!worker.shutdown().await.is_empty());
+    assert!(worker.shutdown().await.is_empty());
     std::fs::remove_dir_all(root).unwrap();
 }
 

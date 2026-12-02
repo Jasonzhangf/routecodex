@@ -584,6 +584,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             .with_additional_attempts(provider_send_attempts),
                         request_execution_control,
                     }),
+                    request_execution_control: None,
                 });
             }
             let selected_target_provider_id = selected.candidate.provider_id.clone();
@@ -1237,6 +1238,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         finalized_response: Some(finalized_response),
                         provider_snapshots: None,
                         protocol_direct_handoff: None,
+                        request_execution_control: Some(request_execution_control.clone()),
                     });
                 }
                 V3ProviderResponseBody::Sse(stream) => {
@@ -1556,6 +1558,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         finalized_response: Some(finalized_response),
                         provider_snapshots: None,
                         protocol_direct_handoff: None,
+                        request_execution_control: Some(request_execution_control.clone()),
                     });
                 }
             }

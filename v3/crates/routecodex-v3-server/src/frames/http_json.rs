@@ -71,7 +71,7 @@ pub(crate) async fn debug_dry_run(
             );
         }
     };
-    let fixture_id = match required_dry_run_string(&payload, "fixture_id") {
+    let fixture_id = match required_dry_run_string(&payload.value, "fixture_id") {
         Ok(value) => value,
         Err(error) => {
             return foundation_output_response(project_v3_debug_failure(
@@ -80,7 +80,7 @@ pub(crate) async fn debug_dry_run(
             ));
         }
     };
-    let method = match required_dry_run_string(&payload, "method") {
+    let method = match required_dry_run_string(&payload.value, "method") {
         Ok(value) => value,
         Err(error) => {
             return foundation_output_response(project_v3_debug_failure(
@@ -89,7 +89,7 @@ pub(crate) async fn debug_dry_run(
             ));
         }
     };
-    let path = match required_dry_run_string(&payload, "path") {
+    let path = match required_dry_run_string(&payload.value, "path") {
         Ok(value) => value,
         Err(error) => {
             return foundation_output_response(project_v3_debug_failure(
@@ -98,13 +98,13 @@ pub(crate) async fn debug_dry_run(
             ));
         }
     };
-    let Some(request_payload) = payload.get("request_payload").cloned() else {
+    let Some(request_payload) = payload.value.get("request_payload").cloned() else {
         return foundation_output_response(project_v3_debug_failure(
             "V3DryRunFixtureRegistered",
             V3DebugError::MalformedFixture("request_payload is required".to_string()),
         ));
     };
-    let Some(response_payload) = payload.get("response_payload").cloned() else {
+    let Some(response_payload) = payload.value.get("response_payload").cloned() else {
         return foundation_output_response(project_v3_debug_failure(
             "V3DryRunFixtureRegistered",
             V3DebugError::MalformedFixture("response_payload is required".to_string()),
@@ -351,7 +351,7 @@ pub(crate) type V3HttpInputErrorProjection = Result<
 
 pub(crate) async fn read_json_payload(
     request: Request,
-) -> Result<serde_json::Value, Box<V3HttpInputErrorProjection>> {
+) -> Result<ParsedJsonPayload, Box<V3HttpInputErrorProjection>> {
     let content_length = request
         .headers()
         .get(CONTENT_LENGTH)
@@ -387,7 +387,7 @@ pub(crate) async fn read_json_payload(
                 )
             })
         })?;
-    serde_json::from_slice(&bytes).map_err(|error| Box::new({
+    let value = serde_json::from_slice(&bytes).map_err(|error| Box::new({
         let content_length = content_length
             .map(|value| value.to_string())
             .unwrap_or_else(|| "unknown".to_string());
@@ -398,7 +398,27 @@ pub(crate) async fn read_json_payload(
                 bytes.len()
             ),
         )
-    }))
+    }))?;
+    Ok(ParsedJsonPayload {
+        value,
+        raw: Arc::new(bytes),
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct ParsedJsonPayload {
+    pub value: Value,
+    pub raw: Arc<bytes::Bytes>,
+}
+
+impl ParsedJsonPayload {
+    pub(crate) fn from_received_bytes(bytes: bytes::Bytes) -> Result<Self, serde_json::Error> {
+        let value = serde_json::from_slice(&bytes)?;
+        Ok(Self {
+            value,
+            raw: Arc::new(bytes),
+        })
+    }
 }
 
 pub(crate) async fn method_not_allowed(

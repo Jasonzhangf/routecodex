@@ -700,11 +700,13 @@ async fn run_v3_codex_sample_persist_worker(
                     failure: Some(crate::flight_record::FlightRecordFailure::WriteFailed),
                 });
                 if let Some(failure) = &receipt.failure {
-                    store.record_persist_failure(
-                        request_id,
-                        "manifest.json".into(),
-                        format!("flight record {failure:?}"),
-                    );
+                    if receipt.directory.is_none() {
+                        store.record_persist_failure(
+                            request_id,
+                            "manifest.json".into(),
+                            format!("flight record {failure:?}"),
+                        );
+                    }
                 }
                 let _ = reply.send(receipt);
             }

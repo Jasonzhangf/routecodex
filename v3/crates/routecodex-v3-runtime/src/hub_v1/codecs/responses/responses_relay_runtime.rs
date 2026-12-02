@@ -395,6 +395,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             provider_snapshots.provider_request,
             provider_snapshots.provider_response,
         ));
+        output.request_execution_control = Some(control.clone());
         return Ok(output);
     }
 }

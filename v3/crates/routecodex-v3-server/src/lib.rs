@@ -37,6 +37,7 @@ use endpoint_handlers::{
 };
 pub use executors::*;
 pub(crate) use frame_builders::*;
+use frames::ParsedJsonPayload;
 pub(crate) use live_snapshot::*;
 pub(crate) use live_snapshot_projections::*;
 pub(crate) use metadata_center::*;
@@ -1525,7 +1526,7 @@ async fn virtual_router_dry_run(
     match project_v3_virtual_router_dry_run(
         &state.manifest,
         &state.server.id,
-        &payload,
+        &payload.value,
         &state.provider_health.store(),
         current_epoch_ms(),
     ) {
@@ -1784,7 +1785,7 @@ async fn active_keys_release(
         Ok(value) => value,
         Err(_) => return json_response(400, json!({"error":"invalid_json"})),
     };
-    let body: ActiveKeyReleaseRequest = match serde_json::from_value(payload) {
+    let body: ActiveKeyReleaseRequest = match serde_json::from_value(payload.value) {
         Ok(body) => body,
         Err(error) => return json_response(400, json!({"error":error.to_string()})),
     };
@@ -2010,18 +2011,19 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
     // transport: a client that requested SSE must not stay on a silent
     // connection for longer than one keepalive interval while the runtime
     // buffers the attempt.
-    let client_sse_channel = (v3_request_wants_sse(&request_headers, &payload)
+    let client_sse_channel = (v3_request_wants_sse(&request_headers, &payload.value)
         || (entry_protocol == "gemini" && path.ends_with(":streamGenerateContent")))
     .then_some(Duration::from_millis(state.server.http_sse_keepalive_ms))
     .filter(|interval| !interval.is_zero());
     let client_disconnect_slot = client_sse_channel
         .is_some()
         .then(V3ClientDisconnectSlot::new);
+    let flight_record_control = Arc::new(std::sync::Mutex::new(None));
     let runtime_outcome: Pin<Box<dyn Future<Output = Response<Body>> + Send>> =
         Box::pin(pending_endpoint_after_json_parse(
             Arc::clone(&state),
             front_connection_identity,
-            request_headers,
+            request_headers.clone(),
             method,
             path,
             started_at,
@@ -2031,6 +2033,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
             request_purpose,
             payload,
             client_disconnect_slot.clone(),
+            Arc::clone(&flight_record_control),
         ));
     let response = match client_sse_channel {
         Some(keepalive_interval) => {
@@ -2059,9 +2062,112 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
     };
     let response =
         hold_response_body_request_activity_permit(response, request_activity_permit, front_socket);
+    let response = defer_v3_flight_record(state, flight_record_control, response);
     // The client-response sample must record the wire the client receives, so the
     // recorder wraps the final body after every transport owner has framed it.
     observe_v3_live_client_wire(response)
+}
+
+fn build_v3_flight_record_capture(
+    state: &V3ListenerState,
+    headers: &HeaderMap,
+    method: &str,
+    endpoint: &str,
+    request_id: &str,
+    client_request: Arc<bytes::Bytes>,
+) -> routecodex_v3_debug::FlightRecordCapture {
+    let mut capture = routecodex_v3_debug::FlightRecordCapture {
+        request_id: request_id.to_string(),
+        listener: state.server.id.clone(),
+        port: state.server.port,
+        entry_protocol: state
+            .manifest
+            .hub_v1
+            .as_ref()
+            .and_then(|hub| hub.entry_protocol_binding_for_endpoint(endpoint))
+            .map_or_else(String::new, |binding| binding.entry_protocol.clone()),
+        method: method.to_string(),
+        endpoint: endpoint.to_string(),
+        client_headers: headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_string(), value.to_string()))
+            })
+            .collect(),
+        client_request,
+        attempts: Vec::new(),
+        triggers: Default::default(),
+    };
+    routecodex_v3_debug::FlightRecordCapture::take_debug_header(&mut capture.client_headers);
+    capture
+}
+
+fn defer_v3_flight_record(
+    state: Arc<V3ListenerState>,
+    control: Arc<std::sync::Mutex<Option<V3RequestExecutionControl>>>,
+    response: Response<Body>,
+) -> Response<Body> {
+    let (parts, body) = response.into_parts();
+    let status = parts.status.as_u16();
+    let stream = body.into_data_stream();
+    let wrapped = stream::unfold(Some((stream, state, status, control)), |state| async move {
+        let (mut stream, state, status, control) = state?;
+        match futures_util::StreamExt::next(&mut stream).await {
+            Some(Ok(bytes)) => Some((
+                Ok::<_, axum::Error>(bytes),
+                Some((stream, state, status, control)),
+            )),
+            Some(Err(error)) => {
+                record_v3_flight_record(
+                    &state,
+                    &control,
+                    routecodex_v3_debug::FlightRecordOutcome::TransportFailure,
+                );
+                Some((Err(error), None))
+            }
+            None => {
+                record_v3_flight_record(
+                    &state,
+                    &control,
+                    if (200..300).contains(&status) {
+                        routecodex_v3_debug::FlightRecordOutcome::BusinessSuccess
+                    } else {
+                        routecodex_v3_debug::FlightRecordOutcome::ProviderHttpError { status }
+                    },
+                );
+                None
+            }
+        }
+    });
+    Response::from_parts(parts, Body::from_stream(wrapped))
+}
+
+fn record_v3_flight_record(
+    state: &V3ListenerState,
+    control: &Arc<std::sync::Mutex<Option<V3RequestExecutionControl>>>,
+    outcome: routecodex_v3_debug::FlightRecordOutcome,
+) {
+    let Some(control) = control
+        .lock()
+        .expect("flight record control custody")
+        .take()
+    else {
+        return;
+    };
+    let bundle = control.finish_flight_record(outcome);
+    if let Some(bundle) = bundle {
+        let Ok(root) = routecodex_v3_debug::resolve_v3_codex_samples_root() else {
+            return;
+        };
+        let store = routecodex_v3_debug::FlightRecordStore::new(
+            Arc::clone(&state.codex_sample_store),
+            root,
+        );
+        let _ = store.enqueue(bundle);
+    }
 }
 
 /// Whether this request can produce a client-response sample.

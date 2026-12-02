@@ -178,7 +178,10 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
     execution_mode: V3EntryProtocolExecutionMode,
     pending_owner_symbol: Option<String>,
 ) -> Result<(), ()> {
-    let payload = match responses_websocket_create_payload(bytes) {
+    let payload = match ParsedJsonPayload::from_received_bytes(bytes::Bytes::copy_from_slice(bytes))
+        .map_err(|error| format!("client WebSocket event is not valid JSON: {error}"))
+        .and_then(|payload| responses_websocket_create_payload(payload.value))
+    {
         Ok(payload) => payload,
         Err(message) => {
             let _ = send_responses_websocket_error(socket, "invalid_client_event", message).await;
@@ -451,10 +454,8 @@ pub(crate) async fn execute_responses_relay_websocket_output(
 }
 
 pub(crate) fn responses_websocket_create_payload(
-    bytes: &[u8],
+    mut event: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let mut event: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|error| format!("client WebSocket event is not valid JSON: {error}"))?;
     let object = event
         .as_object_mut()
         .ok_or_else(|| "client WebSocket event must be a JSON object".to_string())?;

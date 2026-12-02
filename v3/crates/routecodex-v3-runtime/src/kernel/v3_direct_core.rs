@@ -1810,6 +1810,7 @@ where
             observability: Some(observability),
             stream_observation: response_projection.stream_observation,
             protocol_relay_handoff: None,
+            request_execution_control: Some(request_execution_control),
         };
     }
 }

@@ -295,9 +295,7 @@ fn prepare_and_write(
         .create(&staging)
         .map_err(|_| FlightRecordFailure::WriteFailed)?;
     let result = (|| -> Result<(), String> {
-        if dir.exists() {
-            return Err("request bundle already exists".into());
-        }
+        let keys: Vec<String> = files.keys().cloned().collect();
         for (name, bytes) in files {
             let path = staging.join(&name);
             private_dirs(&staging, path.parent().ok_or("missing parent")?)?;
@@ -321,7 +319,20 @@ fn prepare_and_write(
             fs::Permissions::from_mode(0o600),
         )
         .map_err(|e| e.to_string())?;
-        fs::rename(&staging, &dir).map_err(|e| e.to_string())?;
+        if dir.exists() {
+            for name in keys {
+                let src = staging.join(&name);
+                let dst = dir.join(&name);
+                private_dirs(&dir, dst.parent().ok_or("missing parent")?)?;
+                fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+            }
+            if !dir.join(".retention.json").exists() {
+                let _ = fs::rename(staging.join(".retention.json"), dir.join(".retention.json"));
+            }
+            let _ = fs::remove_dir_all(&staging);
+        } else {
+            fs::rename(&staging, &dir).map_err(|e| e.to_string())?;
+        }
         enforce_v3_codex_sample_global_retention(root, Some(&dir), retention)
     })();
     if result.is_err() {
