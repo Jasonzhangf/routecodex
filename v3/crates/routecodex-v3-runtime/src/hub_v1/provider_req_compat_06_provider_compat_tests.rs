@@ -1352,8 +1352,8 @@ fn opencode_zen_tcm_bridge_request_rewrite_executes_inside_private_request_opera
         .is_some_and(|tools| { tools.iter().any(|tool| tool["function"]["name"] == "bash") }));
 }
 
-#[test]
-fn custom_tool_function_binding_is_retained_from_private_request_operator() {
+#[tokio::test]
+async fn custom_tool_function_binding_is_retained_from_private_request_operator() {
     let mut selected = selected_candidate(V3HubProviderWireProtocol::Responses);
     selected.compatibility_profile = Some(CUSTOM_TOOL_FUNCTION_PROFILE.to_string());
     let req07 = relay_req07_for_entry_with_candidate(
@@ -1378,6 +1378,54 @@ fn custom_tool_function_binding_is_retained_from_private_request_operator() {
         binding.wire_name_for("apply_patch"),
         Some("routecodex_custom__6170706c795f7061746368")
     );
+    let restore_plan = req_compat
+        .restore_plan
+        .clone()
+        .expect("request restore plan");
+    let wire_name = binding.wire_name_for("apply_patch").unwrap();
+    let response = crate::hub_v1::build_v3_provider_resp_inbound_01_raw_with_compat_profile(
+        json!({"output":[{"type":"function_call","call_id":"call_restore",
+            "name":wire_name,"arguments":"{\"input\":\"patch\"}"}]}),
+        crate::hub_v1::V3ProviderRespInbound01RawContext::new(
+            V3HubEntryProtocol::Responses,
+            V3HubProviderWireProtocol::Responses,
+            V3HubExecutionMode::Relay,
+            V3HubInvocationSource::Client,
+            V3HubTransportIntent::Json,
+        )
+        .with_restore_plan(Some(restore_plan.clone())),
+    );
+    let restored =
+        crate::hub_v1::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(response)
+            .expect("response must consume the request plan without reconstructing a binding");
+    let item = &restored.raw().payload.0["output"][0];
+    assert_eq!(item["type"], "custom_tool_call");
+    assert_eq!(item["name"], "apply_patch");
+    assert_eq!(item["input"], "patch");
+    let terminal = json!({"type":"response.completed","response":{
+        "id":"resp_restore","object":"response","status":"completed",
+        "output":[{"type":"function_call","id":"fc_restore","call_id":"call_restore",
+            "name":wire_name,"arguments":"{\"input\":\"patch\"}"}]
+    }});
+    let response = crate::hub_v1::build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
+        vec![format!("event: response.completed\ndata: {terminal}\n\n").into_bytes()],
+        crate::hub_v1::V3ProviderRespInbound01RawContext::new(
+            V3HubEntryProtocol::Responses,
+            V3HubProviderWireProtocol::Responses,
+            V3HubExecutionMode::Relay,
+            V3HubInvocationSource::Client,
+            V3HubTransportIntent::Sse,
+        )
+        .with_restore_plan(Some(restore_plan)),
+    );
+    let restored =
+        crate::hub_v1::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse(response)
+            .await
+            .expect("materialized SSE must consume the same request restore plan");
+    let item = &restored.raw().payload.0["output"][0];
+    assert_eq!(item["type"], "custom_tool_call");
+    assert_eq!(item["name"], "apply_patch");
+    assert_eq!(item["input"], "patch");
 }
 
 #[test]
@@ -1535,4 +1583,31 @@ fn default_text_target_replaces_latest_image_with_placeholder() {
 
 mod provider_req_compat_06_extra_tests {
     include!("operators/provider_compat/provider_req_compat_06_provider_compat/tests/provider_req_compat_06_extra_tests.rs");
+}
+
+#[test]
+fn p5_ws3_compiled_custom_compat_preserves_profile_protocol_and_unknown_fields() {
+    let mut selected = selected_candidate(V3HubProviderWireProtocol::Responses);
+    selected.compatibility_profile = Some(CUSTOM_TOOL_FUNCTION_PROFILE.into());
+    let payload = json!({"model":"provider-wire-model", "input":[], "opaque":{"nested":[1,"two",null]},
+        "tools":[{"type":"custom","name":"patch","description":"keep"}]});
+    let (result, binding) = apply_v3_provider_req_compat_to_provider_payload(
+        payload.clone(),
+        &selected,
+        V3HubProviderWireProtocol::Responses,
+        &V3ProviderCompatProfileId::from_config(Some(CUSTOM_TOOL_FUNCTION_PROFILE)),
+    )
+    .unwrap();
+    assert_eq!(result["opaque"], payload["opaque"]);
+    assert_eq!(result["tools"][0]["type"], "function");
+    assert!(binding.is_some());
+    let (untouched, binding) = apply_v3_provider_req_compat_to_provider_payload(
+        payload.clone(),
+        &selected,
+        V3HubProviderWireProtocol::Anthropic,
+        &V3ProviderCompatProfileId::from_config(Some(CUSTOM_TOOL_FUNCTION_PROFILE)),
+    )
+    .unwrap();
+    assert_eq!(untouched, payload);
+    assert!(binding.is_none());
 }

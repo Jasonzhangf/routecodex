@@ -16,6 +16,8 @@ pub(crate) struct V3ResponsesRelayJsonResponseHookInput<'a> {
     pub(crate) compatibility_profile: Option<&'a str>,
     pub(crate) opencode_zen_tcm_bridge:
         Option<&'a provider_compat_core::opencode_zen_tcm::OpencodeZenTcmBridgeBinding>,
+    pub(crate) restore_plan:
+        Option<&'a crate::hub_v1::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) custom_tool_function_binding:
         Option<&'a provider_compat_core::CustomToolFunctionBinding>,
     /// 请求侧 VR 路由决策算好的"保留响应密文"标记（仅 gpt 模型 + 单一 provider
@@ -74,6 +76,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
     )
     .with_source_provider_protocol(input.source_provider_protocol)
     .with_compatibility_profile(input.compatibility_profile)
+    .with_restore_plan(input.restore_plan.cloned())
     .with_opencode_zen_tcm_bridge(input.opencode_zen_tcm_bridge.cloned())
     .with_custom_tool_function_binding(input.custom_tool_function_binding.cloned());
     let resp01 = build_v3_provider_resp_inbound_01_raw_with_compat_profile(

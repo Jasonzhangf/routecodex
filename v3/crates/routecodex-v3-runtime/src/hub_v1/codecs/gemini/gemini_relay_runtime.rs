@@ -661,6 +661,11 @@ fn project_json_response_with_source(
             V3HubInvocationSource::Client,
             transport_intent,
         )
+        .with_restore_plan(
+            refill
+                .as_ref()
+                .and_then(|carrier| carrier.restore_plan.clone()),
+        )
         .with_compatibility_profile(compatibility_profile),
     );
     trace.push("V3ProviderRespInbound01Raw");

@@ -12,4 +12,8 @@ pub use declaration::{
     default_refresh_before_seconds, V3OAuthDeclaration, V3OAuthSource, V3OAuthStore,
 };
 pub use error::V3OAuthError;
-pub use resolver::{resolve_oauth_access_token_with_client, V3OAuthRefreshClient};
+pub use resolver::{
+    refresh_oauth_after_unauthorized_with_client, resolve_oauth_access_token_with_client,
+    resolve_oauth_with_client, V3OAuthCredentialGeneration, V3OAuthRefreshClient,
+    V3OAuthResolution,
+};

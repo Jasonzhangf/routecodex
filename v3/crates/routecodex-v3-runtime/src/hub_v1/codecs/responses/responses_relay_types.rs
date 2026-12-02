@@ -41,6 +41,8 @@ pub struct V3ResponsesRelayRuntimeOutput {
     pub finalized_response: Option<Value>,
     pub provider_snapshots: Option<V3ResponsesRelayProviderSnapshots>,
     pub protocol_direct_handoff: Option<V3ResponsesProtocolDirectHandoff>,
+    /// Request-local execution custody retained for Server flight-record closeout.
+    pub request_execution_control: Option<crate::nodes::V3RequestExecutionControl>,
 }
 
 /// Internal per-execution signal used by the bounded refill loop. It carries

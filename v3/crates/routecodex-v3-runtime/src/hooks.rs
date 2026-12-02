@@ -633,7 +633,7 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
             )
             .map(|(_, source)| source)
         })?;
-    let (compat_body, custom_tool_function_binding, mut compat_drops) =
+    let (compat_body, custom_tool_function_binding, mut compat_drops, _restore_plan) =
         crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload_with_drops(
             request_body,
             candidate,
@@ -932,7 +932,7 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
     let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
         candidate.compatibility_profile.as_deref(),
     );
-    let (compat_body, _, mut compat_drops) =
+    let (compat_body, _, mut compat_drops, _restore_plan) =
         crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload_with_drops(
             wire_body,
             candidate,

@@ -9,7 +9,31 @@
 //! `V3Transport13ResponsesRequest`) the relay-parity closeout gate checks.
 use crate::wire::{V3ProviderAuthHandle, V3ProviderAuthSecretHandle};
 use crate::{V3ProviderCancellation, V3ProviderError};
+use routecodex_v3_oauth::V3OAuthCredentialGeneration;
 use std::time::Duration;
+
+/// Provider-owned dispatch credentials. Debug never exposes the bearer.
+#[derive(Clone)]
+pub struct V3ResolvedProviderAuth {
+    secret: String,
+    pub is_oauth: bool,
+    pub oauth_generation: Option<V3OAuthCredentialGeneration>,
+}
+
+impl std::fmt::Debug for V3ResolvedProviderAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("V3ResolvedProviderAuth")
+            .field("is_oauth", &self.is_oauth)
+            .field("oauth_generation", &self.oauth_generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl V3ResolvedProviderAuth {
+    pub(crate) fn secret(&self) -> &str {
+        &self.secret
+    }
+}
 
 pub(crate) async fn resolve_secret(
     request_id: &str,
@@ -18,6 +42,50 @@ pub(crate) async fn resolve_secret(
     request_budget: Option<Duration>,
     cancellation: Option<V3ProviderCancellation>,
 ) -> Result<String, V3ProviderError> {
+    Ok(resolve_provider_auth(
+        request_id,
+        provider_id,
+        auth,
+        request_budget,
+        cancellation,
+        None,
+    )
+    .await?
+    .secret)
+}
+
+pub(crate) async fn resolve_provider_auth(
+    request_id: &str,
+    provider_id: &str,
+    auth: &V3ProviderAuthHandle,
+    request_budget: Option<Duration>,
+    cancellation: Option<V3ProviderCancellation>,
+    rejected_generation: Option<&V3OAuthCredentialGeneration>,
+) -> Result<V3ResolvedProviderAuth, V3ProviderError> {
+    resolve_provider_auth_with_client(
+        request_id,
+        provider_id,
+        auth,
+        request_budget,
+        cancellation,
+        rejected_generation,
+        &crate::shared::ReqwestOAuthRefreshClient { request_budget },
+    )
+    .await
+}
+
+pub(crate) async fn resolve_provider_auth_with_client<
+    C: routecodex_v3_oauth::V3OAuthRefreshClient,
+>(
+    request_id: &str,
+    provider_id: &str,
+    auth: &V3ProviderAuthHandle,
+    request_budget: Option<Duration>,
+    cancellation: Option<V3ProviderCancellation>,
+    rejected_generation: Option<&V3OAuthCredentialGeneration>,
+    client: &C,
+) -> Result<V3ResolvedProviderAuth, V3ProviderError> {
+    let mut oauth_generation = None;
     let secret = match &auth.secret {
         V3ProviderAuthSecretHandle::Environment(name) => {
             std::env::var(name).map_err(|_| V3ProviderError::MissingAuthSecret {
@@ -55,8 +123,12 @@ pub(crate) async fn resolve_secret(
         }
         V3ProviderAuthSecretHandle::ApiKey(value) => expand_env_vars(value),
         V3ProviderAuthSecretHandle::OAuth(declaration) => {
-            let resolution =
-                crate::shared::resolve_oauth_access_token_with_reqwest(declaration, request_budget);
+            let resolution = crate::shared::resolve_oauth_with_budget(
+                declaration,
+                request_budget,
+                rejected_generation,
+                client,
+            );
             let result = match cancellation {
                 Some(cancellation) => tokio::select! {
                     _ = cancellation.cancelled() => {
@@ -69,12 +141,14 @@ pub(crate) async fn resolve_secret(
                 },
                 None => resolution.await,
             };
-            result.map_err(|error| V3ProviderError::OAuthCredential {
+            let resolved = result.map_err(|error| V3ProviderError::OAuthCredential {
                 request_id: request_id.to_string(),
                 provider_id: provider_id.to_string(),
                 auth_alias: auth.alias.clone(),
                 reason: error,
-            })?
+            })?;
+            oauth_generation = Some(resolved.credential_generation().clone());
+            resolved.access_token().to_owned()
         }
     };
     let secret = secret.trim().to_string();
@@ -85,7 +159,11 @@ pub(crate) async fn resolve_secret(
             auth_alias: auth.alias.clone(),
         });
     }
-    Ok(secret)
+    Ok(V3ResolvedProviderAuth {
+        secret,
+        is_oauth: oauth_generation.is_some(),
+        oauth_generation,
+    })
 }
 
 fn expand_env_vars(input: &str) -> String {

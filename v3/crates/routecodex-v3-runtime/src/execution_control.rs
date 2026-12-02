@@ -46,6 +46,9 @@ impl fmt::Debug for V3SharedProviderAttemptSseStream {
 }
 
 const V3_COMMITTED_SSE_ATTEMPT_MAX_BYTES: usize = 64 * 1024 * 1024;
+tokio::task_local! {
+    static INGRESS_FLIGHT_RECORD: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>;
+}
 const V3_COMMITTED_SSE_ATTEMPT_MAX_FRAMES: usize = 262_144;
 const V3_COMMITTED_SSE_REQUEST_MAX_BYTES: usize = 64 * 1024 * 1024;
 const V3_COMMITTED_SSE_PROCESS_MAX_BYTES: usize = 512 * 1024 * 1024;
@@ -158,6 +161,10 @@ pub struct V3RequestExecutionControl {
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
+    pub(crate) recovery_episodes:
+        Arc<Mutex<BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>>>,
+    pub(crate) flight_record: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>,
+    pub(crate) wire_dispatch_ordinal: Arc<AtomicU32>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
 }
 
@@ -188,6 +195,42 @@ impl fmt::Debug for V3RequestExecutionControl {
 }
 
 impl V3RequestExecutionControl {
+    /// Share ingress evidence across every protocol entry and planning branch.
+    pub async fn scope_flight_record<F: std::future::Future>(&self, future: F) -> F::Output {
+        INGRESS_FLIGHT_RECORD
+            .scope(self.flight_record.clone(), future)
+            .await
+    }
+
+    /// Server supplies the actual ingress allocation; Runtime never recreates raw input.
+    pub fn attach_flight_record(&self, mut capture: routecodex_v3_debug::FlightRecordCapture) {
+        if routecodex_v3_debug::FlightRecordCapture::take_debug_header(&mut capture.client_headers)
+        {
+            capture.trigger(routecodex_v3_debug::FlightRecordTrigger::ExplicitDebug);
+        }
+        *self.flight_record.lock().expect("flight record custody") = Some(capture);
+    }
+
+    /// Adopt request ingress headers without forwarding the local diagnostic
+    /// control header. Runtime attaches the capture only when this returns true.
+    pub fn take_flight_record_debug_header(
+        headers: &mut std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        routecodex_v3_debug::FlightRecordCapture::take_debug_header(headers)
+    }
+
+    /// The request completion owner takes at most one bundle for the existing writer.
+    pub fn finish_flight_record(
+        &self,
+        outcome: routecodex_v3_debug::FlightRecordOutcome,
+    ) -> Option<routecodex_v3_debug::FlightRecordBundle> {
+        self.flight_record
+            .lock()
+            .expect("flight record custody")
+            .take()?
+            .finish(outcome)
+    }
+
     pub(crate) fn begin_actual_send(&self) {
         self.failure.lock().expect("request failure custody").take();
         self.upstream_stream_rotation_failed
@@ -243,7 +286,7 @@ impl V3RequestExecutionControl {
             (None, None) => (None, None, None),
         }
     }
-    pub(crate) fn from_manifest(
+    pub fn from_manifest(
         manifest: &routecodex_v3_config::V3Config05ManifestPublished,
         server_id: &str,
     ) -> Result<Self, V3AttemptStoreError> {
@@ -255,6 +298,11 @@ impl V3RequestExecutionControl {
             upstream_stream_rotation_failed: Arc::default(),
             compaction_generation: Arc::default(),
             image_history: None,
+            recovery_episodes: Arc::default(),
+            flight_record: INGRESS_FLIGHT_RECORD
+                .try_with(Arc::clone)
+                .unwrap_or_default(),
+            wire_dispatch_ordinal: Arc::default(),
         })
     }
 

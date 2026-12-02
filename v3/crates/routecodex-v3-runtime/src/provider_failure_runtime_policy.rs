@@ -40,7 +40,7 @@ use crate::provider_action_gate::{
     V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
     V3ProviderActionProviderScope,
 };
-use crate::provider_error_policy_matching::provider_error_policy_matches_source_failure;
+use crate::provider_error_policy_matching::provider_error_policy_matches_source_message;
 pub use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 pub(crate) use crate::provider_failure_global_probe::probe_v3_provider_global_target_impl;
 
@@ -1130,6 +1130,8 @@ pub struct V3ProviderFailureRuntimeHealth {
     probe_owner: std::sync::Arc<std::sync::Mutex<Option<V3ManagedProbeSender>>>,
     observation_clock: Option<Arc<dyn V3ProviderHealthObservationClock>>,
     turn_limits: Arc<std::sync::Mutex<V3ConversationTurnLimits>>,
+    pub(crate) learned_compat:
+        Arc<std::sync::Mutex<BTreeMap<String, Arc<provider_compat_core::LearnedCompatDenylist>>>>,
 }
 
 type V3TurnLimitScope = (String, String, String);
@@ -1363,6 +1365,7 @@ impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
             probe_owner: Default::default(),
             observation_clock: None,
             turn_limits: Default::default(),
+            learned_compat: Default::default(),
             action_gate: V3ProviderActionGate::default(),
         }
     }
@@ -2167,7 +2170,7 @@ pub(crate) fn find_matching_provider_error_policy<'manifest>(
         .provider_error_action_policy
         .iter()
         .find(|policy| {
-            provider_error_policy_matches_source_failure(
+            provider_error_policy_matches_source_message(
                 policy,
                 routing_group,
                 provider_id,
@@ -2175,13 +2178,8 @@ pub(crate) fn find_matching_provider_error_policy<'manifest>(
                 model_id,
                 status,
                 error_type,
-            ) && (policy.matcher.content_contains_any.is_empty()
-                || policy
-                    .matcher
-                    .content_contains_any
-                    .iter()
-                    .any(|value| message.contains(value))
-                || error_type == Some(policy.action.reason_code.as_str()))
+                message,
+            )
         })
 }
 

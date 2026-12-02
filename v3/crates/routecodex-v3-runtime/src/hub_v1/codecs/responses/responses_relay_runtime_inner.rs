@@ -584,6 +584,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             .with_additional_attempts(provider_send_attempts),
                         request_execution_control,
                     }),
+                    request_execution_control: None,
                 });
             }
             let selected_target_provider_id = selected.candidate.provider_id.clone();
@@ -684,6 +685,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     }
                 };
             let upstream_requires_sse = outbound_graph.upstream_requires_sse;
+            let restore_plan = outbound_graph.restore_plan;
             let opencode_zen_tcm_bridge = outbound_graph.opencode_zen_tcm_bridge;
             let custom_tool_function_binding = outbound_graph.custom_tool_function_binding;
             let namespace_registry = outbound_graph.namespace_registry;
@@ -719,7 +721,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 handle_provider_request_failure!(error);
             }
             trace.push("V3ProviderReqOutbound09TransportRequest");
-            let provider_request_snapshot = transport_request.provider_request_projection();
+            let provider_request_snapshot =
+                crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
             let attempt_images = request_execution_control
                 .image_history
                 .as_ref()
@@ -768,7 +771,15 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &selected_target_provider_id,
                     transport_request.stream_intent(),
                 ),
-                transport.send(transport_request),
+                crate::attempt_recovery::send_with_recovery(
+                    transport,
+                    transport_request,
+                    manifest,
+                    &selected.candidate,
+                    &provider_health,
+                    &input.failure_session_scope,
+                    &request_execution_control,
+                ),
             )
             .await
             {
@@ -839,7 +850,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     failure.failed_attempt_evidence = Some(
                         build_v3_runtime_provider_failed_attempt_evidence_from_response(
                             provider_send_attempts,
-                            Some(provider_request_snapshot.clone()),
+                            Some(provider_request_snapshot.value()),
                             response.status,
                             &response.headers,
                             &response.body,
@@ -882,7 +893,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     let failed_attempt_evidence =
                         build_v3_runtime_provider_failed_attempt_evidence_from_error(
                             provider_send_attempts,
-                            Some(provider_request_snapshot.clone()),
+                            Some(provider_request_snapshot.value()),
                             &error,
                         );
                     let mut failure = provider_runtime_failure(
@@ -1089,6 +1100,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 source_provider_protocol: provider_wire_protocol,
                                 namespace_registry: &namespace_registry,
                                 opencode_zen_tcm_bridge: opencode_zen_tcm_bridge.as_ref(),
+                                restore_plan: restore_plan.as_ref(),
                                 custom_tool_function_binding: custom_tool_function_binding.as_ref(),
                                 provider_response_transport_intent: V3HubTransportIntent::Json,
                                 tool_thinking_enabled: request_tool_thinking_enabled,
@@ -1250,6 +1262,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         finalized_response: Some(finalized_response),
                         provider_snapshots: None,
                         protocol_direct_handoff: None,
+                        request_execution_control: Some(request_execution_control.clone()),
                     });
                 }
                 V3ProviderResponseBody::Sse(stream) => {
@@ -1375,6 +1388,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 source_provider_protocol: provider_wire_protocol,
                                 namespace_registry: &namespace_registry,
                                 opencode_zen_tcm_bridge: opencode_zen_tcm_bridge.as_ref(),
+                                restore_plan: restore_plan.as_ref(),
                                 custom_tool_function_binding: custom_tool_function_binding.as_ref(),
                                 provider_response_transport_intent: V3HubTransportIntent::Sse,
                                 tool_thinking_enabled: request_tool_thinking_enabled,
@@ -1569,6 +1583,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         finalized_response: Some(finalized_response),
                         provider_snapshots: None,
                         protocol_direct_handoff: None,
+                        request_execution_control: Some(request_execution_control.clone()),
                     });
                 }
             }

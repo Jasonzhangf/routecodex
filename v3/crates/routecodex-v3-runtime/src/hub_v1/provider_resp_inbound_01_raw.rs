@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3ProviderRespInbound01Raw {
+    pub(crate) restore_plan:
+        Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) payload: V3HubResponsePayload,
     pub(crate) raw_sse_chunks: Option<Arc<Vec<Vec<u8>>>>,
     pub(crate) entry_protocol: V3HubEntryProtocol,
@@ -31,6 +33,8 @@ pub struct V3ProviderRespInbound01Raw {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3ProviderRespInbound01RawContext {
+    pub(crate) restore_plan:
+        Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) entry_protocol: V3HubEntryProtocol,
     pub(crate) provider_protocol: V3HubProviderWireProtocol,
     pub(crate) source_provider_protocol: V3HubProviderWireProtocol,
@@ -51,6 +55,7 @@ impl V3ProviderRespInbound01RawContext {
         transport_intent: V3HubTransportIntent,
     ) -> Self {
         Self {
+            restore_plan: None,
             entry_protocol,
             provider_protocol,
             source_provider_protocol: provider_protocol,
@@ -73,6 +78,14 @@ impl V3ProviderRespInbound01RawContext {
 
     pub fn with_compatibility_profile(mut self, compatibility_profile: Option<&str>) -> Self {
         self.compatibility_profile = V3ProviderCompatProfileId::from_config(compatibility_profile);
+        self
+    }
+
+    pub(crate) fn with_restore_plan(
+        mut self,
+        restore_plan: Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
+    ) -> Self {
+        self.restore_plan = restore_plan;
         self
     }
 
@@ -118,6 +131,7 @@ pub fn build_v3_provider_resp_inbound_01_raw_with_compat_profile(
     context: V3ProviderRespInbound01RawContext,
 ) -> V3ProviderRespInbound01Raw {
     V3ProviderRespInbound01Raw {
+        restore_plan: context.restore_plan,
         payload: V3HubResponsePayload(Arc::new(payload)),
         raw_sse_chunks: None,
         entry_protocol: context.entry_protocol,
@@ -137,6 +151,7 @@ pub fn build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
     context: V3ProviderRespInbound01RawContext,
 ) -> V3ProviderRespInbound01Raw {
     V3ProviderRespInbound01Raw {
+        restore_plan: context.restore_plan,
         payload: V3HubResponsePayload(Arc::new(Value::Null)),
         raw_sse_chunks: Some(Arc::new(chunks)),
         entry_protocol: context.entry_protocol,

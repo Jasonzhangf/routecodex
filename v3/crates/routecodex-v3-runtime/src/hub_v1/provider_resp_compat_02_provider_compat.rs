@@ -2,12 +2,11 @@ use super::{
     classify_v3_provider_compat_error, provider_protocol_compat_id, V3HubResponsePayload,
     V3ProviderCompatError, V3ProviderCompatProfileId, V3ProviderRespInbound01Raw,
 };
-use provider_compat_core::opencode_zen_tcm::{
-    apply_opencode_zen_tcm_response, PROFILE as OPENCODE_ZEN_TCM_PROFILE,
-};
+use provider_compat_core::opencode_zen_tcm::PROFILE as OPENCODE_ZEN_TCM_PROFILE;
 use provider_compat_core::req_outbound_stage3_compat::{
     run_resp_inbound_stage3_compat, AdapterContext, ReqOutboundCompatInput,
 };
+use provider_compat_core::{restore_response_compat, CompatRestorePlan};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -102,13 +101,29 @@ pub(super) fn apply_v3_provider_resp_compat(
         adapter_context: AdapterContext {
             compatibility_profile: profile.as_optional_string(),
             provider_protocol: Some(provider_protocol_compat_id(input.provider_protocol)),
-            custom_tool_function_binding: input.custom_tool_function_binding.clone(),
+            custom_tool_function_binding: None,
             ..Default::default()
         },
         explicit_profile: profile.as_optional_string(),
     })
     .map(|result| result.payload)
     .map_err(|reason| classify_v3_provider_compat_error("response", profile, reason))?;
+    if let Some(plan) = &input.restore_plan {
+        provider_compat_core::restore_response_compat(&mut payload, &plan.0).map_err(|error| {
+            classify_v3_provider_compat_error("response", profile, error.to_string())
+        })?;
+        return Ok(payload);
+    }
+    let mut restore_plan = CompatRestorePlan::default();
+    if profile
+        .as_str()
+        .eq_ignore_ascii_case(provider_compat_core::CUSTOM_TOOL_FUNCTION_PROFILE)
+        && input.provider_protocol == super::V3HubProviderWireProtocol::Responses
+    {
+        if let Some(binding) = &input.custom_tool_function_binding {
+            restore_plan.set_custom_binding(binding.clone());
+        }
+    }
     if profile
         .as_str()
         .eq_ignore_ascii_case(OPENCODE_ZEN_TCM_PROFILE)
@@ -117,9 +132,12 @@ pub(super) fn apply_v3_provider_resp_compat(
         && input.execution == super::V3HubExecutionMode::Relay
     {
         if let Some(binding) = &input.opencode_zen_tcm_bridge {
-            apply_opencode_zen_tcm_response(&mut payload, binding);
+            restore_plan.zen_tcm_binding = Some(binding.clone());
         }
     }
+    restore_response_compat(&mut payload, &restore_plan).map_err(|error| {
+        classify_v3_provider_compat_error("response", profile, error.to_string())
+    })?;
     Ok(payload)
 }
 

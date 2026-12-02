@@ -184,11 +184,15 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                 let response_completed =
                     body.get("status").and_then(Value::as_str).map(str::trim) == Some("completed");
                 let has_source_summary = output
-                    .provider_response_snapshot
+                    .stream_observation
                     .as_ref()
-                    .and_then(|snapshot| snapshot.get("body"))
-                    .map(crate::hub_v1::has_v3_source_explicit_nonempty_summary)
-                    .unwrap_or(false);
+                    .is_some_and(|observation| observation.has_source_summary_observed())
+                    || output
+                        .provider_response_snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.get("body"))
+                        .map(crate::hub_v1::has_v3_source_explicit_nonempty_summary)
+                        .unwrap_or(false);
                 (
                     V3ResponsesDirectRefillFacts {
                         tool_calls: crate::hub_v1::collect_v3_governed_response_tool_calls(body),

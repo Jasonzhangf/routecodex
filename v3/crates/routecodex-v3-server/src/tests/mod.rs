@@ -668,6 +668,7 @@ fn relay_consumers_preserve_sources_without_observation_or_attempts() {
         &gemini,
     );
     let responses = V3ResponsesRelayRuntimeOutput {
+        request_execution_control: None,
         status: 599,
         terminal_disposition: Some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
         client_body: routecodex_v3_runtime::V3ResponsesRelayClientBody::Json(Value::Null),
@@ -768,6 +769,7 @@ async fn responses_direct_policy_failure_consumer_preserves_cause_and_transport_
         raw_body.clone(),
     );
     let mut output = routecodex_v3_runtime::V3ResponsesDirectRuntimeOutput {
+        request_execution_control: None,
         client_payload: V3Resp15ClientPayload {
             status: 502,
             headers: BTreeMap::new(),
@@ -876,6 +878,7 @@ fn make_provider_terminal_output(
     status: u16,
 ) -> routecodex_v3_runtime::V3ResponsesDirectRuntimeOutput {
     routecodex_v3_runtime::V3ResponsesDirectRuntimeOutput {
+        request_execution_control: None,
         client_payload: V3Resp15ClientPayload {
             status,
             headers: BTreeMap::new(),
@@ -1275,6 +1278,7 @@ fn responses_relay_operator_fault_terminal_without_error06_records_provider_term
     );
     let output = V3ResponsesRelayRuntimeOutput {
         status: 599,
+        request_execution_control: None,
         terminal_disposition: Some(
             routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness),
         ),
@@ -1954,6 +1958,7 @@ fn relay_provider_snapshots_are_persisted_verbatim_in_codex_samples() {
     let mut output = V3ResponsesRelayRuntimeOutput {
         status: 200,
         client_body: V3ResponsesRelayClientBody::Json(json!({})),
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         node_trace: Vec::new(),
@@ -2028,6 +2033,7 @@ fn relay_missing_provider_snapshot_does_not_project_client_failure() {
     let output = V3ResponsesRelayRuntimeOutput {
         status: 200,
         client_body: V3ResponsesRelayClientBody::Json(json!({"status": "completed"})),
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         node_trace: Vec::new(),
@@ -2145,6 +2151,7 @@ fn responses_direct_provider_snapshots_require_typed_carrier() {
         stream_observation: None,
         protocol_relay_handoff: None,
         terminal_disposition: None,
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
     };
@@ -2182,6 +2189,7 @@ fn responses_direct_provider_snapshots_require_typed_carrier() {
     );
 
     let mut pre_transport_error = routecodex_v3_runtime::V3ResponsesDirectRuntimeOutput {
+        request_execution_control: None,
         client_payload: V3Resp15ClientPayload {
             status: 598,
             headers: BTreeMap::new(),
@@ -2223,6 +2231,7 @@ fn responses_direct_provider_snapshots_require_typed_carrier() {
     assert_eq!(pre_transport_error.client_payload.status, 598);
 
     let mut streaming_missing_carrier = routecodex_v3_runtime::V3ResponsesDirectRuntimeOutput {
+        request_execution_control: None,
         client_payload: V3Resp15ClientPayload {
             status: 200,
             headers: BTreeMap::new(),
@@ -2366,6 +2375,7 @@ fn direct_to_relay_handoff_preserves_failure_event_order() {
     let mut output = V3ResponsesRelayRuntimeOutput {
         status: 200,
         client_body: V3ResponsesRelayClientBody::Json(json!({"status":"completed"})),
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         node_trace: Vec::new(),
@@ -5335,6 +5345,7 @@ fn recovered_provider_attempts_do_not_fabricate_missing_relay_snapshot_errors() 
         ..Default::default()
     };
     let mut recovered = V3ResponsesRelayRuntimeOutput {
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         status: 200,
@@ -5364,6 +5375,7 @@ fn recovered_provider_attempts_do_not_fabricate_missing_relay_snapshot_errors() 
     );
 
     let mut terminal_failure = V3ResponsesRelayRuntimeOutput {
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         status: 502,
@@ -5935,6 +5947,7 @@ async fn responses_relay_output_accepts_runtime_sealed_sse() {
     let output = V3ResponsesRelayRuntimeOutput {
         status: 200,
         client_body: V3ResponsesRelayClientBody::Sse(test_committed_responses_sse()),
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         node_trace: vec!["V3HubRespOutbound05ClientSemantic"],
@@ -5970,6 +5983,7 @@ async fn responses_relay_output_accepts_runtime_sealed_sse() {
 async fn responses_relay_json_error_returns_typed_no_response() {
     let output = V3ResponsesRelayRuntimeOutput {
         status: 598,
+        request_execution_control: None,
         diagnostic_source: None,
         diagnostic_cause: None,
         client_body: V3ResponsesRelayClientBody::Json(json!({

@@ -9,6 +9,7 @@ pub struct V3OAuthCredential {
     refresh_token: Option<String>,
     id_token: Option<String>,
     expires_at: Option<i64>,
+    pub(crate) generation: Option<String>,
 }
 
 impl V3OAuthCredential {
@@ -23,6 +24,7 @@ impl V3OAuthCredential {
             refresh_token,
             id_token,
             expires_at,
+            generation: None,
         }
     }
 

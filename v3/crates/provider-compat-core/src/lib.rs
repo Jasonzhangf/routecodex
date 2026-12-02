@@ -13,10 +13,25 @@ mod cc_sol;
 mod custom_tool_function;
 mod deepseek_console_go;
 mod fnv1a;
+pub mod learned_denylist;
 mod minimax_anthropic;
+pub mod profile;
+pub mod restore;
+pub mod unsupported_parameter;
+pub use learned_denylist::LearnedCompatDenylist;
+pub use profile::{
+    apply_request_compat, CompatError, CompatPath, CompatProfileSpec, CompatRequestContext,
+    CompiledCompatProfile, EmptyToolsPolicy, FieldRename, ResponseFieldRename, SystemRolePolicy,
+    ToolNameAlias, ToolTransport,
+};
+pub use restore::{restore_response_compat, restore_sse_event_compat, CompatRestorePlan};
+pub use unsupported_parameter::{recognize_unsupported_parameter, resolve_optional_path};
+
 pub mod namespace_identity;
 pub mod namespace_tools;
 pub mod opencode_zen_tcm;
+#[cfg(test)]
+mod p5_ws3_tests;
 
 pub use custom_tool_function::SseState as CustomToolFunctionSseState;
 pub use custom_tool_function::PROFILE as CUSTOM_TOOL_FUNCTION_PROFILE;

@@ -441,6 +441,8 @@ pub(crate) struct V3RelayChatProcessRound {
 /// 因此连续续杯额度不会在轮间被重置。骨架只写 `round`，调用方只读它并决定是否
 /// 发起下一次执行。
 pub(crate) struct V3RelayRefillCarrier {
+    pub(crate) restore_plan:
+        Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub(crate) request_execution_control: crate::nodes::V3RequestExecutionControl,
     /// 前几轮已完成的业务 output 项，按交付顺序存放。
@@ -484,6 +486,8 @@ pub(crate) fn build_v3_relay_chat_process_round(
 }
 
 pub(crate) struct V3RelayRequestOutboundGraphResult {
+    pub(crate) restore_plan:
+        Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) transport_request:
         routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
     pub(crate) opencode_zen_tcm_bridge:
@@ -552,6 +556,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
             .map_err(V3RelayRequestGraphError::Compat)?,
     );
     trace.push("ProviderReqCompat06ProviderCompat");
+    let restore_plan = req_compat.restore_plan.clone();
     let opencode_zen_tcm_bridge = req_compat.opencode_zen_tcm_bridge.clone();
     let custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
     let namespace_registry = req_compat.namespace_registry.clone();
@@ -585,6 +590,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     }
 
     Ok(V3RelayRequestOutboundGraphResult {
+        restore_plan,
         transport_request,
         opencode_zen_tcm_bridge,
         custom_tool_function_binding,
@@ -1437,6 +1443,7 @@ where
                 return Err(V3RelayCoreError::Target(error));
             }
         };
+        refill.restore_plan = outbound_graph.restore_plan;
         let namespace_registry = outbound_graph.namespace_registry;
         let transport_request = outbound_graph.transport_request;
         let transport_request = match bind_v3_selected_business_auth_kind(
@@ -1479,7 +1486,8 @@ where
             transport_request
         };
         trace.push("V3ProviderReqOutbound09TransportRequest");
-        let provider_request_snapshot = transport_request.provider_request_projection();
+        let provider_request_snapshot =
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
         if selected.route.estimated_history_turns.is_some()
             && provider_health.provider_blocked_until_compact(
                 &failure_context.failure_session_scope,
@@ -1521,19 +1529,29 @@ where
             active_keys.as_ref(),
             &request_execution_control,
         );
-        let mut transport_result =
-            tokio::time::timeout_at(attempt_deadline, transport.send(transport_request))
-                .await
-                .unwrap_or_else(|_elapsed| {
-                    // provider 挂起（响应头等待超时）：归一化为 Transport 错误进入错误链
-                    // （记录 provider failure + reselect 切 provider + 连续失败拉黑），
-                    // 避免客户端无限重试命中同一挂起 provider。
-                    Err(V3ProviderError::Transport {
-                        request_id: request_id.to_string(),
-                        provider_id: selected_target_provider_id.clone(),
-                        reason: "provider response header timed out (suspected hang)".to_string(),
-                    })
-                });
+        let mut transport_result = tokio::time::timeout_at(
+            attempt_deadline,
+            crate::attempt_recovery::send_with_recovery(
+                transport,
+                transport_request,
+                manifest,
+                &selected.candidate,
+                &provider_health,
+                &failure_session_scope,
+                &request_execution_control,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_elapsed| {
+            // provider 挂起（响应头等待超时）：归一化为 Transport 错误进入错误链
+            // （记录 provider failure + reselect 切 provider + 连续失败拉黑），
+            // 避免客户端无限重试命中同一挂起 provider。
+            Err(V3ProviderError::Transport {
+                request_id: request_id.to_string(),
+                provider_id: selected_target_provider_id.clone(),
+                reason: "provider response header timed out (suspected hang)".to_string(),
+            })
+        });
         if !account_rotation::observe_dispatch_result(
             &mut transport_result,
             &selected,
@@ -1579,7 +1597,7 @@ where
                 failure.failed_attempt_evidence = Some(
                     build_v3_runtime_provider_failed_attempt_evidence_from_response(
                         transport_attempt,
-                        Some(provider_request_snapshot.clone()),
+                        Some(provider_request_snapshot.value()),
                         response.status,
                         &response.headers,
                         &response.body,
@@ -1619,7 +1637,7 @@ where
                 let failed_attempt_evidence =
                     build_v3_runtime_provider_failed_attempt_evidence_from_error(
                         transport_attempt,
-                        Some(provider_request_snapshot.clone()),
+                        Some(provider_request_snapshot.value()),
                         &error,
                     );
                 let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
@@ -1704,7 +1722,12 @@ where
                         continue;
                     }
                 };
-                let provider_response_snapshot = provider_value.clone();
+                let provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(
+                    manifest,
+                    "provider-response",
+                )
+                    || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
+                .then(|| provider_value.clone());
                 let has_business_content =
                     v3_provider_json_attempt_has_deliverable_business_content(
                         provider_wire_protocol,
@@ -1831,8 +1854,14 @@ where
                     trace,
                     observability,
                     V3RelayProviderSnapshots {
-                        provider_request: Some(provider_request_snapshot),
-                        provider_response: Some(provider_response_snapshot),
+                        provider_request: (crate::attempt_recovery::capture_snapshot_stage(
+                            manifest,
+                            "provider-request",
+                        ) || crate::attempt_recovery::diagnostics_triggered(
+                            &request_execution_control,
+                        ))
+                        .then(|| provider_request_snapshot.value()),
+                        provider_response: provider_response_snapshot,
                     },
                 );
                 return C::finalize_buffered_output(
@@ -1919,14 +1948,21 @@ where
                     }
                     continue;
                 }
-                let provider_response_snapshot = serde_json::json!({
-                    "object": "routecodex.v3.provider_response_snapshot",
-                    "stage": "provider-response",
-                    "bodyKind": "sse",
-                    "rawSse": chunks
-                        .iter()
-                        .map(|chunk| String::from_utf8_lossy(chunk).to_string())
-                        .collect::<String>(),
+                let provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(
+                    manifest,
+                    "provider-response",
+                )
+                    || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
+                .then(|| {
+                    serde_json::json!({
+                        "object": "routecodex.v3.provider_response_snapshot",
+                        "stage": "provider-response",
+                        "bodyKind": "sse",
+                        "rawSse": chunks
+                            .iter()
+                            .map(|chunk| String::from_utf8_lossy(chunk).to_string())
+                            .collect::<String>(),
+                    })
                 });
                 let attempt_drop_context = drop_ctx
                     .clone()
@@ -2031,8 +2067,14 @@ where
                     trace,
                     observability,
                     V3RelayProviderSnapshots {
-                        provider_request: Some(provider_request_snapshot),
-                        provider_response: Some(provider_response_snapshot),
+                        provider_request: (crate::attempt_recovery::capture_snapshot_stage(
+                            manifest,
+                            "provider-request",
+                        ) || crate::attempt_recovery::diagnostics_triggered(
+                            &request_execution_control,
+                        ))
+                        .then(|| provider_request_snapshot.value()),
+                        provider_response: provider_response_snapshot,
                     },
                 );
                 return C::finalize_buffered_output(
@@ -2192,7 +2234,13 @@ where
                     };
                     let projection = match provider_value {
                         Ok(value) => {
-                            let snapshot = value.clone();
+                            let snapshot = (crate::attempt_recovery::capture_snapshot_stage(
+                                manifest,
+                                "provider-response",
+                            ) || crate::attempt_recovery::diagnostics_triggered(
+                                &request_execution_control,
+                            ))
+                            .then(|| value.clone());
                             refill.round = None;
                             match C::project_json_response(
                                 request_id,
@@ -2288,8 +2336,14 @@ where
                         trace,
                         observability,
                         V3RelayProviderSnapshots {
-                            provider_request: Some(provider_request_snapshot),
-                            provider_response: Some(provider_response_snapshot),
+                            provider_request: (crate::attempt_recovery::capture_snapshot_stage(
+                                manifest,
+                                "provider-request",
+                            ) || crate::attempt_recovery::diagnostics_triggered(
+                                &request_execution_control,
+                            ))
+                            .then(|| provider_request_snapshot.value()),
+                            provider_response: provider_response_snapshot,
                         },
                     ));
                 }
@@ -2663,7 +2717,13 @@ where
                     observability,
                     stream_observation,
                     V3RelayProviderSnapshots {
-                        provider_request: Some(provider_request_snapshot),
+                        provider_request: (crate::attempt_recovery::capture_snapshot_stage(
+                            manifest,
+                            "provider-request",
+                        ) || crate::attempt_recovery::diagnostics_triggered(
+                            &request_execution_control,
+                        ))
+                        .then(|| provider_request_snapshot.value()),
                         provider_response: None,
                     },
                 ));
@@ -2760,6 +2820,7 @@ where
         .map(|handoff| std::mem::take(&mut handoff.provider_failure_events))
         .unwrap_or_default();
     let mut carrier = V3RelayRefillCarrier {
+        restore_plan: None,
         active_keys: initial_handoff
             .as_ref()
             .and_then(|handoff| handoff.active_keys.clone())

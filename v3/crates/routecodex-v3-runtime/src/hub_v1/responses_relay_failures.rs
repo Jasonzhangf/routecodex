@@ -1,6 +1,8 @@
 use super::*;
 use routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 /// relay transport 挂起判定的固定 reason：与 `responses_relay_runtime_inner.rs`
 /// 的响应头等待超时构造保持一致，作为「瞬态挂起」的单一真源。
@@ -27,21 +29,8 @@ pub(crate) fn provider_http_failure(
     provider_id: &str,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesRelayProviderFailure {
-    let body = match serde_json::from_slice::<Value>(body) {
-        Ok(value) => value,
-        Err(_) if body.is_empty() => json!({
-            "error": {
-                "type": "provider_error",
-                "message": format!("provider returned HTTP {status}")
-            }
-        }),
-        Err(error) => json!({
-            "error": {
-                "type": "provider_error",
-                "message": format!("provider returned HTTP {status} with malformed JSON error body: {error}")
-            }
-        }),
-    };
+    let body =
+        crate::provider_error_policy_matching::decode_provider_http_error(status, body, false);
     let policy_error_type = v3_provider_failure_error_type_from_body(&body);
     let policy_error_message = v3_provider_failure_message_from_body(&body);
     V3ResponsesRelayProviderFailure {
@@ -726,6 +715,7 @@ pub(crate) fn provider_failure_output_with_observation(
             finalized_response: None,
             provider_snapshots: None,
             protocol_direct_handoff: None,
+            request_execution_control: None,
         };
     }
     let projected = failure
@@ -757,6 +747,7 @@ pub(crate) fn provider_failure_output_with_observation(
         finalized_response: None,
         provider_snapshots: None,
         protocol_direct_handoff: None,
+        request_execution_control: None,
     }
 }
 
@@ -814,6 +805,7 @@ pub(super) fn local_error_output_from_projection(
                 finalized_response: None,
                 provider_snapshots: None,
                 protocol_direct_handoff: None,
+                request_execution_control: None,
             }
         }
     };
@@ -831,6 +823,7 @@ pub(super) fn local_error_output_from_projection(
         finalized_response: None,
         provider_snapshots: None,
         protocol_direct_handoff: None,
+        request_execution_control: None,
     }
 }
 

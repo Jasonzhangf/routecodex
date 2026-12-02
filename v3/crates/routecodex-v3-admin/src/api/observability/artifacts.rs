@@ -64,6 +64,74 @@ pub(super) fn resolve_v3_obs_sample_dir(
     Ok(None)
 }
 
+/// Find all directories for a validated request id across the known sample
+/// layout. Flight records use this to detect IDs that occur on more than one
+/// listener instead of silently selecting the first match.
+pub(crate) fn resolve_v3_obs_sample_dirs(request_id: &str) -> Result<Vec<PathBuf>, String> {
+    let root = routecodex_v3_debug::resolve_v3_codex_samples_root()?;
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let canonical_root = root.canonicalize().map_err(|error| {
+        format!(
+            "canonicalize debug samples root {} failed: {error}",
+            root.display()
+        )
+    })?;
+    let encoded = routecodex_v3_debug::encode_v3_codex_sample_path_segment(request_id);
+    let mut results = Vec::new();
+    for endpoint in std::fs::read_dir(&root)
+        .map_err(|error| format!("read debug samples root {} failed: {error}", root.display()))?
+    {
+        let endpoint = endpoint.map_err(|error| format!("read sample endpoint failed: {error}"))?;
+        if !endpoint
+            .file_type()
+            .map_err(|error| format!("inspect sample endpoint failed: {error}"))?
+            .is_dir()
+        {
+            continue;
+        }
+        let ports = endpoint.path().join("ports");
+        let ports = match std::fs::read_dir(&ports) {
+            Ok(ports) => ports,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("read sample ports failed: {error}")),
+        };
+        for port in ports {
+            let port = port.map_err(|error| format!("read sample port failed: {error}"))?;
+            if !port
+                .file_type()
+                .map_err(|error| format!("inspect sample port failed: {error}"))?
+                .is_dir()
+                || port.file_name().to_string_lossy().parse::<u16>().is_err()
+            {
+                continue;
+            }
+            let candidate = port.path().join(&encoded);
+            let metadata = match std::fs::symlink_metadata(&candidate) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!("inspect flight record directory failed: {error}"))
+                }
+            };
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            let canonical = candidate
+                .canonicalize()
+                .map_err(|error| format!("canonicalize flight record directory failed: {error}"))?;
+            if !canonical.starts_with(&canonical_root) {
+                continue;
+            }
+            results.push(canonical);
+        }
+    }
+    results.sort();
+    results.dedup();
+    Ok(results)
+}
+
 /// List the artifacts that actually exist for one request. Only the five
 /// whitelisted file names can ever be reported.
 pub(super) fn list_v3_obs_artifacts(dir: &std::path::Path) -> Vec<Value> {

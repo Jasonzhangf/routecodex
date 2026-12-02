@@ -836,7 +836,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             }
         };
         trace.push("V3Transport13ResponsesHttpRequest");
-        provider_request_snapshot = Some(transport_request.provider_request_projection());
+        provider_request_snapshot =
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
         let attempt_images = request_execution_control
             .image_history
             .as_ref()
@@ -895,7 +896,15 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 &policy.target.candidate.provider_id,
                 transport_request.stream_intent(),
             ),
-            transport.send(transport_request),
+            crate::attempt_recovery::send_with_recovery(
+                transport,
+                transport_request,
+                manifest,
+                &policy.target.candidate,
+                &provider_health,
+                &direct_failure_session_scope,
+                &request_execution_control,
+            ),
         )
         .await
         .unwrap_or_else(|_elapsed| {
@@ -951,7 +960,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 let failed_attempt_evidence = {
                     crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_error(
                         total_attempts(&accumulator, send_attempts),
-                        provider_request_snapshot.clone(),
+                        Some(provider_request_snapshot.value()),
                         &error,
                     )
                 };
@@ -1000,7 +1009,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                                 trace,
                                 &hook_registry,
                                 Some(observability),
-                                provider_request_snapshot,
+                                Some(provider_request_snapshot.value()),
                                 None,
                             );
                     }
@@ -1106,7 +1115,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                             last_external_http,
                             trace,
                             Some(observability),
-                            provider_request_snapshot,
+                            Some(provider_request_snapshot.value()),
                             None,
                         );
                     }
@@ -1146,14 +1155,32 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         let provider_status = provider_raw.status();
         trace.push("V3ProviderResp14Raw");
         let mut provider_response_snapshot = None;
+        let mut json_has_source_summary = false;
         if let Some(body) = provider_raw.json_body() {
-            provider_response_snapshot = Some(json!({
-                "status": provider_raw.status(),
-                "providerId": provider_raw.provider_id(),
-                "bodyKind": "json",
-                "body": serde_json::from_slice::<serde_json::Value>(body)
-                    .unwrap_or_else(|_| json!({"rawBody": String::from_utf8_lossy(body)})),
-            }));
+            let capture_snapshot =
+                crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
+                    || crate::attempt_recovery::diagnostics_triggered(&request_execution_control);
+            if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
+                json_has_source_summary =
+                    crate::hub_v1::has_v3_source_explicit_nonempty_summary(&parsed);
+                provider_response_snapshot = capture_snapshot.then(|| {
+                    json!({
+                        "status": provider_raw.status(),
+                        "providerId": provider_raw.provider_id(),
+                        "bodyKind": "json",
+                        "body": parsed,
+                    })
+                });
+            } else {
+                provider_response_snapshot = capture_snapshot.then(|| {
+                    json!({
+                        "status": provider_raw.status(),
+                        "providerId": provider_raw.provider_id(),
+                        "bodyKind": "json",
+                        "body": json!({"rawBody": String::from_utf8_lossy(body)}),
+                    })
+                });
+            }
             // The real upstream response is retained even when it is not
             // eligible for client projection (bug `705d624` keeps HTTP 502 out
             // of any client response). Evidence capture is decoupled from that
@@ -1204,7 +1231,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     trace,
                     &hook_registry,
                     None,
-                    provider_request_snapshot,
+                    Some(provider_request_snapshot.value()),
                     None,
                 )
             }
@@ -1225,7 +1252,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         trace,
                         &hook_registry,
                         None,
-                        provider_request_snapshot,
+                        Some(provider_request_snapshot.value()),
                         None,
                     );
                 }
@@ -1319,7 +1346,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                             last_external_http,
                             trace,
                             Some(observability),
-                            provider_request_snapshot,
+                            Some(provider_request_snapshot.value()),
                             None,
                         );
                     }
@@ -1465,7 +1492,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                             last_external_http,
                             trace,
                             Some(observability),
-                            provider_request_snapshot,
+                            Some(provider_request_snapshot.value()),
                             None,
                         );
                     }
@@ -1644,7 +1671,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                                         last_external_http,
                                         trace,
                                         Some(observability),
-                                        provider_request_snapshot,
+                                        Some(provider_request_snapshot.value()),
                                         None,
                                     );
                                 }
@@ -1781,6 +1808,10 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 history.record_success(&attempt_success_receipt, images);
             }
         }
+        if json_has_source_summary {
+            bind_direct_sse_stream_observation(&mut response_projection.stream_observation)
+                .record_source_summary_observed();
+        }
         return V3ResponsesDirectRuntimeOutput {
             observability: Some(observability),
             terminal_disposition: None,
@@ -1788,11 +1819,16 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             diagnostic_cause: None,
             stream_observation: response_projection.stream_observation.clone(),
             client_payload,
-            provider_request_snapshot,
+            provider_request_snapshot: crate::attempt_recovery::capture_snapshot_stage(
+                manifest,
+                "provider-request",
+            )
+            .then(|| provider_request_snapshot.value()),
             provider_response_snapshot,
             node_trace: trace,
             error_chain: None,
             protocol_relay_handoff: None,
+            request_execution_control: Some(request_execution_control),
         };
     }
 }

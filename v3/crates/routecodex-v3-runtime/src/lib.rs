@@ -6,6 +6,7 @@ pub mod hooks;
 pub mod hub_v1;
 mod image_history;
 pub use image_history::{V3ImageHistoryView, V3SuccessfulImageHistory};
+mod attempt_recovery;
 mod internal;
 pub mod kernel;
 pub mod nodes;

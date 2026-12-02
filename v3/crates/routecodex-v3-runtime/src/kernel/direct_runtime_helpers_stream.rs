@@ -1540,6 +1540,7 @@ pub(crate) fn operator_fault_output_with_observability_and_snapshots(
         node_trace,
         error_chain: None,
         protocol_relay_handoff: None,
+        request_execution_control: None,
     }
 }
 
@@ -1700,6 +1701,7 @@ pub(crate) fn projected_error_output_with_observability_and_snapshots(
         node_trace,
         error_chain: Some(projected.chain.to_vec()),
         protocol_relay_handoff: None,
+        request_execution_control: None,
     }
 }
 
@@ -1898,6 +1900,7 @@ fn sdk_runtime_fault_output_with_observability_and_snapshots(
         node_trace,
         error_chain: None,
         protocol_relay_handoff: None,
+        request_execution_control: None,
     }
 }
 
@@ -2405,6 +2408,7 @@ pub(crate) fn relay_handoff_output(
             observability_accumulator,
             request_execution_control,
         }),
+        request_execution_control: None,
     }
 }
 

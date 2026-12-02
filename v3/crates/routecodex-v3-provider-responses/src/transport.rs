@@ -1,5 +1,6 @@
 use crate::provider_auth::{
-    discovery_models_url, extract_discovered_models, resolve_secret, V3DiscoveredModel,
+    discovery_models_url, extract_discovered_models, resolve_provider_auth, resolve_secret,
+    V3DiscoveredModel, V3ResolvedProviderAuth,
 };
 use crate::raw_response::{V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderSseStream};
 use crate::shared::{
@@ -139,11 +140,94 @@ pub struct V3Transport13ResponsesRequest {
     send_guard: Option<V3ProviderTransportSendGuard>,
     auth_carrier: V3ProviderHttpAuthCarrier,
     client_identity_headers_forwarded: bool,
+    resolved_auth: Option<V3ResolvedProviderAuth>,
 }
 
 pub type V3Transport13ResponsesHttpRequest = V3Transport13ResponsesRequest;
 
 impl V3Transport13ResponsesRequest {
+    /// Resolve dispatch credentials without exposing their bearer to Runtime.
+    pub async fn resolve_auth(
+        &self,
+        request_budget: Option<Duration>,
+    ) -> Result<V3ResolvedProviderAuth, V3ProviderError> {
+        let (auth, cancellation) = self.auth_context();
+        resolve_provider_auth(
+            self.request_id(),
+            self.provider_id(),
+            auth,
+            request_budget,
+            cancellation,
+            None,
+        )
+        .await
+    }
+
+    /// Prepare authorization for one candidate-local replay after a real HTTP
+    /// 401. The caller owns the once-per-episode and business-commit guards.
+    /// API-key responses and every other status retain ordinary Error policy.
+    pub async fn refresh_oauth_after_unauthorized(
+        &self,
+        status: u16,
+        rejected: &V3ResolvedProviderAuth,
+        request_budget: Option<Duration>,
+    ) -> Result<Option<V3ResolvedProviderAuth>, V3ProviderError> {
+        self.refresh_oauth_with_client(
+            status,
+            rejected,
+            request_budget,
+            &crate::shared::ReqwestOAuthRefreshClient { request_budget },
+        )
+        .await
+    }
+
+    async fn refresh_oauth_with_client<C: routecodex_v3_oauth::V3OAuthRefreshClient>(
+        &self,
+        status: u16,
+        rejected: &V3ResolvedProviderAuth,
+        request_budget: Option<Duration>,
+        client: &C,
+    ) -> Result<Option<V3ResolvedProviderAuth>, V3ProviderError> {
+        let (auth, cancellation) = self.auth_context();
+        if status != 401
+            || !rejected.is_oauth
+            || !matches!(auth.secret, crate::V3ProviderAuthSecretHandle::OAuth(_))
+        {
+            return Ok(None);
+        }
+        let Some(generation) = rejected.oauth_generation.as_ref() else {
+            return Ok(None);
+        };
+        crate::provider_auth::resolve_provider_auth_with_client(
+            self.request_id(),
+            self.provider_id(),
+            auth,
+            request_budget,
+            cancellation,
+            Some(generation),
+            client,
+        )
+        .await
+        .map(Some)
+    }
+
+    /// Keep the provider-bound body intact and let Provider rebuild headers.
+    pub fn with_resolved_auth(mut self, auth: V3ResolvedProviderAuth) -> Self {
+        self.resolved_auth = Some(auth);
+        self
+    }
+
+    fn auth_context(&self) -> (&V3ProviderAuthHandle, Option<V3ProviderCancellation>) {
+        match &self.kind {
+            V3Transport13ResponsesRequestKind::Http {
+                auth, cancellation, ..
+            }
+            | V3Transport13ResponsesRequestKind::WebSocketV2 {
+                auth, cancellation, ..
+            } => (auth, cancellation.clone()),
+        }
+    }
+
     pub fn with_handoff_scope(
         mut self,
         scope: crate::transport_handoff::V3ProviderTransportHandoffScope,
@@ -482,6 +566,7 @@ pub(crate) fn v3_transport_13_request(
         send_guard: None,
         auth_carrier: V3ProviderHttpAuthCarrier::ExistingBearer,
         client_identity_headers_forwarded: false,
+        resolved_auth: None,
     }
 }
 
@@ -1021,6 +1106,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     provider_id,
                     url,
                     auth,
+                    request.resolved_auth,
                     auth_carrier,
                     stream_intent,
                     body,
@@ -1051,6 +1137,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     canonical_model_id,
                     url,
                     auth,
+                    request.resolved_auth,
                     stream_intent,
                     event,
                     websocket_connection.expect("WebSocket request must own its session slot"),
@@ -1202,6 +1289,7 @@ impl ProviderResponsesTransport {
         provider_id: &str,
         url: reqwest::Url,
         auth: V3ProviderAuthHandle,
+        resolved_auth: Option<V3ResolvedProviderAuth>,
         auth_carrier: V3ProviderHttpAuthCarrier,
         stream_intent: V3ResponsesStreamIntent,
         body: Value,
@@ -1217,14 +1305,21 @@ impl ProviderResponsesTransport {
         let timeout = deadline
             .map(|deadline| remaining_timeout(deadline, request_id, provider_id))
             .transpose()?;
-        let secret = resolve_secret(
-            request_id,
-            provider_id,
-            &auth,
-            timeout,
-            cancellation.clone(),
-        )
-        .await?;
+        let resolved_auth = match resolved_auth {
+            Some(resolved) => resolved,
+            None => {
+                resolve_provider_auth(
+                    request_id,
+                    provider_id,
+                    &auth,
+                    timeout,
+                    cancellation.clone(),
+                    None,
+                )
+                .await?
+            }
+        };
+        let secret = resolved_auth.secret();
         let accept = match stream_intent {
             V3ResponsesStreamIntent::Json => "application/json",
             V3ResponsesStreamIntent::Sse => "text/event-stream",
@@ -1232,8 +1327,8 @@ impl ProviderResponsesTransport {
         let anthropic_messages = is_anthropic_messages_url(&url);
         let mut request = client.post(url).header(reqwest::header::ACCEPT, accept);
         request = match auth_carrier {
-            V3ProviderHttpAuthCarrier::ExistingBearer => request.bearer_auth(&secret),
-            V3ProviderHttpAuthCarrier::GeminiApiKey => request.header("x-goog-api-key", &secret),
+            V3ProviderHttpAuthCarrier::ExistingBearer => request.bearer_auth(secret),
+            V3ProviderHttpAuthCarrier::GeminiApiKey => request.header("x-goog-api-key", secret),
         };
         let remaining = deadline
             .map(|deadline| remaining_timeout(deadline, request_id, provider_id))
@@ -1265,7 +1360,7 @@ impl ProviderResponsesTransport {
         if anthropic_messages {
             request = apply_anthropic_messages_compat_headers(
                 request,
-                &secret,
+                secret,
                 &provider_headers,
                 is_claude_cli_compat_profile(compatibility_profile),
             );
@@ -1311,6 +1406,7 @@ impl ProviderResponsesTransport {
         provider_id: String,
         url: reqwest::Url,
         auth: V3ProviderAuthHandle,
+        resolved_auth: Option<V3ResolvedProviderAuth>,
         auth_carrier: V3ProviderHttpAuthCarrier,
         stream_intent: V3ResponsesStreamIntent,
         body: Value,
@@ -1330,6 +1426,7 @@ impl ProviderResponsesTransport {
                 &provider_id,
                 url,
                 auth,
+                resolved_auth,
                 auth_carrier,
                 stream_intent,
                 body,
@@ -1450,6 +1547,7 @@ impl ProviderResponsesTransport {
         _canonical_model_id: String,
         url: String,
         auth: V3ProviderAuthHandle,
+        resolved_auth: Option<V3ResolvedProviderAuth>,
         stream_intent: V3ResponsesStreamIntent,
         event: Value,
         mut connection: OwnedMutexGuard<Option<ResponsesWebSocket>>,
@@ -1459,8 +1557,21 @@ impl ProviderResponsesTransport {
         compatibility_profile: Option<String>,
     ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
         ensure_not_cancelled(&request_id, &provider_id, cancellation.as_ref())?;
-        let secret =
-            resolve_secret(&request_id, &provider_id, &auth, None, cancellation.clone()).await?;
+        let resolved_auth = match resolved_auth {
+            Some(resolved) => resolved,
+            None => {
+                resolve_provider_auth(
+                    &request_id,
+                    &provider_id,
+                    &auth,
+                    None,
+                    cancellation.clone(),
+                    None,
+                )
+                .await?
+            }
+        };
+        let secret = resolved_auth.secret();
         if connection.is_none() {
             let mut handshake = url
                 .clone()

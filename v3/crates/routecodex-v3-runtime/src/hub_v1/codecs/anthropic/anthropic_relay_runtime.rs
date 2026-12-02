@@ -533,6 +533,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 transport_intent,
             )
             .with_source_provider_protocol(provider_wire_protocol)
+            .with_restore_plan(refill.restore_plan.clone())
             .with_compatibility_profile(compatibility_profile),
         );
         let (client_response, _) = closeout_anthropic_relay_response(
@@ -584,6 +585,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                     V3HubTransportIntent::Sse,
                 )
                 .with_source_provider_protocol(provider_wire_protocol)
+                .with_restore_plan(refill.restore_plan.clone())
                 .with_compatibility_profile(compatibility_profile),
             );
             closeout_anthropic_relay_sse_response(
@@ -821,6 +823,7 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
                 V3AnthropicRelayRuntimeError::ExecutionControlRequest(error.to_string())
             })?;
     let mut refill = super::relay_runtime_core::V3RelayRefillCarrier {
+        restore_plan: None,
         active_keys: None,
         request_execution_control,
         accumulated_items: Vec::new(),
