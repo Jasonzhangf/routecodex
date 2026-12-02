@@ -55,16 +55,25 @@ async fn upstream(
         let chunk = bytes::Bytes::from_static(
             b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"before-cut\"}\n\n",
         );
+        let stream = futures_util::stream::unfold(Some(chunk), |chunk| async move {
+            match chunk {
+                Some(chunk) => Some((Ok::<bytes::Bytes, std::io::Error>(chunk), None)),
+                None => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    Some((
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::ConnectionReset,
+                            "controlled upstream stream break",
+                        )),
+                        None,
+                    ))
+                }
+            }
+        });
         return Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/event-stream")
-            .body(Body::from_stream(futures_util::stream::iter([
-                Ok::<bytes::Bytes, std::io::Error>(chunk),
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionReset,
-                    "controlled upstream stream break",
-                )),
-            ])))
+            .body(Body::from_stream(stream))
             .unwrap();
     }
     Response::builder()
