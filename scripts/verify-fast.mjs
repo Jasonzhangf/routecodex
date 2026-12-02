@@ -276,8 +276,7 @@ function isV3RootScript(relative) {
     || /^scripts\/tests\/v3-/u.test(relative)
     || /^tests\/scripts\/(?:v3-cli-distribution|install-v3-cli-target-cleanup)\.spec\.mjs$/u.test(relative)
     || /^scripts\/install-(?:global|release)\.sh$/u.test(relative)
-    || relative === '.agents/skills/rcc-dev-skills/references/96-v3-selected-provider-model-binding-sop.md'
-    || relative === 'sharedmodule/llmswitch-core/src/conversion/compat/provider-resolution-config.json';
+    || relative === '.agents/skills/rcc-dev-skills/references/96-v3-selected-provider-model-binding-sop.md';
 }
 
 function isV3ArchitectureRootScript(relative) {
