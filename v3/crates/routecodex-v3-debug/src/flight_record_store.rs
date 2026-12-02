@@ -285,7 +285,7 @@ fn prepare_and_write(
     let parent = dir.parent().ok_or(FlightRecordFailure::WriteFailed)?;
     private_dirs(root, parent).map_err(|_| FlightRecordFailure::WriteFailed)?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let staging = parent.join(format!(
+    let staging = root.join(format!(
         ".flight-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
