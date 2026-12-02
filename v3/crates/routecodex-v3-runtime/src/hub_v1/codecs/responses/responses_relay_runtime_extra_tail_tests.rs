@@ -8,37 +8,37 @@ async fn anthropic_provider_sse_duplicate_message_start_before_content_merges_me
 data: {"type":"message_start","message":{"id":"msg_dup","type":"message","role":"assistant","content":[],"model":"claude-fable-5","usage":{"input_tokens":7}}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: message_start
 data: {"type":"message_start","message":{"model":"claude-fable-5","id":"msg_dup","type":"message","role":"assistant","content":[],"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"cache_read_input_tokens":5,"output_tokens":0,"service_tier":"standard"}}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: content_block_start
 data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: content_block_delta
 data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"duplicate start tolerated"}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: content_block_stop
 data: {"type":"content_block_stop","index":0}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: message_delta
 data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: message_stop
 data: {"type":"message_stop"}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
         ]));
     let response = build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
         V3HubProviderWireProtocol::Anthropic,
@@ -77,12 +77,12 @@ async fn anthropic_provider_sse_duplicate_message_start_eof_without_stop_still_f
 data: {"type":"message_start","message":{"id":"msg_dup_eof","type":"message","role":"assistant","model":"claude-fable-5","content":[],"usage":{"input_tokens":7}}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
             Ok(br#"event: message_start
 data: {"type":"message_start","message":{"model":"claude-fable-5","id":"msg_dup_eof","type":"message","role":"assistant","content":[],"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"output_tokens":0}}}
 
 "#
-            .to_vec()),
+            .to_vec().into()),
         ]));
     let error = build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
         V3HubProviderWireProtocol::Anthropic,
@@ -102,8 +102,8 @@ data: {"type":"message_start","message":{"model":"claude-fable-5","id":"msg_dup_
 async fn anthropic_provider_sse_duplicate_message_start_different_id_fails() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_one\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec()),
-            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_two\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec()),
+            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_one\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec().into()),
+            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_two\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec().into()),
         ]));
     let error = build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
         V3HubProviderWireProtocol::Anthropic,
@@ -122,9 +122,9 @@ async fn anthropic_provider_sse_duplicate_message_start_different_id_fails() {
 async fn anthropic_provider_sse_duplicate_message_start_after_content_start_fails() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_after_content\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec()),
-            Ok(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n".to_vec()),
-            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_after_content\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec()),
+            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_after_content\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec().into()),
+            Ok(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n".to_vec().into()),
+            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_after_content\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-fable-5\",\"content\":[]}}\n\n".to_vec().into()),
         ]));
     let error = build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
         V3HubProviderWireProtocol::Anthropic,
@@ -143,10 +143,10 @@ async fn anthropic_provider_sse_duplicate_message_start_after_content_start_fail
 async fn responses_provider_sse_codex_rate_limits_extension_does_not_abort_stream() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\",\"rate_limits\":{\"primary\":{\"used_percent\":12}}}\n\n".to_vec()),
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_extension\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec()),
-        Ok(b"data: [DONE]\n\n".to_vec()),
+        Ok(b"event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\",\"rate_limits\":{\"primary\":{\"used_percent\":12}}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_extension\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec().into()),
+        Ok(b"data: [DONE]\n\n".to_vec().into()),
     ]));
     let response =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -167,17 +167,17 @@ async fn responses_provider_sse_codex_response_metadata_extension_does_not_abort
     let provider = Box::pin(stream::iter(vec![
         Ok(
             b"event: codex.response.metadata\ndata: {\"type\":\"codex.response.metadata\",\"metadata\":{\"request_id\":\"req_1\"}}\n\n"
-                .to_vec(),
+                .to_vec().into(),
         ),
         Ok(
             b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n"
-                .to_vec(),
+                .to_vec().into(),
         ),
         Ok(
             b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_extension\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n"
-                .to_vec(),
+                .to_vec().into(),
         ),
-        Ok(b"data: [DONE]\n\n".to_vec()),
+        Ok(b"data: [DONE]\n\n".to_vec().into()),
     ]));
     let response =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -216,17 +216,17 @@ async fn responses_provider_sse_standard_response_metadata_extension_does_not_ab
     // order captured from the live stream.
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_devsail\",\"status\":\"in_progress\"}}\n\n".to_vec()),
-        Ok(b"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_devsail\",\"status\":\"in_progress\"}}\n\n".to_vec()),
-        Ok(b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":2,\"output_index\":0,\"item\":{\"id\":\"msg_devsail\",\"type\":\"message\",\"status\":\"in_progress\",\"content\":[]}}\n\n".to_vec()),
-        Ok(b"event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"sequence_number\":3,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n".to_vec()),
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"delta\":\"ok\"}\n\n".to_vec()),
-        Ok(b"event: response.metadata\ndata: {\"type\":\"response.metadata\",\"sequence_number\":6,\"response_id\":\"resp_devsail\",\"metadata\":{\"openai_chatgpt_moderation_metadata\":{\"prompt\":{}}}}\n\n".to_vec()),
-        Ok(b"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"sequence_number\":7,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"text\":\"ok\"}\n\n".to_vec()),
-        Ok(b"event: response.content_part.done\ndata: {\"type\":\"response.content_part.done\",\"sequence_number\":8,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"ok\"}}\n\n".to_vec()),
-        Ok(b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":9,\"output_index\":0,\"item\":{\"id\":\"msg_devsail\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":10,\"response\":{\"id\":\"resp_devsail\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_devsail\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec()),
-        Ok(b"data: [DONE]\n\n".to_vec()),
+        Ok(b"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_devsail\",\"status\":\"in_progress\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_devsail\",\"status\":\"in_progress\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":2,\"output_index\":0,\"item\":{\"id\":\"msg_devsail\",\"type\":\"message\",\"status\":\"in_progress\",\"content\":[]}}\n\n".to_vec().into()),
+        Ok(b"event: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"sequence_number\":3,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"delta\":\"ok\"}\n\n".to_vec().into()),
+        Ok(b"event: response.metadata\ndata: {\"type\":\"response.metadata\",\"sequence_number\":6,\"response_id\":\"resp_devsail\",\"metadata\":{\"openai_chatgpt_moderation_metadata\":{\"prompt\":{}}}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_text.done\ndata: {\"type\":\"response.output_text.done\",\"sequence_number\":7,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"text\":\"ok\"}\n\n".to_vec().into()),
+        Ok(b"event: response.content_part.done\ndata: {\"type\":\"response.content_part.done\",\"sequence_number\":8,\"item_id\":\"msg_devsail\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"ok\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":9,\"output_index\":0,\"item\":{\"id\":\"msg_devsail\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":10,\"response\":{\"id\":\"resp_devsail\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_devsail\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec().into()),
+        Ok(b"data: [DONE]\n\n".to_vec().into()),
     ]));
     let response =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -265,7 +265,7 @@ async fn responses_provider_sse_standard_response_metadata_only_stream_still_fai
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
         b"event: response.metadata\ndata: {\"type\":\"response.metadata\",\"sequence_number\":6,\"response_id\":\"resp_devsail\",\"metadata\":{\"openai_chatgpt_moderation_metadata\":{\"prompt\":{}}}}\n\n"
-            .to_vec(),
+            .to_vec().into(),
     )]));
     let error =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -296,7 +296,7 @@ async fn responses_provider_sse_unregistered_responses_event_is_tolerated_when_d
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
         b"event: response.metadat\ndata: {\"type\":\"response.metadat\",\"sequence_number\":6,\"metadata\":{}}\n\n"
-            .to_vec(),
+            .to_vec().into(),
     )]));
     let _error = build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(
         provider,
@@ -309,9 +309,9 @@ async fn responses_provider_sse_unregistered_responses_event_is_tolerated_when_d
 
     let observation_valid = V3RuntimeStreamObservation::default();
     let provider_valid = Box::pin(stream::iter(vec![
-        Ok(b"event: response.metadat\ndata: {\"type\":\"response.metadat\",\"sequence_number\":6,\"metadata\":{}}\n\n".to_vec()),
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}\n\n".to_vec()),
+        Ok(b"event: response.metadat\ndata: {\"type\":\"response.metadat\",\"sequence_number\":6,\"metadata\":{}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}\n\n".to_vec().into()),
     ]));
     let resp02 = build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(
         provider_valid,
@@ -327,7 +327,8 @@ async fn responses_provider_sse_codex_extension_without_terminal_still_fails() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
         b"event: codex.rate_limits\ndata: {\"type\":\"codex.rate_limits\",\"rate_limits\":{}}\n\n"
-            .to_vec(),
+            .to_vec()
+            .into(),
     )]));
     let error =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -343,12 +344,12 @@ async fn responses_provider_sse_codex_extension_without_terminal_still_fails() {
 async fn anthropic_provider_sse_malformed_tool_json_fails_without_text_downgrade() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_sse\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"MiniMax-M3\",\"content\":[]}}\n\n".to_vec()),
-            Ok(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"exec_command\",\"input\":{}}}\n\n".to_vec()),
-            Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"unterminated\"}}\n\n".to_vec()),
-            Ok(b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n".to_vec()),
-            Ok(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null}}\n\n".to_vec()),
-            Ok(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec()),
+            Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_sse\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"MiniMax-M3\",\"content\":[]}}\n\n".to_vec().into()),
+            Ok(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"exec_command\",\"input\":{}}}\n\n".to_vec().into()),
+            Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"unterminated\"}}\n\n".to_vec().into()),
+            Ok(b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n".to_vec().into()),
+            Ok(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null}}\n\n".to_vec().into()),
+            Ok(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec().into()),
         ]));
     let error = build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
         V3HubProviderWireProtocol::Anthropic,
@@ -371,33 +372,33 @@ async fn anthropic_provider_sse_live_malformed_tool_json_unquoted_session_id_fai
     // never downgrade it to text, and let provider failure policy reselect.
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"glm-5.3\",\"content\":[]}}\n\n".to_vec()),
-        Ok(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":10,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_live\",\"name\":\"write_stdin\",\"input\":{}}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"chars\\\": \\\"\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"goal_alignment_confidence\\\": \"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"0\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\".\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"95\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"max_output_tokens\\\": \"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"200\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"0\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"reason\\\": \\\"\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"Poll\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\" status\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"es\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"session_id\\\": \"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"584\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"d\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"22\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"yield_time_ms\\\": \"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"300\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"00\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"}\"}}\n\n".to_vec()),
-        Ok(b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":10}\n\n".to_vec()),
-        Ok(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null}}\n\n".to_vec()),
-        Ok(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec()),
+        Ok(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_live\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"glm-5.3\",\"content\":[]}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":10,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_live\",\"name\":\"write_stdin\",\"input\":{}}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"chars\\\": \\\"\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"goal_alignment_confidence\\\": \"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"0\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\".\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"95\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"max_output_tokens\\\": \"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"200\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"0\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"reason\\\": \\\"\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"Poll\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\" status\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"es\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"session_id\\\": \"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"584\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"d\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"22\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\", \\\"yield_time_ms\\\": \"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"300\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"00\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":10,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"}\"}}\n\n".to_vec().into()),
+        Ok(b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":10}\n\n".to_vec().into()),
+        Ok(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null}}\n\n".to_vec().into()),
+        Ok(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_vec().into()),
     ]));
     let error = build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
         V3HubProviderWireProtocol::Anthropic,
@@ -502,7 +503,9 @@ async fn anthropic_sse_namespaced_custom_call_keeps_identity_and_result_pairing(
     let context = V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&canonical)
         .expect("projection context");
     let event = |kind: &str, body: serde_json::Value| {
-        Ok(format!("event: {kind}\ndata: {body}\n\n").into_bytes())
+        Ok(format!("event: {kind}\ndata: {body}\n\n")
+            .into_bytes()
+            .into())
     };
     let input = "const r=await tools.exec_command({cmd:\"pwd\"}); text(r.output);";
     let provider = Box::pin(stream::iter(vec![
@@ -594,7 +597,9 @@ async fn anthropic_sse_top_level_dotted_custom_names_roundtrip_with_results() {
             V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&canonical)
                 .expect("projection context");
         let event = |kind: &str, body: serde_json::Value| {
-            Ok(format!("event: {kind}\ndata: {body}\n\n").into_bytes())
+            Ok(format!("event: {kind}\ndata: {body}\n\n")
+                .into_bytes()
+                .into())
         };
         let provider = Box::pin(stream::iter(vec![
             event(
@@ -739,7 +744,7 @@ async fn responses_provider_sse_unknown_response_event_alone_fails_without_termi
 ) {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-            b"event: response.reasoning_summary.delta\ndata: {\"type\":\"response.reasoning_summary.delta\",\"delta\":\"lost\"}\n\n".to_vec(),
+            b"event: response.reasoning_summary.delta\ndata: {\"type\":\"response.reasoning_summary.delta\",\"delta\":\"lost\"}\n\n".to_vec().into(),
         )]));
     let _error =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -748,9 +753,9 @@ async fn responses_provider_sse_unknown_response_event_alone_fails_without_termi
 
     let observation_valid = V3RuntimeStreamObservation::default();
     let provider_valid = Box::pin(stream::iter(vec![
-        Ok(b"event: response.reasoning_summary.delta\ndata: {\"type\":\"response.reasoning_summary.delta\",\"delta\":\"ignored\"}\n\n".to_vec()),
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec()),
+        Ok(b"event: response.reasoning_summary.delta\ndata: {\"type\":\"response.reasoning_summary.delta\",\"delta\":\"ignored\"}\n\n".to_vec().into()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec().into()),
     ]));
     let resp02 = build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(
         provider_valid,

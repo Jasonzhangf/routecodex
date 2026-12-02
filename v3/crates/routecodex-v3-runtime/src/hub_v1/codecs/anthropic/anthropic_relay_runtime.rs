@@ -916,7 +916,9 @@ async fn anthropic_provider_stream_failure_from_closeout_error(
     if !matches!(error, V3AnthropicRelayRuntimeError::ProviderCompat(_)) {
         return None;
     }
-    let provider = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
+    let provider = Box::pin(futures_util::stream::iter(
+        chunks.into_iter().map(|chunk| Ok(chunk.into())),
+    ));
     let materialization_result =
         crate::hub_v1::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response(
             provider_wire_protocol,

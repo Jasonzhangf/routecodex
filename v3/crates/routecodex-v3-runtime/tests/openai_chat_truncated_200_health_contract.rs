@@ -5,6 +5,7 @@
 //! even when the failed identity is the request's last eligible candidate.
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
@@ -97,8 +98,8 @@ impl ResponsesTransport for TruncatedSseTransport {
         let _ = self.turn.fetch_add(1, Ordering::SeqCst);
         // HTTP 200 head, one partial business delta, then the body ends before
         // any protocol terminal: a typed provider transport truncation.
-        let stream = futures_util::stream::iter([Ok::<Vec<u8>, V3ProviderError>(
-            TRUNCATED_PARTIAL.to_vec(),
+        let stream = futures_util::stream::iter([Ok::<Bytes, V3ProviderError>(
+            Bytes::from_static(TRUNCATED_PARTIAL),
         )]);
         Ok(V3ProviderResp14Raw::from_sse(
             request.request_id().to_string(),
@@ -131,7 +132,8 @@ impl ResponsesTransport for TruncatedThenHealthyTransport {
         } else {
             HEALTHY_TERMINAL
         };
-        let stream = futures_util::stream::iter([Ok::<Vec<u8>, V3ProviderError>(body.to_vec())]);
+        let stream =
+            futures_util::stream::iter([Ok::<Bytes, V3ProviderError>(Bytes::from_static(body))]);
         Ok(V3ProviderResp14Raw::from_sse(
             request.request_id().to_string(),
             request.provider_id().to_string(),
@@ -189,7 +191,7 @@ async fn drain(output: &mut routecodex_v3_runtime::V3OpenAiChatRelayRuntimeOutpu
             .collect::<Vec<_>>()
             .await
             .into_iter()
-            .map(String::from_utf8)
+            .map(|frame| String::from_utf8(frame.to_vec()))
             .collect::<Result<String, _>>()
             .expect("client SSE frames must be valid UTF-8"),
         V3OpenAiChatRelayClientBody::Json(value) => value.to_string(),

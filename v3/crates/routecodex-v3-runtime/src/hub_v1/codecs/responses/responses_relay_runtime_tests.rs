@@ -152,7 +152,7 @@ impl ResponsesTransport for RelayFailsBeforeDirectHandoffTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_direct_second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unexpected relay execution"}]}]}"#.to_vec(),
+            br#"{"id":"resp_direct_second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unexpected relay execution"}]}]}"#.to_vec().into(),
         ))
     }
 }
@@ -1114,7 +1114,7 @@ async fn openai_chat_zero_usage_stream_preserves_business_output() {
             "data: {\"id\":\"chatcmpl_zero_output_stream\",\"object\":\"chat.completion.chunk\",\"created\":1784812451,\"model\":\"glm-5.2\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"input_tokens\":0,\"output_tokens\":0,\"completion_tokens_details\":{\"reasoning_tokens\":0}}}\n\n",
             "data: [DONE]\n\n",
         );
-    let provider = Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec())]));
+    let provider = Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec().into())]));
     let provider_payload = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -1153,7 +1153,7 @@ async fn openai_chat_reasoning_only_stop_stream_preserves_reasoning() {
         "data: {\"id\":\"chatcmpl_reasoning_only\",\"object\":\"chat.completion.chunk\",\"created\":1784812451,\"model\":\"grok-4.6\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":30,\"total_tokens\":42,\"input_tokens\":12,\"output_tokens\":30}}\n\n",
         "data: [DONE]\n\n",
     );
-    let provider = Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec())]));
+    let provider = Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec().into())]));
     let provider_payload = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -1238,7 +1238,7 @@ async fn openai_chat_zero_usage_overload_stream_preserves_business_output() {
             "data: {\"id\":\"chatcmpl_overload_stream\",\"object\":\"chat.completion.chunk\",\"created\":1784865638,\"model\":\"glm-5.2\",\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0,\"input_tokens\":0,\"output_tokens\":0}}\n\n",
             "data: [DONE]\n\n",
         );
-    let provider = Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec())]));
+    let provider = Box::pin(stream::iter(vec![Ok(raw_sse.as_bytes().to_vec().into())]));
     let provider_payload = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,
         &observation,
@@ -1505,9 +1505,9 @@ fn openai_chat_provider_usage_normalizes_to_hub_canonical_token_names() {
 async fn responses_sse_materializer_rejects_cross_protocol_midstream_and_tolerates_unknown_items_with_text(
 ) {
     let cross_protocol_stream = Box::pin(stream::iter(vec![
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"valid body\"}\n\n".to_vec()),
-        Ok(b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_mix\",\"status\":\"completed\"}}\n\n".to_vec()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"valid body\"}\n\n".to_vec().into()),
+        Ok(b"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_mix\",\"status\":\"completed\"}}\n\n".to_vec().into()),
     ]));
     let cross_err = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Responses,
@@ -1518,9 +1518,9 @@ async fn responses_sse_materializer_rejects_cross_protocol_midstream_and_tolerat
     assert!(cross_err.to_string().contains("Anthropic"), "{cross_err}");
 
     let unknown_item_with_text = Box::pin(stream::iter(vec![
-        Ok(b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"future_item\",\"id\":\"fi_1\"}}\n\n".to_vec()),
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok text\"}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\"}}\n\n".to_vec()),
+        Ok(b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"future_item\",\"id\":\"fi_1\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok text\"}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok\",\"status\":\"completed\"}}\n\n".to_vec().into()),
     ]));
     let materialized = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Responses,
@@ -1531,8 +1531,8 @@ async fn responses_sse_materializer_rejects_cross_protocol_midstream_and_tolerat
     assert_eq!(materialized["output"][0]["text"], "ok text");
 
     let unknown_item_only = Box::pin(stream::iter(vec![
-        Ok(b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"future_item\",\"id\":\"fi_only\"}}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_empty\",\"status\":\"completed\",\"output\":[{\"type\":\"future_item\",\"id\":\"fi_only\"}]}}\n\n".to_vec()),
+        Ok(b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"future_item\",\"id\":\"fi_only\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_empty\",\"status\":\"completed\",\"output\":[{\"type\":\"future_item\",\"id\":\"fi_only\"}]}}\n\n".to_vec().into()),
     ]));
     let empty_err = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Responses,
@@ -1546,7 +1546,7 @@ async fn responses_sse_materializer_rejects_cross_protocol_midstream_and_tolerat
     );
 
     let refusal_only = Box::pin(stream::iter(vec![
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_refusal\",\"status\":\"completed\",\"output\":[{\"type\":\"refusal\",\"refusal\":\"policy decline\"}]}}\n\n".to_vec()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_refusal\",\"status\":\"completed\",\"output\":[{\"type\":\"refusal\",\"refusal\":\"policy decline\"}]}}\n\n".to_vec().into()),
     ]));
     let refusal_mat = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Responses,
@@ -1558,7 +1558,7 @@ async fn responses_sse_materializer_rejects_cross_protocol_midstream_and_tolerat
     assert_eq!(refusal_mat["output"][0]["refusal"], "policy decline");
 
     let refusal_plus_text = Box::pin(stream::iter(vec![
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_refusal_mix\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]},{\"type\":\"refusal\",\"refusal\":\"partial decline\"}]}}\n\n".to_vec()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_refusal_mix\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]},{\"type\":\"refusal\",\"refusal\":\"partial decline\"}]}}\n\n".to_vec().into()),
     ]));
     let mix_mat = materialize_v3_provider_sse_as_canonical_response(
         V3HubProviderWireProtocol::Responses,

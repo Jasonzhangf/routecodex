@@ -1,6 +1,4 @@
 use super::{ProviderReqCompat06ProviderCompat, V3ProviderCompatProfileId};
-use crate::operation_runner::{run_v3_single_node_operator, V3OperationGraph};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use provider_compat_core::{
     namespace_tools::NamespaceToolIdentityRegistry, CustomToolFunctionBinding,
 };
@@ -9,15 +7,6 @@ use routecodex_v3_provider_responses::{
     V3ResponsesStreamIntent,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.operation.encode_provider_wire";
-
-crate::operation_runner::define_graph_callback_operator!(
-    EncodeProviderWireGraphOperator,
-    OPERATOR_NAME
-);
-const OPERATOR_VERSION: &str = "1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum V3ProviderReqOutbound08Error {
@@ -31,64 +20,6 @@ pub enum V3ProviderReqOutbound08Error {
     MissingSideOutput,
     #[error(transparent)]
     Provider(#[from] V3ProviderError),
-}
-
-#[derive(Debug)]
-struct EncodeProviderWireOperator {
-    request_id: String,
-    target: V3ResponsesProviderTarget,
-    stream_intent: Option<V3ResponsesStreamIntent>,
-    custom_tool_function_binding: Option<CustomToolFunctionBinding>,
-    namespace_registry: NamespaceToolIdentityRegistry,
-    wire_output: Arc<Mutex<Option<V3Provider12ResponsesWirePayload>>>,
-    provider_error: Arc<Mutex<Option<V3ProviderError>>>,
-}
-
-impl Operator for EncodeProviderWireOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, body: Value, _context: &OperatorContext) -> Result<Value, String> {
-        let wire = match build_provider_wire_payload(
-            self.request_id.clone(),
-            self.target.clone(),
-            self.stream_intent,
-            body,
-            self.custom_tool_function_binding.clone(),
-            self.namespace_registry.clone(),
-        ) {
-            Ok(wire) => wire,
-            Err(error) => {
-                let message = error.to_string();
-                let mut holder = self
-                    .provider_error
-                    .lock()
-                    .map_err(|_| "provider wire error holder is poisoned".to_string())?;
-                *holder = Some(error);
-                return Err(message);
-            }
-        };
-        let output = wire.body().clone();
-        let mut holder = self
-            .wire_output
-            .lock()
-            .map_err(|_| "provider wire side-output holder is poisoned".to_string())?;
-        *holder = Some(wire);
-        Ok(output)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -110,39 +41,15 @@ pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     V3ProviderReqOutbound08Error,
 > {
     verify_target_matches_selection(&input, &target)?;
-    let wire_output = Arc::new(Mutex::new(None));
-    let provider_error = Arc::new(Mutex::new(None));
-    match run_v3_single_node_operator(
-        V3OperationGraph::Request,
-        "encode_provider_wire",
+    let wire = build_provider_wire_payload(
+        request_id.into(),
+        target.clone(),
+        stream_intent,
         input.provider_semantic_payload().clone(),
-        EncodeProviderWireOperator {
-            request_id: request_id.into(),
-            target: target.clone(),
-            stream_intent,
-            custom_tool_function_binding: input.custom_tool_function_binding().cloned(),
-            namespace_registry: input.namespace_registry.clone(),
-            wire_output: wire_output.clone(),
-            provider_error: provider_error.clone(),
-        },
-    ) {
-        Ok(_) => (),
-        Err(error) => {
-            let provider_error = provider_error
-                .lock()
-                .map_err(|_| V3ProviderReqOutbound08Error::SideOutputPoisoned)?
-                .take();
-            return Err(match provider_error {
-                Some(error) => V3ProviderReqOutbound08Error::Provider(error),
-                None => V3ProviderReqOutbound08Error::Runner(error.to_string()),
-            });
-        }
-    };
-    let wire = wire_output
-        .lock()
-        .map_err(|_| V3ProviderReqOutbound08Error::SideOutputPoisoned)?
-        .take()
-        .ok_or(V3ProviderReqOutbound08Error::MissingSideOutput)?;
+        input.custom_tool_function_binding().cloned(),
+        input.namespace_registry.clone(),
+    )
+    .map_err(V3ProviderReqOutbound08Error::Provider)?;
     Ok((
         V3ProviderReqOutbound08WirePayload {
             previous: input,
@@ -248,7 +155,6 @@ mod tests {
         V3HubExecutionMode, V3HubInvocationSource, V3HubProviderWireProtocol,
         V3HubTargetResolution, V3HubTransportIntent,
     };
-    use provider_compat_core::compile_custom_tool_function_binding;
     use routecodex_v3_config::{
         V3ProviderRequestCleanupAuthoringConfig, V3ResponsesTransportKind, V3WebSearchExecutionMode,
     };
@@ -358,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn sdk_wire_preserves_body_model_namespace_custom_binding_and_stream() {
+    fn sdk_wire_preserves_body_model_namespace_and_stream() {
         let input = compat(json!({
             "model": "client-model",
             "messages": [{"role": "user", "content": "hello"}],
@@ -368,29 +274,14 @@ mod tests {
                 "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]
             }]
         }));
-        let custom = compile_custom_tool_function_binding(&json!({
-            "tools": [{"type": "custom", "name": "apply_patch"}]
-        }));
-        let wire_output = Arc::new(Mutex::new(None));
-        let provider_error = Arc::new(Mutex::new(None));
-        let input_body = input.provider_semantic_payload().clone();
-        let output = run_v3_single_node_operator(
-            V3OperationGraph::Request,
-            "encode_provider_wire",
-            input_body,
-            EncodeProviderWireOperator {
-                request_id: "r08-sdk".to_string(),
-                target: provider_target(),
-                stream_intent: Some(V3ResponsesStreamIntent::Sse),
-                custom_tool_function_binding: Some(custom.clone()),
-                namespace_registry: input.namespace_registry.clone(),
-                wire_output: wire_output.clone(),
-                provider_error: provider_error.clone(),
-            },
+        let (node, wire) = build_v3_provider_req_outbound_08_wire_from_compat_06(
+            input,
+            "r08-sdk",
+            provider_target(),
+            Some(V3ResponsesStreamIntent::Sse),
         )
-        .expect("canonical SDK node execution");
-        let wire = wire_output.lock().unwrap().take().unwrap();
-        assert_eq!(output, *wire.body());
+        .expect("typed provider wire builder");
+        assert_eq!(node.provider_wire(), Some(&wire));
         assert_eq!(wire.request_id(), "r08-sdk");
         assert_eq!(wire.stream_intent(), V3ResponsesStreamIntent::Sse);
         assert_eq!(wire.target().wire_model, "wire-model");
@@ -403,9 +294,7 @@ mod tests {
                 .map(|alias| (alias.namespace.clone(), alias.name.clone())),
             Some(("mcp__test".to_string(), "lookup".to_string()))
         );
-        assert_eq!(wire.custom_tool_function_binding(), Some(&custom));
         assert!(wire.body().get("authorization").is_none());
-        assert!(provider_error.lock().unwrap().is_none());
     }
 
     #[test]
@@ -446,32 +335,19 @@ mod tests {
     fn r08_invalid_stream_flag_is_typed_failure_without_wire_side_output() {
         let input = compat(json!({
             "model": "client-model",
-            "messages": [{"role": "user", "content": "hello"}]
+            "messages": [{"role": "user", "content": "hello"}],
+            "stream": "yes"
         }));
-        let mut body = input.provider_semantic_payload().clone();
-        body["stream"] = json!("yes");
-        let wire_output = Arc::new(Mutex::new(None));
-        let provider_error = Arc::new(Mutex::new(None));
-        let error = run_v3_single_node_operator(
-            V3OperationGraph::Request,
-            "encode_provider_wire",
-            body,
-            EncodeProviderWireOperator {
-                request_id: "r08-invalid".to_string(),
-                target: provider_target(),
-                stream_intent: None,
-                custom_tool_function_binding: None,
-                namespace_registry: input.namespace_registry.clone(),
-                wire_output: wire_output.clone(),
-                provider_error: provider_error.clone(),
-            },
+        let error = build_v3_provider_req_outbound_08_wire_from_compat_06(
+            input,
+            "r08-invalid",
+            provider_target(),
+            None,
         )
         .expect_err("non-boolean stream must fail in Provider12");
-        assert!(error.message.contains("must be boolean"), "{error}");
-        assert!(wire_output.lock().unwrap().is_none());
         assert!(matches!(
-            provider_error.lock().unwrap().take(),
-            Some(V3ProviderError::InvalidStreamIntent { request_id })
+            error,
+            V3ProviderReqOutbound08Error::Provider(V3ProviderError::InvalidStreamIntent { request_id })
                 if request_id == "r08-invalid"
         ));
     }

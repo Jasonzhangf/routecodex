@@ -1,4 +1,6 @@
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
     ResponsesTransport, V3ProviderError, V3ProviderResp14Raw, V3ProviderResponseHeader,
@@ -111,7 +113,7 @@ impl ResponsesTransport for AnthropicCyberRefusalThenSuccessTransport {
                     name: "content-type".to_string(),
                     value: b"text/event-stream".to_vec(),
                 }],
-                Box::pin(futures_util::stream::iter(frames)),
+                Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
             ));
         }
         Ok(V3ProviderResp14Raw::from_json(
@@ -194,7 +196,7 @@ data: {"type":"message_stop"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(futures_util::stream::iter(frames)),
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1269,7 +1271,7 @@ data: {"type":"message_stop"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1395,7 +1397,7 @@ data: {"type":"message_stop"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }
@@ -1486,7 +1488,7 @@ data: {"type":"message_stop"}
                 name: "content-type".to_string(),
                 value: b"text/event-stream".to_vec(),
             }],
-            Box::pin(stream),
+            Box::pin(stream.map(|item| item.map(Bytes::from))),
         ))
     }
 }

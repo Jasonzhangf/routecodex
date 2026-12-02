@@ -1,114 +1,21 @@
-use crate::operation_runner::{
-    run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
-};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
+use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_05_execution_decision_from_v3_error_04, V3Error04TargetExhaustionDecision,
     V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.error.err05_execution_decision";
-const OPERATOR_VERSION: &str = "1";
-const NODE_ID: &str = "error_err05_execution_decision";
-
-pub(crate) struct Err05ExecutionDecisionOperator {
-    exhaustion: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
-    recovery: Mutex<Option<V3Error05RecoveryAdmissionWitness>>,
-    output: Arc<Mutex<Option<V3Error05ExecutionDecision>>>,
-}
-
-impl Err05ExecutionDecisionOperator {
-    pub(crate) fn new(
-        exhaustion: V3Error04TargetExhaustionDecision,
-        recovery: Option<V3Error05RecoveryAdmissionWitness>,
-        output: Arc<Mutex<Option<V3Error05ExecutionDecision>>>,
-    ) -> Self {
-        Self {
-            exhaustion: Arc::new(Mutex::new(Some(exhaustion))),
-            recovery: Mutex::new(recovery),
-            output,
-        }
-    }
-
-    pub(crate) fn from_shared_input(
-        exhaustion: Arc<Mutex<Option<V3Error04TargetExhaustionDecision>>>,
-        recovery: Option<V3Error05RecoveryAdmissionWitness>,
-        output: Arc<Mutex<Option<V3Error05ExecutionDecision>>>,
-    ) -> Self {
-        Self {
-            exhaustion,
-            recovery: Mutex::new(recovery),
-            output,
-        }
-    }
-}
-
-impl Operator for Err05ExecutionDecisionOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, _input: Value, _: &OperatorContext) -> Result<Value, String> {
-        let exhaustion = self
-            .exhaustion
-            .lock()
-            .map_err(|_| "Error05 exhaustion holder is poisoned".to_string())?
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| "Error05 exhaustion decision was already consumed".to_string())?;
-        let recovery = self
-            .recovery
-            .lock()
-            .map_err(|_| "Error05 recovery witness holder is poisoned".to_string())?
-            .take();
-        let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
-        let output = serde_json::to_value(&decision)
-            .map_err(|error| format!("Error05 decision serialization failed: {error}"))?;
-        *self
-            .output
-            .lock()
-            .map_err(|_| "Error05 output holder is poisoned".to_string())? = Some(decision);
-        Ok(output)
-    }
-}
 
 pub(crate) fn execute_v3_operation_runner_error_err05_execution_decision(
     input: Value,
     exhaustion: V3Error04TargetExhaustionDecision,
     recovery: Option<V3Error05RecoveryAdmissionWitness>,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    let output = Arc::new(Mutex::new(None));
-    let runner_result = run_v3_single_node_operator(
-        V3OperationGraph::Error,
-        NODE_ID,
-        input,
-        Err05ExecutionDecisionOperator::new(exhaustion, recovery, Arc::clone(&output)),
-    );
-    let typed_output = output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Error05 output holder is poisoned"))?
-        .take();
-    match (runner_result, typed_output) {
-        (Ok(projection), Some(decision)) => Ok((projection, decision)),
-        (Err(error), _) => Err(error),
-        (Ok(_), None) => Err(OperationRunnerError::new(
-            "Error05 operator completed without typed output",
-        )),
-    }
+    let _upstream_projection = input;
+    let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
+    let projection = serde_json::to_value(&decision).map_err(|error| {
+        OperationRunnerError::new(format!("Error05 decision serialization failed: {error}"))
+    })?;
+    Ok((projection, decision))
 }
 
 #[cfg(test)]

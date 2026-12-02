@@ -21,14 +21,14 @@ impl From<crate::nodes::V3AttemptStoreError> for V3RelayCompleteResponseError {
     }
 }
 
-fn decode(
-    frames: &[Vec<u8>],
+fn decode<T: AsRef<[u8]>>(
+    frames: &[T],
 ) -> Result<Vec<(V3SseTransportIn03ValidatedFrameStream, Option<Value>)>, String> {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut events = Vec::new();
     for bytes in frames {
         for frame in decoder
-            .push(build_v3_sse_transport_in_01_raw_chunk(bytes))
+            .push(build_v3_sse_transport_in_01_raw_chunk(bytes.as_ref()))
             .map_err(|e| e.to_string())?
         {
             let data = frame
@@ -53,9 +53,9 @@ fn decode(
     Ok(events)
 }
 
-pub(crate) fn projected_sse_has_business_content(
+pub(crate) fn projected_sse_has_business_content<T: AsRef<[u8]>>(
     protocol: V3HubProviderWireProtocol,
-    frames: &[Vec<u8>],
+    frames: &[T],
 ) -> Result<bool, String> {
     let mut facts = V3ProviderAttemptBusinessContent::default();
     for (_, value) in decode(frames)? {

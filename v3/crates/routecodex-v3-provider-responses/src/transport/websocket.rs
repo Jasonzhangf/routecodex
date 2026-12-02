@@ -275,7 +275,7 @@ pub(super) fn websocket_sse_stream(
             if state.emit_done {
                 state.emit_done = false;
                 state.finished = true;
-                return Some((Ok(b"data: [DONE]\n\n".to_vec()), state));
+                return Some((Ok(Bytes::from_static(b"data: [DONE]\n\n")), state));
             }
             if state.finished {
                 return None;
@@ -419,7 +419,7 @@ pub(super) fn websocket_sse_stream(
             if matches!(event_type, "response.completed" | "response.incomplete") {
                 state.emit_done = true;
             }
-            return Some((Ok(frame), state));
+            return Some((Ok(frame.into()), state));
         }
     }))
 }

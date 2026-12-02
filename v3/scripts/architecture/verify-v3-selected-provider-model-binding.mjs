@@ -89,12 +89,12 @@ const relayBind = text.relay.indexOf('bind_v3_selected_provider_model(', relayBu
 if (relayBuilderStart < 0 || relayBind < relayBuilderStart) {
   failures.push(`${files.relay}: Relay protocol payload builder must call the shared selected-model owner`);
 }
-const compatStart = text.compat.indexOf('impl Operator for AdjustProviderPrivateRequestOperator');
+const compatStart = text.compat.indexOf('fn apply_provider_private_request(');
 const compatMatch = compatStart >= 0
   ? text.compat.slice(compatStart).match(/\bapply_v3_provider_req_compat_to_provider_payload(?:_with_drops)?\(/u)
   : null;
 const compatRun = compatMatch ? compatStart + compatMatch.index : -1;
-const operatorInput = text.compat.indexOf('\n            input,', compatRun);
+const operatorInput = text.compat.indexOf('\n            payload,', compatRun);
 const boundPayload = text.compat.indexOf('input.provider_semantic_payload().clone()');
 if (compatStart < 0 || compatRun < 0 || operatorInput < 0 || operatorInput > compatRun + 200 || boundPayload < 0) {
   failures.push(`${files.compat}: ProviderReqCompat06 must consume the bound Node06 payload`);

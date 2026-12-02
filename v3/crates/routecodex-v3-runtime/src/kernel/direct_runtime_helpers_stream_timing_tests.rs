@@ -234,9 +234,9 @@ async fn empty_direct_attempt_keeps_original_error_and_timing_open_for_recovery(
     timing.start_external().unwrap();
     let observation = V3RuntimeStreamObservation::default();
     let projected = wrap_direct_sse_provider_event_json_observation_stream(
-        V3ProviderAttemptSseStream::new(Box::pin(stream::iter([Ok(
-            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n".to_vec(),
-        )]))), observation.clone(), timing.clone(), false, false,
+        V3ProviderAttemptSseStream::new(Box::pin(stream::iter([Ok(bytes::Bytes::from_static(
+            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
+        ))]))), observation.clone(), timing.clone(), false, false,
         V3HubProviderWireProtocol::Responses,
     );
     let source = expect_ordinary_source(
@@ -377,7 +377,7 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
             "output": [{"type": "message", "content": [{"type": "output_text", "text": full_text}]}]
         }}),
     )
-    .into_bytes())]));
+    .into_bytes().into())]));
     let committed = collect_direct_sse_attempt_after_terminal_with_memory(
         test_direct_sse_attempt_stream(source, crate::hub_v1::V3HubProviderWireProtocol::Responses),
         crate::hub_v1::V3HubProviderWireProtocol::Responses,
@@ -499,17 +499,17 @@ async fn direct_responses_observer_keeps_other_direct_protocol_reason_normalizat
 #[test]
 fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     let frame = record_direct_sse_provider_event_json_chunk(
         br#"data: {"type":"response.done","response":{"status":"completed"}}
 
-"#,
-        &mut decoder,
+"#
+        .as_slice()
+        .into(),
         &observation,
         &mut consumer,
         &mut semantic_state,
@@ -526,16 +526,14 @@ fn direct_responses_done_event_does_not_bypass_provider_codec_terminal_contract(
 #[test]
 fn direct_sse_observation_retains_provider_raw_bytes_for_capture() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
     let chunk = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"raw\"}\n\n";
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     record_direct_sse_provider_event_json_chunk(
-        chunk,
-        &mut decoder,
+        chunk.as_slice().into(),
         &observation,
         &mut consumer,
         &mut semantic_state,
@@ -550,12 +548,11 @@ fn direct_sse_observation_retains_provider_raw_bytes_for_capture() {
 #[test]
 fn direct_sse_keepalive_objects_are_not_forwarded_to_client() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     for chunk in [
         &br#"data: {"type":"keepalive"}
 
@@ -573,8 +570,7 @@ data: not-json
 "#[..],
     ] {
         let frame = record_direct_sse_provider_event_json_chunk(
-            chunk,
-            &mut decoder,
+            chunk.into(),
             &observation,
             &mut consumer,
             &mut semantic_state,
@@ -590,17 +586,15 @@ data: not-json
 #[test]
 fn direct_sse_keepalive_object_before_completed_is_consumed() {
     let observation = V3RuntimeStreamObservation::default();
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(crate::hub_v1::V3HubProviderWireProtocol::Responses),
         ..Default::default()
     };
-    let mut semantic_state = V3DirectSseSemanticState::new();
+    let mut semantic_state = crate::hub_v1::SseStreamTransducer::default();
     let chunk = b"data: {\"type\":\"keepalive\"}\n\n\
 data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_keepalive_direct\",\"status\":\"completed\",\"output\":[]}}\n\n";
     let frame = record_direct_sse_provider_event_json_chunk(
-        chunk,
-        &mut decoder,
+        chunk.as_slice().into(),
         &observation,
         &mut consumer,
         &mut semantic_state,
@@ -608,7 +602,7 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_keepalive_dir
     .expect("keepalive then completed must project terminal");
     let frame = frame.expect("response.completed must be terminal");
     assert_eq!(frame.disposition, V3SseFrameDisposition::SemanticTerminal);
-    let bytes = String::from_utf8(frame.bytes).expect("projected SSE bytes");
+    let bytes = String::from_utf8(frame.bytes.to_vec()).expect("projected SSE bytes");
     assert!(
         !bytes.contains(r#""type":"keepalive""#),
         "keepalive frame must be consumed"
@@ -713,10 +707,9 @@ async fn successful_collection_finishes_runtime_and_publishes_typed_timing() {
     let observation = V3RuntimeStreamObservation::default();
     let runtime_timing = V3RuntimeTimingState::start();
     runtime_timing.start_external().unwrap();
-    let source = Box::pin(stream::iter(vec![Ok(
-            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"output_text\",\"text\":\"success\"}]}}\n\n"
-                .to_vec(),
-        )]));
+    let source = Box::pin(stream::iter(vec![Ok(bytes::Bytes::from_static(
+            b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"output_text\",\"text\":\"success\"}]}}\n\n",
+        ))]));
     let observed = wrap_direct_sse_provider_event_json_observation_stream(
         V3ProviderAttemptSseStream::new(source),
         observation.clone(),
@@ -758,7 +751,10 @@ fn direct_responses_terminal_without_usage_materializes_required_counters() {
     let frame = br#"data: {"type":"response.completed","response":{"status":"completed"}}
 
 "#;
-    let output = String::from_utf8(materialize_direct_responses_terminal_usage(frame)).unwrap();
+    let output = String::from_utf8(
+        materialize_direct_responses_terminal_usage(bytes::Bytes::from_static(frame)).to_vec(),
+    )
+    .unwrap();
     let value: serde_json::Value =
         serde_json::from_str(output.strip_prefix("data: ").unwrap().trim_end()).unwrap();
     assert_eq!(value["response"]["usage"]["input_tokens"], 0);
@@ -1214,6 +1210,7 @@ async fn strict_buffered_direct_attempt_waits_for_provider_terminal() {
     )
     .await
     .expect("buffered attempt")
+    .map(|b| b.to_vec())
     .collect::<Vec<_>>()
     .await;
     assert_eq!(
@@ -1593,7 +1590,7 @@ async fn run_buffered_attempt_with_hooks(
     .await;
     match outcome {
         Ok(sealed) => BufferedRun {
-            frames: sealed.collect::<Vec<_>>().await,
+            frames: sealed.map(|b| b.to_vec()).collect::<Vec<_>>().await,
             failed: false,
         },
         Err(_) => BufferedRun {
@@ -1642,6 +1639,7 @@ async fn buffered_with_hooks(chunks: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     )
     .await
     .expect("buffered attempt")
+    .map(|b| b.to_vec())
     .collect::<Vec<_>>()
     .await
 }

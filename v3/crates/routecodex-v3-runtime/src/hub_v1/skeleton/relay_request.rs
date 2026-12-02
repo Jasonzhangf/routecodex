@@ -6,17 +6,10 @@ use super::{
     V3HubReqChatProcess04Governed, V3HubReqInbound01ClientRaw, V3HubReqInbound02Normalized,
     V3HubRequestSemanticProtocol, V3HubTransportIntent, V3ToolThinkingTurnContext,
 };
-use crate::operation_runner::{run_v3_single_node_operator, V3OperationGraph};
-
-crate::operation_runner::define_graph_callback_operator!(
-    GovernChatRequestGraphOperator,
-    "routecodex.v3.operation.govern_chat_request"
-);
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,9 +145,6 @@ pub fn compile_v3_hub_relay_request_hooks() -> V3HubRelayRequestHooks {
     V3HubRelayRequestHooks { _sealed: () }
 }
 
-const GOVERN_CHAT_REQUEST_OPERATOR: &str = "routecodex.v3.operation.govern_chat_request";
-const GOVERN_CHAT_REQUEST_OPERATOR_VERSION: &str = "1";
-
 #[derive(Debug)]
 struct GovernChatRequestSideOutput {
     context: GovernChatRequestContext,
@@ -197,71 +187,6 @@ impl GovernChatRequestContext {
             semantic_protocol: self.semantic_protocol,
             canonicalized_from_responses: self.canonicalized_from_responses,
             memory_raw_capture_guidance_injected: self.memory_raw_capture_guidance_injected,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct GovernChatRequestFailureSideOutput {
-    error: V3HubRelayRequestError,
-}
-
-enum GovernChatRequestOperatorSideOutput {
-    Success(Box<GovernChatRequestSideOutput>),
-    Failure(Box<GovernChatRequestFailureSideOutput>),
-}
-
-struct GovernChatRequestOperator {
-    normalized: V3HubReqInbound02Normalized,
-    profile: V3HubRequestHookProfile,
-    image_history: Option<crate::image_history::V3ImageHistoryView>,
-    events: Vec<V3HubRelayRequestHookEvent>,
-    side_output: Arc<Mutex<Option<GovernChatRequestOperatorSideOutput>>>,
-}
-
-impl Operator for GovernChatRequestOperator {
-    fn name(&self) -> &'static str {
-        GOVERN_CHAT_REQUEST_OPERATOR
-    }
-
-    fn version(&self) -> &'static str {
-        GOVERN_CHAT_REQUEST_OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, payload: Value, _: &OperatorContext) -> Result<Value, String> {
-        let mut normalized = self.normalized.clone();
-        normalized.previous.payload.0 = Arc::new(payload);
-        let mut events = self.events.clone();
-        if let Some(history) = &self.image_history {
-            history.project_canonical_chat(Arc::make_mut(&mut normalized.previous.payload.0));
-        }
-        match govern_chat_request_at_req04(&mut normalized, &self.profile, &mut events) {
-            Ok(mut side_output) => {
-                side_output.events = events;
-                let payload = normalized.payload().clone();
-                *self.side_output.lock().map_err(|_| {
-                    "govern_chat_request side-output holder is poisoned".to_string()
-                })? = Some(GovernChatRequestOperatorSideOutput::Success(side_output));
-                Ok(payload)
-            }
-            Err(error) => {
-                if let Ok(mut slot) = self.side_output.lock() {
-                    *slot = Some(GovernChatRequestOperatorSideOutput::Failure(Box::new(
-                        GovernChatRequestFailureSideOutput {
-                            error: error.clone(),
-                        },
-                    )));
-                }
-                Err(error.to_string())
-            }
         }
     }
 }
@@ -316,10 +241,10 @@ fn govern_chat_request_at_req04(
     }))
 }
 
-fn run_govern_chat_request_through_sdk(
-    normalized: V3HubReqInbound02Normalized,
+fn run_govern_chat_request(
+    mut normalized: V3HubReqInbound02Normalized,
     profile: &V3HubRequestHookProfile,
-    events: Vec<V3HubRelayRequestHookEvent>,
+    mut events: Vec<V3HubRelayRequestHookEvent>,
     image_history: Option<crate::image_history::V3ImageHistoryView>,
 ) -> Result<
     (
@@ -328,51 +253,14 @@ fn run_govern_chat_request_through_sdk(
     ),
     V3HubRelayRequestError,
 > {
-    let payload = normalized.payload().clone();
-    let side_output = Arc::new(Mutex::new(None));
-    let result = run_v3_single_node_operator(
-        V3OperationGraph::Request,
-        "govern_chat_request",
-        payload,
-        GovernChatRequestOperator {
-            normalized,
-            profile: profile.clone(),
-            image_history,
-            events,
-            side_output: side_output.clone(),
-        },
-    );
-    let side_output = side_output
-        .lock()
-        .map_err(|_| V3HubRelayRequestError::ReqInboundInvalid {
-            reason: "govern_chat_request side-output holder is poisoned".to_string(),
-        })?
-        .take();
-    match result {
-        Ok(payload) => match side_output {
-            Some(GovernChatRequestOperatorSideOutput::Success(side_output)) => {
-                let normalized = side_output.context.into_normalized(payload);
-                Ok((normalized, side_output))
-            }
-            Some(GovernChatRequestOperatorSideOutput::Failure(side_output)) => {
-                Err(side_output.error)
-            }
-            None => Err(V3HubRelayRequestError::ReqInboundInvalid {
-                reason: "govern_chat_request operator succeeded without typed side output"
-                    .to_string(),
-            }),
-        },
-        Err(error) => match side_output {
-            Some(GovernChatRequestOperatorSideOutput::Failure(side_output)) => {
-                Err(side_output.error)
-            }
-            Some(GovernChatRequestOperatorSideOutput::Success(_)) | None => {
-                Err(V3HubRelayRequestError::ReqInboundInvalid {
-                    reason: format!("govern_chat_request SDK execution failed: {error}"),
-                })
-            }
-        },
+    if let Some(history) = &image_history {
+        history.project_canonical_chat(Arc::make_mut(&mut normalized.previous.payload.0));
     }
+    let mut side_output = govern_chat_request_at_req04(&mut normalized, profile, &mut events)?;
+    side_output.events = events;
+    let payload = normalized.payload().clone();
+    let normalized = side_output.context.into_normalized(payload);
+    Ok((normalized, side_output))
 }
 
 impl V3HubRelayRequestHooks {
@@ -417,7 +305,7 @@ impl V3HubRelayRequestHooks {
         image_history: Option<crate::image_history::V3ImageHistoryView>,
     ) -> Result<V3HubRelayRequestOutcome, V3HubRelayRequestError> {
         let (normalized, side_output) =
-            run_govern_chat_request_through_sdk(normalized, profile, events, image_history)?;
+            run_govern_chat_request(normalized, profile, events, image_history)?;
         let governed = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(normalized);
         Ok(V3HubRelayRequestOutcome {
             governed,
@@ -836,28 +724,14 @@ mod tests {
     }
 
     #[test]
-    fn govern_chat_request_operator_consumes_sdk_input_not_captured_business_payload() {
-        let captured = normalized_chat(tool_exchange_payload("captured payload"));
-        let sdk_input = tool_exchange_payload("sdk input payload");
+    fn govern_chat_request_direct_stage_preserves_tool_payload_and_pairing() {
+        let input = normalized_chat(tool_exchange_payload("direct input payload"));
         let profile = V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true);
-        let side_output = Arc::new(Mutex::new(None));
+        let (normalized, side_output) = run_govern_chat_request(input, &profile, Vec::new(), None)
+            .expect("govern_chat_request typed stage must accept the input");
+        let output = normalized.payload();
 
-        let output = run_v3_single_node_operator(
-            V3OperationGraph::Request,
-            "govern_chat_request",
-            sdk_input,
-            GovernChatRequestOperator {
-                normalized: captured,
-                profile,
-                image_history: None,
-                events: Vec::new(),
-                side_output: side_output.clone(),
-            },
-        )
-        .expect("govern_chat_request SDK must accept the caller's Value");
-
-        assert_eq!(output["messages"][0]["content"], "sdk input payload");
-        assert_ne!(output["messages"][0]["content"], "captured payload");
+        assert_eq!(output["messages"][0]["content"], "direct input payload");
         assert_eq!(output["messages"][1]["tool_calls"][0]["id"], "call_bad");
         assert_eq!(
             output["messages"][1]["tool_calls"][0]["function"]["arguments"],
@@ -873,14 +747,6 @@ mod tests {
             output["tools"][0]["function"]["parameters"]["required"],
             json!(["reason", "goal_alignment_confidence"])
         );
-        let side_output = side_output
-            .lock()
-            .expect("side-output lock")
-            .take()
-            .expect("typed side output");
-        let GovernChatRequestOperatorSideOutput::Success(side_output) = side_output else {
-            panic!("successful SDK execution must expose a success side output");
-        };
         assert_eq!(side_output.tool_output_count, 1);
         assert!(side_output.tool_thinking_enabled);
         assert!(side_output.tool_thinking_turn_context.enabled_flag());
@@ -920,22 +786,11 @@ mod tests {
                 "function": {"name": "read_image", "parameters": {"type": "object", "properties": {}}}
             }]
         });
-        let captured = normalized_chat(payload.clone());
-        let side_output = Arc::new(Mutex::new(None));
-
-        let output = run_v3_single_node_operator(
-            V3OperationGraph::Request,
-            "govern_chat_request",
-            payload,
-            GovernChatRequestOperator {
-                normalized: captured,
-                profile: V3HubRequestHookProfile::enabled(),
-                image_history: None,
-                events: Vec::new(),
-                side_output: side_output.clone(),
-            },
-        )
-        .expect("govern_chat_request must accept the caller's Value");
+        let input = normalized_chat(payload);
+        let profile = V3HubRequestHookProfile::enabled();
+        let (normalized, _) = run_govern_chat_request(input, &profile, Vec::new(), None)
+            .expect("govern_chat_request must accept the payload");
+        let output = normalized.payload();
 
         assert_eq!(
             output["messages"][0]["content"][1]["image_url"]["url"],

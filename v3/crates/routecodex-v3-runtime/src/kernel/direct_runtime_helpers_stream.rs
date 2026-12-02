@@ -1,13 +1,13 @@
 use super::*;
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
-    is_v3_provider_sse_transport_keepalive_data, is_v3_provider_sse_transport_keepalive_frame,
-    V3ProviderResponsesJsonFrameOutcome,
+    is_v3_provider_sse_transport_keepalive_frame, V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::kernel::direct_sse_consumers::{
     build_v3_sse_transport_error_source, V3DirectSseContentConsumer,
 };
 use crate::nodes::{V3SseAttemptFrame, V3SseAttemptStream, V3SseFrameDisposition};
+use bytes::{Bytes, BytesMut};
 
 #[cfg(test)]
 fn wrap_direct_sse_provider_event_json_observation_stream(
@@ -54,11 +54,10 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
 ) -> V3SseAttemptStream {
     struct StreamState {
         source: V3ProviderAttemptSseStream,
-        decoder: SseIncrementalDecoder,
         stream_observation: V3RuntimeStreamObservation,
         runtime_timing: V3RuntimeTimingState,
         content_consumer: V3DirectSseContentConsumer,
-        semantic_state: V3DirectSseSemanticState,
+        semantic_state: crate::hub_v1::SseStreamTransducer,
         done: bool,
     }
 
@@ -71,7 +70,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
     Box::pin(stream::unfold(
         StreamState {
             source,
-            decoder: SseIncrementalDecoder::new(SseTransportLimits::default()),
             stream_observation: stream_observation.clone(),
             runtime_timing,
             content_consumer: V3DirectSseContentConsumer {
@@ -87,7 +85,22 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             .with_typed_hooks(typed_hooks)
             .with_custom_tool_function_binding(custom_tool_function_binding)
             .with_tool_thinking(tool_thinking_enabled),
-            semantic_state: V3DirectSseSemanticState::new(),
+            semantic_state: crate::hub_v1::SseStreamTransducer::new(
+                match provider_protocol {
+                    V3HubProviderWireProtocol::Responses => {
+                        crate::hub_v1::V3HubEntryProtocol::Responses
+                    }
+                    V3HubProviderWireProtocol::OpenAiChat => {
+                        crate::hub_v1::V3HubEntryProtocol::OpenAiChat
+                    }
+                    V3HubProviderWireProtocol::Anthropic => {
+                        crate::hub_v1::V3HubEntryProtocol::Anthropic
+                    }
+                    V3HubProviderWireProtocol::Gemini => crate::hub_v1::V3HubEntryProtocol::Gemini,
+                },
+                provider_protocol,
+                thinking_tags,
+            ),
             done: false,
         },
         move |mut state| async move {
@@ -107,8 +120,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                 match state.source.next().await {
                     Some(Ok(chunk)) => {
                         let result = record_direct_sse_provider_event_json_chunk(
-                            &chunk,
-                            &mut state.decoder,
+                            chunk.into(),
                             &state.stream_observation,
                             &mut state.content_consumer,
                             &mut state.semantic_state,
@@ -172,10 +184,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                     }
                     None => {
                         state.done = true;
-                        let decoder = std::mem::replace(
-                            &mut state.decoder,
-                            SseIncrementalDecoder::new(SseTransportLimits::default()),
-                        );
+                        let decoder = std::mem::take(&mut state.semantic_state);
                         let decoder_result = decoder
                             .finish()
                             .map_err(build_v3_sse_transport_error_source);
@@ -197,22 +206,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             }
         },
     ))
-}
-
-struct V3DirectSseSemanticState {
-    done_seen: bool,
-    terminal_seen: bool,
-    pending_closeout: Option<Vec<u8>>,
-}
-
-impl V3DirectSseSemanticState {
-    fn new() -> Self {
-        Self {
-            done_seen: false,
-            terminal_seen: false,
-            pending_closeout: None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -299,11 +292,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             ));
         }
         let frame = frame.bytes;
-        direct_sse_chunk_has_business_content(
-            provider_protocol,
-            &frame,
-            &mut business_decoder,
-        )?;
+        direct_sse_chunk_has_business_content(provider_protocol, &frame, &mut business_decoder)?;
         committed.push(frame).map_err(|error| {
             crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
@@ -452,7 +441,7 @@ fn apply_complete_response_hook(
 
 fn direct_sse_frames_have_business_content(
     provider_protocol: V3HubProviderWireProtocol,
-    frames: &[Vec<u8>],
+    frames: &[Bytes],
 ) -> bool {
     let mut facts = crate::hub_v1::V3ProviderAttemptBusinessContent::default();
     for frame in frames {
@@ -676,59 +665,11 @@ fn direct_sse_output_text_key(event: &serde_json::Value) -> (usize, usize) {
     )
 }
 
-/// Split one committed SSE chunk into complete event segments.
-///
-/// SSE accepts LF, CRLF and CR line endings, and an event ends at a blank line.
-/// Keep each segment verbatim so callers can preserve non-JSON frames and the
-/// untouched prefix byte-for-byte. A trailing incomplete segment is returned
-/// unchanged, matching the previous `split_inclusive` behaviour.
-fn split_direct_sse_segments(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut segments = Vec::new();
-    let mut start = 0usize;
-    while start < bytes.len() {
-        let Some(end) = direct_sse_segment_end(bytes, start) else {
-            break;
-        };
-        segments.push(&text[start..end]);
-        start = end;
-    }
-    if start < bytes.len() {
-        segments.push(&text[start..]);
-    }
-    segments
-}
-
-/// Return the byte offset just past the blank line that ends a segment.
-fn direct_sse_segment_end(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut index = from;
-    let mut previous_line_end = None;
-    while index < bytes.len() {
-        let terminator_len = match bytes[index] {
-            b'\n' => 1,
-            b'\r' if bytes.get(index + 1) == Some(&b'\n') => 2,
-            b'\r' if bytes.get(index + 1).is_none() => break,
-            b'\r' => 1,
-            _ => {
-                index += 1;
-                continue;
-            }
-        };
-        if previous_line_end == Some(index) {
-            return Some(index + terminator_len);
-        }
-        previous_line_end = Some(index + terminator_len);
-        index += terminator_len;
-    }
-    None
-}
-
 pub(crate) fn parse_direct_sse_json_frames(frame: &[u8]) -> Vec<serde_json::Value> {
     let Ok(text) = std::str::from_utf8(frame) else {
         return Vec::new();
     };
-    split_direct_sse_segments(text)
-        .into_iter()
+    routecodex_v3_sse::split_sse_text_segments(text)
         .filter_map(|segment| parse_direct_sse_json_segment(segment).map(|(value, _)| value))
         .collect()
 }
@@ -741,7 +682,7 @@ fn rewrite_direct_sse_frame(
         return frame.to_vec();
     };
     let mut output = String::with_capacity(text.len());
-    for segment in split_direct_sse_segments(text) {
+    for segment in routecodex_v3_sse::split_sse_text_segments(text) {
         if let Some((value, prefix)) = parse_direct_sse_json_segment(segment) {
             let line_ending = if segment.contains("\r\n") {
                 "\r\n"
@@ -785,19 +726,20 @@ pub(crate) struct V3DirectSseFrameSegment {
 /// so their terminal events can be dropped while their content frames are kept.
 /// The committed stream already validated each chunk, so a chunk that is not
 /// valid UTF-8 is preserved verbatim as an opaque non-JSON segment.
-pub(crate) fn split_direct_sse_committed_chunks(
-    chunks: &[Vec<u8>],
+pub(crate) fn split_direct_sse_committed_chunks<T: AsRef<[u8]>>(
+    chunks: &[T],
 ) -> Vec<V3DirectSseFrameSegment> {
     let mut segments = Vec::new();
     for chunk in chunks {
+        let chunk = chunk.as_ref();
         let Ok(text) = std::str::from_utf8(chunk) else {
             segments.push(V3DirectSseFrameSegment {
-                bytes: chunk.clone(),
+                bytes: chunk.to_vec(),
                 value: None,
             });
             continue;
         };
-        for segment in split_direct_sse_segments(text) {
+        for segment in routecodex_v3_sse::split_sse_text_segments(text) {
             if segment.is_empty() {
                 continue;
             }
@@ -820,7 +762,7 @@ pub(crate) fn split_direct_sse_committed_chunks(
 /// uses this count to avoid synthesizing an undelivered item for content the
 /// client already received.
 #[cfg(test)]
-pub(crate) fn count_direct_sse_output_items(frames: &[Vec<u8>]) -> usize {
+pub(crate) fn count_direct_sse_output_items<T: AsRef<[u8]>>(frames: &[T]) -> usize {
     let mut highest: Option<u64> = None;
     for segment in split_direct_sse_committed_chunks(frames) {
         let Some(value) = segment.value.as_ref() else {
@@ -875,8 +817,8 @@ pub(crate) struct V3DirectSseGovernedFacts {
 /// provider observation is a bounded diagnostic (2 MiB) that also predates
 /// governance, so a harvested tool call never appears there and a long stream
 /// loses its terminal. The sealed frames are the governed client projection.
-pub(crate) fn inspect_direct_sse_governed_frames(
-    frames: &[Vec<u8>],
+pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
+    frames: &[T],
     observation: Option<&V3RuntimeStreamObservation>,
 ) -> V3DirectSseGovernedFacts {
     let mut facts = V3DirectSseGovernedFacts::default();
@@ -1046,7 +988,7 @@ pub(crate) struct V3DirectSseProviderFacts {
 pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderFacts {
     let mut facts = V3DirectSseProviderFacts::default();
     let mut output_items = Vec::new();
-    for segment in split_direct_sse_segments(raw) {
+    for segment in routecodex_v3_sse::split_sse_text_segments(raw) {
         let Some((value, _)) = parse_direct_sse_json_segment(segment) else {
             continue;
         };
@@ -1099,8 +1041,11 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
     facts
 }
 
-fn materialize_direct_responses_terminal_usage(frame: &[u8]) -> Vec<u8> {
-    rewrite_direct_sse_frame(frame, |mut value| {
+fn materialize_direct_responses_terminal_usage(frame: Bytes) -> Bytes {
+    if crate::hub_v1::SseStreamTransducer::sniff_terminal_usage(&frame).is_none() {
+        return frame;
+    }
+    rewrite_direct_sse_frame(&frame, |mut value| {
         if !matches!(
             value.get("type").and_then(serde_json::Value::as_str),
             Some("response.completed" | "response.done" | "response.incomplete")
@@ -1118,6 +1063,7 @@ fn materialize_direct_responses_terminal_usage(frame: &[u8]) -> Vec<u8> {
         *response = response_value;
         value
     })
+    .into()
 }
 
 #[cfg(test)]
@@ -1192,53 +1138,45 @@ mod direct_sse_timing_tests;
 /// 观测；开启 strip_client_response_id 时，把事件 data 中嵌套
 /// `response.id` 替换为空串后重编码返回（客户端拿不到 previous_response_id）。
 fn record_direct_sse_provider_event_json_chunk(
-    chunk: &[u8],
-    decoder: &mut SseIncrementalDecoder,
+    chunk: bytes::Bytes,
     stream_observation: &V3RuntimeStreamObservation,
     content_consumer: &mut V3DirectSseContentConsumer,
-    semantic_state: &mut V3DirectSseSemanticState,
+    semantic_state: &mut crate::hub_v1::SseStreamTransducer,
 ) -> crate::shared_parts::V3DirectSourceResult<Option<V3SseAttemptFrame>> {
     stream_observation
-        .record_provider_raw_sse_chunk(chunk)
+        .record_provider_raw_sse_chunk(&chunk)
         .map_err(provider_sse_failure_source)?;
-    let frames = decoder
-        .push(build_v3_sse_transport_in_01_raw_chunk(chunk))
+    let frames = semantic_state
+        .push_bytes(chunk.clone())
         .map_err(build_v3_sse_transport_error_source)?;
     if frames.is_empty() {
         return Ok(None);
     }
-    let mut accepted = Vec::new();
+    let mut accepted = None::<Bytes>;
     let mut disposition = V3SseFrameDisposition::Continue;
     for frame in frames {
         let provider_protocol = content_consumer
             .provider_protocol
             .ok_or_else(|| provider_sse_failure_source("provider protocol is missing"))?;
-        let is_transport_keepalive =
-            if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses {
-                is_v3_provider_sse_transport_keepalive_frame(frame.frame().fields())
-            } else {
-                let data = collect_v3_provider_sse_json_data(frame.frame().fields());
-                is_v3_provider_sse_transport_keepalive_data(&data)
-            };
-        if is_transport_keepalive {
+        if crate::hub_v1::SseStreamTransducer::is_transport_keepalive(
+            provider_protocol,
+            frame.frame().fields(),
+        ) {
             continue;
         }
         let data = collect_v3_provider_sse_json_data(frame.frame().fields());
         if semantic_state.terminal_seen {
             if data.trim() == "[DONE]" && !semantic_state.done_seen {
                 semantic_state.done_seen = true;
-                let done_bytes = frame
-                    .frame()
-                    .raw_bytes()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| {
-                        build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-                            .into_bytes()
-                    });
-                if accepted.is_empty() {
+                let done_bytes: Bytes = frame.frame().raw_bytes_shared().unwrap_or_else(|| {
+                    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
+                        .into_bytes()
+                        .into()
+                });
+                if accepted.is_none() {
                     // The closeout arrived in its own transport chunk; emit it
                     // as the protocol terminal frame directly.
-                    accepted.extend_from_slice(&done_bytes);
+                    accepted = Some(done_bytes);
                     if disposition == V3SseFrameDisposition::Continue {
                         disposition = V3SseFrameDisposition::LegalCloseout;
                     }
@@ -1303,38 +1241,45 @@ fn record_direct_sse_provider_event_json_chunk(
                 .record_semantic_terminal(crate::hub_v1::V3RuntimeSemanticTerminal::Success)
                 .map_err(provider_sse_failure_source)?;
         }
-        let original =
-            build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame).into_bytes();
-        let mut projected = process_sse_object_frame(&frame, content_consumer)
-            .map_err(|error| provider_sse_failure_source(error.to_string()))?
-            .into_bytes();
+        let terminal = frame_disposition == V3SseFrameDisposition::SemanticTerminal;
+        let mut projected = if semantic_state.is_same_wire() {
+            semantic_state
+                .project_same_wire(&frame, content_consumer, terminal)
+                .map_err(|error| provider_sse_failure_source(error.to_string()))?
+        } else {
+            crate::hub_v1::SseStreamTransducer::project_frame(&frame, content_consumer)
+                .map_err(|error| provider_sse_failure_source(error.to_string()))?
+        };
         if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
             && frame_disposition == V3SseFrameDisposition::SemanticTerminal
         {
-            projected = materialize_direct_responses_terminal_usage(&projected);
+            projected = materialize_direct_responses_terminal_usage(projected);
         }
-        if projected == original {
-            accepted.extend_from_slice(
-                frame
-                    .frame()
-                    .raw_bytes()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or(original)
-                    .as_slice(),
-            );
-        } else {
-            accepted.extend_from_slice(&projected);
-        }
+        accepted = Some(match accepted.take() {
+            None => projected,
+            Some(first) => {
+                let base = chunk.as_ptr() as usize;
+                let start = first.as_ptr() as usize;
+                let next = projected.as_ptr() as usize;
+                if start >= base
+                    && next == start + first.len()
+                    && next + projected.len() <= base + chunk.len()
+                {
+                    chunk.slice(start - base..next + projected.len() - base)
+                } else {
+                    let mut combined = BytesMut::with_capacity(first.len() + projected.len());
+                    combined.extend_from_slice(&first);
+                    combined.extend_from_slice(&projected);
+                    combined.freeze()
+                }
+            }
+        });
         if frame_disposition == V3SseFrameDisposition::SemanticTerminal {
             semantic_state.terminal_seen = true;
             disposition = V3SseFrameDisposition::SemanticTerminal;
         }
     }
-    if accepted.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(V3SseAttemptFrame::new(accepted, disposition)))
-    }
+    Ok(accepted.map(|accepted| V3SseAttemptFrame::new(accepted, disposition)))
 }
 
 fn record_direct_sse_provider_event_json_frame(
@@ -1524,7 +1469,8 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(terminal_disposition_from_witness(last_external_http));
+            output.terminal_disposition =
+                Some(terminal_disposition_from_witness(last_external_http));
             output
         }
         Err(fault) => {
@@ -1535,7 +1481,8 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(terminal_disposition_from_witness(last_external_http));
+            output.terminal_disposition =
+                Some(terminal_disposition_from_witness(last_external_http));
             output
         }
     }
@@ -2269,11 +2216,9 @@ mod target_exhaustion_disposition_tests {
         let fault = output
             .diagnostic_source
             .as_ref()
-            .expect("failed SDK06 must retain the generated RuntimeFailure");
-        assert_eq!(fault.source_kind, V3ErrorSourceKind::RuntimeFailure);
-        assert_eq!(fault.source_stage, "V3Error06ClientProjected");
-        assert_eq!(fault.code, "v3_route_target_runtime_failure");
-        assert_eq!(output.diagnostic_cause.as_ref(), Some(&original_source));
+            .expect("typed Error06 projection must retain the original source");
+        assert_eq!(fault, &original_source);
+        assert_eq!(output.diagnostic_cause, None);
         assert_eq!(
             output.terminal_disposition,
             Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
@@ -2287,15 +2232,17 @@ mod target_exhaustion_disposition_tests {
             Some(&response_snapshot)
         );
         assert_eq!(output.observability, Some(observability));
-        assert_eq!(output.node_trace, vec!["V3ProviderResp14Raw"]);
-        assert_eq!(output.error_chain, None);
+        assert_eq!(
+            output.node_trace,
+            vec!["V3ProviderResp14Raw", "V3Error04TargetPoolExhaustion"]
+        );
+        assert!(output.error_chain.is_some());
         assert!(output.stream_observation.is_none());
         assert!(output.protocol_relay_handoff.is_none());
-        assert_eq!(output.client_payload.status, 599);
-        assert!(matches!(
-            &output.client_payload.body,
-            V3ClientBody::Json(value) if value.is_null()
-        ));
+        assert_eq!(output.client_payload.status, 502);
+        assert!(
+            matches!(&output.client_payload.body, V3ClientBody::Json(value) if value["error"]["code"] == "network_error")
+        );
 
         let no_response_decision = provider_terminal_decision();
         let no_response_source = no_response_decision
@@ -2323,16 +2270,9 @@ mod target_exhaustion_disposition_tests {
         let no_response_fault = no_response
             .diagnostic_source
             .as_ref()
-            .expect("failed SDK06 must retain the generated RuntimeFailure");
-        assert_eq!(
-            no_response_fault.source_kind,
-            V3ErrorSourceKind::RuntimeFailure
-        );
-        assert_eq!(no_response_fault.source_stage, "V3Error06ClientProjected");
-        assert_eq!(
-            no_response.diagnostic_cause.as_ref(),
-            Some(&no_response_source)
-        );
+            .expect("typed Error06 projection must retain the original source");
+        assert_eq!(no_response_fault, &no_response_source);
+        assert_eq!(no_response.diagnostic_cause, None);
         assert_eq!(
             no_response.terminal_disposition,
             Some(V3ProviderTerminalDisposition::NoResponse)
@@ -2346,7 +2286,12 @@ mod target_exhaustion_disposition_tests {
             Some(response_snapshot)
         );
         assert_eq!(no_response.observability, Some(no_response_observability));
-        assert_eq!(no_response.error_chain, None);
+        assert_eq!(
+            no_response.node_trace,
+            vec!["V3ProviderResp14Raw", "V3Error04TargetPoolExhaustion"]
+        );
+        assert!(no_response.error_chain.is_some());
+        assert_eq!(no_response.client_payload.status, 502);
     }
 
     fn client_disconnect_decision() -> (V3Error01SourceRaised, V3Error05ExecutionDecision) {
@@ -2406,15 +2351,11 @@ mod target_exhaustion_disposition_tests {
         let fault = output
             .diagnostic_source
             .as_ref()
-            .expect("failed SDK06 must retain the generated RuntimeFailure");
-        assert_eq!(fault.source_kind, V3ErrorSourceKind::RuntimeFailure);
-        assert_eq!(fault.source_stage, "V3Error06ClientProjected");
-        assert_eq!(output.diagnostic_cause.as_ref(), Some(&source));
-        assert_eq!(
-            output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::NoResponse)
-        );
-        assert_eq!(output.error_chain, None);
+            .expect("typed Error06 projection must retain the original source");
+        assert_eq!(fault, &source);
+        assert_eq!(output.diagnostic_cause, None);
+        assert_eq!(output.terminal_disposition, None);
+        assert!(output.error_chain.is_some());
     }
 }
 
@@ -2650,7 +2591,7 @@ mod refill_tests {
             .into_bytes(),
         ];
         assert_eq!(count_direct_sse_output_items(&frames), 2);
-        assert_eq!(count_direct_sse_output_items(&[]), 0);
+        assert_eq!(count_direct_sse_output_items(&[] as &[Vec<u8>]), 0);
         let terminal = vec![sse_frame(
             "response.completed",
             &json!({"type": "response.completed", "response": {"status": "completed"}}),

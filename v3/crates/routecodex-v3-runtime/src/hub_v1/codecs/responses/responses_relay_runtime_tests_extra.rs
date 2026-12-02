@@ -145,7 +145,7 @@ impl ResponsesTransport for AnthropicToolSearchJsonTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"f433f0f7029b4727a2538edc7c6a7df0","type":"message","role":"assistant","model":"glm-5.3","content":[{"type":"tool_use","id":"call_3dqpgqh0jjwwie2wrul1zjb0","name":"mcp__rcc_probe__echo","input":{"text":"RCC_MCP_IDENTITY_BASELINE"}}],"stop_reason":"tool_use","usage":{"input_tokens":549,"output_tokens":60}}"#.to_vec(),
+            br#"{"id":"f433f0f7029b4727a2538edc7c6a7df0","type":"message","role":"assistant","model":"glm-5.3","content":[{"type":"tool_use","id":"call_3dqpgqh0jjwwie2wrul1zjb0","name":"mcp__rcc_probe__echo","input":{"text":"RCC_MCP_IDENTITY_BASELINE"}}],"stop_reason":"tool_use","usage":{"input_tokens":549,"output_tokens":60}}"#.to_vec().into(),
         ))
     }
 }
@@ -347,7 +347,9 @@ async fn responses_tool_search_output_anthropic_sse_restores_identity_for_tool_f
     let context = V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&canonical)
         .expect("projection context must read dynamic MCP identity from canonical history");
     let event = |kind: &str, body: serde_json::Value| {
-        Ok(format!("event: {kind}\ndata: {body}\n\n").into_bytes())
+        Ok(format!("event: {kind}\ndata: {body}\n\n")
+            .into_bytes()
+            .into())
     };
     let provider = Box::pin(stream::iter(vec![
         event(
@@ -587,8 +589,8 @@ async fn responses_provider_sse_restores_declared_mcp_identity_for_tool_followup
     let context = V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&request)
         .expect("request tool declaration must establish response identity context");
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_mcpx_read\",\"name\":\"mcp__mcpx__workspace__read\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}\n\n".to_vec()),
-        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_mcpx_read\",\"status\":\"requires_action\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n".to_vec()),
+        Ok(b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_mcpx_read\",\"name\":\"mcp__mcpx__workspace__read\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}\n\n".to_vec().into()),
+        Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_mcpx_read\",\"status\":\"requires_action\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n".to_vec().into()),
     ]));
 
     let response =
@@ -929,9 +931,9 @@ fn missing_usage_gets_request_tiktoken_input_estimate() {
 async fn provider_sse_done_without_completed_is_terminal_missing() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![
-        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec()),
-        Ok(b"event: response.done\ndata: {\"type\":\"response.done\",\"response\":{\"id\":\"resp_done\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n".to_vec()),
-        Ok(b"data: [DONE]\n\n".to_vec()),
+        Ok(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec().into()),
+        Ok(b"event: response.done\ndata: {\"type\":\"response.done\",\"response\":{\"id\":\"resp_done\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n".to_vec().into()),
+        Ok(b"data: [DONE]\n\n".to_vec().into()),
     ]));
     let error =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -947,7 +949,7 @@ async fn provider_sse_done_without_completed_is_terminal_missing() {
 async fn provider_sse_requires_action_without_completed_is_terminal_missing() {
     let observation = V3RuntimeStreamObservation::default();
     let provider = Box::pin(stream::iter(vec![Ok(
-        b"event: response.requires_action\ndata: {\"type\":\"response.requires_action\",\"response\":{\"id\":\"resp_required\",\"status\":\"requires_action\"},\"required_action\":{\"type\":\"submit_tool_outputs\"}}\n\n".to_vec(),
+        b"event: response.requires_action\ndata: {\"type\":\"response.requires_action\",\"response\":{\"id\":\"resp_required\",\"status\":\"requires_action\"},\"required_action\":{\"type\":\"submit_tool_outputs\"}}\n\n".to_vec().into(),
     )]));
     let error =
         build_v3_hub_resp_inbound_02_from_responses_provider_stream_events(provider, &observation)
@@ -968,13 +970,15 @@ async fn openai_chat_stream_usage_preserves_cached_input_tokens() {
             "data: {\"id\":\"chatcmpl_cache\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}]}\n\n",
         )
         .as_bytes()
-        .to_vec()),
+        .to_vec()
+        .into()),
         Ok(concat!(
             "data: {\"id\":\"chatcmpl_cache\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"deepseek-v4.1-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":2712,\"completion_tokens\":3,\"total_tokens\":2715,\"prompt_tokens_details\":{\"cached_tokens\":2560},\"cache_read_input_tokens\":2560,\"prompt_cache_hit_tokens\":2560,\"prompt_cache_miss_tokens\":152}}\n\n",
             "data: [DONE]\n\n",
         )
         .as_bytes()
-        .to_vec()),
+        .to_vec()
+        .into()),
     ]));
     let provider_payload = build_v3_hub_resp_inbound_02_from_openai_chat_provider_stream_events(
         provider,

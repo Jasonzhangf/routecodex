@@ -25,6 +25,7 @@ use routecodex_v3_provider_responses::{
     V3ProviderHealthStore, V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseHeader,
     V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };
+#[cfg(test)]
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
 };

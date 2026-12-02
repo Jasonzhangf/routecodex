@@ -137,12 +137,6 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
             Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault)) => {
                 return Err(crate::kernel::protocol_plan_operator_fault(fault, trace))
             }
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::Runner(error)) => {
-                return Err(protocol_plan_source_failure(
-                    runtime_source("V3Router07OpaqueTargetHitOnce", error),
-                    trace,
-                ))
-            }
         }
     };
     // Retain the route hit and its pending observation through recovery rounds.

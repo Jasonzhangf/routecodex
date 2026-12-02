@@ -749,28 +749,28 @@ fn restore_gemini_native_request(
         .and_then(Value::as_object)
     {
         let mut mapped = Map::new();
-        for canonical in super::gemini_request_normalization::V3_GEMINI_GENERATION_SCALAR_FIELDS {
-            let Some(native) = crate::protocol_tables::map_field(
-                "gemini",
-                canonical,
-                crate::protocol_tables::V3TableDirection::Outbound,
-            )
-            .map_err(|error| format!("Gemini field_map lookup failed: {error}"))?
-            else {
-                continue;
-            };
-            if let Some(value) = row.remove(canonical) {
-                mapped.insert(native.to_string(), value);
+        let walker = crate::operation_runner::field_walker::chat_to_provider_walker("gemini")?;
+        for (source_path, destination_path) in walker.declared_moves("generation_config_fields") {
+            let source_field = source_path
+                .strip_prefix("request.")
+                .ok_or_else(|| format!("invalid Gemini field move source: {source_path}"))?;
+            let destination_field = destination_path.rsplit('.').next().ok_or_else(|| {
+                format!("invalid Gemini field move destination: {destination_path}")
+            })?;
+            if let Some(value) = row.remove(source_field) {
+                mapped.insert(destination_field.to_string(), value);
             }
         }
         let mut thinking = Map::new();
-        for (canonical, native) in [
-            ("reasoning_include_thoughts", "includeThoughts"),
-            ("reasoning_budget_tokens", "thinkingBudget"),
-            ("reasoning_effort", "thinkingLevel"),
-        ] {
-            if let Some(value) = row.remove(canonical) {
-                thinking.insert(native.to_string(), value);
+        for (source_path, destination_path) in walker.declared_moves("thinking_config_fields") {
+            let source_field = source_path
+                .strip_prefix("request.")
+                .ok_or_else(|| format!("invalid Gemini thinking move source: {source_path}"))?;
+            let destination_field = destination_path.rsplit('.').next().ok_or_else(|| {
+                format!("invalid Gemini thinking move destination: {destination_path}")
+            })?;
+            if let Some(value) = row.remove(source_field) {
+                thinking.insert(destination_field.to_string(), value);
             }
         }
         row.remove("reasoning_thinking_mode");
@@ -1085,7 +1085,10 @@ fn validate_gemini_thinking_config_for_selected_target(
     let has_include_thoughts = source
         .pointer("/generationConfig/thinkingConfig/includeThoughts")
         .is_some();
-    if let Some(value) = source.pointer("/reasoning_effort").or(root_effort.filter(|_| has_thinking_level)) {
+    if let Some(value) = source
+        .pointer("/reasoning_effort")
+        .or(root_effort.filter(|_| has_thinking_level))
+    {
         requested.push(("$.reasoning_effort", value.clone()));
     }
     if let Some(value) = source

@@ -3621,6 +3621,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib p5_ws1_ -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_honors_configured_first_frame_timeout -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime guard_rejects_zero_first_frame_timeout -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test config_v3_contract zero_sse_first_frame_timeout_is_rejected_at_config_owner -- --nocapture
@@ -4070,6 +4071,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --lib client_sse_channel_
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test e041a3b_response_timeout -- --test-threads=1
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_sse_full_attempt_commit -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib p5_ws1_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib openai_chat_direct_sse_ -- --nocapture
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
@@ -4657,7 +4659,7 @@ features:
     - provider_req_compat_06_provider_compat::tests::custom_tool_function_binding_is_retained_from_private_request_operator
   - node: encode_provider_wire
     tests:
-    - provider_req_outbound_08_wire_payload::tests::sdk_wire_preserves_body_model_namespace_custom_binding_and_stream
+    - provider_req_outbound_08_wire_payload::tests::sdk_wire_preserves_body_model_namespace_and_stream
     - provider_req_outbound_08_wire_payload::tests::r08_fallible_builder_consumes_sdk_body_and_rejects_target_drift
     - provider_req_outbound_08_wire_payload::tests::r08_invalid_stream_flag_is_typed_failure_without_wire_side_output
   - node: construct_transport_request

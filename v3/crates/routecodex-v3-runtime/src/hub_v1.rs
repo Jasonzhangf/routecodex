@@ -66,6 +66,9 @@ mod anthropic_sse_tree;
 #[path = "hub_v1/sse_trees/openai_chat_sse_tree.rs"]
 mod openai_chat_sse_tree;
 pub use openai_chat_sse_tree::*;
+#[path = "hub_v1/sse_trees/stream_transducer.rs"]
+mod stream_transducer;
+pub(crate) use stream_transducer::SseStreamTransducer;
 #[path = "hub_v1/operators/outbound_format/client_metadata_projection.rs"]
 mod client_metadata_projection;
 #[path = "hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs"]

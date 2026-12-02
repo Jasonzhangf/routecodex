@@ -345,7 +345,7 @@ pub(crate) fn v3_client_sse_body(
             stream
                 .next()
                 .await
-                .map(|chunk| (Ok::<Vec<u8>, io::Error>(chunk), (stream, false)))
+                .map(|chunk| (Ok::<Vec<u8>, io::Error>(chunk.to_vec()), (stream, false)))
         },
     ));
     v3_io_sse_body(Box::pin(stream), keepalive_interval)

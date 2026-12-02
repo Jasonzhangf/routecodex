@@ -154,7 +154,14 @@ pub(crate) trait SseObjectConsumer {
     ) -> Result<SseObjectConsumerAction, SseObjectError>;
 }
 
-pub(crate) fn process_sse_object_frame<C: SseObjectConsumer>(
+pub(crate) fn process_sse_object_frame_shared<C: SseObjectConsumer>(
+    frame: &SseTransportIn03ValidatedFrameStream,
+    consumer: &mut C,
+) -> Result<bytes::Bytes, SseObjectError> {
+    process_sse_object_frame_inner(frame, consumer).map(|chunk| chunk.into_shared_bytes())
+}
+
+fn process_sse_object_frame_inner<C: SseObjectConsumer>(
     frame: &SseTransportIn03ValidatedFrameStream,
     consumer: &mut C,
 ) -> Result<SseTransportOut04EncodedChunk, SseObjectError> {
@@ -170,6 +177,9 @@ pub(crate) fn process_sse_object_frame<C: SseObjectConsumer>(
         });
     }
     if matches!(action, SseObjectConsumerAction::Pass) {
+        if let Some(raw) = frame.frame().raw_bytes_shared() {
+            return Ok(SseTransportOut04EncodedChunk::from_shared_bytes(raw));
+        }
         return Ok(build_sse_transport_out_04_from_sse_transport_in_03(frame));
     }
     let mut fields = Vec::new();
@@ -234,8 +244,9 @@ mod tests {
 
     #[test]
     fn runtime_object_consumer_rewrites_data_without_changing_transport_event() {
-        let output = process_sse_object_frame(&generic_frame(), &mut RewriteGenericObject).unwrap();
-        let text = String::from_utf8(output.into_bytes()).unwrap();
+        let output =
+            process_sse_object_frame_shared(&generic_frame(), &mut RewriteGenericObject).unwrap();
+        let text = String::from_utf8(output.to_vec()).unwrap();
         assert!(text.contains("event: generic"));
         assert!(text.contains("\"rewritten\":true"));
     }
@@ -252,7 +263,8 @@ mod tests {
                 Ok(SseObjectConsumerAction::Pass)
             }
         }
-        let error = process_sse_object_frame(&generic_frame(), &mut RewriteEvent).unwrap_err();
+        let error =
+            process_sse_object_frame_shared(&generic_frame(), &mut RewriteEvent).unwrap_err();
         assert!(error.to_string().contains("changed the event name"));
     }
 
@@ -266,8 +278,8 @@ mod tests {
             .unwrap()
             .pop()
             .unwrap();
-        let output = process_sse_object_frame(&frame, &mut RewriteGenericObject).unwrap();
-        let text = String::from_utf8(output.into_bytes()).unwrap();
+        let output = process_sse_object_frame_shared(&frame, &mut RewriteGenericObject).unwrap();
+        let text = String::from_utf8(output.to_vec()).unwrap();
         assert_eq!(
             text.matches("data:").count(),
             1,

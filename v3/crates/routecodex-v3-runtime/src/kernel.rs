@@ -1,4 +1,5 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
+use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
 use crate::hub_v1::{
     record_v3_provider_sse_json_frame_for_protocol, V3HubProviderWireProtocol,
@@ -9,7 +10,6 @@ use crate::nodes::*;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
 use crate::shared_parts::V3ProviderAttemptBody;
-use crate::sse_object_pipeline::process_sse_object_frame;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -259,14 +259,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault)) => {
                 return direct_runtime_helpers_stream::operator_fault_output(
                     fault,
-                    trace,
-                    &hook_registry,
-                );
-            }
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::Runner(error)) => {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3Router07OpaqueTargetHitOnce", error),
-                    None,
                     trace,
                     &hook_registry,
                 );

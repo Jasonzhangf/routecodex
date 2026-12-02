@@ -1,0 +1,201 @@
+//! Request-local attempt state shared by Direct and Relay. Target and Error
+//! remain the policy owners; protocol stages remain in their existing callers.
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
+use std::pin::Pin;
+use std::time::Instant;
+
+use routecodex_v3_error::V3ProviderFailureSessionScope;
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
+use routecodex_v3_target::V3Target10ConcreteProviderSelected;
+
+use crate::nodes::{V3AttemptSuccessReceipt, V3RequestExecutionControl};
+#[cfg(test)]
+use crate::provider_failure_runtime_policy::record_candidate_attempt_failure;
+use crate::provider_failure_runtime_policy::{
+    wait_before_candidate_attempt, V3ProviderFailureRuntimeHealth, V3RetryBackoffOutcome,
+};
+
+pub(crate) trait V3WireDialect {
+    fn candidate_key(selected: &V3Target10ConcreteProviderSelected) -> String;
+
+    #[cfg(test)]
+    fn candidate_is_busy(key: &str, busy_candidates: &BTreeSet<String>) -> bool {
+        busy_candidates.contains(key)
+    }
+
+    #[cfg(test)]
+    fn candidate_is_in_cooldown_pool(
+        selected: &V3Target10ConcreteProviderSelected,
+        health: &V3ProviderFailureRuntimeHealth,
+        now_ms: u64,
+    ) -> bool {
+        !health
+            .availability_for_interface(
+                &selected.candidate.provider_id,
+                &selected.candidate.interface_id,
+                Some(&selected.candidate.auth_alias),
+                Some(&selected.candidate.model_id),
+                now_ms,
+            )
+            .available
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct V3AttemptCandidateFacts {
+    pub(crate) key: String,
+    pub(crate) busy: bool,
+    pub(crate) in_cooldown_pool: bool,
+}
+
+/// Both execution modes already use the same concrete Target identity.
+pub(crate) struct V3SelectedWireDialect;
+
+impl V3WireDialect for V3SelectedWireDialect {
+    fn candidate_key(selected: &V3Target10ConcreteProviderSelected) -> String {
+        crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(&selected.candidate)
+    }
+}
+
+pub(crate) struct V3UnifiedAttemptSkeleton<D: V3WireDialect> {
+    failures: BTreeMap<String, u8>,
+    pub(crate) busy_candidates: BTreeSet<String>,
+    retry_backoff_step: usize,
+    dialect: PhantomData<D>,
+}
+
+impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
+    pub(crate) fn new(failures: BTreeMap<String, u8>, busy_candidates: BTreeSet<String>) -> Self {
+        Self {
+            failures,
+            busy_candidates,
+            retry_backoff_step: 0,
+            dialect: PhantomData,
+        }
+    }
+
+    pub(crate) fn apply_plan_exclusions(&mut self, failures: BTreeMap<String, u8>) {
+        self.failures = failures;
+        self.busy_candidates.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_failure(&mut self, selected: &V3Target10ConcreteProviderSelected) -> u8 {
+        record_candidate_attempt_failure(&mut self.failures, D::candidate_key(selected))
+    }
+
+    pub(crate) fn exclude_candidate(
+        &mut self,
+        selected: &V3Target10ConcreteProviderSelected,
+        attempts: u8,
+    ) {
+        self.failures.insert(D::candidate_key(selected), attempts);
+    }
+
+    pub(crate) fn remove_failure(&mut self, selected: &V3Target10ConcreteProviderSelected) {
+        self.failures.remove(&D::candidate_key(selected));
+    }
+
+    pub(crate) fn into_failures(self) -> BTreeMap<String, u8> {
+        self.failures
+    }
+
+    #[cfg(test)]
+    pub(crate) fn candidate_facts(
+        &self,
+        selected: &V3Target10ConcreteProviderSelected,
+        health: &V3ProviderFailureRuntimeHealth,
+        now_ms: u64,
+    ) -> V3AttemptCandidateFacts {
+        let key = D::candidate_key(selected);
+        V3AttemptCandidateFacts {
+            busy: D::candidate_is_busy(&key, &self.busy_candidates),
+            in_cooldown_pool: D::candidate_is_in_cooldown_pool(selected, health, now_ms),
+            key,
+        }
+    }
+
+    pub(crate) async fn prepare_candidate(
+        &mut self,
+        selected: &V3Target10ConcreteProviderSelected,
+        health: &V3ProviderFailureRuntimeHealth,
+        now_ms: u64,
+        residence_deadline: Instant,
+        cancel: Option<Pin<&mut (dyn Future<Output = ()> + Send)>>,
+    ) -> V3RetryBackoffOutcome {
+        let wait = wait_before_candidate_attempt(
+            selected,
+            &self.failures,
+            health,
+            now_ms,
+            &mut self.retry_backoff_step,
+            residence_deadline,
+        );
+        Self::prepare_wait(wait, cancel).await
+    }
+
+    async fn prepare_wait<F>(
+        wait: F,
+        cancel: Option<Pin<&mut (dyn Future<Output = ()> + Send)>>,
+    ) -> V3RetryBackoffOutcome
+    where
+        F: Future<Output = V3RetryBackoffOutcome>,
+    {
+        match cancel {
+            Some(cancel) => tokio::select! {
+                biased;
+                _ = cancel => V3RetryBackoffOutcome::ClientDisconnected,
+                outcome = wait => outcome,
+            },
+            None => wait.await,
+        }
+    }
+
+    /// Caller must first finish governance and seal the complete business result.
+    pub(crate) fn settle_success(
+        &mut self,
+        receipt: &V3AttemptSuccessReceipt,
+        health: &V3ProviderFailureRuntimeHealth,
+        control: &V3RequestExecutionControl,
+        scope: &V3ProviderFailureSessionScope,
+        selected: &V3Target10ConcreteProviderSelected,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        health.record_provider_success_with_business_recovery(
+            control,
+            receipt,
+            scope,
+            &selected.candidate.provider_id,
+            &selected.candidate.interface_id,
+            Some(&selected.candidate.auth_alias),
+            Some(&selected.candidate.model_id),
+            now_ms,
+        )?;
+        self.remove_failure(selected);
+        self.busy_candidates.remove(&D::candidate_key(selected));
+        Ok(())
+    }
+}
+
+// Existing typed Error/Target APIs borrow the canonical failure map directly.
+// No second map or policy translation is introduced at that boundary.
+impl<D: V3WireDialect> Deref for V3UnifiedAttemptSkeleton<D> {
+    type Target = BTreeMap<String, u8>;
+    fn deref(&self) -> &Self::Target {
+        &self.failures
+    }
+}
+impl<D: V3WireDialect> DerefMut for V3UnifiedAttemptSkeleton<D> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.failures
+    }
+}
+
+#[cfg(test)]
+#[path = "unified_attempt/tests.rs"]
+mod tests;

@@ -1,10 +1,10 @@
 use crate::direct_response_hooks::{V3DirectResponseCompatBlock, V3DirectResponseCompatPlan};
+use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, normalize_v3_provider_sse_json_data_for_event_name,
     parse_v3_provider_sse_json_data, v3_feature_enabled_for_server, V3HubProviderWireProtocol,
     V3ProviderResponsesJsonFrameOutcome, V3RuntimeStreamObservation,
 };
-use crate::nodes::V3ProviderAttemptSseStream;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{
     V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
@@ -549,7 +549,7 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
 ) -> V3DirectSourceResult<V3ProviderSseStream> {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
-    let mut buffered = Vec::<Vec<u8>>::new();
+    let mut buffered = Vec::<bytes::Bytes>::new();
     // This is a deadline for the first semantic event, not a per-chunk idle
     // timer. Transport keepalives must preserve the client connection, but
     // must not extend a provider stream that never produces a semantic frame.

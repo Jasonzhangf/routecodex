@@ -65,7 +65,7 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                                         error,
                                     )
                                 });
-                            return Some((result, state));
+                            return Some((result.map(Into::into), state));
                         }
                     }
                     Some(Err(error)) => {
@@ -95,7 +95,7 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                             .map_err(|error| {
                                 runtime_source("V3DirectResp14ProviderProjectionPrepared", error)
                             });
-                        return Some((result, state));
+                        return Some((result.map(Into::into), state));
                     }
                 }
             }

@@ -1,4 +1,5 @@
 use crate::V3ProviderError;
+use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use std::fmt;
 use std::pin::Pin;
@@ -9,7 +10,7 @@ pub struct V3ProviderResponseHeader {
     pub value: Vec<u8>,
 }
 
-pub type V3ProviderSseStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, V3ProviderError>> + Send>>;
+pub type V3ProviderSseStream = Pin<Box<dyn Stream<Item = Result<Bytes, V3ProviderError>> + Send>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3ProviderResponseBodyKind {

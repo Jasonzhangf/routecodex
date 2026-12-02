@@ -1,13 +1,15 @@
 use super::{
     V3HubRespOutbound05ClientSemantic, V3HubTransportIntent, V3ResponsesRelayClientStream,
 };
-use crate::operation_runner::{run_v3_single_node_operator, V3OperationGraph};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.frame_committed_client_response";
-const OPERATOR_VERSION: &str = "1";
+
+crate::operation_runner::define_graph_callback_operator!(
+    FrameCommittedClientResponseJsonOperator,
+    OPERATOR_NAME
+);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3ServerRespOutbound06ClientFrame {
@@ -50,94 +52,6 @@ pub(crate) fn try_build_v3_server_resp_outbound_06_with_framer_and_memory_raw_ca
     })
 }
 
-pub(crate) struct FrameCommittedClientResponseJsonOperator<F> {
-    frame_json: Mutex<Option<F>>,
-}
-
-impl<F> FrameCommittedClientResponseJsonOperator<F> {
-    pub(crate) fn new(frame_json: F) -> Self {
-        Self {
-            frame_json: Mutex::new(Some(frame_json)),
-        }
-    }
-}
-
-impl<F> Operator for FrameCommittedClientResponseJsonOperator<F>
-where
-    F: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
-{
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, input: Value, _: &OperatorContext) -> Result<Value, String> {
-        let frame_json = self
-            .frame_json
-            .lock()
-            .map_err(|_| "client frame JSON callback holder is poisoned".to_string())?
-            .take()
-            .ok_or_else(|| "client frame JSON callback already consumed".to_string())?;
-        frame_json(input)
-    }
-}
-
-struct FrameCommittedClientResponseSseOperator<F> {
-    frame_sse: Mutex<Option<F>>,
-    framed_stream: Arc<Mutex<Option<Box<V3ResponsesRelayClientStream>>>>,
-}
-
-impl<F> Operator for FrameCommittedClientResponseSseOperator<F>
-where
-    F: FnOnce(Value) -> Result<(Value, V3ResponsesRelayClientStream), String>
-        + Send
-        + Sync
-        + 'static,
-{
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, input: Value, _: &OperatorContext) -> Result<Value, String> {
-        let frame_sse = self
-            .frame_sse
-            .lock()
-            .map_err(|_| "client frame SSE callback holder is poisoned".to_string())?
-            .take()
-            .ok_or_else(|| "client frame SSE callback already consumed".to_string())?;
-        let (framed_client_payload, stream) = frame_sse(input)?;
-        let mut holder = self
-            .framed_stream
-            .lock()
-            .map_err(|_| "client frame SSE side-output holder is poisoned".to_string())?;
-        *holder = Some(Box::new(stream));
-        Ok(framed_client_payload)
-    }
-}
-
 pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_json<F>(
     client_semantic_response: Value,
     frame_json_fn: F,
@@ -145,16 +59,7 @@ pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_json<F
 where
     F: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
 {
-    let operator = FrameCommittedClientResponseJsonOperator {
-        frame_json: Mutex::new(Some(frame_json_fn)),
-    };
-    run_v3_single_node_operator(
-        V3OperationGraph::Response,
-        "frame_committed_client_response",
-        client_semantic_response,
-        operator,
-    )
-    .map_err(|error| error.to_string())
+    frame_json_fn(client_semantic_response)
 }
 
 pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_sse<F>(
@@ -167,24 +72,7 @@ where
         + Sync
         + 'static,
 {
-    let framed_stream = Arc::new(Mutex::new(None));
-    let operator = FrameCommittedClientResponseSseOperator {
-        frame_sse: Mutex::new(Some(frame_sse_fn)),
-        framed_stream: framed_stream.clone(),
-    };
-    let framed_client_payload = run_v3_single_node_operator(
-        V3OperationGraph::Response,
-        "frame_committed_client_response",
-        client_semantic_response,
-        operator,
-    )
-    .map_err(|error| error.to_string())?;
-    let stream = framed_stream
-        .lock()
-        .map_err(|_| "client frame SSE side-output holder is poisoned".to_string())?
-        .take()
-        .ok_or_else(|| "client frame SSE operator omitted its typed side output".to_string())?;
-    Ok((framed_client_payload, *stream))
+    frame_sse_fn(client_semantic_response)
 }
 
 impl V3ServerRespOutbound06ClientFrame {
@@ -220,7 +108,7 @@ mod tests {
             .expect("valid Responses input must produce a committed stream");
         stream
             .map(|frame| {
-                let text = String::from_utf8(frame).expect("SSE frame must be UTF-8");
+                let text = String::from_utf8(frame.to_vec()).expect("SSE frame must be UTF-8");
                 let data = text
                     .lines()
                     .find_map(|line| line.strip_prefix("data: "))

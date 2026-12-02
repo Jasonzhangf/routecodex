@@ -459,7 +459,7 @@ fn prepend_refill_observations(
 
 async fn collect_direct_committed_sse(
     mut stream: crate::nodes::V3CommittedClientSseStream,
-) -> Vec<Vec<u8>> {
+) -> Vec<bytes::Bytes> {
     let mut chunks = Vec::new();
     while let Some(chunk) = stream.next().await {
         chunks.push(chunk);

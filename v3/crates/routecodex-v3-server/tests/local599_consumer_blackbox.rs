@@ -255,7 +255,7 @@ impl ResponsesTransport for Local599Transport {
                     illegal_transition: Some((from, error.to_string())),
                     state_after_release: state_after,
                 });
-                Err::<Vec<u8>, V3ProviderError>(error)
+                Err::<axum::body::Bytes, V3ProviderError>(error)
             },
         ));
         let raw = V3ProviderResp14Raw::from_sse(

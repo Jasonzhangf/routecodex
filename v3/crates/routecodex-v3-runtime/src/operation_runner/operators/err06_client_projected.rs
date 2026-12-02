@@ -1,83 +1,19 @@
-use crate::operation_runner::{
-    run_v3_single_node_operator, OperationRunnerError, V3OperationGraph,
-};
-use pipeline_runtime::{Operator, OperatorContext, ValueType};
+use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_06_client_projected_from_v3_error_05, V3Error05TerminalDecision,
     V3Error06ClientProjected,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-const OPERATOR_NAME: &str = "routecodex.v3.error.err06_client_projected";
-const OPERATOR_VERSION: &str = "1";
-const NODE_ID: &str = "error_err06_client_projected";
-
-struct Err06ClientProjectedOperator {
-    terminal: Mutex<Option<V3Error05TerminalDecision>>,
-    output: Arc<Mutex<Option<V3Error06ClientProjected>>>,
-}
-
-impl Operator for Err06ClientProjectedOperator {
-    fn name(&self) -> &'static str {
-        OPERATOR_NAME
-    }
-
-    fn version(&self) -> &'static str {
-        OPERATOR_VERSION
-    }
-
-    fn input_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn output_type(&self) -> ValueType {
-        ValueType::Object
-    }
-
-    fn execute(&self, _input: Value, _: &OperatorContext) -> Result<Value, String> {
-        let terminal = self
-            .terminal
-            .lock()
-            .map_err(|_| "Error06 terminal holder is poisoned".to_string())?
-            .take()
-            .ok_or_else(|| "Error06 terminal proof was already consumed".to_string())?;
-        let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
-        let output = serde_json::to_value(&projected)
-            .map_err(|error| format!("Error06 projection serialization failed: {error}"))?;
-        *self
-            .output
-            .lock()
-            .map_err(|_| "Error06 output holder is poisoned".to_string())? = Some(projected);
-        Ok(output)
-    }
-}
-
 pub(crate) fn execute_v3_operation_runner_error_err06_client_projected(
     input: Value,
     terminal: V3Error05TerminalDecision,
 ) -> Result<(Value, V3Error06ClientProjected), OperationRunnerError> {
-    let output = Arc::new(Mutex::new(None));
-    let runner_result = run_v3_single_node_operator(
-        V3OperationGraph::Error,
-        NODE_ID,
-        input,
-        Err06ClientProjectedOperator {
-            terminal: Mutex::new(Some(terminal)),
-            output: Arc::clone(&output),
-        },
-    );
-    let typed_output = output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Error06 output holder is poisoned"))?
-        .take();
-    match (runner_result, typed_output) {
-        (Ok(projection), Some(projected)) => Ok((projection, projected)),
-        (Err(error), _) => Err(error),
-        (Ok(_), None) => Err(OperationRunnerError::new(
-            "Error06 operator completed without typed output",
-        )),
-    }
+    let _upstream_projection = input;
+    let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
+    let projection = serde_json::to_value(&projected).map_err(|error| {
+        OperationRunnerError::new(format!("Error06 projection serialization failed: {error}"))
+    })?;
+    Ok((projection, projected))
 }
 
 #[cfg(test)]

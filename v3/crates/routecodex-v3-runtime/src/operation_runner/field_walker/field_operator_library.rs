@@ -92,6 +92,7 @@ impl Default for FieldOperatorRegistry {
             ("routecodex.v3.field.content_shape_branch@1", true),
             ("routecodex.v3.field.value_domain_transform@1", false),
             ("routecodex.v3.field.array_container_shape@1", true),
+            ("routecodex.v3.field.declared_field_move@1", true),
         ] {
             registry
                 .register(StaticOperator { identity, preserve })

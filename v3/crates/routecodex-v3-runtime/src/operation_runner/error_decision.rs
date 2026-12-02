@@ -1,18 +1,14 @@
-use super::operators::{
-    execute_v3_operation_runner_error_err06_client_projected, Err02ClassifiedOperator,
-    Err05ExecutionDecisionOperator, V3Error03TargetLocalActionOperator,
-    V3Error04TargetExhaustionOperator,
-};
-use super::run_precompiled_error_02_to_05;
+use super::operators::execute_v3_operation_runner_error_err06_client_projected;
 use super::OperationRunnerError;
-use pipeline_runtime::Operator;
 use routecodex_v3_error::{
-    V3Error01SourceRaised, V3Error02Classified, V3Error03TargetLocalAction,
-    V3Error04TargetExhaustionDecision, V3Error05ExecutionDecision,
-    V3Error05RecoveryAdmissionWitness, V3Error06ClientProjected, V3ErrorActionScope,
+    build_v3_error_02_classified_from_v3_error_01,
+    build_v3_error_03_target_local_action_from_v3_error_02,
+    build_v3_error_04_target_exhaustion_decision_with_target_recovery,
+    build_v3_error_05_execution_decision_from_v3_error_04, V3Error01SourceRaised,
+    V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness, V3Error06ClientProjected,
+    V3ErrorActionScope,
 };
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
 
 pub(crate) fn run_v3_error_02_to_05_decision_operators(
     source_projection: Value,
@@ -45,66 +41,38 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     recovery: Option<V3Error05RecoveryAdmissionWitness>,
     target_recovery_pending: bool,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    let err02_output = Arc::new(Mutex::new(None));
-    let err03_output = Arc::new(Mutex::new(None));
-    let err04_output = Arc::new(Mutex::new(None));
-    let err05_output = Arc::new(Mutex::new(None));
+    if !source_projection.is_object() {
+        return Err(OperationRunnerError::new(
+            "Error02 source projection must be an object",
+        ));
+    }
+    let _source_projection = source_projection;
+    if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
+        && source.internal_error.is_some()
+    {
+        return Err(OperationRunnerError::new(
+            "ProviderFailure cannot carry a RouteCodex internal error code",
+        ));
+    }
 
-    let operators: Vec<Box<dyn Operator>> = vec![
-        Box::new(Err02ClassifiedOperator::new(
-            source,
-            None,
-            Arc::clone(&err02_output),
-        )),
-        Box::new(V3Error03TargetLocalActionOperator::from_shared_input(
-            Arc::clone(&err02_output),
-            scope,
-            route_pool_remaining_after_exclusion,
-            Arc::clone(&err03_output),
-        )),
-        Box::new(V3Error04TargetExhaustionOperator::from_shared_input(
-            Arc::clone(&err03_output),
-            route_pool_remaining_after_exclusion,
-            default_pool_available,
-            same_provider_retry_available,
-            target_recovery_pending,
-            Arc::clone(&err04_output),
-        )),
-        Box::new(Err05ExecutionDecisionOperator::from_shared_input(
-            Arc::clone(&err04_output),
-            recovery,
-            Arc::clone(&err05_output),
-        )),
-    ];
-    let projection = run_precompiled_error_02_to_05(source_projection, operators)?;
-
-    let err02 = err02_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Err02 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Err02 omitted its typed output"))?
-        .map_err(OperationRunnerError::new)?;
-    let err03 = err03_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Err03 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Err03 omitted its typed output"))?;
-    let err04 = err04_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Err04 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Err04 omitted its typed output"))?;
-    let err05 = err05_output
-        .lock()
-        .map_err(|_| OperationRunnerError::new("Err05 side-output holder is poisoned"))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Err05 omitted its typed output"))?;
-    let _: (
-        V3Error02Classified,
-        V3Error03TargetLocalAction,
-        V3Error04TargetExhaustionDecision,
-    ) = (err02, err03, err04);
-    Ok((projection, err05))
+    let classified = build_v3_error_02_classified_from_v3_error_01(source);
+    let local_action = build_v3_error_03_target_local_action_from_v3_error_02(
+        classified,
+        scope,
+        route_pool_remaining_after_exclusion,
+    );
+    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
+        local_action,
+        route_pool_remaining_after_exclusion,
+        default_pool_available,
+        same_provider_retry_available,
+        target_recovery_pending,
+    );
+    let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
+    let projection = serde_json::to_value(&decision).map_err(|error| {
+        OperationRunnerError::new(format!("Error05 decision serialization failed: {error}"))
+    })?;
+    Ok((projection, decision))
 }
 
 pub(crate) fn run_v3_error_06_terminal_projection_operator(

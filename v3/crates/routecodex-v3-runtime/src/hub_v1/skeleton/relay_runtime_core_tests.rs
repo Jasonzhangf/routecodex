@@ -1,5 +1,12 @@
 use super::*;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
+
+fn provider_sse_bytes<S>(source: S) -> routecodex_v3_provider_responses::V3ProviderSseStream
+where
+    S: Stream<Item = Result<bytes::Bytes, V3ProviderError>> + Send + 'static,
+{
+    Box::pin(source.map(|item| item.map(Into::into)))
+}
 
 /// provider SSE 空流：guard 必须 fail-fast 返回 Transport 错误（进入错误链切 provider），
 /// 而不是让客户端收到 200 后流立即结束的半截响应。
@@ -23,13 +30,13 @@ async fn guard_rejects_empty_sse_stream() {
 #[tokio::test]
 async fn guard_accepts_first_frame_and_replays_it() {
     let stream: routecodex_v3_provider_responses::V3ProviderSseStream =
-            Box::pin(futures_util::stream::iter(vec![
-                Ok(b"data: {\"type\":\"response.created\",\"response\":{}}\n\n".to_vec()),
+            provider_sse_bytes(futures_util::stream::iter(vec![
+                Ok(b"data: {\"type\":\"response.created\",\"response\":{}}\n\n".to_vec().into()),
                 Ok(
                     b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n"
-                        .to_vec(),
+                        .to_vec().into(),
                 ),
-                Ok(b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec()),
+                Ok(b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n".to_vec().into()),
             ]));
     let mut guarded = guard_relay_sse_first_frame(
         "req-ok",
@@ -221,8 +228,10 @@ async fn guard_rejects_zero_first_frame_timeout() {
 #[tokio::test]
 async fn guard_rejects_chat_shape_from_responses_provider_before_client_commit() {
     let stream: routecodex_v3_provider_responses::V3ProviderSseStream =
-        Box::pin(futures_util::stream::iter(vec![Ok(
-            b"data: {\"id\":\"chatcmpl_1\",\"choices\":[]}\n\n".to_vec(),
+        provider_sse_bytes(futures_util::stream::iter(vec![Ok(
+            b"data: {\"id\":\"chatcmpl_1\",\"choices\":[]}\n\n"
+                .to_vec()
+                .into(),
         )]));
     let result = guard_relay_sse_first_frame(
         "req-protocol-mismatch",
@@ -243,9 +252,11 @@ async fn guard_rejects_chat_shape_from_responses_provider_before_client_commit()
 #[tokio::test]
 async fn guard_rejects_late_malformed_responses_frame_before_client_output() {
     let stream: routecodex_v3_provider_responses::V3ProviderSseStream =
-        Box::pin(futures_util::stream::iter(vec![
-            Ok(b"data: {\"type\":\"response.created\",\"response\":{}}\n\n".to_vec()),
-            Ok(b"data: {\"choices\":[]}\n\n".to_vec()),
+        provider_sse_bytes(futures_util::stream::iter(vec![
+            Ok(b"data: {\"type\":\"response.created\",\"response\":{}}\n\n"
+                .to_vec()
+                .into()),
+            Ok(b"data: {\"choices\":[]}\n\n".to_vec().into()),
         ]));
     let result = guard_relay_sse_first_frame(
         "req-late-protocol-mismatch",
@@ -266,9 +277,9 @@ async fn guard_rejects_late_malformed_responses_frame_before_client_output() {
 #[tokio::test]
 async fn guard_idle_passes_through_chunks_until_eof() {
     let stream: routecodex_v3_provider_responses::V3ProviderSseStream =
-        Box::pin(futures_util::stream::iter(vec![
-            Ok(b"data: a\n\n".to_vec()),
-            Ok(b"data: b\n\n".to_vec()),
+        provider_sse_bytes(futures_util::stream::iter(vec![
+            Ok(b"data: a\n\n".to_vec().into()),
+            Ok(b"data: b\n\n".to_vec().into()),
         ]));
     let mut guarded = guard_v3_provider_sse_idle(
         "req-idle-ok",
@@ -331,7 +342,7 @@ async fn guard_idle_times_out_on_hung_stream() {
 #[tokio::test]
 async fn guard_idle_times_out_after_first_frame() {
     let stream: routecodex_v3_provider_responses::V3ProviderSseStream = Box::pin(
-        futures_util::stream::iter(vec![Ok(b"data: first\n\n".to_vec())])
+        futures_util::stream::iter(vec![Ok(b"data: first\n\n".to_vec().into())])
             .chain(futures_util::stream::pending()),
     );
     let mut guarded = guard_v3_provider_sse_idle(
@@ -365,12 +376,14 @@ async fn relay_attempt_deadline_only_guards_first_frame() {
     let first = b"data: response.created\n\n".to_vec();
     let terminal = b"data: response.completed\n\n".to_vec();
     let delayed_terminal = terminal.clone();
-    let stream = Box::pin(futures_util::stream::iter([Ok(first.clone())]).chain(
-        futures_util::stream::once(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            Ok(delayed_terminal)
-        }),
-    ));
+    let stream = Box::pin(
+        futures_util::stream::iter([Ok(bytes::Bytes::from(first.clone()))]).chain(
+            futures_util::stream::once(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                Ok(bytes::Bytes::from(delayed_terminal))
+            }),
+        ),
+    );
     let mut stream = guard_v3_provider_sse_attempt_deadline(
         "req-residence-deadline",
         "provider-1",
@@ -400,7 +413,9 @@ async fn provider_raw_sse_observation_is_preserved_on_side_channel() {
     let observation = V3RuntimeStreamObservation::default();
     let stream: routecodex_v3_provider_responses::V3ProviderSseStream =
         Box::pin(futures_util::stream::iter(vec![Ok(
-            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"semantic\"}\n\n".to_vec(),
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"semantic\"}\n\n"
+                .to_vec()
+                .into(),
         )]));
     let mut observed = observe_v3_provider_sse(
         stream,
@@ -411,7 +426,7 @@ async fn provider_raw_sse_observation_is_preserved_on_side_channel() {
     );
 
     assert_eq!(
-        observed.next().await.unwrap().unwrap(),
+        observed.next().await.unwrap().unwrap().as_ref(),
         b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"semantic\"}\n\n"
     );
     assert_eq!(

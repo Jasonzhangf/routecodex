@@ -337,14 +337,14 @@ async fn direct_sse_thinking_tag_consumer_buffers_split_transport_chunks_until_t
     );
     let chunks = input
         .chunks(7)
-        .map(|chunk| Ok(chunk.to_vec()))
+        .map(|chunk| Ok(bytes::Bytes::copy_from_slice(chunk)))
         .collect::<Vec<_>>();
     let mut output = wrap_v3_direct_responses_thinking_tag_consumer_stream(
         V3ProviderAttemptSseStream::new(Box::pin(futures_util::stream::iter(chunks))),
     );
 
     let first = output.next().await.expect("terminal output").unwrap();
-    let text = String::from_utf8(first).unwrap();
+    let text = String::from_utf8(first.to_vec()).unwrap();
     assert!(
         text.contains("response.reasoning_summary_text.delta"),
         "{text}"
