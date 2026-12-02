@@ -966,14 +966,35 @@ where
         // as if no response had arrived. A branch below that can read a body
         // replaces this with the fuller witness.
         last_external_http = Some(crate::hub_v1::external_http_witness_head(&provider_raw));
+        let mut json_has_source_summary = false;
         if let Some(body) = provider_raw.json_body() {
-            provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response") || crate::attempt_recovery::diagnostics_triggered(&request_execution_control)).then(|| json!({
-                "status": provider_raw.status(),
-                "providerId": provider_raw.provider_id(),
-                "bodyKind": "json",
-                "body": serde_json::from_slice::<serde_json::Value>(body)
-                    .unwrap_or_else(|_| json!({"rawBody": String::from_utf8_lossy(body)})),
-            }));
+            if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
+                json_has_source_summary =
+                    crate::hub_v1::has_v3_source_explicit_nonempty_summary(&parsed);
+                provider_response_snapshot =
+                    (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
+                        || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
+                    .then(|| {
+                        json!({
+                            "status": provider_raw.status(),
+                            "providerId": provider_raw.provider_id(),
+                            "bodyKind": "json",
+                            "body": parsed,
+                        })
+                    });
+            } else {
+                provider_response_snapshot =
+                    (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
+                        || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
+                    .then(|| {
+                        json!({
+                            "status": provider_raw.status(),
+                            "providerId": provider_raw.provider_id(),
+                            "bodyKind": "json",
+                            "body": json!({"rawBody": String::from_utf8_lossy(body)}),
+                        })
+                    });
+            }
         }
         if provider_raw.status() >= 400 {
             let provider_status = provider_raw.status();
@@ -1797,6 +1818,10 @@ where
                 generation,
                 &attempt_success_receipt,
             );
+        }
+        if json_has_source_summary {
+            bind_direct_sse_stream_observation(&mut response_projection.stream_observation)
+                .record_source_summary_observed();
         }
         return V3ResponsesDirectRuntimeOutput {
             client_payload,
