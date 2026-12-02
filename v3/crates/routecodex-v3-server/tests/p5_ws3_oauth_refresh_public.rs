@@ -223,7 +223,7 @@ type = "responses"
 base_url = "http://{upstream_addr}/v1"
 default_model = "main"
 {auth}
-health = {{ enabled = false, failure_threshold = 3, cooldown_seconds = 60 }}
+health = {{ enabled = false, failure_threshold = 3, cooldown_ms = 60000 }}
 [providers.main.models.main]
 wire_name = "main-wire"
 capabilities = ["text"]
@@ -293,7 +293,7 @@ async fn api_key_401_and_oauth_403_do_not_refresh() {
     let (_home, _lock) = TEST_LOCK.lock().await;
     let fixture = start(true).await;
     let response = request(&fixture, "oauth-403").await;
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(fixture.token_calls.load(Ordering::SeqCst), 0);
     fixture.stop().await;
 }

@@ -170,7 +170,9 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
     let listener = format!(
         "{}:{:?}",
         scope.server_id(),
-        scope.transport_handoff_scope()
+        scope
+            .transport_handoff_scope()
+            .map(|(_, port, generation)| (port, generation))
     );
     let learned = health
         .learned_compat

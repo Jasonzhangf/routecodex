@@ -106,7 +106,8 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     *flight_record_control
         .lock()
         .expect("flight record control custody") = Some(ingress_control.clone());
-    ingress_control.scope_flight_record(async move {
+    ingress_control
+        .scope_flight_record(Box::pin(async move {
     let request_console_identity =
         resolve_v3_console_log_identity_from_parts(&request_headers, &payload, &request_id);
     if let Some(client_disconnect_slot) = &client_disconnect_slot {
@@ -994,7 +995,8 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             request_console_project_path.as_deref(),
         )
     }
-    }).await
+    }))
+    .await
 }
 
 #[path = "endpoint_trace.rs"]

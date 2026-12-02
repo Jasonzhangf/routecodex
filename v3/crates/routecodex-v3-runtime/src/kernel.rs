@@ -1122,19 +1122,32 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         let provider_status = provider_raw.status();
         trace.push("V3ProviderResp14Raw");
         let mut provider_response_snapshot = None;
+        let mut json_has_source_summary = false;
         if let Some(body) = provider_raw.json_body() {
-            provider_response_snapshot =
-                (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
-                    || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
-                .then(|| {
+            let capture_snapshot =
+                crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
+                    || crate::attempt_recovery::diagnostics_triggered(&request_execution_control);
+            if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
+                json_has_source_summary =
+                    crate::hub_v1::has_v3_source_explicit_nonempty_summary(&parsed);
+                provider_response_snapshot = capture_snapshot.then(|| {
                     json!({
                         "status": provider_raw.status(),
                         "providerId": provider_raw.provider_id(),
                         "bodyKind": "json",
-                        "body": serde_json::from_slice::<serde_json::Value>(body)
-                            .unwrap_or_else(|_| json!({"rawBody": String::from_utf8_lossy(body)})),
+                        "body": parsed,
                     })
                 });
+            } else {
+                provider_response_snapshot = capture_snapshot.then(|| {
+                    json!({
+                        "status": provider_raw.status(),
+                        "providerId": provider_raw.provider_id(),
+                        "bodyKind": "json",
+                        "body": json!({"rawBody": String::from_utf8_lossy(body)}),
+                    })
+                });
+            }
             // The real upstream response is retained even when it is not
             // eligible for client projection (bug `705d624` keeps HTTP 502 out
             // of any client response). Evidence capture is decoupled from that
@@ -1761,6 +1774,10 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             {
                 history.record_success(&attempt_success_receipt, images);
             }
+        }
+        if json_has_source_summary {
+            bind_direct_sse_stream_observation(&mut response_projection.stream_observation)
+                .record_source_summary_observed();
         }
         return V3ResponsesDirectRuntimeOutput {
             observability: Some(observability),

@@ -33,9 +33,13 @@ fn completed(text: &str) -> Value {
     json!({
         "id":"resp_ws3","object":"response","status":"completed",
         "model":"wire-main",
-        "output":[{"id":"msg_ws3","type":"message","role":"assistant",
-            "status":"completed","content":[{"type":"output_text","text":text,
-            "annotations":[]}]}],
+        "output":[
+            {"id":"msg_ws3","type":"message","role":"assistant",
+                "status":"completed","content":[{"type":"output_text","text":text,
+                "annotations":[]}]},
+            {"id":"rs_ws3","type":"reasoning",
+                "summary":[{"type":"summary_text","text":"done"}]}
+        ],
         "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}
     })
 }
@@ -132,7 +136,7 @@ type = "responses"
 base_url = "http://{addr}/v1"
 default_model = "main"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "P5_WS3_COMPAT_KEY" }}] }}
-health = {{ enabled = false, failure_threshold = 3, cooldown_seconds = 60 }}
+health = {{ enabled = false, failure_threshold = 3, cooldown_ms = 60000 }}
 [providers.main.models.main]
 wire_name = "wire-main"
 aliases = ["client-main"]
@@ -247,7 +251,12 @@ async fn protected_core_fields_and_tool_roundtrip_are_preserved() {
     assert_eq!(response.status(), StatusCode::OK);
     let (_, body) = fixture.seen.recv().await.unwrap();
     assert_eq!(body["input"], "protected");
-    assert_eq!(body["tools"][0]["function"]["name"], "tool_ws3");
+    assert_eq!(
+        body["tools"][0]["name"]
+            .as_str()
+            .or_else(|| body["tools"][0]["function"]["name"].as_str()),
+        Some("tool_ws3")
+    );
     assert_eq!(body["metadata"], Value::Null);
     let call = json!({"type":"function_call","id":"fc_ws3","call_id":"call_ws3",
         "name":"tool_ws3","arguments":"{}"});

@@ -141,7 +141,7 @@ type = "responses"
 base_url = "http://{addr}/v1"
 default_model = "main"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "P5_WS3_FLIGHT_KEY" }}] }}
-health = {{ enabled = false, failure_threshold = 3, cooldown_seconds = 60 }}
+health = {{ enabled = false, failure_threshold = 3, cooldown_ms = 60000 }}
 [providers.main.models.main]
 wire_name = "main-wire"
 capabilities = ["text"]
@@ -151,7 +151,7 @@ type = "responses"
 base_url = "http://{addr}/v1"
 default_model = "main"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "P5_WS3_FLIGHT_KEY" }}] }}
-health = {{ enabled = false, failure_threshold = 3, cooldown_seconds = 60 }}
+health = {{ enabled = false, failure_threshold = 3, cooldown_ms = 60000 }}
 [providers.backup.models.main]
 wire_name = "main-wire"
 capabilities = ["text"]
