@@ -43,6 +43,7 @@ fn manifest() -> V3Config05ManifestPublished {
         providers: BTreeMap::from([(
             "prov".into(),
             V3ProviderManifest {
+                account_rotation: None,
                 id: "prov".into(),
                 enabled: true,
                 provider_type: "responses".into(),

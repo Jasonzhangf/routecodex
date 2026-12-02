@@ -5949,6 +5949,7 @@ async fn p6_models_endpoint_single_provider_model_pair_advanced_stateful_capabil
     manifest.providers.insert(
         "other".to_string(),
         routecodex_v3_config::V3ProviderManifest {
+            account_rotation: None,
             id: "other".to_string(),
             default_model: "other-model".to_string(),
             models: std::collections::BTreeMap::from([

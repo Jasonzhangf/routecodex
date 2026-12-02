@@ -245,6 +245,7 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
             attempts: 1,
             default_floor_protected: false,
             active_selection: None,
+            account_rotation: None,
         };
         match build_v3_execution_11_protocol_decision_from_v3_target_10(
             selected,

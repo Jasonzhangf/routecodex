@@ -2,6 +2,93 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+/// The concrete external operation that is about to poll its network future.
+/// This is control-plane state only and is never serialized into a provider
+/// request or a client response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ProviderTransportSendGuardStage {
+    HttpRequest,
+    WebSocketHandshake,
+    WebSocketBusinessFrame,
+}
+
+/// A typed, request-scoped rejection from the Runtime-owned send guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3ProviderTransportSendGuardError {
+    pub reason: String,
+}
+
+impl std::fmt::Display for V3ProviderTransportSendGuardError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for V3ProviderTransportSendGuardError {}
+
+/// Runtime supplies this callback after capturing the listener-local Target
+/// generation. Provider transport invokes it only at the actual external I/O
+/// boundaries; the transport does not know or retain Target state.
+#[derive(Clone)]
+pub struct V3ProviderTransportSendGuard {
+    check: Arc<
+        dyn Fn(V3ProviderTransportSendGuardStage) -> Result<(), V3ProviderTransportSendGuardError>
+            + Send
+            + Sync,
+    >,
+}
+
+impl std::fmt::Debug for V3ProviderTransportSendGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("V3ProviderTransportSendGuard")
+            .finish_non_exhaustive()
+    }
+}
+
+impl V3ProviderTransportSendGuard {
+    pub fn new<F>(check: F) -> Self
+    where
+        F: Fn(V3ProviderTransportSendGuardStage) -> Result<(), V3ProviderTransportSendGuardError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            check: Arc::new(check),
+        }
+    }
+
+    pub(crate) fn check(
+        &self,
+        stage: V3ProviderTransportSendGuardStage,
+    ) -> Result<(), V3ProviderTransportSendGuardError> {
+        (self.check)(stage)
+    }
+}
+
+pub(crate) fn start_provider_send(
+    request_id: &str,
+    provider_id: &str,
+    stage: V3ProviderTransportSendGuardStage,
+    attempt_control: Option<&V3ProviderTransportAttemptControl>,
+    guard: Option<&V3ProviderTransportSendGuard>,
+) -> Result<(), crate::V3ProviderError> {
+    if let Some(guard) = guard {
+        guard
+            .check(stage)
+            .map_err(|error| crate::V3ProviderError::NotSent {
+                request_id: request_id.to_string(),
+                provider_id: provider_id.to_string(),
+                reason: error.reason,
+            })?;
+    }
+    if let Some(attempt_control) = attempt_control {
+        attempt_control.mark_send_started();
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum V3ProviderTransportKind {
     Http,

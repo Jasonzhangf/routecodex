@@ -726,35 +726,15 @@ where
                 )
             }
         }
-        send_attempts = match attempt_budget.admit_transport_attempt() {
-            Ok(attempts) => attempts,
-            Err(error) => {
-                if let Err(release_error) = C::release_after_error(
-                    &control,
-                    manifest,
-                    C::server_id(&standardized),
-                    &standardized,
-                    C::request_id(&standardized),
-                    &mut trace,
-                ) {
-                    return error_output(
-                        release_error,
-                        trace,
-                        &crate::hooks::register_responses_direct_hooks(),
-                    );
-                }
-                return direct_runtime_helpers_stream::source_failure_output(
-                    direct_runtime_helpers_stream::direct_attempt_budget_error_source(error),
-                    last_external_http.clone(),
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
-                );
-            }
-        };
         runtime_timing.start_external_nonfatal(C::request_id(&standardized), "direct_send");
-        last_external_http = None;
-        request_execution_control.begin_actual_send();
-        let provider_raw = match tokio::time::timeout(
+        use crate::provider_failure_runtime_policy::account_rotation;
+        let (transport_request, rotation_started) = account_rotation::bind_dispatch(
+            transport_request,
+            C::policy_target(&policy),
+            active_keys.as_ref(),
+            &request_execution_control,
+        );
+        let mut transport_result = tokio::time::timeout(
             crate::kernel::default_transport::responses_direct_transport_send_timeout(
                 manifest,
                 &C::policy_target(&policy).candidate.provider_id,
@@ -770,7 +750,60 @@ where
                 reason: crate::kernel::default_transport::V3_DIRECT_TRANSPORT_HANG_REASON
                     .to_string(),
             })
-        }) {
+        });
+        match account_rotation::observe_dispatch_result(
+            &mut transport_result,
+            C::policy_target(&policy),
+            active_keys.as_deref(),
+            &request_execution_control,
+            rotation_started.as_deref(),
+            &mut failed_candidates,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                runtime_timing
+                    .finish_external_nonfatal(C::request_id(&standardized), "direct_send");
+                continue;
+            }
+            Err(error) => {
+                return direct_runtime_helpers_stream::source_failure_output(
+                    runtime_source("V3ProviderHealthStateMutated", error),
+                    last_external_http,
+                    trace,
+                    &crate::hooks::register_responses_direct_hooks(),
+                )
+            }
+        }
+        let dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
+        if dispatched {
+            last_external_http = None;
+            send_attempts = match attempt_budget.admit_transport_attempt() {
+                Ok(attempts) => attempts,
+                Err(error) => {
+                    if let Err(release_error) = C::release_after_error(
+                        &control,
+                        manifest,
+                        C::server_id(&standardized),
+                        &standardized,
+                        C::request_id(&standardized),
+                        &mut trace,
+                    ) {
+                        return error_output(
+                            release_error,
+                            trace,
+                            &crate::hooks::register_responses_direct_hooks(),
+                        );
+                    }
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        direct_runtime_helpers_stream::direct_attempt_budget_error_source(error),
+                        None,
+                        trace,
+                        &crate::hooks::register_responses_direct_hooks(),
+                    );
+                }
+            };
+        }
+        let provider_raw = match transport_result {
             Ok(raw) => raw,
             Err(error) => {
                 let failed_attempt_evidence = {
@@ -832,7 +865,7 @@ where
                         &crate::hooks::register_responses_direct_hooks(),
                     );
                 }
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
+                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
                         failure_session_scope: &direct_failure_session_scope,
@@ -850,7 +883,8 @@ where
                     },
                     active_keys.as_deref(),
                     active_episode.as_mut(),
-                    last_external_http.as_ref(),
+                    last_external_http.as_ref().filter(|_| dispatched),
+                    dispatched,
                 )
                 .await
                 {

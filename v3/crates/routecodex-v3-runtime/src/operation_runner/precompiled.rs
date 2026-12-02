@@ -1,7 +1,7 @@
 use super::{OperationRunnerError, REQUEST_GRAPH_JSON};
 use pipeline_runtime::{
-    ArcId, Cancellation, CompiledGraph, Graph, Identity, Operator, OperatorContext, Registry,
-    Runtime, ValueType,
+    ArcId, Cancellation, CompiledGraph, Event, Graph, Identity, Operator, OperatorContext,
+    Registry, Runtime, ValueType,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -59,9 +59,11 @@ impl V3OperationGraph {
     }
 }
 
-#[derive(Clone)]
 struct PreparedNode {
     slot: Arc<ScopedOperatorSlot>,
+    graph: CompiledGraph,
+    input_arc: ArcId,
+    output_arc: ArcId,
 }
 
 struct ScopedOperatorSlot {
@@ -242,8 +244,16 @@ impl PreparedOperationRunner {
                             node.operator, node.operator_version
                         ))
                     })?;
-                pipeline_runtime::compile(prepared, &registry, &BTreeSet::new())?;
-                nodes.insert((kind, node.id.clone()), PreparedNode { slot });
+                let graph = pipeline_runtime::compile(prepared, &registry, &BTreeSet::new())?;
+                nodes.insert(
+                    (kind, node.id.clone()),
+                    PreparedNode {
+                        slot,
+                        graph,
+                        input_arc: node.inputs[0].clone(),
+                        output_arc: node.output.id.clone(),
+                    },
+                );
             }
         }
 
@@ -475,6 +485,43 @@ pub fn run_precompiled_request_graph(
     operators: Vec<Box<dyn Operator>>,
 ) -> Result<Value, OperationRunnerError> {
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Request, input, operators)
+}
+
+pub(super) fn run_precompiled_request_node(
+    node_id: &'static str,
+    input: Value,
+    operator: Box<dyn Operator>,
+    trace: Option<&mut Vec<&'static str>>,
+) -> Result<Value, OperationRunnerError> {
+    let kind = V3OperationGraph::Request;
+    let node = precompiled_runner()?
+        .nodes
+        .get(&(kind, node_id.to_owned()))
+        .ok_or_else(|| OperationRunnerError::new(format!("unknown request node {node_id}")))?;
+    let execution_id = next_execution_id(kind, node_id);
+    node.slot.bind(&execution_id, operator)?;
+    let _bound = BoundSlots {
+        execution_id: execution_id.clone(),
+        slots: vec![Arc::clone(&node.slot)],
+    };
+    let mut result = Runtime::new(BTreeSet::new()).run(
+        &node.graph,
+        graph_identity(&node.graph, execution_id),
+        HashMap::from([(node.input_arc.clone(), input)]),
+        &Cancellation::default(),
+    )?;
+    if let Some(trace) = trace {
+        if result.journal.iter().any(|event| {
+            matches!(event, Event::NodeCompleted { node_id: completed, .. } if completed == node_id)
+        }) {
+            trace.push(node_id);
+        }
+    }
+    result
+        .outputs
+        .remove(&node.output_arc)
+        .map(|output| output.payload)
+        .ok_or_else(|| OperationRunnerError::new(format!("request node {node_id} has no output")))
 }
 
 pub fn run_precompiled_response_graph(

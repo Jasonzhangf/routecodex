@@ -259,6 +259,7 @@ fn manifest_with_direct_provider() -> V3Config05ManifestPublished {
     manifest.providers.insert(
         "prov".into(),
         V3ProviderManifest {
+            account_rotation: None,
             id: "prov".into(),
             enabled: true,
             provider_type: "responses".into(),
@@ -1650,6 +1651,7 @@ fn no_implicit_capability_pool_without_configured_pool() {
     manifest.providers.insert(
         "mm".into(),
         V3ProviderManifest {
+            account_rotation: None,
             id: "mm".into(),
             enabled: true,
             provider_type: "anthropic".into(),

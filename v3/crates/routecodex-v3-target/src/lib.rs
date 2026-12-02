@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 mod active_keys;
 pub use active_keys::*;
+mod account_rotation;
+pub use account_rotation::V3ProviderAccountSelection;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3Target08KindClassified {
@@ -89,6 +91,7 @@ pub struct V3Target09CandidateSetExpanded {
     pub provider_priority_schedule: routecodex_v3_config::V3ProviderPriorityScheduleAuthoringConfig,
     pub route_pool_tier_priorities: BTreeMap<String, Vec<i32>>,
     pub active_pools: BTreeMap<String, V3ActiveKeyPool>,
+    pub account_rotation_initial_aliases: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +110,7 @@ pub struct V3Target10ConcreteProviderSelected {
     pub attempts: usize,
     pub default_floor_protected: bool,
     pub active_selection: Option<V3ActiveKeySelection>,
+    pub account_rotation: Option<V3ProviderAccountSelection>,
     pub occurrence: V3TargetOccurrence,
 }
 
@@ -260,6 +264,7 @@ struct EligibleOccurrence<'a> {
     index: usize,
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
+    account_rotation: Option<V3ProviderAccountSelection>,
     projection: V3ProviderSchedulingProjection,
     bucket: (
         std::cmp::Reverse<u8>,
@@ -306,8 +311,14 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
         let mut observed = BTreeMap::<(String, usize, usize), BTreeSet<V3ActiveKeyIdentity>>::new();
-        let (eligible, _) =
-            self.eligible_occurrences(expanded, scheduling, now_ms, attempt_counts, active);
+        let (eligible, _) = self.eligible_occurrences(
+            expanded,
+            scheduling,
+            now_ms,
+            attempt_counts,
+            active,
+            active.map(|context| context.state),
+        );
         for item in eligible {
             let occurrence = item.occurrence;
             observed
@@ -341,14 +352,39 @@ impl V3TargetInterpreter {
         now_ms: u64,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
+        account_state: Option<&V3ActiveKeySelectionState>,
     ) -> (Vec<EligibleOccurrence<'a>>, Vec<String>) {
+        let rotation = account_state.map_or_else(BTreeMap::new, |state| {
+            state.preview_provider_accounts(
+                expanded.account_rotation_initial_aliases.keys(),
+                std::time::Instant::now(),
+            )
+        });
+        let account_allowed = |candidate: &V3TargetCandidate| {
+            expanded
+                .account_rotation_initial_aliases
+                .get(&candidate.provider_id)
+                .is_none_or(|initial| {
+                    rotation.get(&candidate.provider_id).map_or_else(
+                        || account_state.is_none() && candidate.auth_alias == *initial,
+                        |selection| selection.alias() == candidate.auth_alias,
+                    )
+                })
+        };
         let indices = expanded
             .candidates
             .iter()
             .enumerate()
+            .filter(|(_, candidate)| account_allowed(candidate))
             .map(|(index, candidate)| (candidate.active_key_identity(), index))
             .collect::<BTreeMap<_, _>>();
-        let admitted_count = Self::admitted_candidate_count(expanded, now_ms);
+        let admitted_count = expanded
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                account_allowed(candidate) && Self::candidate_admitted(candidate, now_ms)
+            })
+            .count();
         let mut eligible = Vec::new();
         let mut unavailable = Vec::new();
         let mut record_unavailable = |reason: String| {
@@ -444,6 +480,7 @@ impl V3TargetInterpreter {
                 candidate,
                 occurrence,
                 projection,
+                rotation.get(&candidate.provider_id).cloned(),
                 attempt_count,
                 0,
                 now_ms,
@@ -505,6 +542,7 @@ impl V3TargetInterpreter {
                     candidate,
                     occurrence,
                     projection,
+                    rotation.get(&candidate.provider_id).cloned(),
                     attempt_count,
                     cooldown_until_ms,
                     now_ms,
@@ -522,6 +560,7 @@ impl V3TargetInterpreter {
         candidate: &'a V3TargetCandidate,
         occurrence: &'a V3TargetOccurrence,
         mut projection: V3ProviderSchedulingProjection,
+        account_rotation: Option<V3ProviderAccountSelection>,
         attempt_count: u8,
         cooldown_until_ms: u64,
         now_ms: u64,
@@ -554,6 +593,7 @@ impl V3TargetInterpreter {
             index,
             candidate,
             occurrence,
+            account_rotation,
             projection,
             bucket,
         }
@@ -775,6 +815,14 @@ impl V3TargetInterpreter {
         if candidates.is_empty() {
             return Err(V3TargetError::EstimatedTurnLimitReached);
         }
+        let account_rotation_initial_aliases = candidates
+            .iter()
+            .filter_map(|candidate| {
+                let provider = manifest.providers.get(&candidate.provider_id)?;
+                let initial = provider.account_rotation.as_ref()?.members.first()?;
+                Some((candidate.provider_id.clone(), initial.clone()))
+            })
+            .collect();
         Ok(V3Target09CandidateSetExpanded {
             route: classified.route,
             candidates,
@@ -782,6 +830,7 @@ impl V3TargetInterpreter {
             provider_priority_schedule,
             route_pool_tier_priorities,
             active_pools,
+            account_rotation_initial_aliases,
         })
     }
 
@@ -955,6 +1004,7 @@ impl V3TargetInterpreter {
             now_ms,
             deterministic_sample,
             active,
+            active.map(|context| context.state),
             attempt_counts,
         )
     }
@@ -974,6 +1024,7 @@ impl V3TargetInterpreter {
             now_ms,
             deterministic_sample,
             active,
+            active.map(|context| context.state),
             &attempt_counts,
         )
     }
@@ -986,6 +1037,7 @@ impl V3TargetInterpreter {
         now_ms: u64,
         deterministic_sample: u64,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
+        account_state: Option<&V3ActiveKeySelectionState>,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
         if let Some(context) = active {
@@ -1005,8 +1057,14 @@ impl V3TargetInterpreter {
                     .expect("compiled active pool policy");
             }
         }
-        let (mut eligible, mut unavailable) =
-            self.eligible_occurrences(&expanded, scheduling, now_ms, attempt_counts, active);
+        let (mut eligible, mut unavailable) = self.eligible_occurrences(
+            &expanded,
+            scheduling,
+            now_ms,
+            attempt_counts,
+            active,
+            account_state,
+        );
         while let Some(best) = eligible.iter().map(|item| item.bucket).max() {
             let pool_id = eligible
                 .iter()
@@ -1087,6 +1145,7 @@ impl V3TargetInterpreter {
                 attempts: item.index + 1,
                 default_floor_protected: false,
                 active_selection,
+                account_rotation: item.account_rotation.clone(),
             });
         }
         Err(V3TargetExhaustion {
@@ -1149,6 +1208,18 @@ impl V3TargetInterpreter {
         availability: &R,
         now_ms: u64,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
+        self.preview_available(expanded, availability, now_ms, None)
+    }
+
+    /// Dry-run observes the listener's current account without consuming a
+    /// queue turn, starting a period, or advancing the shared cursor.
+    pub fn preview_available<R: V3ProviderAvailabilityReader>(
+        &self,
+        expanded: V3Target09CandidateSetExpanded,
+        availability: &R,
+        now_ms: u64,
+        account_state: Option<&V3ActiveKeySelectionState>,
+    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
         let scheduling = V3AvailabilitySchedulingAdapter::new(availability);
         let normalize = |candidates: &mut Vec<String>| {
             for unavailable in candidates {
@@ -1174,11 +1245,14 @@ impl V3TargetInterpreter {
             }
         };
         let deterministic_sample = legacy_selection_sample(&expanded);
-        match self.select_available_with_health(
+        match self.select_available_with_health_inner_with_attempts(
             expanded.clone(),
             &scheduling,
             now_ms,
             deterministic_sample,
+            None,
+            account_state,
+            &BTreeMap::new(),
         ) {
             Ok(mut selected) => {
                 normalize(&mut selected.unavailable_candidates);

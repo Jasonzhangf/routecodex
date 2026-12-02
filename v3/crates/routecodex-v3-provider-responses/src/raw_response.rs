@@ -162,6 +162,18 @@ impl V3ProviderResp14Raw {
         }
     }
 
+    pub fn observe_sse_errors(&mut self, observe: impl Fn(&V3ProviderError) + Send + 'static) {
+        if let V3ProviderResponseBody::Sse(stream) = &mut self.body {
+            let original = std::mem::replace(stream, Box::pin(futures_util::stream::empty()));
+            *stream = Box::pin(original.map(move |item| {
+                if let Err(error) = &item {
+                    observe(error);
+                }
+                item
+            }));
+        }
+    }
+
     pub fn into_body(self) -> V3ProviderResponseBody {
         self.body
     }

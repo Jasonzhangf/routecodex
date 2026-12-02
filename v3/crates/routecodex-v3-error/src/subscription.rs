@@ -120,7 +120,7 @@ pub fn build_v3_provider_failure_action_from_v3_error_02(
     action
 }
 
-fn is_irrecoverable_provider_failure_code(code: &str) -> bool {
+pub(crate) fn is_irrecoverable_provider_failure_code(code: &str) -> bool {
     let normalized = code.trim().to_ascii_lowercase();
     [
         "account_disabled",

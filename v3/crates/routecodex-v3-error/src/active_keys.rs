@@ -5,6 +5,30 @@ use crate::{
 };
 use serde::Serialize;
 
+/// Classifies an already-dispatched attempt for Provider account rotation.
+/// The network flag is reserved for a connection or upstream wait that
+/// actually began. A request-local build or response processing error is
+/// not evidence about account availability.
+pub fn is_v3_account_rotation_failure(
+    http: Option<&crate::V3ExternalHttpWitness>,
+    application_code: Option<&str>,
+    external_network_failure: bool,
+) -> bool {
+    if external_network_failure
+        || application_code.is_some_and(crate::subscription::is_irrecoverable_provider_failure_code)
+    {
+        return true;
+    }
+    http.is_some_and(|http| {
+        matches!(http.status(), 401..=403 | 502..=504)
+            || ((400..600).contains(&http.status())
+                && http.body_read_failure().is_none()
+                && serde_json::from_slice::<serde_json::Value>(http.body()).is_ok_and(|body| {
+                    crate::v3_irrecoverable_provider_http_body_code(&body).is_some()
+                }))
+    })
+}
+
 /// In an opt-in active episode, a dispatched response codec failure is a local
 /// processing cause. The actual HTTP response stays in Runtime's separate
 /// attempt witness; an internal Error source cannot carry an external link.

@@ -34,6 +34,12 @@ mod business_recovery;
 #[path = "active_key_selection_public/final_boundaries.rs"]
 mod final_boundaries;
 
+#[path = "active_key_selection_public/account_rotation.rs"]
+mod account_rotation;
+
+#[path = "active_key_selection_public/provider_operators.rs"]
+mod provider_operators;
+
 // The filter lets CI expose Relay reds even while a Direct assertion fails.
 fn paths() -> Vec<bool> {
     match std::env::var("ACTIVE_PUBLIC_PATH").as_deref() {
@@ -50,6 +56,7 @@ enum Outcome {
     SlowHttp(u16),
     Account(u16, &'static str),
     Truncated,
+    SseDisconnect,
     InvalidJson,
     Empty,
     #[allow(dead_code)] // Optional slow-response scenario supported by the shared peer.
@@ -139,6 +146,24 @@ async fn upstream(
             .body(Body::from_stream(chunks))
             .unwrap();
     }
+    if matches!(outcome, Outcome::SseDisconnect) {
+        let first = Bytes::from_static(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"discarded\",\"output_index\":0,\"content_index\":0,\"delta\":\"discarded-attempt\"}\n\n");
+        let chunks = futures_util::stream::iter([Ok::<Bytes, std::io::Error>(first)]);
+        let disconnected = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "controlled SSE connection reset",
+            ))
+        });
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(futures_util::StreamExt::chain(
+                chunks,
+                disconnected,
+            )))
+            .unwrap();
+    }
     let tool = matches!(outcome, Outcome::InvalidTool);
     if matches!(outcome, Outcome::Slow) {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -214,6 +239,13 @@ struct Entry {
     ports: [u16; 2],
     manifest: routecodex_v3_config::V3Config05ManifestPublished,
 }
+
+#[derive(Default)]
+struct FixtureOptions<'a> {
+    provider: &'a str,
+    snapshots: bool,
+}
+
 impl Drop for Entry {
     fn drop(&mut self) {
         self.task.abort();
@@ -272,6 +304,7 @@ impl Entry {
             members,
             pools,
             false,
+            FixtureOptions::default(),
         )
         .await
     }
@@ -284,6 +317,7 @@ impl Entry {
         members: &[&str],
         pools: Option<&str>,
         force_responses_relay: bool,
+        options: FixtureOptions<'_>,
     ) -> Self {
         let chat = protocol == "openai_chat";
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -325,6 +359,7 @@ targets = [{{kind="provider_model",provider="controlled",model="wire",priority=1
             r#"
 version = 3
 {declaration}
+{debug}
 [servers.active_public]
 bind = "127.0.0.1"
 port = {port}
@@ -336,6 +371,7 @@ type = "{protocol}"
 base_url = "http://127.0.0.1:{upstream_port}/v1"
 default_model = "wire"
 auth = {{ type = "api_key", entries = [{{alias="A",env="ACTIVE_PUBLIC_A"}},{{alias="B",env="ACTIVE_PUBLIC_B"}},{{alias="C",env="ACTIVE_PUBLIC_C"}}] }}
+{provider_options}
 {responses}
 [providers.controlled.models.wire]
 wire_name = "wire"
@@ -343,6 +379,12 @@ capabilities = ["text", "tools"]
 {pools}
 "#,
             declaration = hub_v1_fixture::hub_v1_test_declaration(),
+            debug = if options.snapshots {
+                "[debug]\nsnapshots = true\n"
+            } else {
+                ""
+            },
+            provider_options = options.provider,
             execution = hub_v1_fixture::hub_v1_server_execution("active_public"),
             protocol = protocol,
             responses = if force_responses_relay {
@@ -887,6 +929,7 @@ async fn sticky_tail_fourth_failure_clears_old_binding_and_allows_later_fresh_a(
                 &["A", "B"],
                 None,
                 true,
+                FixtureOptions::default(),
             )
             .await
         } else {

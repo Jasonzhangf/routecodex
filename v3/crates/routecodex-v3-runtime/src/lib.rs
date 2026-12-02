@@ -26,7 +26,10 @@ pub(crate) mod sse_object_pipeline;
 mod token_estimation;
 mod tool_markup;
 
-pub use diagnostics::{project_v3_virtual_router_dry_run, project_v3_virtual_router_status};
+pub use diagnostics::{
+    project_v3_virtual_router_dry_run, project_v3_virtual_router_dry_run_with_account_state,
+    project_v3_virtual_router_status,
+};
 pub use direct_response_hooks::{
     compile_direct_response_compat_plan, V3DirectResponseCompatBlock, V3DirectResponseCompatFacts,
     V3DirectResponseCompatPlan,

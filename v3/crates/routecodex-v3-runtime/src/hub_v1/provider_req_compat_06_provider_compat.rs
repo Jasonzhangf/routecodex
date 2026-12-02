@@ -3,6 +3,7 @@ use super::{
     V3HubOpaquePayload, V3HubProviderWireProtocol, V3HubReqOutbound07ProviderSemantic,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+use crate::operation_runner::provider_request::ProviderRequestStage;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 use provider_compat_core::opencode_zen_tcm::{
     apply_opencode_zen_tcm_request, compile_opencode_zen_tcm_bridge, OpencodeZenTcmBridgeBinding,
@@ -39,18 +40,34 @@ pub struct ProviderReqCompat06ProviderCompat {
 pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     input: V3HubReqOutbound07ProviderSemantic,
 ) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {
+    build_provider_req_compat_06_with_trace(input, None)
+}
+
+pub(crate) fn build_provider_req_compat_06_with_trace(
+    input: V3HubReqOutbound07ProviderSemantic,
+    trace: Option<&mut Vec<&'static str>>,
+) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {
     let profile = match input.selected_target().compatibility_profile.as_deref() {
         Some(profile) => V3ProviderCompatProfileId::from_config(Some(profile)),
         None => V3ProviderCompatProfileId::Passthrough,
     };
-    let (output, outcome) = apply_provider_private_request(
+    let error_profile = profile.as_str().to_string();
+    let (output, (input, profile, outcome)) = ProviderRequestStage::Compat.run(
         input.provider_semantic_payload().clone(),
-        input.selected_target(),
-        input.provider_protocol,
-        &profile,
-        input.governed_payload(),
-        input.previous.previous.execution,
-        input.entry_protocol(),
+        trace,
+        move |body| {
+            let (body, outcome) = apply_provider_private_request(
+                body,
+                input.selected_target(),
+                input.provider_protocol,
+                &profile,
+                input.governed_payload(),
+                input.previous.previous.execution,
+                input.entry_protocol(),
+            )?;
+            Ok((body, (input, profile, outcome)))
+        },
+        |error| V3ProviderCompatError::other("request_operator", error_profile, error),
     )?;
     let namespace_registry = input.namespace_registry.clone();
     let mut drops = input.drops.clone();
