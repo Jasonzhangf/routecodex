@@ -7,9 +7,9 @@ use axum::{
     body::Body,
     extract::State,
     http::{HeaderMap, StatusCode, Uri},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::post,
-    Router,
+    Json, Router,
 };
 use futures_util::{future::join_all, FutureExt, SinkExt, StreamExt};
 use routecodex_v3_config::{
@@ -6861,7 +6861,13 @@ fn validate_reasoning_lookup_opening_message(body: &Value) -> Result<(), String>
 fn validate_reasoning_lookup_followup(body: &Value) -> Result<(), String> {
     validate_reasoning_lookup_opening_message(body)?;
     validate_reasoning_lookup_tool_declaration(body)?;
-    let messages = body["messages"].as_array().unwrap();
+    validate_reasoning_lookup_pair(body)
+}
+
+fn validate_reasoning_lookup_pair(body: &Value) -> Result<(), String> {
+    let messages = body["messages"]
+        .as_array()
+        .ok_or_else(|| format!("missing paired provider messages: {body}"))?;
     let mut tool_use_at = None;
     let mut tool_result_at = None;
     let mut thinking_blocks = Vec::new();
@@ -7380,6 +7386,16 @@ async fn controlled_anthropic_reasoning_upstream(
             })
         })
     };
+    if control("Anthropic Chat tool identity") {
+        return Json(json!({
+            "id":"msg_anthropic_chat_tool","type":"message","role":"assistant","model":"wire-test",
+            "content":[{"type":"tool_use","id":REASONING_LOOKUP_CALL_ID,
+                "name":REASONING_LOOKUP_TOOL,"input":{"query":"p0 reasoning","limit":3}}],
+            "stop_reason":"tool_use","stop_sequence":null,
+            "usage":{"input_tokens":5,"output_tokens":4}
+        }))
+        .into_response();
+    }
     let followup = body["messages"].as_array().is_some_and(|messages| {
         messages.iter().any(|message| {
             message["content"]
@@ -7452,6 +7468,7 @@ async fn start_controlled_anthropic_reasoning_upstream_with_mode(
     String,
     mpsc::UnboundedReceiver<ProviderCapture>,
     oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
 ) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -7467,7 +7484,7 @@ async fn start_controlled_anthropic_reasoning_upstream_with_mode(
             request_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             strict_reasoning_lookup_followup,
         }));
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = shutdown_rx.await;
@@ -7475,7 +7492,12 @@ async fn start_controlled_anthropic_reasoning_upstream_with_mode(
             .await
             .unwrap();
     });
-    (format!("http://{address}/v1"), captures_rx, shutdown_tx)
+    (
+        format!("http://{address}/v1"),
+        captures_rx,
+        shutdown_tx,
+        task,
+    )
 }
 
 async fn start_controlled_anthropic_reasoning_upstream() -> (
@@ -7483,7 +7505,9 @@ async fn start_controlled_anthropic_reasoning_upstream() -> (
     mpsc::UnboundedReceiver<ProviderCapture>,
     oneshot::Sender<()>,
 ) {
-    start_controlled_anthropic_reasoning_upstream_with_mode(false).await
+    let (url, captures, shutdown, _) =
+        start_controlled_anthropic_reasoning_upstream_with_mode(false).await;
+    (url, captures, shutdown)
 }
 
 async fn start_controlled_anthropic_reasoning_upstream_with_reasoning_lookup_followup() -> (
@@ -7491,7 +7515,9 @@ async fn start_controlled_anthropic_reasoning_upstream_with_reasoning_lookup_fol
     mpsc::UnboundedReceiver<ProviderCapture>,
     oneshot::Sender<()>,
 ) {
-    start_controlled_anthropic_reasoning_upstream_with_mode(true).await
+    let (url, captures, shutdown, _) =
+        start_controlled_anthropic_reasoning_upstream_with_mode(true).await;
+    (url, captures, shutdown)
 }
 
 fn reasoning_client_completed_response(body: &str) -> Value {
@@ -7506,18 +7532,77 @@ fn reasoning_client_completed_response(body: &str) -> Value {
 #[tokio::test]
 async fn responses_client_anthropic_reasoning_cache_control_survives_two_turn_tool_roundtrip() {
     let _test_guard = TEST_LOCK.lock().await;
-    std::env::set_var("V3_P6_TEST_KEY", "reasoning-controlled-key");
-    let (provider_base_url, mut captures, shutdown) =
-        start_controlled_anthropic_reasoning_upstream().await;
-    let manifest = responses_relay_provider_protocol_manifest(
-        free_port(),
-        free_port(),
-        provider_base_url.trim_end_matches("/v1"),
-        "anthropic",
-        None,
+    let prior_key = std::env::var_os("V3_P6_TEST_KEY");
+    let prior_cooldown_path = std::env::var_os("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE");
+    let env = TargetOriginEnvGuard::new(Some("reasoning-controlled-key"), None);
+    let (provider_base_url, mut captures, shutdown, mut upstream) =
+        start_controlled_anthropic_reasoning_upstream_with_mode(false).await;
+    let mut handle = None;
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let mut manifest = responses_relay_provider_protocol_manifest(
+            free_port(),
+            free_port(),
+            provider_base_url.trim_end_matches("/v1"),
+            "anthropic",
+            None,
+        );
+        for server in manifest.servers.values_mut() {
+            server.endpoints.push("openai_chat".to_string());
+        }
+        handle = Some(spawn_v3_server_aggregate(manifest).await.unwrap());
+        let base = format!("http://{}", handle.as_ref().unwrap().listeners[0].addr);
+        assert_anthropic_roundtrip_at_public_entries(&base, &mut captures).await;
+    })
+    .catch_unwind()
+    .await;
+    let addresses = if let Some(handle) = handle {
+        let addresses = handle
+            .listeners
+            .iter()
+            .map(|listener| listener.addr)
+            .collect::<Vec<_>>();
+        handle.shutdown().await;
+        addresses
+    } else {
+        Vec::new()
+    };
+    let _ = shutdown.send(());
+    match timeout(Duration::from_secs(5), &mut upstream).await {
+        Ok(joined) => joined.unwrap(),
+        Err(error) => {
+            upstream.abort();
+            let _ = upstream.await;
+            panic!("Anthropic upstream shutdown timed out: {error}");
+        }
+    }
+    drop(env);
+    assert_eq!(std::env::var_os("V3_P6_TEST_KEY"), prior_key);
+    assert_eq!(
+        std::env::var_os("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE"),
+        prior_cooldown_path
     );
-    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
-    let base = format!("http://{}", handle.listeners[0].addr);
+    timeout(Duration::from_secs(5), async {
+        for address in addresses {
+            loop {
+                if tokio::net::TcpListener::bind(address).await.is_ok() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await
+    .expect("owned RouteCodex listeners must release their addresses");
+    if let Err(failure) = outcome {
+        eprintln!("fixture cleanup after failure: Server addresses released, Provider task joined, environment restored");
+        std::panic::resume_unwind(failure);
+    }
+}
+
+async fn assert_anthropic_roundtrip_at_public_entries(
+    base: &str,
+    captures: &mut mpsc::UnboundedReceiver<ProviderCapture>,
+) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -7590,17 +7675,13 @@ async fn responses_client_anthropic_reasoning_cache_control_survives_two_turn_to
         first_capture.body
     );
 
-    // The client executes the returned call deterministically.
-    let execution = std::process::Command::new("node")
-        .args([
-            "-e",
-            "const c=JSON.parse(process.argv[1]);const p=JSON.parse(c.arguments);if(p.query!=='p0 reasoning'||p.limit!==3)throw Error('unexpected params');process.stdout.write(String(7*6));",
-            &call.to_string(),
-        ])
-        .output()
+    // Execute the controlled lookup using the parameters returned to the client.
+    let limit = arguments["limit"].as_u64().unwrap();
+    let tool_output = ["lookup", "result", "42"]
+        .into_iter()
+        .take(limit as usize)
+        .last()
         .unwrap();
-    assert!(execution.status.success());
-    let tool_output = String::from_utf8(execution.stdout).unwrap();
     assert_eq!(tool_output, "42");
 
     // Turn 2: paired follow-up carrying the executed output.
@@ -7673,31 +7754,46 @@ async fn responses_client_anthropic_reasoning_cache_control_survives_two_turn_to
         "reasoning extensions must survive the client replay round trip: {}",
         second_capture.body
     );
-    let tool_result = second_capture.body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|message| {
-            message["content"]
-                .as_array()
-                .and_then(|content| content.iter().find(|block| block["type"] == "tool_result"))
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "missing tool_result on provider wire: {}",
-                second_capture.body
-            )
-        });
-    assert_eq!(tool_result["tool_use_id"], call_id);
-    assert!(
-        tool_result["content"].to_string().contains("42"),
-        "client tool output must reach the paired provider tool_result: {}",
-        second_capture.body
-    );
+    validate_reasoning_lookup_pair(&second_capture.body).unwrap();
 
-    handle.shutdown().await;
-    shutdown.send(()).unwrap();
-    std::env::remove_var("V3_P6_TEST_KEY");
+    let chat = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({
+            "model":"client-test","stream":false,
+            "messages":[{"role":"user","content":"Anthropic Chat tool identity"}],
+            "tools":[{"type":"function","function":{
+                "name":declared_tool,
+                "parameters":tools[0]["parameters"]
+            }}]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let call = &chat["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(call["id"], REASONING_LOOKUP_CALL_ID, "{chat}");
+    assert_eq!(call["function"]["name"], declared_tool);
+    assert_eq!(
+        serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap(),
+        arguments
+    );
+    assert!(
+        call.get("call_id").is_none() && call.get("tool_call_id").is_none(),
+        "{call}"
+    );
+    let chat_capture = timeout(Duration::from_secs(5), captures.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chat_capture.body["model"], "wire-test");
+    assert!(
+        captures.try_recv().is_err(),
+        "three public requests must send once each"
+    );
 }
 
 #[tokio::test]
