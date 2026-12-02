@@ -17,10 +17,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       ;;
   esac
   [ "$local_sha" = "$z40" ] && continue
-  if command -v npm >/dev/null 2>&1 && test -f package.json; then
-    ROUTECODEX_GATE_DIFF_MODE= ROUTECODEX_GATE_REMOTE_NAME="$remote_name" ROUTECODEX_GATE_DIFF_BASE="$remote_sha" ROUTECODEX_GATE_DIFF_HEAD="$local_sha" npm run --silent verify:fast
+  if command -v cargo >/dev/null 2>&1 && test -f v3/ci/cargo.sh && test -f v3/ci/Cargo.toml; then
+    ROUTECODEX_GATE_DIFF_MODE= ROUTECODEX_GATE_REMOTE_NAME="$remote_name" ROUTECODEX_GATE_DIFF_BASE="$remote_sha" ROUTECODEX_GATE_DIFF_HEAD="$local_sha" sh v3/ci/cargo.sh run --quiet --locked
   else
-    echo "RouteCodex governance: cannot run Git main protection verification (npm/package.json missing)." >&2
+    echo "RouteCodex governance: cannot run Git main protection verification (cargo or v3/ci/Cargo.toml missing)." >&2
     exit 1
   fi
 done

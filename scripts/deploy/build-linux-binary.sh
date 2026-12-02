@@ -15,7 +15,7 @@
 #     publishing, then emits a manifest binding source commit -> sha256.
 #   - Uses a persistent cargo target directory so repeat builds are incremental.
 #
-# POSIX sh only: scripts/verify-fast.mjs runs `sh -n` over changed shell files
+# POSIX sh only: the Rust fast gate runs `sh -n` over changed shell files
 # and /bin/sh is dash on the Linux CI runner.
 #
 # Usage:
