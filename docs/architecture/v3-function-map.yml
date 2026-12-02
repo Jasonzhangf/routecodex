@@ -5472,8 +5472,7 @@ features:
   - v3/vendor/hyper
   - v3/Cargo.toml
   - v3/Cargo.lock
-  - scripts/verify-fast.mjs
-  - scripts/tests/verify-fast-scope.mjs
+  - v3/ci
   - v3/scripts/tests/v3-compile-fail-boundaries.mjs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server.rs
   - v3/crates/routecodex-v3-server/src/restart_handoff/tests/restart_handoff_closeout.rs

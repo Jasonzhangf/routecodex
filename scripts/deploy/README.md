@@ -43,7 +43,7 @@ embed that version, so this cannot recur.
 | `remote-install-claw.sh` | the host | release dir, active binary, config, nginx, systemd, verification |
 | `deploy-claw.sh` | your Mac | the whole pipeline, end to end |
 
-All shell scripts are POSIX `sh`. `scripts/verify-fast.mjs` runs `sh -n` over
+All shell scripts are POSIX `sh`. The Rust fast gate runs `sh -n` over
 changed shell files and `/bin/sh` is `dash` on the Linux CI runner, so bashisms
 (array literals, `[[ ]]`, process substitution, `pipefail`) fail the gate.
 
