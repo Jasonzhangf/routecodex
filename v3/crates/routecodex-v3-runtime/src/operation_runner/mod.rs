@@ -22,7 +22,10 @@ pub(crate) mod provider_request;
 pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod precompiled;
+mod request_ingress;
+pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
 mod resolve_target;
+pub(crate) mod response;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators,
     run_v3_error_02_to_05_decision_operators_with_target_recovery,
@@ -36,6 +39,9 @@ pub(crate) use operators::{
 };
 macro_rules! define_graph_callback_operator {
     ($name:ident, $operator_name:expr) => {
+        $crate::operation_runner::define_graph_callback_operator!($name, $operator_name, Object);
+    };
+    ($name:ident, $operator_name:expr, $input:ident) => {
         pub(crate) struct $name<F> {
             callback: std::sync::Mutex<Option<F>>,
         }
@@ -61,7 +67,7 @@ macro_rules! define_graph_callback_operator {
             }
 
             fn input_type(&self) -> pipeline_runtime::ValueType {
-                pipeline_runtime::ValueType::Object
+                pipeline_runtime::ValueType::$input
             }
 
             fn output_type(&self) -> pipeline_runtime::ValueType {
@@ -85,11 +91,13 @@ macro_rules! define_graph_callback_operator {
     };
 }
 pub(crate) use define_graph_callback_operator;
+pub(crate) use precompiled::run_precompiled_normalized_response_graph;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
     V3OperationGraph,
 };
+pub(crate) use request_ingress::normalize_v3_direct_request;
 pub(crate) use resolve_target::{
     run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
     V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
@@ -568,14 +576,25 @@ pub(crate) fn execute_v3_operation_runner_request_project_standard_provider_requ
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
     selected_target: routecodex_v3_target::V3TargetCandidate,
 ) -> Result<crate::hub_v1::V3HubReqOutbound07StandardProjection, OperationRunnerError> {
-    crate::hub_v1::project_v3_operation_runner_standard_provider_request(
-        &payload,
-        entry_protocol,
-        transport_intent,
-        provider_protocol,
-        &selected_target,
-    )
-    .map_err(OperationRunnerError::new)
+    let (payload, mut projection) = provider_request::RequestStage::Project.run(
+        payload,
+        None,
+        move |payload| {
+            let mut projection =
+                crate::hub_v1::project_v3_operation_runner_standard_provider_request(
+                    &payload,
+                    entry_protocol,
+                    transport_intent,
+                    provider_protocol,
+                    &selected_target,
+                )
+                .map_err(OperationRunnerError::new)?;
+            Ok((std::mem::take(&mut projection.payload), projection))
+        },
+        OperationRunnerError::new,
+    )?;
+    projection.payload = payload;
+    Ok(projection)
 }
 
 #[cfg(test)]

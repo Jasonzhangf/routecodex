@@ -11,6 +11,12 @@ const verifier = resolve(repoRoot, 'v3/scripts/architecture/verify-v3-hub-v1-nod
 
 const fixtures = [
   {
+    name: 'transport stage restores retired wrapper',
+    relative: 'v3/crates/routecodex-v3-runtime/src/hub_v1/common.rs',
+    append: '\npub struct V3ProviderReqOutbound09TransportRequest;\n',
+    diagnostic: /obsolete stage wrapper duplicates output type/,
+  },
+  {
     name: 'mainline builder mapped back to root',
     relative: 'docs/architecture/v3-mainline-call-map.yml',
     from: '    callee_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01\n    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs',
@@ -72,7 +78,7 @@ function copyRequiredTree(root) {
   };
   add(owner.module_export_owner_file);
   for (const entry of owner.node_owner_files) {
-    add(entry.owner_file, `pub struct ${entry.node};`);
+    add(entry.output_type_file ?? entry.owner_file, `pub struct ${entry.output_type ?? entry.node};`);
     add(entry.owner_file, `pub fn ${entry.builder_symbol}() {}`);
   }
   for (const helper of owner.shared_helper_owner_files) add(helper.file);

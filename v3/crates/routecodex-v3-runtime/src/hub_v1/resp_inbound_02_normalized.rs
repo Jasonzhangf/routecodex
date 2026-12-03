@@ -1,9 +1,8 @@
 use super::{
-    build_v3_provider_resp_inbound_01_raw_with_compat_profile,
     project_v3_anthropic_message_as_responses_response_with_context,
     ProviderRespCompat02ProviderCompat, V3AnthropicResponsesProjectionContext,
     V3HubProviderWireProtocol, V3HubResponseNormalizedKind, V3HubTransportIntent,
-    V3ProviderRespInbound01Raw, V3ProviderRespInbound01RawContext,
+    V3ProviderRespInbound01Raw,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -29,12 +28,6 @@ pub struct V3HubRespInbound02Normalized {
     pub(crate) source_terminal_completed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct NormalizeProviderResponseOutput {
-    normalized_kind: V3HubResponseNormalizedKind,
-    semantic_protocol: V3HubProviderWireProtocol,
-}
-
 pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(
     input: ProviderRespCompat02ProviderCompat,
 ) -> Result<V3HubRespInbound02Normalized, String> {
@@ -55,7 +48,7 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
 }
 
 pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
-    mut input: ProviderRespCompat02ProviderCompat,
+    input: ProviderRespCompat02ProviderCompat,
     chat_request: Option<&Value>,
     request_id: Option<&str>,
 ) -> Result<V3HubRespInbound02Normalized, String> {
@@ -70,69 +63,21 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
     } else {
         None
     };
-    let raw_context = V3ProviderRespInbound01RawContext {
-        restore_plan: input.raw().restore_plan.clone(),
-        entry_protocol: input.raw().entry_protocol,
-        provider_protocol: input.raw().provider_protocol,
-        source_provider_protocol: input.raw().source_provider_protocol,
-        execution: input.raw().execution,
-        invocation_source: input.raw().invocation_source,
-        transport_intent: input.raw().transport_intent,
-        compatibility_profile: input.raw().compatibility_profile.clone(),
-        opencode_zen_tcm_bridge: input.raw().opencode_zen_tcm_bridge.clone(),
-        custom_tool_function_binding: input.raw().custom_tool_function_binding.clone(),
-    };
-    let profile = input.profile.clone();
-    let source_terminal_reason = input
-        .raw()
-        .payload
-        .0
-        .get("stop_reason")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let raw = build_v3_provider_resp_inbound_01_raw_with_compat_profile(
-        input.raw().payload.0.as_ref().clone(),
-        raw_context,
-    );
-    let compat = ProviderRespCompat02ProviderCompat {
-        previous: raw,
-        profile,
-    };
     let mut normalized =
-        normalize_provider_response_with_context(compat, projection_context.as_ref())?;
-    if input.raw().provider_protocol == V3HubProviderWireProtocol::Gemini {
+        normalize_provider_response_with_context(input, projection_context.as_ref())?;
+    if normalized.provider_raw().provider_protocol == V3HubProviderWireProtocol::Gemini {
         if let Some(request_id) = request_id {
             normalized.normalize_gemini_business_response(request_id)?;
         }
+        if normalized.source_terminal_reason.is_none() {
+            normalized.source_terminal_reason = normalized
+                .provider_payload()
+                .get("finishReason")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
     }
-    let output = NormalizeProviderResponseOutput {
-        normalized_kind: normalized.normalized_kind(),
-        semantic_protocol: normalized.semantic_protocol(),
-    };
-    input.raw_mut().payload.0 = normalized.provider_payload().clone();
-    let source_terminal_reason = source_terminal_reason.or_else(|| {
-        (input.raw().provider_protocol == V3HubProviderWireProtocol::Gemini)
-            .then(|| {
-                input
-                    .raw()
-                    .payload
-                    .0
-                    .get("finishReason")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .flatten()
-    });
-    let source_terminal_completed = input.raw().provider_protocol
-        == V3HubProviderWireProtocol::Responses
-        && input.raw().payload.0.get("status").and_then(Value::as_str) == Some("completed");
-    Ok(V3HubRespInbound02Normalized {
-        source_terminal_reason,
-        source_terminal_completed,
-        previous: input,
-        normalized_kind: output.normalized_kind,
-        semantic_protocol: output.semantic_protocol,
-    })
+    Ok(normalized)
 }
 
 pub(super) fn normalize_provider_response_with_context(
@@ -254,6 +199,24 @@ mod tests {
             V3HubTransportIntent::Json,
         );
         super::super::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(input).unwrap()
+    }
+
+    #[test]
+    fn responses_normalization_keeps_owned_payload_and_terminal_witness() {
+        let input = compat(
+            json!({"id":"resp_relay", "status":"completed", "output":[
+                {"type":"function_call", "call_id":"call_relay", "name":"lookup", "arguments":"{}"}
+            ]}),
+            V3HubProviderWireProtocol::Responses,
+        );
+        let original = Arc::clone(&input.raw().payload.0);
+        let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(input).unwrap();
+        assert!(Arc::ptr_eq(&original, normalized.provider_payload()));
+        assert!(normalized.source_terminal_completed);
+        assert_eq!(
+            normalized.provider_payload()["output"][0]["call_id"],
+            "call_relay"
+        );
     }
 
     #[test]

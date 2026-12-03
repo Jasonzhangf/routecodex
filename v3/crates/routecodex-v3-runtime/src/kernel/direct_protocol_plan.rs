@@ -51,7 +51,11 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 ) -> Result<V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolExecutionPlanFailure> {
     let mut trace = vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"];
-    let standardized = match build_v3_req_04_standardized_responses_from_v3_server_03(raw) {
+    let mut standardized = match crate::operation_runner::normalize_v3_direct_request(
+        raw,
+        build_v3_req_04_standardized_responses_from_v3_server_03,
+        |standardized| &mut standardized.body,
+    ) {
         Ok(standardized) => standardized,
         Err(error) => {
             trace.push("V3Req04StandardizedResponses");
@@ -104,11 +108,14 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
     } else {
         "responses"
     };
+    let has_history_images = entry_protocol == "responses"
+        && crate::image_history::has_unprojected_history_images(&standardized.body, image_history);
+    let request = std::mem::take(&mut standardized.body);
     let (resolved_request, resolved_target) = if let Some(target) = captured_target.take() {
-        (standardized.body.clone(), target)
+        (request, target)
     } else {
         match crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-            standardized.body.clone(),
+            request,
             crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
                 manifest: std::sync::Arc::new(manifest.clone()),
                 server_id: standardized.server_id.clone(),
@@ -125,10 +132,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                 is_compaction: request_is_compaction,
                 now_epoch_ms,
             },
-            entry_protocol == "responses"
-                && crate::image_history::has_unprojected_history_images(
-                    &standardized.body, image_history,
-                ),
+            has_history_images,
         ) {
             Ok(value) => value,
             Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {

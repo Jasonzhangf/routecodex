@@ -10,19 +10,19 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   ? path.resolve(process.env.ROUTECODEX_V3_SOURCE_ROOT)
   : path.resolve(v3Root, '..');
 
-// Node 01 gate: the request graph is mandatory; response and error graphs
-// are deferred design targets validated only when present, never blocking
-// the first-node delivery.
+// Request and response graphs are required by the runtime.
 const requiredGraphs = [
   'docs/architecture/dagpipe/v3.operation_runner.request.graph.json',
+  'docs/architecture/dagpipe/v3.operation_runner.response.graph.json',
 ];
 const deferredGraphs = [
-  'docs/architecture/dagpipe/v3.operation_runner.response.graph.json',
   'docs/architecture/dagpipe/v3.operation_runner.error.graph.json',
 ];
-// Iterate mandatory graphs, then deferred graphs that exist on disk.
-// Missing deferred graphs never block Node 01; present ones are still
-// validated to catch design regressions.
+const missingRequiredGraphs = requiredGraphs.filter((rel) => !fs.existsSync(path.join(root, rel)));
+if (missingRequiredGraphs.length > 0) {
+  for (const rel of missingRequiredGraphs) console.error(`missing required operation graph ${rel}`);
+  process.exit(1);
+}
 function forEachGraph(callback) {
   for (const rel of requiredGraphs) callback(rel, false);
   for (const rel of deferredGraphs) {
@@ -1241,8 +1241,7 @@ for (const id of [
 }
 
 const chainIds = new Set((mainlineMap.chains ?? []).map((c) => c.chain_id));
-// Request chain is mandatory for Node 01; response and error chains are
-// deferred design targets checked only when their graph is present.
+// The error chain is checked whenever its deferred graph is present.
 if (!chainIds.has('v3.operation_runner.dagpipe.request')) {
   failures.push('missing mainline chain v3.operation_runner.dagpipe.request');
 }
@@ -1295,8 +1294,8 @@ if (!requestCaptureNormalizeMapEdge) {
 } else {
   const normalizationBinding = {
     status: 'runtime_bound',
-    caller_symbol: 'V3HubRelayRequestHooks::run',
-    caller_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs',
+    caller_symbol: 'run_v3_relay_request_ingress',
+    caller_file: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
     callee_symbol: 'build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01',
     callee_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs',
   };
@@ -1360,6 +1359,33 @@ if (!captureSlice) {
 }
 
 const requestNodesById = new Map((requestGraph.nodes ?? []).map((node) => [node.id, node]));
+const runtimeSource = 'v3/crates/routecodex-v3-runtime/src';
+const directRequestBindings = [
+  ['normalize_request_losslessly', 'normalize_v3_direct_request',
+    ['kernel.rs', 'kernel/v3_direct_core.rs', 'kernel/direct_protocol_plan.rs']],
+  ['govern_chat_request', 'govern_v3_direct_request',
+    ['hooks.rs', 'kernel/v3_direct_protocol_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
+  ['project_standard_provider_request', 'project_v3_direct_provider_request',
+    ['hooks.rs', 'kernel/v3_direct_anthropic_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
+];
+const requestStages = requestChain?.entry_contract?.candidate_stage_bindings?.request_stages ?? [];
+for (const [node, symbol, callers] of directRequestBindings) {
+  const binding = requestStages.find((stage) => stage.node === node);
+  if (binding?.direct_consumer_symbol !== symbol) {
+    failures.push(`v3-mainline-call-map.yml: ${node} must declare Direct consumer ${symbol}`);
+    continue;
+  }
+  for (const caller of callers) {
+    const rel = `${runtimeSource}/${caller}`;
+    const file = path.join(root, rel);
+    if (!binding.direct_callers?.includes(rel)
+        || !fs.existsSync(file)
+        || !fs.readFileSync(file, 'utf8').includes(`${symbol}(`)) {
+      failures.push(`${rel}: Direct request must call ${symbol} for ${node}`);
+    }
+  }
+}
+
 const requestStageArcContract = [
   {
     nodeId: 'resolve_target',

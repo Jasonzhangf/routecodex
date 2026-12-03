@@ -28,9 +28,9 @@ use routecodex_v3_error::{
     V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    v3_provider_auth_handle_from_manifest_entry, V3ProviderAuthHandle, V3ProviderError,
-    V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
-    V3ResponsesProviderTarget, V3Transport13ResponsesHttpRequest,
+    v3_provider_auth_handle_from_manifest_entry, V3ProviderError, V3ProviderHttpFailure,
+    V3ProviderResp14Raw, V3ProviderResponseHeader, V3ResponsesProviderTarget,
+    V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
@@ -314,29 +314,15 @@ pub fn provider_target(
         .iter()
         .find(|entry| entry.alias == selected.auth_alias)
         .ok_or_else(|| "selected auth handle missing".to_string())?;
-    let secret =
-        v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)?.secret;
-    Ok(V3ResponsesProviderTarget {
-        provider_id: selected.provider_id.clone(),
-        interface_id: selected.interface_id.clone(),
-        provider_type: selected.provider_type.clone(),
-        base_url: selected.base_url.clone(),
-        canonical_model_id: selected.model_id.clone(),
-        wire_model: selected.wire_model.clone(),
-        compatibility_profile: selected.compatibility_profile.clone(),
-        headers: provider.headers.clone(),
-        auth: V3ProviderAuthHandle {
-            alias: selected.auth_alias.clone(),
-            secret,
-        },
-        responses_transport: selected.responses_transport,
-        websocket_v2_url: selected.websocket_v2_url.clone(),
-        provider_request_cleanup: selected.provider_request_cleanup.clone(),
-        request_timeout_ms: provider.request_timeout_ms,
-        sse_first_frame_timeout_ms: provider.sse_first_frame_timeout_ms,
-        initial_concurrency_budget: selected.initial_concurrency_budget,
-        concurrency_acquire_timeout_ms: selected.concurrency_acquire_timeout_ms,
-    })
+    let auth = v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)?;
+    let mut target = super::provider_compat_shared::build_v3_selected_provider_target(
+        selected,
+        auth,
+        provider.headers.clone(),
+    );
+    target.request_timeout_ms = provider.request_timeout_ms;
+    target.sse_first_frame_timeout_ms = provider.sse_first_frame_timeout_ms;
+    Ok(target)
 }
 
 /// 从已选 provider 的编译 auth 类型选择业务 wire 认证载体。仅 typed Gemini

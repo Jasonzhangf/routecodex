@@ -150,6 +150,9 @@ pub(crate) struct V3AttemptBudget {
     inner: Arc<V3AttemptBudgetInner>,
 }
 
+type RecoveryEpisodes =
+    BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>;
+
 /// Opaque request execution control carried across handoffs and refills.
 /// The server moves this value without reading its attempt budget or failed
 /// Provider identities from protocol payloads.
@@ -161,8 +164,7 @@ pub struct V3RequestExecutionControl {
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
-    pub(crate) recovery_episodes:
-        Arc<Mutex<BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>>>,
+    pub(crate) recovery_episodes: Arc<Mutex<RecoveryEpisodes>>,
     pub(crate) flight_record: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>,
     pub(crate) wire_dispatch_ordinal: Arc<AtomicU32>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
@@ -1017,11 +1019,6 @@ impl V3CommittedClientSseBuilder {
         Ok(())
     }
 
-    fn ensure_fully_buffered(&self, owner: &str) -> Result<(), V3AttemptStoreError> {
-        let _ = owner;
-        Ok(())
-    }
-
     pub(crate) fn mark_last_frame_as_terminal(&mut self) -> Result<(), V3AttemptStoreError> {
         let terminal_frame_index = self.frames.len().checked_sub(1).ok_or_else(|| {
             V3AttemptStoreError::InvalidAttemptState(
@@ -1038,7 +1035,6 @@ impl V3CommittedClientSseBuilder {
         &mut self,
         mut rewrite: impl FnMut(Vec<u8>) -> Vec<u8>,
     ) -> Result<(), V3AttemptStoreError> {
-        self.ensure_fully_buffered("committed SSE frame rewrite")?;
         let old_bytes = self.byte_len;
         let mut new_bytes = 0usize;
         let mut rewritten = Vec::with_capacity(self.frames.len());
@@ -1074,18 +1070,12 @@ impl V3CommittedClientSseBuilder {
     /// same reservation, frame limit and byte limit as the original attempt.
     pub(crate) fn rewrite_complete_attempt<E>(
         &mut self,
-        rewrite: impl FnOnce(&[Vec<u8>]) -> Result<Option<(Vec<Vec<u8>>, usize)>, E>,
+        rewrite: impl FnOnce(&[Bytes]) -> Result<Option<(Vec<Vec<u8>>, usize)>, E>,
     ) -> Result<(), E>
     where
         E: From<V3AttemptStoreError>,
     {
-        self.ensure_fully_buffered("whole-attempt response hook")?;
-        let materialized = self
-            .frames
-            .iter()
-            .map(|frame| frame.to_vec())
-            .collect::<Vec<_>>();
-        let Some((frames, terminal)) = rewrite(&materialized)? else {
+        let Some((frames, terminal)) = rewrite(&self.frames)? else {
             return Ok(());
         };
         self.adopt_rewritten_attempt(frames, terminal)

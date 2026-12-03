@@ -1047,7 +1047,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure(
         "responses_cross_protocol_anthropic_sse",
         cross_sse,
@@ -1066,7 +1066,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure("missing_block_type_sse", missing_block_type, &["valid"]).await;
 
     // 4) stop_reason=stop_sequence without stop_sequence must fail attempt (no fabricated completion).
@@ -1080,7 +1080,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_json_failure(
         "missing_stop_sequence_json",
         missing_seq,
@@ -1099,7 +1099,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_json_failure(
         "unknown_stop_reason_json",
         unknown_stop,
@@ -1118,7 +1118,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_json_failure("empty_attempt_json", empty_attempt, &["file_only"]).await;
 
     // 7) Public /v1/chat/completions stream -> Anthropic upstream emitting late cross-protocol `response.*` event must abort before finish_reason/[DONE].
@@ -1134,7 +1134,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure(
         "chat_cross_protocol_anthropic_sse",
         chat_anthropic_cross,
@@ -1155,7 +1155,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.responses_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.responses_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure(
         "chat_cross_protocol_responses_sse",
         chat_responses_cross,
@@ -1175,7 +1175,7 @@ targets = [
         .send()
         .await
         .unwrap();
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_eq!(pos_resp.status(), StatusCode::OK);
     let pos_json: Value = pos_resp.json().await.unwrap();
     assert_eq!(
@@ -1196,7 +1196,7 @@ targets = [
         .send()
         .await
         .unwrap();
-    assert!(state.responses_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.responses_hits.load(Ordering::SeqCst) > before);
     assert_eq!(pos_chat.status(), StatusCode::OK);
     let pos_chat_json: Value = pos_chat.json().await.unwrap();
     assert_eq!(

@@ -90,6 +90,7 @@ pub trait V3DirectProtocolCodec {
 
     fn run_provider_transport(
         wire: V3Provider12ResponsesWirePayload,
+        retain_request_cipher: bool,
     ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>;
 
     fn provider_transport_handoff_scope(
@@ -256,9 +257,10 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
 
     fn run_provider_transport(
         wire: V3Provider12ResponsesWirePayload,
+        retain_request_cipher: bool,
     ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>
     {
-        crate::hooks::chat_direct_provider_transport_hook(wire)
+        crate::hooks::chat_direct_provider_transport_hook(wire, retain_request_cipher)
     }
 
     fn provider_transport_handoff_scope(
@@ -310,35 +312,45 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
         if standardized.tool_thinking_turn_context.enabled_flag() {
             return Ok(true);
         }
-        let current_payload_start = crate::hub_v1::current_v3_tool_thinking_payload_start(
-            &standardized.body,
-        )
-        .map_err(|error| {
-            crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Req04StandardizedChat",
-                "direct_tool_thinking_req04_current_boundary_missing",
-                error,
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedChat),
-            )
-            .map(|(_, source)| source)
-        })?;
         standardized.tool_thinking_turn_context =
-            crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
+            crate::operation_runner::provider_request::govern_v3_direct_request(
                 &mut standardized.body,
-                current_payload_start,
-                enabled,
-            )
-            .map_err(|error| {
-                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                    V3ErrorSourceKind::RuntimeFailure,
-                    "V3Req04StandardizedChat",
-                    "direct_tool_thinking_req04_injection_failed",
-                    error.to_string(),
-                    V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedChat),
-                )
-                .map(|(_, source)| source)
-            })?;
+                move |mut body| {
+                    let current_payload_start =
+                        crate::hub_v1::current_v3_tool_thinking_payload_start(&body).map_err(
+                            |error| {
+                                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                                    V3ErrorSourceKind::RuntimeFailure,
+                                    "V3Req04StandardizedChat",
+                                    "direct_tool_thinking_req04_current_boundary_missing",
+                                    error,
+                                    V3Err01SourceInput::Internal(
+                                        V3InternalErrorCode::V3Req04StandardizedChat,
+                                    ),
+                                )
+                                .map(|(_, source)| source)
+                            },
+                        )?;
+                    let context = crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
+                        &mut body,
+                        current_payload_start,
+                        enabled,
+                    )
+                    .map_err(|error| {
+                        crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                            V3ErrorSourceKind::RuntimeFailure,
+                            "V3Req04StandardizedChat",
+                            "direct_tool_thinking_req04_injection_failed",
+                            error.to_string(),
+                            V3Err01SourceInput::Internal(
+                                V3InternalErrorCode::V3Req04StandardizedChat,
+                            ),
+                        )
+                        .map(|(_, source)| source)
+                    })?;
+                    Ok((body, context))
+                },
+            )?;
         Ok(enabled)
     }
 

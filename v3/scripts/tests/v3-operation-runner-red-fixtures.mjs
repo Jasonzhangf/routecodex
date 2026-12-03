@@ -23,9 +23,32 @@ const files = [
   'docs/architecture/v3-verification-map.yml',
   'v3/crates/routecodex-v3-server/src/endpoint_handlers.rs',
   'v3/crates/routecodex-v3-server/src/websocket.rs',
+  'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_anthropic_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs',
 ];
 
 const mutations = [
+  {
+    name: 'required-response-graph-missing',
+    mutate(tmp) {
+      fs.rmSync(path.join(tmp, 'docs/architecture/dagpipe/v3.operation_runner.response.graph.json'));
+    },
+    expect: /missing required operation graph .*v3\.operation_runner\.response\.graph\.json/u,
+  },
+  {
+    name: 'direct-preplan-bypasses-registered-normalization',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('normalize_v3_direct_request(', 'legacy_normalize_request('));
+    },
+    expect: /Direct request must call normalize_v3_direct_request for normalize_request_losslessly/u,
+  },
   {
     name: 'runtime-bound-capture-missing-http-call',
     mutate(tmp) {
@@ -1589,8 +1612,7 @@ try {
   fs.rmSync(canonicalOutboundTmp, { recursive: true, force: true });
 }
 
-// Positive fixture: removing deferred response and error graph files must
-// not block the Node 01 gate. The verifier should still PASS.
+// Positive fixture: the deferred error graph can be absent.
 const noDeferredTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v3-operation-runner-no-deferred-graphs-'));
 try {
   for (const rel of files) {
@@ -1599,7 +1621,6 @@ try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.cpSync(src, dest);
   }
-  fs.rmSync(path.join(noDeferredTmp, 'docs/architecture/dagpipe/v3.operation_runner.response.graph.json'));
   fs.rmSync(path.join(noDeferredTmp, 'docs/architecture/dagpipe/v3.operation_runner.error.graph.json'));
   const result = spawnSync(process.execPath, [verifyScript], {
     cwd: noDeferredTmp,

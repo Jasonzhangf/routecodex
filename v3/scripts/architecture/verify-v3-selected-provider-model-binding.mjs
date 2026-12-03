@@ -71,14 +71,23 @@ requireText(text.owner, files.owner, 'selected.wire_model.as_str()');
 requireText(text.owner, files.owner, 'wire_model != wire_model.trim()');
 if (ownerWrites !== 1) failures.push(`${files.owner}: shared owner must perform exactly one selected wire-model write, found ${ownerWrites}`);
 
-const directStart = text.direct.indexOf('fn responses_direct_request_projection_hook');
-const directEnd = text.direct.indexOf('\nfn ', directStart + 1);
-const directSource = directStart >= 0
-  ? text.direct.slice(directStart, directEnd >= 0 ? directEnd : undefined)
-  : '';
-const directBind = directSource.indexOf('bind_v3_selected_provider_model(');
-const directWire = directSource.search(/\bbuild_v3_provider_12_responses_wire_payload(?:_with_registry(?:_for_endpoint)?)?\(/u);
-if (directBind < 0 || directWire < 0 || directBind > directWire) {
+function directFunction(name) {
+  const start = text.direct.indexOf(`fn ${name}(`);
+  if (start < 0) return '';
+  const end = text.direct.indexOf('\n}', start);
+  return end >= 0 ? text.direct.slice(start, end) : '';
+}
+
+const directHook = directFunction('responses_direct_request_projection_hook_with_key_catalog_and_drop_context');
+const directProjection = directFunction('project_responses_direct_standard_request');
+const directWire = directFunction('finish_responses_direct_provider_wire');
+const providerWireBuilder = /\bbuild_v3_provider_12_responses_wire_payload(?:_with_registry(?:_for_endpoint)?)?\(/u;
+const directBodyTransfer = /let \(request_body, namespace_registry\)\s*=\s*project_v3_direct_provider_request\([\s\S]*?project_responses_direct_standard_request\([\s\S]*?finish_responses_direct_provider_wire\(\s*policy,\s*provider_protocol,\s*request_body,\s*namespace_registry,\s*&profile,\s*drop_context,?\s*\)/u;
+if (!directBodyTransfer.test(directHook)
+    || !directProjection.includes('bind_v3_selected_provider_model(')
+    || providerWireBuilder.test(directHook)
+    || providerWireBuilder.test(directProjection)
+    || !providerWireBuilder.test(directWire)) {
   failures.push(`${files.direct}: Direct must bind selected model before Provider12 wire build`);
 }
 requireText(text.direct, files.direct, 'provider_model_binding_mismatch');
@@ -91,12 +100,10 @@ if (relayBuilderStart < 0 || relayBind < relayBuilderStart) {
 }
 const compatStart = text.compat.indexOf('fn apply_provider_private_request(');
 const compatMatch = compatStart >= 0
-  ? text.compat.slice(compatStart).match(/\bapply_v3_provider_req_compat_to_provider_payload(?:_with_drops)?\(/u)
+  ? text.compat.slice(compatStart).match(/\badjust_v3_provider_request\(\s*payload,\s*selected_target,\s*provider_protocol,\s*profile\s*\)/u)
   : null;
-const compatRun = compatMatch ? compatStart + compatMatch.index : -1;
-const operatorInput = text.compat.indexOf('\n            payload,', compatRun);
 const boundPayload = text.compat.indexOf('input.provider_semantic_payload().clone()');
-if (compatStart < 0 || compatRun < 0 || operatorInput < 0 || operatorInput > compatRun + 200 || boundPayload < 0) {
+if (!compatMatch || boundPayload < 0) {
   failures.push(`${files.compat}: ProviderReqCompat06 must consume the bound Node06 payload`);
 }
 

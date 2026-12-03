@@ -22,7 +22,7 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_responses_provider_stream_
     let mut reducer = V3ResponsesSseReducerState::default();
     while let Some(chunk) = provider.next().await {
         let chunk = chunk?;
-        for frame in decoder.push_bytes(chunk.into()).map_err(|error| {
+        for frame in decoder.push_bytes(chunk).map_err(|error| {
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })? {
             if let Some(response) = observe_v3_runtime_responses_sse_semantic_frame_typed(
@@ -212,7 +212,7 @@ async fn materialize_gemini_provider_events(
     // keeps its own terminal, so a terminal for one candidate can never
     // truncate later candidate content, usage or an error frame.
     while let Some(chunk) = provider.next().await {
-        let frames = decoder.push_bytes(chunk?.into()).map_err(|error| {
+        let frames = decoder.push_bytes(chunk?).map_err(|error| {
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })?;
         for frame in frames {
@@ -346,7 +346,7 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
     let mut typed_state = V3AnthropicSseReducerState::default();
     while let Some(chunk) = provider.next().await {
         let chunk = chunk?;
-        let frames = decoder.push_bytes(chunk.into()).map_err(|error| {
+        let frames = decoder.push_bytes(chunk).map_err(|error| {
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })?;
         for frame in frames {
@@ -511,7 +511,7 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_openai_chat_provider_strea
             Err(_) if decoder.terminal_seen => break,
             Err(error) => return Err(error.into()),
         };
-        let frames = decoder.push_bytes(chunk.into()).map_err(|error| {
+        let frames = decoder.push_bytes(chunk).map_err(|error| {
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })?;
         for frame in frames {

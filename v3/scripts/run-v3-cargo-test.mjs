@@ -27,6 +27,7 @@ const CLEANUP_FAILURE_EXIT = 86;
 export const CARGO_TEST_TIMEOUT_MS = 75 * 60 * 1000;
 export const PROCESS_GROUP_UNREAPED = 'V3_CARGO_TEST_PROCESS_GROUP_UNREAPED';
 const CARGO_TEST_KILL_GRACE_MS = 5_000;
+const LOCAL_COMMAND_DEADLINE = { timeout: 120_000, killSignal: 'SIGKILL' };
 const STALE_LOCK_GRACE_MS = 60_000;
 const UNVERIFIABLE_LIVE_LOCK_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_V3_TEST_THREAD_STACK_BYTES = '8388608';
@@ -130,7 +131,7 @@ function allocatedBytes(path) {
     if (error && error.code === 'ENOENT') return 0;
     throw error;
   }
-  const result = spawnSync('du', ['-sk', path], { encoding: 'utf8' });
+  const result = spawnSync('du', ['-sk', path], { ...LOCAL_COMMAND_DEADLINE, encoding: 'utf8' });
   if (result.error || result.status !== 0) {
     throw new Error(`unable to measure ${path}: ${result.error?.message ?? result.stderr ?? `exit ${result.status}`}`);
   }
@@ -180,7 +181,10 @@ function streamProcessLines(command, args, handleLine) {
   return new Promise((resolveCompletion, reject) => {
     let child;
     try {
-      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+      child = spawn(command, args, {
+        ...LOCAL_COMMAND_DEADLINE,
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
     } catch (error) {
       reject(error);
       return;
@@ -286,6 +290,7 @@ function currentProcessCwd(pid) {
     return readlinkSync(`/proc/${pid}/cwd`);
   } catch {
     const result = spawnSync('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+      ...LOCAL_COMMAND_DEADLINE,
       encoding: 'utf8',
     });
     if (result.error || result.status !== 0) return null;
@@ -302,6 +307,7 @@ function cleanV3TestProfile() {
     '--profile',
     'test',
   ], {
+    ...LOCAL_COMMAND_DEADLINE,
     cwd: v3Root,
     encoding: 'utf8',
     env: cargoEnv(),
@@ -497,6 +503,7 @@ export function currentProcessIdentity(pid) {
   if (pid === process.pid) return ownProcessIdentity();
   if (!processExists(pid)) return null;
   const result = spawnSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+    ...LOCAL_COMMAND_DEADLINE,
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C' },
   });
@@ -529,7 +536,7 @@ export function lockOwnerMatchesProcess(owner, liveIdentity) {
 }
 
 function defaultProbeCommand(command, args) {
-  return spawnSync(command, args, { encoding: 'utf8' });
+  return spawnSync(command, args, { ...LOCAL_COMMAND_DEADLINE, encoding: 'utf8' });
 }
 
 // `pgrep -g` exit 0 means the group still has a live member and exit 1 means it

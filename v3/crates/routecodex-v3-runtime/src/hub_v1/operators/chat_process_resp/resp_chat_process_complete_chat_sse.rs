@@ -84,7 +84,7 @@ fn govern_complete_chat_sse(
 }
 
 pub(crate) fn govern_complete_chat_sse_with_context(
-    frames: &[Vec<u8>],
+    frames: &[impl AsRef<[u8]>],
     source_terminal: Option<usize>,
     context: &V3HubRelaySerializedToolContext,
 ) -> V3CompleteChatSseResult {

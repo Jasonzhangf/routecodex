@@ -134,7 +134,11 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     // stage-3 丢弃记录要写「客户端原始值」，必须在 Req04 归一化之前取句柄：
     // `standardized.body` 之后会被 control prepare 与 before-send 改写。
     let client_original_body = std::sync::Arc::new(raw.body.clone());
-    let mut standardized = match build_v3_req_04_standardized_responses_from_v3_server_03(raw) {
+    let mut standardized = match crate::operation_runner::normalize_v3_direct_request(
+        raw,
+        build_v3_req_04_standardized_responses_from_v3_server_03,
+        |standardized| &mut standardized.body,
+    ) {
         Ok(standardized) => standardized,
         Err(error) => {
             trace.push("V3Req04StandardizedResponses");
@@ -228,8 +232,12 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             ),
         )
     } else if pinned_selected.is_none() && !initial_selected_target_present {
+        let has_history_images = crate::image_history::has_unprojected_history_images(
+            &standardized.body,
+            request_execution_control.image_history.as_ref(),
+        );
         let resolved = crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-            standardized.body.clone(),
+            std::mem::take(&mut standardized.body),
             crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
                 manifest: std::sync::Arc::new(manifest.clone()),
                 server_id: standardized.server_id.clone(),
@@ -246,10 +254,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 is_compaction: request_is_compaction,
                 now_epoch_ms,
             },
-            crate::image_history::has_unprojected_history_images(
-                &standardized.body,
-                request_execution_control.image_history.as_ref(),
-            ),
+            has_history_images,
         );
         let (resolved_request, resolved_target) = match resolved {
             Ok(value) => value,
@@ -359,7 +364,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     attempt_budget.residence_deadline(),
                     crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                         attempt_budget.clone(),
-                    standardized.body.clone(),
+                    std::mem::take(&mut standardized.body),
                     manifest,
                     source.clone(),
                     &direct_failure_session_scope,
@@ -763,7 +768,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 }
             }};
         }
-        let mut wire = match hook_registry
+        let wire = match hook_registry
             .run_request_projection_with_drop_context(&policy, &projection_drop_context)
         {
             Ok(value) => value,
@@ -780,14 +785,12 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 )
             })
             .unwrap_or(false);
-        routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-            wire.body_mut(),
-            retain_request_cipher,
-        );
         trace.push("V3Provider12ResponsesWirePayload");
         let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
         let ns_tool_identities = wire.namespace_identities().clone();
-        let transport_request = match hook_registry.run_provider_transport(wire) {
+        let transport_request = match hook_registry
+            .run_provider_transport_with_cipher_policy(wire, retain_request_cipher)
+        {
             Ok(value) => value,
             Err(source) => {
                 recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")
@@ -1389,8 +1392,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             let normalization = hook_registry
                 .project_complete_direct_json(body, &direct_dsml_context)
                 .map_err(crate::hooks::direct_complete_response_error_source);
-            if normalization.is_ok() {
-                crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
+            if let Err(source) = normalization.and_then(|()| {
+                crate::direct_response_hooks::project_v3_direct_json_response(
                     body,
                     crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                         manifest,
@@ -1398,9 +1401,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     ),
                     retain_response_cipher,
                     response_projection.compat_plan.provider_protocol,
-                );
-            }
-            if let Err(source) = normalization.and_then(|()| {
+                )?;
                 crate::shared_parts::enforce_v3_provider_json_attempt_admission(
                     response_projection.compat_plan.provider_protocol,
                     body,

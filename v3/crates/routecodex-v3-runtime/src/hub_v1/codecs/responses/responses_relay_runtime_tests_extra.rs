@@ -145,7 +145,7 @@ impl ResponsesTransport for AnthropicToolSearchJsonTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"f433f0f7029b4727a2538edc7c6a7df0","type":"message","role":"assistant","model":"glm-5.3","content":[{"type":"tool_use","id":"call_3dqpgqh0jjwwie2wrul1zjb0","name":"mcp__rcc_probe__echo","input":{"text":"RCC_MCP_IDENTITY_BASELINE"}}],"stop_reason":"tool_use","usage":{"input_tokens":549,"output_tokens":60}}"#.to_vec().into(),
+            br#"{"id":"f433f0f7029b4727a2538edc7c6a7df0","type":"message","role":"assistant","model":"glm-5.3","content":[{"type":"tool_use","id":"call_3dqpgqh0jjwwie2wrul1zjb0","name":"mcp__rcc_probe__echo","input":{"text":"RCC_MCP_IDENTITY_BASELINE"}}],"stop_reason":"tool_use","usage":{"input_tokens":549,"output_tokens":60}}"#.to_vec(),
         ))
     }
 }

@@ -1,6 +1,7 @@
 use super::{
     V3HubRespOutbound05ClientSemantic, V3HubTransportIntent, V3ResponsesRelayClientStream,
 };
+use crate::operation_runner::response::ResponseStage;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -59,7 +60,13 @@ pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_json<F
 where
     F: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
 {
-    frame_json_fn(client_semantic_response)
+    ResponseStage::Frame
+        .run(
+            client_semantic_response,
+            move |payload| frame_json_fn(payload).map(|payload| (payload, ())),
+            |error| error,
+        )
+        .map(|(payload, ())| payload)
 }
 
 pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_sse<F>(
@@ -72,7 +79,7 @@ where
         + Sync
         + 'static,
 {
-    frame_sse_fn(client_semantic_response)
+    ResponseStage::Frame.run(client_semantic_response, frame_sse_fn, |error| error)
 }
 
 impl V3ServerRespOutbound06ClientFrame {
@@ -415,23 +422,6 @@ mod tests {
         assert!(error.contains("missing call_id"), "{error}");
     }
 
-    fn governed_for_staging() -> super::super::V3HubRespChatProcess03Governed {
-        use super::super::*;
-        let raw = build_v3_provider_resp_inbound_01_raw(
-            json!({"id": "resp_staging", "status": "completed", "output": []}),
-            V3HubEntryProtocol::Responses,
-            V3HubProviderWireProtocol::Responses,
-            V3HubExecutionMode::Direct,
-            V3HubInvocationSource::Client,
-            V3HubTransportIntent::Json,
-        );
-        let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw)
-            .expect("staging compat");
-        let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat)
-            .expect("staging normalization");
-        build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized)
-    }
-
     fn committed_sse_stream(frames: &[&str]) -> V3ResponsesRelayClientStream {
         let mut builder = crate::nodes::V3CommittedClientSseBuilder::with_budget(
             crate::nodes::V3AttemptBudget::process_default(),
@@ -490,14 +480,8 @@ mod tests {
         let frames = ["data: {}\n\n", "data: [DONE]\n\n"];
 
         for candidate in candidates {
-            let semantic =
-                super::super::resp_outbound_05_client_semantic::
-                    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                        governed_for_staging(),
-                        candidate,
-                    );
             let (staged, stream) = execute_v3_operation_runner_response_frame_committed_client_sse(
-                semantic.client_payload().clone(),
+                candidate,
                 move |mut payload| {
                     payload["staged"] = json!(true);
                     Ok((payload, committed_sse_stream(&frames)))

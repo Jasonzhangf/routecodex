@@ -910,7 +910,7 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pipeline_runtime"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/DAGpipe.git?tag=v0.1.0#8cb59fb5262b5e1e440638faf3b04e06a2762cfb"
+source = "git+https://github.com/Jasonzhangf/DAGpipe.git?rev=4760ac484516407f9dde36d2381ad1027b15c7e0#4760ac484516407f9dde36d2381ad1027b15c7e0"
 dependencies = [
  "serde",
  "serde_json",

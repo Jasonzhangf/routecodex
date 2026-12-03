@@ -11,8 +11,7 @@ export const manifestPath = resolve(v3Root, 'Cargo.toml');
 export const v3TempDir = resolve(v3Root, 'build-control', 'temp');
 export { GATE_SEVERITY };
 
-// 门禁防挂死：每一步在独立进程组中运行并有硬超时。超时立刻 SIGTERM 整个
-// 进程组，5 秒后升级 SIGKILL，门禁以错误返回——绝不无限等待。
+// 默认由本层对进程组限时。Cargo test runner 对自己的进程组限时并负责回收。
 const DEFAULT_RUN_TIMEOUT_MS = 30 * 60 * 1000;
 const KILL_GRACE_MS = 5_000;
 
@@ -67,7 +66,7 @@ export async function run(command, args, options = {}) {
     );
     child.once('error', (error) => resolveExit({ code: -2, error }));
   });
-  const timer = setTimeout(() => {
+  const timer = timeoutMs === false ? undefined : setTimeout(() => {
     timedOut = true;
     killProcessGroup(child.pid, 'SIGTERM');
   }, timeoutMs);

@@ -39,6 +39,15 @@ const cases = [
     diagnostic: /Direct must bind selected model before Provider12 wire build/u,
   },
   {
+    name: 'Direct sends the original payload after running the projection',
+    path: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+    mutate: (source) => source.replace(
+      /(finish_responses_direct_provider_wire\(\s*policy,\s*provider_protocol,\s*)request_body,/u,
+      '$1policy.request_body.clone(),',
+    ),
+    diagnostic: /Direct must bind selected model before Provider12 wire build/u,
+  },
+  {
     name: 'Relay skips shared binding',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs',
     mutate: (source) => source.replace('bind_v3_selected_provider_model(provider_protocol_payload, selected)', 'Ok(V3SelectedProviderModelBinding::from_unbound(provider_protocol_payload))'),

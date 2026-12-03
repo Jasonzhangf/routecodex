@@ -70,15 +70,6 @@ fn p5_ws1_sse_transport_keepalive_is_filtered_for_each_protocol_family() {
 }
 
 #[test]
-fn p5_ws1_sse_transducer_state_tracks_closeout_and_terminal() {
-    let mut state = SseStreamTransducer::default();
-    state.done_seen = true;
-    state.terminal_seen = true;
-    assert!(state.done_seen && state.terminal_seen);
-    assert!(state.pending_closeout.is_none());
-}
-
-#[test]
 fn p5_ws1_sse_same_wire_terminal_usage_sniff() {
     let terminal = b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5},\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n";
     let usage = SseStreamTransducer::sniff_terminal_usage(terminal)

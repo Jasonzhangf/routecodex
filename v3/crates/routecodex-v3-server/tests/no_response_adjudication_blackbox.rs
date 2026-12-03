@@ -3267,6 +3267,60 @@ mod empty_attempt_adjudication_blackbox {
         std::env::remove_var(KEY_ENV);
     }
 
+    #[tokio::test]
+    async fn responses_direct_null_json_attempt_reselects() {
+        let _guard = TEST_LOCK.lock().await;
+        std::env::set_var(KEY_ENV, "controlled-secret");
+        std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret-b");
+        let recovered = text_response("second candidate after null");
+        let options = EntryOptions {
+            attempt_bodies: vec!["null".to_owned(), recovered.to_string()],
+            auth_entries: vec![
+                ("first-key".to_owned(), KEY_ENV.to_owned()),
+                ("second-key".to_owned(), RECOVERY_KEY_ENV.to_owned()),
+            ],
+            capture_headers: true,
+            ..EntryOptions::default()
+        };
+        let (endpoint, handle, mut captures, headers, shutdown) = start_entry_configured(
+            "responses",
+            "direct",
+            StatusCode::OK,
+            "application/json",
+            String::new(),
+            options,
+        )
+        .await;
+        let consumed = consume_response(
+            client()
+                .post(endpoint)
+                .json(&json!({"model":"test.test","input":"continue","stream":false}))
+                .send()
+                .await,
+        )
+        .await;
+        stop_entry(handle, shutdown).await;
+        std::env::remove_var(KEY_ENV);
+        std::env::remove_var(RECOVERY_KEY_ENV);
+
+        let mut headers = headers.unwrap();
+        let first_key = headers
+            .try_recv()
+            .expect("first candidate received the request");
+        let second_key = headers
+            .try_recv()
+            .expect("next candidate received the request");
+        assert_ne!(first_key, second_key);
+        assert!(headers.try_recv().is_err());
+        assert_eq!(captures.try_recv().unwrap()["model"], "wire-test");
+        assert_eq!(captures.try_recv().unwrap()["model"], "wire-test");
+        assert!(captures.try_recv().is_err());
+        assert!(consumed.transport_error.is_none(), "{consumed:?}");
+        let payload: Value = serde_json::from_str(&consumed.body).unwrap();
+        assert_eq!(payload["output"], recovered["output"]);
+        assert_no_error_payload(&consumed.body);
+    }
+
     /// Explicit Anthropic `stop_reason=refusal` is a legal business terminal
     /// even with an empty text array. It must keep its refusal details and
     /// content_filter reason instead of being reclassified as an empty attempt.
