@@ -1,5 +1,5 @@
-use super::{ProviderReqCompat06ProviderCompat, V3ProviderCompatProfileId};
-use crate::operation_runner::provider_request::ProviderRequestStage;
+use super::ProviderReqCompat06ProviderCompat;
+use crate::operation_runner::provider_request::RequestStage;
 use provider_compat_core::{
     namespace_tools::NamespaceToolIdentityRegistry, CustomToolFunctionBinding,
 };
@@ -8,6 +8,7 @@ use routecodex_v3_provider_responses::{
     V3ResponsesStreamIntent,
 };
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
 pub enum V3ProviderReqOutbound08Error {
@@ -15,18 +16,14 @@ pub enum V3ProviderReqOutbound08Error {
     TargetMismatch(String),
     #[error("encoded provider-wire SDK node failed: {0}")]
     Runner(String),
-    #[error("provider wire side-output holder is poisoned")]
-    SideOutputPoisoned,
-    #[error("provider wire operator omitted typed side output")]
-    MissingSideOutput,
     #[error(transparent)]
     Provider(#[from] V3ProviderError),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3ProviderReqOutbound08WirePayload {
-    pub(crate) previous: ProviderReqCompat06ProviderCompat,
-    pub(crate) wire: Option<V3Provider12ResponsesWirePayload>,
+    pub(super) protocol: super::V3HubProviderWireProtocol,
+    pub(super) wire: V3Provider12ResponsesWirePayload,
 }
 
 pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
@@ -34,25 +31,8 @@ pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     request_id: impl Into<String>,
     target: V3ResponsesProviderTarget,
     stream_intent: Option<V3ResponsesStreamIntent>,
-) -> Result<
-    (
-        V3ProviderReqOutbound08WirePayload,
-        V3Provider12ResponsesWirePayload,
-    ),
-    V3ProviderReqOutbound08Error,
-> {
-    let node = build_v3_provider_req_outbound_08_with_trace(
-        input,
-        request_id,
-        target,
-        stream_intent,
-        None,
-    )?;
-    let wire = node
-        .wire
-        .clone()
-        .ok_or(V3ProviderReqOutbound08Error::MissingSideOutput)?;
-    Ok((node, wire))
+) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
+    build_v3_provider_req_outbound_08_with_trace(input, request_id, target, stream_intent, None)
 }
 
 pub(crate) fn build_v3_provider_req_outbound_08_with_trace(
@@ -64,10 +44,9 @@ pub(crate) fn build_v3_provider_req_outbound_08_with_trace(
 ) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
     verify_target_matches_selection(&input, &target)?;
     let request_id = request_id.into();
-    let binding = input.custom_tool_function_binding().cloned();
-    let registry = input.namespace_registry.clone();
-    let (body, mut wire) = ProviderRequestStage::Wire.run(
-        input.provider_semantic_payload().clone(),
+    let protocol = input.previous.provider_protocol;
+    let (body, mut wire) = RequestStage::Wire.run(
+        Arc::unwrap_or_clone(input.payload.0),
         trace,
         move |body| {
             let mut wire = build_provider_wire_payload(
@@ -75,18 +54,15 @@ pub(crate) fn build_v3_provider_req_outbound_08_with_trace(
                 target,
                 stream_intent,
                 body,
-                binding,
-                registry,
+                input.custom_tool_function_binding,
+                input.namespace_registry,
             )?;
             Ok((std::mem::take(wire.body_mut()), wire))
         },
         V3ProviderReqOutbound08Error::Runner,
     )?;
     *wire.body_mut() = body;
-    Ok(V3ProviderReqOutbound08WirePayload {
-        previous: input,
-        wire: Some(wire),
-    })
+    Ok(V3ProviderReqOutbound08WirePayload { protocol, wire })
 }
 
 fn verify_target_matches_selection(
@@ -143,32 +119,9 @@ fn build_provider_wire_payload(
 }
 
 impl V3ProviderReqOutbound08WirePayload {
-    pub(crate) fn compat_profile(&self) -> &V3ProviderCompatProfileId {
-        self.previous.profile()
-    }
-
     #[cfg(test)]
-    pub(crate) fn provider_wire(&self) -> Option<&V3Provider12ResponsesWirePayload> {
-        self.wire.as_ref()
-    }
-
-    pub(crate) fn provider_wire_mut(&mut self) -> Option<&mut V3Provider12ResponsesWirePayload> {
-        self.wire.as_mut()
-    }
-
-    pub(crate) fn provider_protocol(&self) -> super::V3HubProviderWireProtocol {
-        self.previous.previous.provider_protocol
-    }
-
-    #[cfg(test)]
-    pub(super) fn from_test_parts(
-        previous: ProviderReqCompat06ProviderCompat,
-        wire: V3Provider12ResponsesWirePayload,
-    ) -> Self {
-        Self {
-            previous,
-            wire: Some(wire),
-        }
+    pub(crate) fn provider_wire(&self) -> &V3Provider12ResponsesWirePayload {
+        &self.wire
     }
 }
 
@@ -305,14 +258,14 @@ mod tests {
                 "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]
             }]
         }));
-        let (node, wire) = build_v3_provider_req_outbound_08_wire_from_compat_06(
+        let node = build_v3_provider_req_outbound_08_wire_from_compat_06(
             input,
             "r08-sdk",
             provider_target(),
             Some(V3ResponsesStreamIntent::Sse),
         )
         .expect("typed provider wire builder");
-        assert_eq!(node.provider_wire(), Some(&wire));
+        let wire = node.provider_wire();
         assert_eq!(wire.request_id(), "r08-sdk");
         assert_eq!(wire.stream_intent(), V3ResponsesStreamIntent::Sse);
         assert_eq!(wire.target().wire_model, "wire-model");
@@ -335,14 +288,14 @@ mod tests {
             "messages": [{"role": "user", "content": "hello"}],
             "temperature": 0.25
         }));
-        let (node, wire) = build_v3_provider_req_outbound_08_wire_from_compat_06(
+        let node = build_v3_provider_req_outbound_08_wire_from_compat_06(
             input,
             "r08-public",
             provider_target(),
             Some(V3ResponsesStreamIntent::Json),
         )
         .expect("typed fallible builder");
-        assert_eq!(node.provider_wire(), Some(&wire));
+        let wire = node.provider_wire();
         assert_eq!(wire.request_id(), "r08-public");
         assert_eq!(wire.body()["temperature"], 0.25);
 

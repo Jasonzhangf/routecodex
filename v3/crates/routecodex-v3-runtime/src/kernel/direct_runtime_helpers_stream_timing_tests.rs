@@ -377,7 +377,7 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
             "output": [{"type": "message", "content": [{"type": "output_text", "text": full_text}]}]
         }}),
     )
-    .into_bytes().into())]));
+    .into_bytes())]));
     let committed = collect_direct_sse_attempt_after_terminal_with_memory(
         test_direct_sse_attempt_stream(source, crate::hub_v1::V3HubProviderWireProtocol::Responses),
         crate::hub_v1::V3HubProviderWireProtocol::Responses,

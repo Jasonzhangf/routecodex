@@ -300,11 +300,15 @@ pub struct V3ManagedLifecycle {
 #[derive(Debug)]
 struct OperationLock {
     path: PathBuf,
+    file: File,
 }
 
 impl Drop for OperationLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        unsafe {
+            libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.file), libc::LOCK_UN);
+        }
     }
 }
 
@@ -2350,10 +2354,8 @@ fn prune_stale_stopped_instance_dirs_with_hook<F>(
         let tombstone =
             instances_root.join(format!(".pruning-{name}-{}-{nanos}", std::process::id()));
         if fs::rename(&path, &tombstone).is_ok() {
-            // Original path no longer exists; let remove_dir_all clean tombstone/lifecycle.lock
-            // without touching any newly created instance_dir at the original path.
-            std::mem::forget(lock);
             let _ = fs::remove_dir_all(&tombstone);
+            drop(lock);
         } else {
             drop(lock);
         }

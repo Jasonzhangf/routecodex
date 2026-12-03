@@ -6,10 +6,10 @@
 
 `modules.json` 只记录 DAGPipe 静态图登记状态，不复制节点或 owner 真相。请求、响应、错误是三个独立业务对象源，各自必须有单一输入 ARC 和单一输出 ARC。`provider_interface` 是配置到 target 候选接线的辅助对象流，单独登记在 `graphs/`，不替代三个业务对象源。治理命令递归扫描本目录下所有 `.graph.json`。生命周期由 Runtime/Server 持有，重试启动新尝试，不在静态图中回边。三个 `v3.operation_runner.*.graph.json` 和 provider interface 图已登记。
 
-M2 candidate 已验收 13/20，并在后续 PR #682–#686 完成扩展接线：
-- **Request（9/9）**：`CaptureClientJsonOperator` 已直接接入 `relay_runtime_core.rs`；`resolve_target` 与 `plan_execution` 的 Direct、四协议 Relay、Server non-admitting preplan 调用已全部接入；`v3-op-runner-req-02/05` 已转为 `runtime_bound`（`v3-op-runner-req-03` 按 `verify:v3-operation-runner-dagpipe` 约束保留 `binding_pending`，`v3-op-runner-req-04` 待整图重排）。
+当前运行接线：
+- **Request**：HTTP 与 Responses WebSocket 共用 Capture 算子。Relay 通过编译后的入口子图执行 Normalize 和 Resolve，其余阶段按现有 Runtime 顺序调用预编译算子。Direct 的标准化、治理与投影使用原生 codec 和已注册 hook，Provider 阶段与 Relay 共用单节点执行器。完整请求图只有测试调用。
 - **Response**：四协议 Relay JSON 走完整响应图，已归一化的 Anthropic 响应从治理节点进入同一图的后段。Responses 的语义响应转 SSE 在 Frame 算子内构造有预算和终态的流。Direct 缓冲 JSON 的 Provider 兼容、Responses 完整响应治理与回射使用对应节点，并与请求阶段共用单节点执行器。Direct 和 Relay 的原生 SSE 治理直接读取缓冲帧。原生 SSE 的完整 DAGPipe 接线及 hosted 回射仍待验收。
-- **Error（6/6）**：`routecodex-v3-runtime` 全部生产 `Err01` 入口（Direct、四协议 Relay、disconnect/target-origin）均已接入 `run_v3_err01_source_raised_operator`，`v3-op-runner-err-01/05` 已转为 `runtime_bound`。Direct hooks 保留 payload owner。静态图、SDK slice 和候选验收都不代表完整图执行、Review或main交付已完成。
+- **Error**：生产 Err01 入口使用 `run_v3_err01_source_raised_operator`。恢复决策仍包含 Err02–Err05 的类型化 Rust 直接调用。完整错误图的生产执行与最终 Provider HTTP 错误的传输出口仍待验收。
 
 每次只推进一个模块，按以下顺序留下证据：
 

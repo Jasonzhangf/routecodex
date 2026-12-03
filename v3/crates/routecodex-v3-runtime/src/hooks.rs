@@ -11,6 +11,10 @@ use crate::nodes::{
     build_v3_responses_direct_11_policy_from_v3_target_10, V3ChatDirect11Policy,
     V3Req04StandardizedResponses, V3ResponsesDirect11Policy,
 };
+use crate::operation_runner::provider_request::{
+    govern_v3_direct_request, project_v3_direct_provider_request,
+    run_v3_encode_direct_provider_wire,
+};
 use crate::operation_runner::V3Err01SourceInput;
 use crate::projection_drop_log::V3ProjectionDropContext;
 use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
@@ -19,16 +23,15 @@ use crate::shared_parts::{
     project_provider_raw_to_client_payload_with_plan_and_projection, V3DirectSourceError,
     V3DirectSourceResult, V3ProviderAttemptBody, V3ProviderResponseProjection,
 };
+use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
 use routecodex_v3_error::{
     V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness,
     V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     V3InternalErrorCode,
 };
 use routecodex_v3_provider_responses::{
-    build_v3_provider_12_responses_wire_payload,
-    v3_provider_auth_secret_handle_from_declaration_fields, V3Provider12ResponsesWirePayload,
-    V3ProviderAuthHandle, V3ProviderError, V3ProviderResp14Raw, V3ResponsesProviderTarget,
-    V3Transport13ResponsesHttpRequest,
+    build_v3_provider_12_responses_wire_payload, V3Provider12ResponsesWirePayload, V3ProviderError,
+    V3ProviderResp14Raw, V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use serde_json::Value;
@@ -78,8 +81,10 @@ type RequestProjectionHook = fn(
     &V3ResponsesDirect11Policy,
     &V3DirectRequestKeyHookCatalog,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload>;
-type ProviderTransportHook =
-    fn(V3Provider12ResponsesWirePayload) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest>;
+type ProviderTransportHook = fn(
+    V3Provider12ResponsesWirePayload,
+    bool,
+) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest>;
 type ResponseProjectionFuture =
     Pin<Box<dyn Future<Output = V3DirectSourceResult<V3ProviderResponseProjection>> + Send>>;
 type ContextualResponseProjectionHook =
@@ -256,7 +261,15 @@ impl V3HookRegistry {
         &self,
         wire: V3Provider12ResponsesWirePayload,
     ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
-        (self.provider_transport)(wire)
+        self.run_provider_transport_with_cipher_policy(wire, true)
+    }
+
+    pub(crate) fn run_provider_transport_with_cipher_policy(
+        &self,
+        wire: V3Provider12ResponsesWirePayload,
+        retain_request_cipher: bool,
+    ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
+        (self.provider_transport)(wire, retain_request_cipher)
     }
 
     pub async fn run_response_projection_with_context(
@@ -376,47 +389,50 @@ pub(crate) fn responses_direct_prepare_before_send(
     standardized: &mut V3Req04StandardizedResponses,
     image_history: Option<&crate::image_history::V3ImageHistoryView>,
 ) -> V3DirectSourceResult<bool> {
-    if let Some(history) = image_history {
-        history.project_responses(&mut standardized.body);
-    }
     let enabled = crate::hub_v1::v3_tool_thinking_enabled_for_server(manifest, server_id);
     let memory_enabled = manifest.memory_raw_capture.enabled;
-    if memory_enabled && !standardized.memory_raw_capture_guidance_injected {
-        routecodex_v3_agent_memory::inject_memory_raw_capture_guidance(&mut standardized.body)
+    let image_history = image_history.cloned();
+    let inject_memory = memory_enabled && !standardized.memory_raw_capture_guidance_injected;
+    let context = standardized.tool_thinking_turn_context.clone();
+    let (context, active) = govern_v3_direct_request(&mut standardized.body, move |mut body| {
+        if let Some(history) = image_history {
+            history.project_responses(&mut body);
+        }
+        if inject_memory {
+            routecodex_v3_agent_memory::inject_memory_raw_capture_guidance(&mut body).map_err(
+                |error| {
+                    crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                        V3ErrorSourceKind::RuntimeFailure,
+                        "V3Req04StandardizedResponses",
+                        "direct_memory_raw_capture_guidance_injection_failed",
+                        error.to_string(),
+                        V3Err01SourceInput::Internal(
+                            V3InternalErrorCode::V3Req04StandardizedResponses,
+                        ),
+                    )
+                    .map(|(_, source)| source)
+                },
+            )?;
+        }
+        if context.enabled_flag() {
+            return Ok((body, (context, true)));
+        }
+        if crate::hub_v1::is_v3_tool_thinking_output_continuation(&body) {
+            return Ok((body, (context, false)));
+        }
+        let current_payload_start = crate::hub_v1::current_v3_tool_thinking_payload_start(&body)
             .map_err(|error| {
                 crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3Req04StandardizedResponses",
-                    "direct_memory_raw_capture_guidance_injection_failed",
-                    error.to_string(),
+                    "direct_tool_thinking_req04_current_boundary_missing",
+                    error,
                     V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
                 )
                 .map(|(_, source)| source)
             })?;
-        standardized.memory_raw_capture_guidance_injected = true;
-    }
-    if standardized.tool_thinking_turn_context.enabled_flag() {
-        return Ok(true);
-    }
-    if crate::hub_v1::is_v3_tool_thinking_output_continuation(&standardized.body) {
-        return Ok(false);
-    }
-    let current_payload_start = crate::hub_v1::current_v3_tool_thinking_payload_start(
-        &standardized.body,
-    )
-    .map_err(|error| {
-        crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Req04StandardizedResponses",
-            "direct_tool_thinking_req04_current_boundary_missing",
-            error,
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
-        )
-        .map(|(_, source)| source)
-    })?;
-    standardized.tool_thinking_turn_context =
-        crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
-            &mut standardized.body,
+        let context = crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
+            &mut body,
             current_payload_start,
             enabled,
         )
@@ -430,7 +446,11 @@ pub(crate) fn responses_direct_prepare_before_send(
             )
             .map(|(_, source)| source)
         })?;
-    Ok(enabled || memory_enabled)
+        Ok((body, (context, enabled || memory_enabled)))
+    })?;
+    standardized.tool_thinking_turn_context = context;
+    standardized.memory_raw_capture_guidance_injected |= inject_memory;
+    Ok(active)
 }
 
 fn responses_direct_route_hook(
@@ -484,9 +504,46 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
     } else {
         provider_protocol
     };
+    let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
+        candidate.compatibility_profile.as_deref(),
+    );
+    let (request_body, namespace_registry) =
+        project_v3_direct_provider_request(policy.request_body.clone(), {
+            let candidate = candidate.clone();
+            let key_catalog = *key_catalog;
+            let drop_context = drop_context.clone();
+            let profile = profile.clone();
+            move |body| {
+                project_responses_direct_standard_request(
+                    body,
+                    &candidate,
+                    provider_protocol,
+                    &profile,
+                    &key_catalog,
+                    &drop_context,
+                )
+            }
+        })?;
+    finish_responses_direct_provider_wire(
+        policy,
+        provider_protocol,
+        request_body,
+        namespace_registry,
+        &profile,
+        drop_context,
+    )
+}
+
+fn project_responses_direct_standard_request(
+    body: Value,
+    candidate: &routecodex_v3_target::V3TargetCandidate,
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    profile: &crate::hub_v1::V3ProviderCompatProfileId,
+    key_catalog: &V3DirectRequestKeyHookCatalog,
+    drop_context: &V3ProjectionDropContext,
+) -> V3DirectSourceResult<(Value, NamespaceToolIdentityRegistry)> {
     let request_body = crate::selected_provider_model_binding::bind_v3_selected_provider_model(
-        policy.request_body.clone(),
-        candidate,
+        body, candidate,
     )
     .map(crate::selected_provider_model_binding::V3SelectedProviderModelBinding::into_payload)
     .map_err(|reason| {
@@ -610,53 +667,59 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
             .map(|(_, source)| source));
         }
     };
-    request_body = apply_v3_direct_request_key_hook_with_catalog(
+    let mut request_body = apply_v3_direct_request_key_hook_with_catalog(
         request_body,
         direct_request_protocol,
         key_catalog,
     )?;
-    let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
-        candidate.compatibility_profile.as_deref(),
-    );
+    let protocol_id = crate::hub_v1::provider_protocol_compat_id(provider_protocol);
     let namespace_registry =
-        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
-            &request_body,
-            &crate::hub_v1::provider_protocol_compat_id(provider_protocol),
-        )
-        .and_then(|mut registry| {
-            if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
-                && (matches!(
-                    profile,
-                    crate::hub_v1::V3ProviderCompatProfileId::Passthrough
-                ) || profile
-                    .as_str()
-                    .eq_ignore_ascii_case(provider_compat_core::XINGCHIAPI_AGENT_MESSAGE_PROFILE))
-            {
-                registry.project_responses_passthrough_request(&mut request_body)?;
-            } else {
-                registry.project_request(
-                    &mut request_body,
-                    &crate::hub_v1::provider_protocol_compat_id(provider_protocol),
-                )?;
-            }
-            Ok(registry)
-        })
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3ResponsesDirect11Policy",
-                "namespace_projection_failed",
-                error,
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-            )
-            .map(|(_, source)| source)
-        })?;
+        NamespaceToolIdentityRegistry::from_request(&request_body, &protocol_id)
+            .and_then(|mut registry| {
+                if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
+                    && (matches!(
+                        profile,
+                        crate::hub_v1::V3ProviderCompatProfileId::Passthrough
+                    ) || profile.as_str().eq_ignore_ascii_case(
+                        provider_compat_core::XINGCHIAPI_AGENT_MESSAGE_PROFILE,
+                    ))
+                {
+                    registry.project_responses_passthrough_request(&mut request_body)?;
+                } else {
+                    registry.project_request(&mut request_body, &protocol_id)?;
+                }
+                Ok(registry)
+            })
+            .map_err(|error| {
+                raise_v3_source_via_err01(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3ResponsesDirect11Policy",
+                    "namespace_projection_failed",
+                    error,
+                    V3Err01SourceInput::Internal(
+                        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+                    ),
+                )
+                .map(|(_, source)| source)
+            })?;
+    Ok((request_body, namespace_registry))
+}
+
+fn finish_responses_direct_provider_wire(
+    policy: &V3ResponsesDirect11Policy,
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    request_body: Value,
+    namespace_registry: NamespaceToolIdentityRegistry,
+    profile: &crate::hub_v1::V3ProviderCompatProfileId,
+    drop_context: &V3ProjectionDropContext,
+) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    let candidate = &policy.target.candidate;
     let (compat_body, custom_tool_function_binding, mut compat_drops, _restore_plan) =
         crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload_with_drops(
             request_body,
             candidate,
             provider_protocol,
-            &profile,
+            profile,
         )
         .map_err(|error| {
             raise_v3_source_via_err01(
@@ -669,17 +732,7 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
             .map(|(_, source)| source)
         })?;
     drop_context.restamp_and_emit(&mut compat_drops);
-    request_body = compat_body;
-    let secret = v3_provider_auth_secret_handle_from_declaration_fields(
-        candidate.oauth_declaration.as_ref(),
-        candidate.env_name.as_deref(),
-        candidate.token_file.as_deref(),
-        candidate.secret_file.as_deref(),
-        candidate.secret_key.as_deref(),
-        candidate.api_key.as_deref(),
-        &candidate.auth_alias,
-    )
-    .map_err(|reason| {
+    let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
         raise_v3_source_via_err01(
             V3ErrorSourceKind::RuntimeFailure,
             "V3Provider12ResponsesWirePayload",
@@ -691,49 +744,29 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
     })?;
     let native_compaction =
         policy.request_purpose == crate::nodes::V3RequestPurpose::NativeCompaction;
-    if native_compaction {
-        if let Some(body) = request_body.as_object_mut() {
-            body.remove("stream");
-        }
-    }
     let endpoint = if native_compaction {
         routecodex_v3_provider_responses::V3ResponsesRequestEndpoint::Compact
     } else {
         routecodex_v3_provider_responses::V3ResponsesRequestEndpoint::Responses
     };
-    routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
-        policy.request_id.clone(),
-        V3ResponsesProviderTarget {
-            provider_id: candidate.provider_id.clone(),
-            interface_id: candidate.interface_id.clone(),
-            provider_type: candidate.provider_type.clone(),
-            base_url: candidate.base_url.clone(),
-            canonical_model_id: candidate.model_id.clone(),
-            wire_model: candidate.wire_model.clone(),
-            compatibility_profile: candidate.compatibility_profile.clone(),
-            headers: candidate.headers.clone(),
-            sse_first_frame_timeout_ms: candidate.sse_first_frame_timeout_ms,
-            auth: V3ProviderAuthHandle {
-                alias: candidate.auth_alias.clone(),
-                secret,
-            },
-            responses_transport: candidate.responses_transport,
-            websocket_v2_url: candidate.websocket_v2_url.clone(),
-            provider_request_cleanup: candidate.provider_request_cleanup.clone(),
-            request_timeout_ms: candidate.request_timeout_ms,
-            initial_concurrency_budget: candidate.initial_concurrency_budget,
-            concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
-        },
-        request_body,
-        namespace_registry,
-        endpoint,
-    )
-    .map(|wire| wire.with_custom_tool_function_binding(custom_tool_function_binding))
-    .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+    let request_id = policy.request_id.clone();
+    run_v3_encode_direct_provider_wire(compat_body, move |mut body| {
+        if native_compaction {
+            if let Some(body) = body.as_object_mut() {
+                body.remove("stream");
+            }
+        }
+        routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
+            request_id, target, body, namespace_registry, endpoint,
+        )
+        .map(|wire| wire.with_custom_tool_function_binding(custom_tool_function_binding))
+        .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+    })
 }
 
 pub(crate) fn responses_direct_provider_transport_hook(
     wire: V3Provider12ResponsesWirePayload,
+    retain_request_cipher: bool,
 ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
     let provider_protocol = crate::hub_v1::provider_wire_protocol_for_provider_type(
         wire.target().provider_id.as_str(),
@@ -749,19 +782,21 @@ pub(crate) fn responses_direct_provider_transport_hook(
         )
         .map(|(_, source)| source)
     })?;
-    crate::hub_v1::build_v3_provider_transport_request_for_protocol(provider_protocol, wire)
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Transport13ResponsesHttpRequest",
-                "responses_provider_transport_error",
-                error,
-                V3Err01SourceInput::Internal(
-                    V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
-                ),
-            )
-            .map(|(_, source)| source)
-        })
+    crate::hub_v1::build_v3_provider_transport_request_for_protocol(
+        provider_protocol,
+        wire,
+        retain_request_cipher,
+    )
+    .map_err(|error| {
+        raise_v3_source_via_err01(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3Transport13ResponsesHttpRequest",
+            "responses_provider_transport_error",
+            error,
+            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Transport13ResponsesHttpRequest),
+        )
+        .map(|(_, source)| source)
+    })
 }
 
 pub(crate) fn responses_direct_response_projection_hook_with_context(
@@ -882,9 +917,26 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
     drop_context: &V3ProjectionDropContext,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let candidate = &policy.target.candidate;
+    let (wire_body, ()) = project_v3_direct_provider_request(policy.request_body.clone(), {
+        let candidate = candidate.clone();
+        let key_catalog = *key_catalog;
+        let drop_context = drop_context.clone();
+        move |body| {
+            project_chat_direct_standard_request(body, &candidate, &key_catalog, &drop_context)
+                .map(|body| (body, ()))
+        }
+    })?;
+    finish_chat_direct_provider_wire(policy, wire_body, drop_context)
+}
+
+fn project_chat_direct_standard_request(
+    body: Value,
+    candidate: &routecodex_v3_target::V3TargetCandidate,
+    key_catalog: &V3DirectRequestKeyHookCatalog,
+    drop_context: &V3ProjectionDropContext,
+) -> V3DirectSourceResult<Value> {
     let request_body = crate::selected_provider_model_binding::bind_v3_selected_provider_model(
-        policy.request_body.clone(),
-        candidate,
+        body, candidate,
     )
     .map(crate::selected_provider_model_binding::V3SelectedProviderModelBinding::into_payload)
     .map_err(|reason| {
@@ -924,7 +976,7 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
             drop_context,
         )
     };
-    let (mut wire_body, mut projection_drops) = projected.map_err(|error| {
+    let (wire_body, mut projection_drops) = projected.map_err(|error| {
         raise_v3_source_via_err01(
             V3ErrorSourceKind::RuntimeFailure,
             "V3ChatDirect11Policy",
@@ -935,18 +987,19 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
         .map(|(_, source)| source)
     })?;
     drop_context.restamp_and_emit(&mut projection_drops);
-    wire_body = apply_v3_direct_request_key_hook_with_catalog(
+    apply_v3_direct_request_key_hook_with_catalog(
         wire_body,
         V3DirectRequestProtocol::OpenAiChat,
         key_catalog,
-    )?;
-    // Provider-private request compat (chat:*) has exactly one owner: the
-    // provider request compat stage. The Responses Direct hook already reaches
-    // it; the chat Direct hook must reach the same owner or chat-wire providers
-    // silently lose their declared request adjustments (for example
-    // `chat:glm-unsupported-prompt-cache-key-verbosity` dropping
-    // prompt_cache_key/verbosity, and `chat:glm` request compat). This is not a
-    // second implementation; the owner is invoked once here.
+    )
+}
+
+fn finish_chat_direct_provider_wire(
+    policy: &V3ChatDirect11Policy,
+    wire_body: Value,
+    drop_context: &V3ProjectionDropContext,
+) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    let candidate = &policy.target.candidate;
     let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
         candidate.compatibility_profile.as_deref(),
     );
@@ -968,17 +1021,7 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
             .map(|(_, source)| source)
         })?;
     drop_context.restamp_and_emit(&mut compat_drops);
-    wire_body = compat_body;
-    let secret = v3_provider_auth_secret_handle_from_declaration_fields(
-        candidate.oauth_declaration.as_ref(),
-        candidate.env_name.as_deref(),
-        candidate.token_file.as_deref(),
-        candidate.secret_file.as_deref(),
-        candidate.secret_key.as_deref(),
-        candidate.api_key.as_deref(),
-        &candidate.auth_alias,
-    )
-    .map_err(|reason| {
+    let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
         raise_v3_source_via_err01(
             V3ErrorSourceKind::RuntimeFailure,
             "V3Provider12ResponsesWirePayload",
@@ -988,40 +1031,21 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
         )
         .map(|(_, source)| source)
     })?;
-    build_v3_provider_12_responses_wire_payload(
-        policy.request_id.clone(),
-        V3ResponsesProviderTarget {
-            provider_id: candidate.provider_id.clone(),
-            interface_id: candidate.interface_id.clone(),
-            provider_type: candidate.provider_type.clone(),
-            base_url: candidate.base_url.clone(),
-            canonical_model_id: candidate.model_id.clone(),
-            wire_model: candidate.wire_model.clone(),
-            compatibility_profile: candidate.compatibility_profile.clone(),
-            headers: candidate.headers.clone(),
-            sse_first_frame_timeout_ms: candidate.sse_first_frame_timeout_ms,
-            auth: V3ProviderAuthHandle {
-                alias: candidate.auth_alias.clone(),
-                secret,
-            },
-            responses_transport: candidate.responses_transport,
-            websocket_v2_url: candidate.websocket_v2_url.clone(),
-            provider_request_cleanup: candidate.provider_request_cleanup.clone(),
-            request_timeout_ms: candidate.request_timeout_ms,
-            initial_concurrency_budget: candidate.initial_concurrency_budget,
-            concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
-        },
-        wire_body,
-    )
-    .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+    let request_id = policy.request_id.clone();
+    run_v3_encode_direct_provider_wire(compat_body, move |body| {
+        build_v3_provider_12_responses_wire_payload(request_id, target, body)
+            .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+    })
 }
 
 pub(crate) fn chat_direct_provider_transport_hook(
     wire: V3Provider12ResponsesWirePayload,
+    retain_request_cipher: bool,
 ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
     crate::hub_v1::build_v3_provider_transport_request_for_protocol(
         crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
         wire,
+        retain_request_cipher,
     )
     .map_err(|error| {
         raise_v3_source_via_err01(

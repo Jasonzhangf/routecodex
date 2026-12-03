@@ -5,7 +5,7 @@ fn provider_sse_bytes<S>(source: S) -> routecodex_v3_provider_responses::V3Provi
 where
     S: Stream<Item = Result<bytes::Bytes, V3ProviderError>> + Send + 'static,
 {
-    Box::pin(source.map(|item| item.map(Into::into)))
+    Box::pin(source)
 }
 
 /// provider SSE 空流：guard 必须 fail-fast 返回 Transport 错误（进入错误链切 provider），

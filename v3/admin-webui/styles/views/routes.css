@@ -211,3 +211,55 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+
+.routing-topology-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.topology-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.topology-tier {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: color-mix(in srgb, #ffffff 6%, transparent);
+  border: 1px solid var(--line);
+}
+
+.topology-tier.has-cooldown {
+  border-color: var(--warn);
+}
+
+.topology-arrow {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.topology-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.topology-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--label);
+}

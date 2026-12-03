@@ -2800,12 +2800,12 @@ chains:
   - step_id: v3-hub-req-08
     from_node: V3ProviderReqOutbound08WirePayload
     to_node: V3ProviderReqOutbound09TransportRequest
-    caller_symbol: all_adjacent_builders_form_the_fixed_typed_topology
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
-    callee_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: build_v3_provider_req_outbound_09_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     status: anchored
-    binding_kind: h1_typed_test
+    binding_kind: production_operator
     owner_feature_id: v3.hub_pipeline_static_skeleton
     resource_flow:
       consumes:
@@ -4488,9 +4488,9 @@ chains:
   - step_id: v3-anthropic-relay-10
     from_node: V3ProviderReqOutbound08WirePayload
     to_node: V3ProviderReqOutbound09TransportRequest
-    caller_symbol: execute_v3_anthropic_relay_runtime
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
-    callee_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: build_v3_provider_req_outbound_09_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     owner_feature_id: v3.anthropic_relay_runtime_integration
     resource_flow:
@@ -4821,9 +4821,9 @@ chains:
   - step_id: v3-openai-chat-relay-10
     from_node: V3ProviderReqOutbound08WirePayload
     to_node: V3ProviderReqOutbound09TransportRequest
-    caller_symbol: execute_v3_openai_chat_relay_runtime
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
-    callee_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
+    caller_symbol: run_v3_relay_request_outbound_graph
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: build_v3_provider_req_outbound_09_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     status: anchored
     owner_feature_id: v3.openai_chat_relay_runtime_integration
@@ -5439,9 +5439,9 @@ chains:
   - step_id: v3-hub-relay-closeout-08
     from_node: V3ProviderReqOutbound08WirePayload
     to_node: V3ProviderReqOutbound09TransportRequest
-    caller_symbol: execute_v3_relay_runtime_core
+    caller_symbol: run_v3_relay_request_outbound_graph
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
+    callee_symbol: build_v3_provider_req_outbound_09_with_trace
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
     status: anchored
     owner_feature_id: v3.hub_relay_runtime_closeout
@@ -6589,7 +6589,7 @@ chains:
   - step_id: v3-model-bind-01
     from_node: V3Target10ConcreteProviderSelected
     to_node: V3SelectedProviderModelBindingBlock
-    caller_symbol: responses_direct_request_projection_hook
+    caller_symbol: project_responses_direct_standard_request
     caller_file: v3/crates/routecodex-v3-runtime/src/hooks.rs
     callee_symbol: bind_v3_selected_provider_model
     callee_file: v3/crates/routecodex-v3-runtime/src/selected_provider_model_binding.rs
@@ -6607,9 +6607,9 @@ chains:
   - step_id: v3-model-bind-02
     from_node: V3SelectedProviderModelBindingBlock
     to_node: V3Provider12ResponsesWirePayload
-    caller_symbol: responses_direct_request_projection_hook
+    caller_symbol: finish_responses_direct_provider_wire
     caller_file: v3/crates/routecodex-v3-runtime/src/hooks.rs
-    callee_symbol: build_v3_provider_12_responses_wire_payload
+    callee_symbol: build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint
     callee_file: v3/crates/routecodex-v3-provider-responses/src/wire.rs
     status: anchored
     owner_feature_id: v3.route_selected_provider_model_binding
@@ -9354,9 +9354,9 @@ chains:
         operation_call: execute_v3_operation_runner_request_capture_client_json
       current_owner_adapters:
       - mode: direct
-        current_boundary: V3Server03HttpRequestRaw -> C::build_standardized
-        source_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
-        rule: use the exact captured Value; Direct does not call the Relay normalizer
+        current_boundary: V3Server03HttpRequestRaw -> normalize_v3_direct_request -> native codec
+        source_file: v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs
+        rule: pass the captured JSON through the shared Normalize operator using the native codec
       - mode: openai_chat_or_gemini_relay
         current_boundary: V3HubReqInbound01ClientRaw -> existing protocol Req02
         source_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
@@ -9393,16 +9393,16 @@ chains:
       result_binding: standard provider payload plus typed drops and namespace inverse context
       compat_boundary: consumes the projected payload once; retains governed payload only for inverse context
       protocol_scope: [openai_chat, responses, anthropic, gemini]
-      execution_scope: existing Relay path; Direct hooks retain their current owners
+      execution_scope: Relay canonical projection and Direct native hook projection share the Project node
     candidate_stage_bindings:
       status: candidate_behavior_13_of_20_scoped
       acceptance_scope: nine_request_and_four_response_nodes; frame_limited_to_existing_responses_json_path
       acceptance_evidence: live-self-contained58-m2-final-images-20261018/baseline-report.json passed 58 of 58 with cleanup complete; m2-final-image-runtime-r2.log passed 1358 with one existing ignore; m2-final-image-server.log passed 127; m2-final-image-build.log passed
       canonical_execution:
-        helper: run_v3_single_node_operator
-        helper_file: v3/crates/routecodex-v3-runtime/src/operation_runner/single_node.rs
+        helper: PreparedOperationRunner::run_graph
+        helper_file: v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs
         precompiled_bundle: v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs
-        compile_policy: complete_request_graph_and_all_nine_node_slices_compiled_once_by_OnceLock
+        compile_policy: request_graph_ingress_segment_and_node_slices_compiled_once
         flow: precompiled bundle -> invocation-scoped operator binding -> pipeline_runtime::Runtime::run
         request_origin_owner: v3/crates/routecodex-v3-runtime/src/operation_runner/lifecycle.rs
         request_origin_scope: created_before_request_graph_invocation; storage none; released at invocation return
@@ -9420,23 +9420,38 @@ chains:
         evidence: exact parsed Value is reused by HTTP and Responses WebSocket ingress
       - node: normalize_request_losslessly
         operator: routecodex.v3.operation.normalize_request_losslessly@1
-        caller_symbol: V3HubRelayRequestHooks::run
-        caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
+        caller_symbol: run_v3_relay_request_ingress
+        caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs
         consumer_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
         consumer_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
-        output: lossless canonical request Value with invocation metadata held outside business JSON
+        direct_consumer_symbol: normalize_v3_direct_request
+        direct_callers:
+        - v3/crates/routecodex-v3-runtime/src/kernel.rs
+        - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+        - v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs
+        output: canonical Relay or native Direct request Value with invocation metadata held outside business JSON
       - node: govern_chat_request
         operator: routecodex.v3.operation.govern_chat_request@1
-        caller_symbol: V3HubRelayRequestHooks::run
+        caller_symbol: V3HubRelayRequestHooks::run_from_normalized_with_events
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
-        consumer_symbol: run_govern_chat_request_through_sdk
+        consumer_symbol: run_govern_chat_request
         consumer_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
+        direct_consumer_symbol: govern_v3_direct_request
+        direct_callers:
+        - v3/crates/routecodex-v3-runtime/src/hooks.rs
+        - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs
+        - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs
         output: governed request Value plus typed governance side output
       - node: project_standard_provider_request
         operator: routecodex.v3.operation.project_standard_provider_request@1
         caller_symbol: build_v3_hub_req_outbound_07_from_v3_hub_req_target_06
         caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs
         consumer_symbol: execute_v3_operation_runner_request_project_standard_provider_request
+        direct_consumer_symbol: project_v3_direct_provider_request
+        direct_callers:
+        - v3/crates/routecodex-v3-runtime/src/hooks.rs
+        - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_anthropic_codec.rs
+        - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs
         output: standard-provider-request Value plus typed drops and namespace registry
       - node: adjust_provider_private_request
         operator: routecodex.v3.operation.adjust_provider_private_request@1
@@ -9455,16 +9470,17 @@ chains:
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - run_v3_relay_request_outbound_graph in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-        output: provider-wire Value plus typed Provider12 wire side output
+        output: typed Provider12 wire owns the provider wire body
       - node: construct_transport_request
         operator: routecodex.v3.operation.construct_transport_request@1
-        caller_symbol: build_v3_provider_req_outbound_09_with_trace
-        caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
+        caller_symbol: build_v3_provider_transport_request_with_trace
+        caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_compat_shared.rs
         consumer_symbol: run_typed_precompiled_node
         request_callers:
         - execute_v3_relay_runtime_core in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - run_v3_relay_request_outbound_graph in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         output: transport-request Value plus typed transport side output
+        direct_caller: build_v3_provider_transport_request_for_protocol
         responses_guard: synchronous construction locals stay outside the large async poll frame; default-stack public replay passes
     provider_transport_callers:
       operation: ResponsesTransport::send
@@ -9477,7 +9493,7 @@ chains:
       accepted_control_stage_bindings:
       - node: resolve_target
         operator: routecodex.v3.operation.resolve_target@1
-        consumer_symbol: run_v3_resolve_target_operator
+        consumer_symbol: resolve_request_target
         consumer_file: v3/crates/routecodex-v3-runtime/src/operation_runner/resolve_target.rs
         actual_callers:
         - caller_symbol: execute_v3_responses_direct_runtime_kernel_core
@@ -9490,13 +9506,11 @@ chains:
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - caller_symbol: execute_v3_responses_relay_runtime_inner
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-        - caller_symbol: execute_v3_relay_runtime_core
-          caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
         caller_scope: Direct/4-protocol Relay and Server non-admitting preplan
         acceptance: accepted_fresh_full_chain_matrix
       - node: plan_execution
         operator: routecodex.v3.operation.plan_execution@1
-        consumer_symbol: run_v3_plan_execution_operator_with_probes
+        consumer_symbol: run_v3_plan_execution_operator_with_probes_active_keys
         consumer_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
         initial_and_reselect: true
         actual_callers:
@@ -9508,22 +9522,22 @@ chains:
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         - caller_symbol: execute_v3_responses_relay_runtime_inner
           caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-        - caller_symbol: execute_v3_relay_runtime_core
-          caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
         preplan_scope: Server non-admitting preplan preserves real admission and probes for execution
+        preplan_consumer_symbol: run_v3_plan_execution_preplan_operator_with_active_keys
+        preplan_consumer_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
         mode_binding: actual typed V3PlanExecutionModePolicy; control stays outside business payload
         acceptance: accepted_fresh_full_chain_matrix
       pending_nodes:
         count: 0
         nodes: []
-        rule: all nine request nodes are scoped accepted; no whole-graph or fixed-order claim
-      direct_hooks: remain owned by Direct; kernel routing and admission use SDK operators while hooks retain payload ownership
+        rule: production executes the applicable registered stages in order across graph segments
+      direct_hooks: Direct owns native payload operations inside the shared stages
   edges:
   - step_id: v3-op-runner-req-01
     from_node: V3OperationRunnerCaptureClientJson
     to_node: V3OperationRunnerNormalizeRequest
-    caller_symbol: V3HubRelayRequestHooks::run
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
+    caller_symbol: run_v3_relay_request_ingress
+    caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs
     callee_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
     status: runtime_bound
@@ -9539,9 +9553,9 @@ chains:
   - step_id: v3-op-runner-req-02
     from_node: V3OperationRunnerNormalizeRequest
     to_node: V3OperationRunnerResolveTarget
-    caller_symbol: execute_v3_relay_runtime_core
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: run_v3_resolve_target_operator
+    caller_symbol: run_v3_relay_request_ingress
+    caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs
+    callee_symbol: resolve_request_target
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/resolve_target.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
@@ -9558,8 +9572,8 @@ chains:
     to_node: V3OperationRunnerResolveTarget
     caller_symbol: execute_v3_relay_runtime_core
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: run_v3_resolve_target_operator
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/resolve_target.rs
+    callee_symbol: run_v3_relay_request_ingress
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
@@ -9572,7 +9586,7 @@ chains:
     to_node: V3OperationRunnerPlanExecution
     caller_symbol: execute_v3_relay_runtime_core
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: run_v3_plan_execution_operator_with_probes
+    callee_symbol: run_v3_plan_execution_operator_with_probes_active_keys
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
@@ -9586,8 +9600,8 @@ chains:
     to_node: V3OperationRunnerResolveTarget
     caller_symbol: execute_v3_relay_runtime_core
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: run_v3_resolve_target_operator
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/resolve_target.rs
+    callee_symbol: run_v3_relay_request_ingress
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design
     resource_flow:
@@ -9600,7 +9614,7 @@ chains:
     to_node: V3OperationRunnerPlanExecution
     caller_symbol: execute_v3_relay_runtime_core
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: run_v3_plan_execution_operator_with_probes
+    callee_symbol: run_v3_plan_execution_operator_with_probes_active_keys
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: runtime_bound
     owner_feature_id: v3.unified_operation_runner_design

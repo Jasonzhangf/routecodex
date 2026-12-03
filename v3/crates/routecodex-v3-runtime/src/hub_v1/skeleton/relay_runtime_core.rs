@@ -516,9 +516,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     request_id: &str,
     drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
     expected_provider_type: Option<&str>,
-    retain_response_cipher: bool,
     header_overrides: Vec<V3ProviderRequestHeader>,
-    emit_req09_trace: bool,
     trace: &mut Vec<&'static str>,
 ) -> Result<V3RelayRequestOutboundGraphResult, V3RelayRequestGraphError> {
     crate::operation_runner::initialize_v3_operation_runner_graphs()
@@ -561,7 +559,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
     let namespace_registry = req_compat.namespace_registry.clone();
 
-    let mut req08 = super::build_v3_provider_req_outbound_08_with_trace(
+    let req08 = super::build_v3_provider_req_outbound_08_with_trace(
         req_compat,
         request_id,
         target,
@@ -569,14 +567,6 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
         observe.then_some(&mut *trace),
     )
     .map_err(V3RelayRequestGraphError::Wire)?;
-    if retain_response_cipher {
-        if let Some(wire) = req08.provider_wire_mut() {
-            routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-                wire.body_mut(),
-                true,
-            );
-        }
-    }
     trace.push("V3ProviderReqOutbound08WirePayload");
 
     let transport_request = super::build_v3_provider_req_outbound_09_with_trace(
@@ -585,9 +575,6 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
         observe.then_some(&mut *trace),
     )
     .map_err(V3RelayRequestGraphError::Transport)?;
-    if emit_req09_trace {
-        trace.push("V3ProviderReqOutbound09TransportRequest");
-    }
 
     Ok(V3RelayRequestOutboundGraphResult {
         restore_plan,
@@ -1095,9 +1082,6 @@ where
     let drop_ctx = crate::projection_drop_log::V3ProjectionDropContext::from_manifest(
         manifest, server_id, request_id, raw,
     );
-    C::validate_client_payload(&req01.payload.0)?;
-    let mut req02 = C::req_inbound_02(req01)?;
-    trace.push("V3HubReqInbound02Normalized");
     let deterministic_sample = v3_relay_provider_target_selection_sample(request_id);
     let resolve_mode = match initial_handoff.as_ref() {
         Some(handoff) => crate::operation_runner::V3ResolveTargetExecutionMode::CapturedHandoff {
@@ -1117,26 +1101,38 @@ where
             deterministic_sample,
         },
     };
-    let (target_resolved_request, resolved_target) =
-        match crate::operation_runner::run_v3_resolve_target_operator(
-            (*req02.previous.payload.0).clone(),
-            resolve_mode,
-        ) {
-            Ok(resolved) => resolved,
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {
-                return Err(V3RelayCoreError::Target(format!(
-                    "{}: {}",
-                    source.code, source.message
-                )));
-            }
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault)) => {
-                return Ok(C::assemble_failure_output(
-                    super::relay_runtime_shared::provider_operator_fault_failure(fault),
-                    trace,
-                    std::mem::take(failure_events),
-                ));
-            }
-        };
+    use crate::operation_runner::{V3RelayRequestIngressError, V3ResolveTargetOperatorError};
+    let (mut req02, resolved_target) = match crate::operation_runner::run_v3_relay_request_ingress(
+        req01,
+        |request| {
+            C::validate_client_payload(&request.payload.0)?;
+            C::req_inbound_02(request)
+        },
+        resolve_mode,
+        |_| false,
+        &mut trace,
+    ) {
+        Ok(ingress) => ingress,
+        Err(V3RelayRequestIngressError::Normalize(error)) => return Err(error),
+        Err(V3RelayRequestIngressError::Runner(error)) => {
+            return Err(V3RelayCoreError::StaticRegistry(error.to_string()));
+        }
+        Err(V3RelayRequestIngressError::Resolve(V3ResolveTargetOperatorError::Typed(source))) => {
+            return Err(V3RelayCoreError::Target(format!(
+                "{}: {}",
+                source.code, source.message
+            )));
+        }
+        Err(V3RelayRequestIngressError::Resolve(V3ResolveTargetOperatorError::OperatorFault(
+            fault,
+        ))) => {
+            return Ok(C::assemble_failure_output(
+                super::relay_runtime_shared::provider_operator_fault_failure(fault),
+                trace,
+                std::mem::take(failure_events),
+            ));
+        }
+    };
     let route_policy_pending = resolved_target.route_policy_pending;
     if execution_mode != V3HubExecutionMode::Relay {
         return Err(V3RelayCoreError::Target(format!(
@@ -1149,6 +1145,8 @@ where
     };
     // Reuse the incoming absolute deadline, including during initial planning.
     let mut request_execution_control = refill.request_execution_control.clone();
+    let target_resolved_request =
+        Arc::unwrap_or_clone(std::mem::take(&mut req02.previous.payload.0));
     let (execution_planned_request, initial_plan) =
         match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
             request_execution_control
@@ -1251,7 +1249,7 @@ where
                     attempt_budget.residence_deadline(),
                     crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                         attempt_budget.clone(),
-                        (*req05.previous.previous.previous.payload.0).clone(),
+                        Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
                         manifest,
                         V3PlanExecutionTargetSource::Expanded(retained_expanded.clone()),
                         &failure_session_scope,
@@ -1402,9 +1400,7 @@ where
             request_id,
             &drop_ctx,
             C::EXPECTED_PROVIDER_TYPE,
-            retain_response_cipher,
             provider_header_overrides.clone(),
-            false,
             &mut trace,
         ) {
             Ok(out) => out,

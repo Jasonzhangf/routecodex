@@ -128,7 +128,7 @@ impl ResponsesTransport for DirectProviderFamilyFailureTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_sibling","status":"completed","output_text":"ok"}"#.to_vec().into(),
+            br#"{"id":"resp_sibling","status":"completed","output_text":"ok"}"#.to_vec(),
         ))
     }
 }
@@ -244,7 +244,7 @@ impl ResponsesTransport for DirectSecondProviderSuccessTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec().into(),
+            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec(),
         ))
     }
 }

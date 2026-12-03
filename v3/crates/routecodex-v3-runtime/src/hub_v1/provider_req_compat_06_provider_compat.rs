@@ -3,7 +3,7 @@ use super::{
     V3HubOpaquePayload, V3HubProviderWireProtocol, V3HubReqOutbound07ProviderSemantic,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
-use crate::operation_runner::provider_request::ProviderRequestStage;
+use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 use provider_compat_core::opencode_zen_tcm::{
     apply_opencode_zen_tcm_request, compile_opencode_zen_tcm_bridge, OpencodeZenTcmBridgeBinding,
@@ -66,7 +66,7 @@ pub(crate) fn build_provider_req_compat_06_with_trace(
         None => V3ProviderCompatProfileId::Passthrough,
     };
     let error_profile = profile.as_str().to_string();
-    let (output, (input, profile, outcome)) = ProviderRequestStage::Compat.run(
+    let (output, (input, profile, outcome)) = RequestStage::Compat.run(
         input.provider_semantic_payload().clone(),
         trace,
         move |body| {
@@ -117,12 +117,7 @@ fn apply_provider_private_request(
     entry_protocol: super::V3HubEntryProtocol,
 ) -> Result<(Value, AdjustProviderPrivateRequestOutcome), V3ProviderCompatError> {
     let (mut payload, custom_tool_function_binding, projection_drops, mut restore_plan) =
-        apply_v3_provider_req_compat_to_provider_payload_with_drops(
-            payload,
-            selected_target,
-            provider_protocol,
-            profile,
-        )?;
+        adjust_v3_provider_request(payload, selected_target, provider_protocol, profile)?;
     let opencode_zen_tcm_bridge = if profile
         .as_str()
         .eq_ignore_ascii_case(OPENCODE_ZEN_TCM_PROFILE)
@@ -167,20 +162,44 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload(
     Ok((projected, binding))
 }
 
+pub(crate) type V3ProviderRequestCompatProjection = (
+    Value,
+    Option<CustomToolFunctionBinding>,
+    Vec<V3ProjectionDropRecord>,
+    Option<provider_compat_core::CompatRestorePlan>,
+);
+
 pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
+    payload: Value,
+    selected: &V3TargetCandidate,
+    provider_protocol: V3HubProviderWireProtocol,
+    profile: &V3ProviderCompatProfileId,
+) -> Result<V3ProviderRequestCompatProjection, V3ProviderCompatError> {
+    let selected = selected.clone();
+    let selected_profile = profile.clone();
+    let (payload, (binding, drops, restore_plan)) = RequestStage::Compat.run(
+        payload,
+        None,
+        move |payload| {
+            let (payload, binding, drops, restore_plan) = adjust_v3_provider_request(
+                payload,
+                &selected,
+                provider_protocol,
+                &selected_profile,
+            )?;
+            Ok((payload, (binding, drops, restore_plan)))
+        },
+        |error| classify_v3_provider_compat_error("request", profile, error),
+    )?;
+    Ok((payload, binding, drops, restore_plan))
+}
+
+fn adjust_v3_provider_request(
     payload: Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
     provider_protocol: V3HubProviderWireProtocol,
     profile: &V3ProviderCompatProfileId,
-) -> Result<
-    (
-        Value,
-        Option<CustomToolFunctionBinding>,
-        Vec<V3ProjectionDropRecord>,
-        Option<provider_compat_core::CompatRestorePlan>,
-    ),
-    V3ProviderCompatError,
-> {
+) -> Result<V3ProviderRequestCompatProjection, V3ProviderCompatError> {
     let mut drops = Vec::new();
     let custom_tool_function_binding = (profile
         .as_str()

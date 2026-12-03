@@ -150,6 +150,9 @@ pub(crate) struct V3AttemptBudget {
     inner: Arc<V3AttemptBudgetInner>,
 }
 
+type RecoveryEpisodes =
+    BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>;
+
 /// Opaque request execution control carried across handoffs and refills.
 /// The server moves this value without reading its attempt budget or failed
 /// Provider identities from protocol payloads.
@@ -161,8 +164,7 @@ pub struct V3RequestExecutionControl {
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
-    pub(crate) recovery_episodes:
-        Arc<Mutex<BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>>>,
+    pub(crate) recovery_episodes: Arc<Mutex<RecoveryEpisodes>>,
     pub(crate) flight_record: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>,
     pub(crate) wire_dispatch_ordinal: Arc<AtomicU32>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,

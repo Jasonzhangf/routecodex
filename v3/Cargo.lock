@@ -1290,6 +1290,7 @@ dependencies = [
 name = "routecodex-v3-hooks"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "serde",
  "serde_json",
@@ -1350,6 +1351,13 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "routecodex-v3-retention"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

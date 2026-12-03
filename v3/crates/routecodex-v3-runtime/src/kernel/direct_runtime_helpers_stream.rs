@@ -120,7 +120,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                 match state.source.next().await {
                     Some(Ok(chunk)) => {
                         let result = record_direct_sse_provider_event_json_chunk(
-                            chunk.into(),
+                            chunk,
                             &state.stream_observation,
                             &mut state.content_consumer,
                             &mut state.semantic_state,
