@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { run } from './_common.mjs';
 
+// The Cargo test runner owns the timeout and waits for its process group to exit.
+const cargoOwnsTimeout = { timeoutMs: false };
+
 await run(
   'node',
   [
@@ -15,12 +18,12 @@ await run(
     '--test-threads=1',
     '--nocapture',
   ],
-  { timeoutMs: 75 * 60_000 },
+  cargoOwnsTimeout,
 );
 await run(
   'npm',
   ['run', '--silent', 'test:v3-managed-server-lifecycle'],
-  { tempDir: false },
+  { ...cargoOwnsTimeout, tempDir: false },
 );
 await run(
   'node',
@@ -58,6 +61,6 @@ await run(
     '--',
     '--nocapture',
   ],
-  { timeoutMs: 75 * 60_000 },
+  cargoOwnsTimeout,
 );
 process.stdout.write('[v3 test] PASS\n');
