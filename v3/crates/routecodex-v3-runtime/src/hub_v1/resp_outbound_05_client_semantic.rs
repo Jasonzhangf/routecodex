@@ -38,35 +38,6 @@ where
     })
 }
 
-/// 受控 client_payload 注入构建器（仅 crate 内、仅相邻 client projection 使用）。
-///
-/// 唯一合法输入：Resp03 governed 经相邻 05 入口协议投影（如 Anthropic message/events
-/// 投影）后的结果；禁止从 provider raw 或未治理 payload 构造。调用方必须保证
-/// `client_payload` 是由 `input.provider_payload()` 派生的相邻投影产物，
-/// 不得绕过 03 治理。
-pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-    input: V3HubRespChatProcess03Governed,
-    client_payload: Value,
-) -> V3HubRespOutbound05ClientSemantic {
-    V3HubRespOutbound05ClientSemantic {
-        previous: input,
-        client_payload: Arc::new(client_payload),
-    }
-}
-
-pub(crate) fn build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
-    input: V3HubRespChatProcess03Governed,
-    tree: &super::responses_sse_tree::V3ResponsesJsonDocument,
-    project_fn: impl FnOnce(&Value) -> Value,
-) -> V3HubRespOutbound05ClientSemantic {
-    let normalized = tree.to_normalized_value();
-    let client_payload = project_fn(&normalized);
-    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-        input,
-        client_payload,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

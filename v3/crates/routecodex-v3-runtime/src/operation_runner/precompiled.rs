@@ -154,6 +154,7 @@ impl Operator for ScopedOperatorSlot {
 struct PreparedOperationRunner {
     request: CompiledGraph,
     response: CompiledGraph,
+    response_after_normalization: CompiledGraph,
     error: CompiledGraph,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
 }
@@ -225,6 +226,11 @@ impl PreparedOperationRunner {
             pipeline_runtime::compile(request_graph.clone(), &registry, &BTreeSet::new())?;
         let response =
             pipeline_runtime::compile(response_graph.clone(), &registry, &BTreeSet::new())?;
+        let response_after_normalization = pipeline_runtime::compile(
+            prepare_response_after_normalization(&response_graph, response.node_ids())?,
+            &registry,
+            &BTreeSet::new(),
+        )?;
         let error = pipeline_runtime::compile(error_graph.clone(), &registry, &BTreeSet::new())?;
 
         let mut nodes = HashMap::new();
@@ -260,6 +266,7 @@ impl PreparedOperationRunner {
         Ok(Self {
             request,
             response,
+            response_after_normalization,
             error,
             nodes,
         })
@@ -302,7 +309,19 @@ impl PreparedOperationRunner {
             ),
             V3OperationGraph::Error => (&self.error, ERROR_GRAPH_INPUT_ARC, ERROR_GRAPH_OUTPUT_ARC),
         };
-        let execution_id = next_execution_id(kind, "whole_graph");
+        self.run_graph(kind, graph, input_arc, output_arc, input, operators)
+    }
+
+    fn run_graph(
+        &self,
+        kind: V3OperationGraph,
+        graph: &CompiledGraph,
+        input_arc: &str,
+        output_arc: &str,
+        input: Value,
+        operators: Vec<Box<dyn Operator>>,
+    ) -> Result<Value, OperationRunnerError> {
+        let execution_id = next_execution_id(kind, graph.id());
         let mut bound_slots = BoundSlots {
             execution_id: execution_id.clone(),
             slots: Vec::new(),
@@ -433,6 +452,37 @@ fn prepare_node_slice(
     })
 }
 
+fn prepare_response_after_normalization<'a>(
+    graph: &Graph,
+    topological_order: impl Iterator<Item = &'a str>,
+) -> Result<Graph, OperationRunnerError> {
+    let first = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "govern_chat_response")
+        .ok_or_else(|| OperationRunnerError::new("response graph omitted governance"))?;
+    let selected = topological_order
+        .skip_while(|id| *id != first.id)
+        .collect::<BTreeSet<_>>();
+    let mut suffix = prepare_node_slice(graph, first)?;
+    suffix.nodes = graph
+        .nodes
+        .iter()
+        .filter(|node| selected.contains(node.id.as_str()))
+        .cloned()
+        .collect();
+    suffix.edges = graph
+        .edges
+        .iter()
+        .filter(|edge| {
+            selected.contains(edge.from.as_str()) && selected.contains(edge.to.as_str())
+        })
+        .cloned()
+        .collect();
+    suffix.outputs = graph.outputs.clone();
+    Ok(suffix)
+}
+
 fn operator_name(name: &str) -> Result<&'static str, OperationRunnerError> {
     OPERATOR_NAMES
         .iter()
@@ -487,17 +537,52 @@ pub fn run_precompiled_request_graph(
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Request, input, operators)
 }
 
-pub(super) fn run_precompiled_request_node(
+pub(super) type NodeCallback = Box<dyn FnOnce(Value) -> Result<Value, String> + Send>;
+
+pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
+    kind: V3OperationGraph,
+    input: Value,
+    trace: Option<&mut Vec<&'static str>>,
+    operation: impl FnOnce(Value) -> Result<(Value, T), E> + Send + 'static,
+    bind: impl FnOnce(NodeCallback) -> (&'static str, Box<dyn Operator>),
+    runner_error: impl FnOnce(String) -> E,
+) -> Result<(Value, T), E> {
+    let result = Arc::new(Mutex::new(None));
+    let outcome = Arc::clone(&result);
+    let callback = Box::new(move |input| {
+        let (typed, payload) = match operation(input) {
+            Ok((payload, typed)) => (Ok(typed), Ok(payload)),
+            Err(error) => (Err(error), Err("typed operation failed".to_owned())),
+        };
+        *outcome
+            .lock()
+            .map_err(|_| "typed operation outcome is poisoned".to_owned())? = Some(typed);
+        payload
+    });
+    let (node, operator) = bind(callback);
+    let output = run_precompiled_node(kind, node, input, operator, trace);
+    let typed = result.lock().ok().and_then(|mut value| value.take());
+    match (output, typed) {
+        (Ok(payload), Some(Ok(typed))) => Ok((payload, typed)),
+        (_, Some(Err(error))) => Err(error),
+        (Err(error), _) => Err(runner_error(error.to_string())),
+        _ => Err(runner_error(format!("{node} omitted its typed outcome"))),
+    }
+}
+
+pub(super) fn run_precompiled_node(
+    kind: V3OperationGraph,
     node_id: &'static str,
     input: Value,
     operator: Box<dyn Operator>,
     trace: Option<&mut Vec<&'static str>>,
 ) -> Result<Value, OperationRunnerError> {
-    let kind = V3OperationGraph::Request;
     let node = precompiled_runner()?
         .nodes
         .get(&(kind, node_id.to_owned()))
-        .ok_or_else(|| OperationRunnerError::new(format!("unknown request node {node_id}")))?;
+        .ok_or_else(|| {
+            OperationRunnerError::new(format!("unknown {} node {node_id}", kind.label()))
+        })?;
     let execution_id = next_execution_id(kind, node_id);
     node.slot.bind(&execution_id, operator)?;
     let _bound = BoundSlots {
@@ -521,7 +606,9 @@ pub(super) fn run_precompiled_request_node(
         .outputs
         .remove(&node.output_arc)
         .map(|output| output.payload)
-        .ok_or_else(|| OperationRunnerError::new(format!("request node {node_id} has no output")))
+        .ok_or_else(|| {
+            OperationRunnerError::new(format!("{} node {node_id} has no output", kind.label()))
+        })
 }
 
 pub fn run_precompiled_response_graph(
@@ -529,6 +616,21 @@ pub fn run_precompiled_response_graph(
     operators: Vec<Box<dyn Operator>>,
 ) -> Result<Value, OperationRunnerError> {
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Response, input, operators)
+}
+
+pub(crate) fn run_precompiled_normalized_response_graph(
+    input: Value,
+    operators: Vec<Box<dyn Operator>>,
+) -> Result<Value, OperationRunnerError> {
+    let runner = precompiled_runner()?;
+    runner.run_graph(
+        V3OperationGraph::Response,
+        &runner.response_after_normalization,
+        "canonical-response",
+        RESPONSE_GRAPH_OUTPUT_ARC,
+        input,
+        operators,
+    )
 }
 
 pub fn initialize() -> Result<(), OperationRunnerError> {
@@ -558,4 +660,26 @@ pub fn compiled_graph_node_ids(
         V3OperationGraph::Error => &runner.error,
     };
     Ok(graph.node_ids().map(str::to_string).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_closeout_suffix_follows_graph_edges_after_reordering_declarations() {
+        let mut graph = pipeline_runtime::parse_graph_json(RESPONSE_GRAPH_JSON).unwrap();
+        graph.nodes.reverse();
+        let order = pipeline_runtime::graph_topology(&graph).unwrap().order;
+        let suffix =
+            prepare_response_after_normalization(&graph, order.iter().map(String::as_str)).unwrap();
+        assert_eq!(
+            pipeline_runtime::graph_topology(&suffix).unwrap().order,
+            [
+                "govern_chat_response",
+                "inverse_project_client_response",
+                "frame_committed_client_response",
+            ],
+        );
+    }
 }

@@ -696,9 +696,7 @@ fn project_json_response_with_source(
     let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
         super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
         trace,
-        move |compat, _| {
-            let compat = compat
-                .ok_or_else(|| V3GeminiRelayRuntimeError::Target("compat missing".to_string()))?;
+        move |compat| {
             let mut resp02 =
                 build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
                     compat,
@@ -741,7 +739,7 @@ fn project_json_response_with_source(
             }
             Ok(resp03)
         },
-        move |resp03, mut payload| {
+        move |mut payload| {
             let projected = if req_id_proj.is_some() {
                 if let Some(accumulated_items) = accumulated_items.as_deref() {
                     super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
@@ -758,12 +756,7 @@ fn project_json_response_with_source(
             } else {
                 payload
             };
-            Ok(
-                super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                    resp03,
-                    projected,
-                ),
-            )
+            Ok(projected)
         },
         Ok,
         V3GeminiRelayRuntimeError::from,

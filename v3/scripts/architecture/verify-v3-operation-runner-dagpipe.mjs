@@ -10,19 +10,19 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   ? path.resolve(process.env.ROUTECODEX_V3_SOURCE_ROOT)
   : path.resolve(v3Root, '..');
 
-// Node 01 gate: the request graph is mandatory; response and error graphs
-// are deferred design targets validated only when present, never blocking
-// the first-node delivery.
+// Request and response graphs are required by the runtime.
 const requiredGraphs = [
   'docs/architecture/dagpipe/v3.operation_runner.request.graph.json',
+  'docs/architecture/dagpipe/v3.operation_runner.response.graph.json',
 ];
 const deferredGraphs = [
-  'docs/architecture/dagpipe/v3.operation_runner.response.graph.json',
   'docs/architecture/dagpipe/v3.operation_runner.error.graph.json',
 ];
-// Iterate mandatory graphs, then deferred graphs that exist on disk.
-// Missing deferred graphs never block Node 01; present ones are still
-// validated to catch design regressions.
+const missingRequiredGraphs = requiredGraphs.filter((rel) => !fs.existsSync(path.join(root, rel)));
+if (missingRequiredGraphs.length > 0) {
+  for (const rel of missingRequiredGraphs) console.error(`missing required operation graph ${rel}`);
+  process.exit(1);
+}
 function forEachGraph(callback) {
   for (const rel of requiredGraphs) callback(rel, false);
   for (const rel of deferredGraphs) {
@@ -1241,8 +1241,7 @@ for (const id of [
 }
 
 const chainIds = new Set((mainlineMap.chains ?? []).map((c) => c.chain_id));
-// Request chain is mandatory for Node 01; response and error chains are
-// deferred design targets checked only when their graph is present.
+// The error chain is checked whenever its deferred graph is present.
 if (!chainIds.has('v3.operation_runner.dagpipe.request')) {
   failures.push('missing mainline chain v3.operation_runner.dagpipe.request');
 }

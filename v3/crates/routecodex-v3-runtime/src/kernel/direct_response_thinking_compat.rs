@@ -114,17 +114,17 @@ fn rewrite_v3_direct_thinking_tag_sse_bytes(input: &[u8]) -> Result<Vec<u8>, Str
 }
 
 pub(crate) fn rewrite_v3_direct_thinking_attempt(
-    frames: &[Vec<u8>],
+    frames: &[impl AsRef<[u8]>],
 ) -> Option<(Vec<Vec<u8>>, usize)> {
     let terminal_position = frames.iter().position(|frame| {
-        direct_thinking_event_value(frame).is_some_and(|value| {
+        direct_thinking_event_value(frame.as_ref()).is_some_and(|value| {
             matches!(
                 value.get("type").and_then(Value::as_str),
                 Some("response.completed" | "response.incomplete" | "response.failed")
             )
         })
     })?;
-    let terminal = direct_thinking_event_value(&frames[terminal_position])?;
+    let terminal = direct_thinking_event_value(frames[terminal_position].as_ref())?;
     let original_output = terminal
         .get("response")
         .and_then(|response| response.get("output"))
@@ -137,7 +137,7 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
         return None;
     }
     let mut wire_items = BTreeMap::<usize, Option<String>>::new();
-    for event in frames.iter().filter_map(|frame| direct_thinking_event_value(frame)) {
+    for event in frames.iter().filter_map(|frame| direct_thinking_event_value(frame.as_ref())) {
         let Some(index) = event.get("output_index").and_then(Value::as_u64)
             .and_then(|index| usize::try_from(index).ok()) else { continue };
         let Some(id) = direct_thinking_event_item_id(&event) else { continue };
@@ -147,7 +147,7 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
     }
     // Opaque carrier values have no defined association with synthesized
     // reasoning events. Preserve the complete attempt rather than lose them.
-    if frames.iter().any(|frame| direct_thinking_event_value(frame).is_some_and(|event| {
+    if frames.iter().map(AsRef::as_ref).any(|frame| direct_thinking_event_value(frame).is_some_and(|event| {
         direct_thinking_plan_for_event(&plans, &event, &wire_items).is_some()
             && (!thinking_carrier_can_rewrite(&event)
                 || std::str::from_utf8(frame).is_ok_and(|wire| wire.lines().any(|line| {
@@ -179,6 +179,7 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
         None => original_output.len(),
     };
     for (frame_index, frame) in frames.iter().enumerate() {
+        let frame = frame.as_ref();
         if frame_index == terminal_position {
             for (index, item) in transformed_output.iter().enumerate().skip(original_output.len()) {
                 let wire_index = first_appended_wire_index.checked_add(index - original_output.len())?;
@@ -206,7 +207,7 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             continue;
         }
         let Some(value) = direct_thinking_event_value(frame) else {
-            rewritten.push(frame.clone());
+            rewritten.push(frame.to_vec());
             continue;
         };
         if matches!(value["type"].as_str(), Some("response.created" | "response.in_progress" | "response.queued"))
@@ -217,11 +218,11 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             crate::shared_direct_thinking_compat::normalize_thinking_json_with_tool_context(&mut snapshot, Some(has_tools));
             if snapshot != value {
                 rewritten.push(replace_v3_direct_thinking_event_data(frame, &snapshot));
-            } else { rewritten.push(frame.clone()); }
+            } else { rewritten.push(frame.to_vec()); }
             continue;
         }
         let Some(plan) = direct_thinking_plan_for_event(&plans, &value, &wire_items) else {
-            rewritten.push(frame.clone());
+            rewritten.push(frame.to_vec());
             continue;
         };
         let event_type = value.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -292,7 +293,7 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
                 }
                 rewritten.push(replace_v3_direct_thinking_event_data(frame, &done));
             }
-            _ => rewritten.push(frame.clone()),
+            _ => rewritten.push(frame.to_vec()),
         }
     }
     terminal_index.map(|terminal_index| (rewritten, terminal_index))

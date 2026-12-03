@@ -121,10 +121,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
     let client_payload = super::relay_runtime_core::run_v3_relay_response_json_graph(
         super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
         trace,
-        move |compat, _| {
-            let compat = compat.ok_or_else(|| {
-                V3ResponsesRelayRuntimeError::Target("compat missing".to_string())
-            })?;
+        move |compat| {
             let mut resp02 =
                 super::resp_inbound_02_normalized::normalize_provider_response_with_context(
                     compat, None,
@@ -196,25 +193,12 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
             );
             Ok(resp03)
         },
-        move |resp03, payload| {
-            let resp05 = match super::responses_sse_tree::V3ResponsesJsonDocument::from_json(&payload)
-            {
-                Ok(tree) => {
-                    super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_responses_semantic_tree(
-                        resp03,
-                        &tree,
-                        project_v3_responses_client_completed_response,
-                    )
-                }
-                Err(_) => {
-                    let projected = project_v3_responses_client_completed_response(&payload);
-                    super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                        resp03,
-                        projected,
-                    )
-                }
-            };
-            Ok(resp05)
+        move |payload| {
+            let normalized =
+                super::responses_sse_tree::V3ResponsesJsonDocument::from_json(&payload)
+                    .map(|tree| tree.to_normalized_value())
+                    .unwrap_or(payload);
+            Ok(project_v3_responses_client_completed_response(&normalized))
         },
         move |mut payload| {
             crate::direct_response_hooks::apply_v3_memory_raw_capture_json_payload_with_config(

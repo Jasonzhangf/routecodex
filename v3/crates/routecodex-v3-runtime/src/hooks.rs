@@ -86,7 +86,7 @@ type ContextualResponseProjectionHook =
     fn(V3ProviderResp14Raw, V3DirectResponseCompatContext) -> ResponseProjectionFuture;
 type CompleteResponseSseHook =
     fn(
-        &[Vec<u8>],
+        &[bytes::Bytes],
         usize,
         &crate::direct_response_hooks::V3DirectDsmlContext,
     ) -> Result<Option<(Vec<Vec<u8>>, usize)>, V3DirectResponseHookFailure>;
@@ -124,6 +124,7 @@ pub struct V3HookRegistry {
 pub(crate) enum V3DirectCompleteResponseError {
     Normalization(V3DirectResponseHookFailure),
     Store(crate::execution_control::V3AttemptStoreError),
+    Operator(String),
 }
 
 impl From<crate::execution_control::V3AttemptStoreError> for V3DirectCompleteResponseError {
@@ -144,6 +145,12 @@ pub(crate) fn direct_complete_response_error_source(
             "V3DirectResp14ProviderProjectionPrepared",
             "direct_response_hook_store",
             error.to_string(),
+        ),
+        V3DirectCompleteResponseError::Operator(error) => crate::shared_parts::direct_plain_error(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3DirectResp14ProviderProjectionPrepared",
+            "direct_response_governance_operator_failed",
+            error,
         ),
     }
 }
@@ -179,8 +186,19 @@ impl V3HookRegistry {
         payload: &mut Value,
         context: &crate::direct_response_hooks::V3DirectDsmlContext,
     ) -> Result<(), V3DirectCompleteResponseError> {
-        (self.complete_response_json)(payload, context)
-            .map_err(V3DirectCompleteResponseError::Normalization)
+        let hook = self.complete_response_json;
+        let context = context.clone();
+        let (governed, ()) = crate::operation_runner::response::ResponseStage::Govern.run(
+            std::mem::take(payload),
+            move |mut payload| {
+                hook(&mut payload, &context)
+                    .map_err(V3DirectCompleteResponseError::Normalization)?;
+                Ok((payload, ()))
+            },
+            V3DirectCompleteResponseError::Operator,
+        )?;
+        *payload = governed;
+        Ok(())
     }
 
     pub(crate) fn project_complete_direct_sse(

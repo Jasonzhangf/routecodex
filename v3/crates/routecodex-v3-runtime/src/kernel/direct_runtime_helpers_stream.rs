@@ -265,8 +265,8 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
             )
         })?;
     let mut terminal_seen = false;
+    let mut closeout_seen = false;
     let mut business_decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
-    let has_business_content;
     while let Some(frame) = stream.next().await {
         // The attempt is complete at the protocol terminal.  A provider
         // transport error or an unterminated tail after the terminal is
@@ -323,31 +323,8 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
                 )
             })?;
             if disposition == V3SseFrameDisposition::LegalCloseout {
-                let _ = rewrite_direct_sse_memory(&mut committed, manifest, request_id).map_err(
-                    |error| {
-                        direct_attempt_store_error_source(
-                            error,
-                            "V3ExecutionAttemptPayloadStore",
-                            "direct_sse_memory_strip_failed",
-                        )
-                    },
-                )?;
-                apply_complete_response_hook(&mut committed, response_hook)?;
-                has_business_content =
-                    direct_sse_frames_have_business_content(provider_protocol, committed.frames());
-                if !has_business_content {
-                    return Err(direct_sse_empty_attempt_failure());
-                }
-                let sealed = committed.seal_after_validated_terminal();
-                let sealed = sealed.map_err(|error| {
-                    crate::shared_parts::direct_plain_error(
-                        V3ErrorSourceKind::RuntimeFailure,
-                        "V3ExecutionAttemptPayloadStore",
-                        "direct_sse_terminal_seal_rejected",
-                        error.to_string(),
-                    )
-                });
-                return sealed;
+                closeout_seen = true;
+                break;
             }
         }
     }
@@ -356,9 +333,8 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         // sentinel. A chat-wire provider may close after the semantic
         // terminal without ever emitting it; synthesize the protocol closeout
         // so the committed client stream still ends with `[DONE]` (parity with
-        // the chat relay path).  A provider-supplied `[DONE]` returns above via
-        // the LegalCloseout branch and never reaches this point.
-        if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
+        // the chat relay path).
+        if provider_protocol == V3HubProviderWireProtocol::OpenAiChat && !closeout_seen {
             committed
                 .push(b"data: [DONE]\n\n".to_vec())
                 .map_err(|error| {
@@ -379,9 +355,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
                 )
             })?;
         apply_complete_response_hook(&mut committed, response_hook)?;
-        has_business_content =
-            direct_sse_frames_have_business_content(provider_protocol, committed.frames());
-        if !has_business_content {
+        if !direct_sse_frames_have_business_content(provider_protocol, committed.frames()) {
             return Err(direct_sse_empty_attempt_failure());
         }
         let sealed = committed.seal_after_validated_terminal();
@@ -424,9 +398,6 @@ fn apply_complete_response_hook(
         registry
             .project_complete_direct_sse(committed, context)
             .map_err(|error| match error {
-                crate::hooks::V3DirectCompleteResponseError::Normalization(failure) => {
-                    crate::hooks::direct_complete_response_hook_failure_source(failure)
-                }
                 crate::hooks::V3DirectCompleteResponseError::Store(error) => {
                     direct_attempt_store_error_source(
                         error,
@@ -434,6 +405,7 @@ fn apply_complete_response_hook(
                         "direct_response_hook_budget",
                     )
                 }
+                error => crate::hooks::direct_complete_response_error_source(error),
             })?;
     }
     Ok(())

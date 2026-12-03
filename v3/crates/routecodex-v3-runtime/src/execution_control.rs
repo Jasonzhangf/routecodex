@@ -1017,11 +1017,6 @@ impl V3CommittedClientSseBuilder {
         Ok(())
     }
 
-    fn ensure_fully_buffered(&self, owner: &str) -> Result<(), V3AttemptStoreError> {
-        let _ = owner;
-        Ok(())
-    }
-
     pub(crate) fn mark_last_frame_as_terminal(&mut self) -> Result<(), V3AttemptStoreError> {
         let terminal_frame_index = self.frames.len().checked_sub(1).ok_or_else(|| {
             V3AttemptStoreError::InvalidAttemptState(
@@ -1038,7 +1033,6 @@ impl V3CommittedClientSseBuilder {
         &mut self,
         mut rewrite: impl FnMut(Vec<u8>) -> Vec<u8>,
     ) -> Result<(), V3AttemptStoreError> {
-        self.ensure_fully_buffered("committed SSE frame rewrite")?;
         let old_bytes = self.byte_len;
         let mut new_bytes = 0usize;
         let mut rewritten = Vec::with_capacity(self.frames.len());
@@ -1074,18 +1068,12 @@ impl V3CommittedClientSseBuilder {
     /// same reservation, frame limit and byte limit as the original attempt.
     pub(crate) fn rewrite_complete_attempt<E>(
         &mut self,
-        rewrite: impl FnOnce(&[Vec<u8>]) -> Result<Option<(Vec<Vec<u8>>, usize)>, E>,
+        rewrite: impl FnOnce(&[Bytes]) -> Result<Option<(Vec<Vec<u8>>, usize)>, E>,
     ) -> Result<(), E>
     where
         E: From<V3AttemptStoreError>,
     {
-        self.ensure_fully_buffered("whole-attempt response hook")?;
-        let materialized = self
-            .frames
-            .iter()
-            .map(|frame| frame.to_vec())
-            .collect::<Vec<_>>();
-        let Some((frames, terminal)) = rewrite(&materialized)? else {
+        let Some((frames, terminal)) = rewrite(&self.frames)? else {
             return Ok(());
         };
         self.adopt_rewritten_attempt(frames, terminal)

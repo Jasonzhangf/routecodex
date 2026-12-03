@@ -1284,7 +1284,7 @@ type V3NormalizeHookFn = fn(
 ) -> Result<V3HubRespInbound02Normalized, V3HubRelayResponseError>;
 type V3CompleteChatSseHookFn =
     fn(
-        &[Vec<u8>],
+        &[bytes::Bytes],
         Option<usize>,
         &V3HubRelaySerializedToolContext,
     ) -> Result<Option<(Vec<Vec<u8>>, usize)>, super::V3RelayCompleteResponseError>;

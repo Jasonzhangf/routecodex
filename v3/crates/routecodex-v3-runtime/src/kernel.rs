@@ -1389,8 +1389,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             let normalization = hook_registry
                 .project_complete_direct_json(body, &direct_dsml_context)
                 .map_err(crate::hooks::direct_complete_response_error_source);
-            if normalization.is_ok() {
-                crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
+            if let Err(source) = normalization.and_then(|()| {
+                crate::direct_response_hooks::project_v3_direct_json_response(
                     body,
                     crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                         manifest,
@@ -1398,9 +1398,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     ),
                     retain_response_cipher,
                     response_projection.compat_plan.provider_protocol,
-                );
-            }
-            if let Err(source) = normalization.and_then(|()| {
+                )?;
                 crate::shared_parts::enforce_v3_provider_json_attempt_admission(
                     response_projection.compat_plan.provider_protocol,
                     body,

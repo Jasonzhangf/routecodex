@@ -23,6 +23,7 @@ pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod precompiled;
 mod resolve_target;
+pub(crate) mod response;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators,
     run_v3_error_02_to_05_decision_operators_with_target_recovery,
@@ -85,6 +86,7 @@ macro_rules! define_graph_callback_operator {
     };
 }
 pub(crate) use define_graph_callback_operator;
+pub(crate) use precompiled::run_precompiled_normalized_response_graph;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,

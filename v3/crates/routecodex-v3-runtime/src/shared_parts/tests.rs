@@ -315,6 +315,30 @@ async fn direct_json_empty_complete_response_is_provider_failure() {
     assert_eq!(error.code, "provider_response_empty");
 }
 
+#[test]
+fn direct_json_compat_keeps_non_object_body_on_provider_error_lane() {
+    let plan = crate::direct_response_hooks::V3DirectResponseCompatPlan {
+        provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
+        canonical_model_id: "fixture".to_owned(),
+        blocks: Vec::new(),
+        provider_compat_profile: Some("chat:openai".to_owned()),
+        custom_tool_function_binding: None,
+    };
+    let source = expect_ordinary_source(super::protocol_helpers::project_direct_json_provider_body(
+        b"[]",
+        "provider",
+        "request",
+        200,
+        false,
+        false,
+        plan.provider_response_compat_profile(),
+        &plan,
+        false,
+    ));
+    assert_eq!(source.source_kind, V3ErrorSourceKind::ProviderFailure);
+    assert_eq!(source.code, "provider_response_empty");
+}
+
 #[tokio::test]
 async fn direct_json_text_response_still_projects() {
     let raw = V3ProviderResp14Raw::from_json(

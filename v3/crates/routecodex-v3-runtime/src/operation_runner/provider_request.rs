@@ -1,7 +1,7 @@
-use super::{define_graph_callback_operator, precompiled::run_precompiled_request_node};
-use pipeline_runtime::Operator;
+use super::{
+    define_graph_callback_operator, precompiled::run_typed_precompiled_node, V3OperationGraph,
+};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
 
 define_graph_callback_operator!(
     AdjustProviderPrivateRequestOperator,
@@ -35,43 +35,26 @@ impl ProviderRequestStage {
         T: Send + 'static,
         E: Send + 'static,
     {
-        let result = Arc::new(Mutex::new(None));
-        let outcome = Arc::clone(&result);
-        let callback = move |input| {
-            let (result, payload) = match operation(input) {
-                Ok((payload, typed)) => (Ok(typed), Ok(payload)),
-                Err(error) => (
-                    Err(error),
-                    Err("provider request operator failed".to_string()),
+        run_typed_precompiled_node(
+            V3OperationGraph::Request,
+            input,
+            trace,
+            operation,
+            |callback| match self {
+                Self::Compat => (
+                    "adjust_provider_private_request",
+                    Box::new(AdjustProviderPrivateRequestOperator::new(callback)),
                 ),
-            };
-            *outcome
-                .lock()
-                .map_err(|_| "provider request operator outcome is poisoned".to_string())? =
-                Some(result);
-            payload
-        };
-        let (node, operator): (_, Box<dyn Operator>) = match self {
-            Self::Compat => (
-                "adjust_provider_private_request",
-                Box::new(AdjustProviderPrivateRequestOperator::new(callback)),
-            ),
-            Self::Wire => (
-                "encode_provider_wire",
-                Box::new(EncodeProviderWireOperator::new(callback)),
-            ),
-            Self::Transport => (
-                "construct_transport_request",
-                Box::new(ConstructTransportRequestOperator::new(callback)),
-            ),
-        };
-        let output = run_precompiled_request_node(node, input, operator, trace);
-        let result = result.lock().ok().and_then(|mut result| result.take());
-        match (output, result) {
-            (Ok(output), Some(Ok(typed))) => Ok((output, typed)),
-            (_, Some(Err(error))) => Err(error),
-            (Err(error), _) => Err(runner_error(error.to_string())),
-            _ => Err(runner_error(format!("{node} omitted its typed outcome"))),
-        }
+                Self::Wire => (
+                    "encode_provider_wire",
+                    Box::new(EncodeProviderWireOperator::new(callback)),
+                ),
+                Self::Transport => (
+                    "construct_transport_request",
+                    Box::new(ConstructTransportRequestOperator::new(callback)),
+                ),
+            },
+            runner_error,
+        )
     }
 }

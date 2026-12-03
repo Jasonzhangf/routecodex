@@ -2666,7 +2666,7 @@ features:
   - V3HubRespOutbound05ClientSemantic
   canonical_builders:
   - build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
-  - build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload
+  - run_v3_relay_response_json_graph
   canonical_codecs:
   - parse_v3_provider_sse_json_data
   - classify_v3_provider_sse_json_data

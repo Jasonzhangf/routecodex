@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct V3DirectDsmlContext {
     tools: HashMap<String, DsmlToolIdentity>,
     declarations: ToolMarkupDeclarations,

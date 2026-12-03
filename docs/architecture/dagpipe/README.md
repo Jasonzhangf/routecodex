@@ -8,7 +8,7 @@
 
 M2 candidate 已验收 13/20，并在后续 PR #682–#686 完成扩展接线：
 - **Request（9/9）**：`CaptureClientJsonOperator` 已直接接入 `relay_runtime_core.rs`；`resolve_target` 与 `plan_execution` 的 Direct、四协议 Relay、Server non-admitting preplan 调用已全部接入；`v3-op-runner-req-02/05` 已转为 `runtime_bound`（`v3-op-runner-req-03` 按 `verify:v3-operation-runner-dagpipe` 约束保留 `binding_pending`，`v3-op-runner-req-04` 待整图重排）。
-- **Response（5/5）**：`AdjustProviderPrivateResponseOperator`、`InverseProjectClientResponseOperator` 与 `FrameCommittedClientResponseJsonOperator` 已贯通全部 4 条 Relay JSON 收口路径（Responses / OpenAI Chat / Anthropic / Gemini），`v3-op-runner-resp-03/04` 已转为 `runtime_bound`；`inverse_project_client_response` 的 hosted path（REQ02）与 `v3-responses-sse-tree-03` 仍待收口。
+- **Response**：四协议 Relay JSON 走完整响应图，已归一化的 Anthropic 响应从治理节点进入同一图的后段。Responses 的语义响应转 SSE 在 Frame 算子内构造有预算和终态的流。Direct 缓冲 JSON 的 Provider 兼容、Responses 完整响应治理与回射使用对应节点，并与请求阶段共用单节点执行器。Direct 和 Relay 的原生 SSE 治理直接读取缓冲帧。原生 SSE 的完整 DAGPipe 接线及 hosted 回射仍待验收。
 - **Error（6/6）**：`routecodex-v3-runtime` 全部生产 `Err01` 入口（Direct、四协议 Relay、disconnect/target-origin）均已接入 `run_v3_err01_source_raised_operator`，`v3-op-runner-err-01/05` 已转为 `runtime_bound`。Direct hooks 保留 payload owner。静态图、SDK slice 和候选验收都不代表完整图执行、Review或main交付已完成。
 
 每次只推进一个模块，按以下顺序留下证据：

@@ -31,15 +31,16 @@ type V3DirectCompleteRewriteResult =
     Result<Option<(Vec<Vec<u8>>, usize)>, V3DirectResponseHookFailure>;
 
 pub(crate) fn rewrite_v3_direct_complete_response_attempt(
-    frames: &[Vec<u8>],
+    frames: &[bytes::Bytes],
     flushed: usize,
     context: &V3DirectDsmlContext,
 ) -> V3DirectCompleteRewriteResult {
     let serialized_tools = rewrite_v3_direct_dsml_attempt(frames, flushed, context)?;
-    let normalized = serialized_tools
-        .as_ref()
-        .map_or(frames, |(frames, _)| frames.as_slice());
-    Ok(crate::kernel::rewrite_v3_direct_thinking_attempt(normalized).or(serialized_tools))
+    let thinking = match &serialized_tools {
+        Some((rewritten, _)) => crate::kernel::rewrite_v3_direct_thinking_attempt(rewritten),
+        None => crate::kernel::rewrite_v3_direct_thinking_attempt(frames),
+    };
+    Ok(thinking.or(serialized_tools))
 }
 
 /// The sole Direct response payload hook for protocol-neutral response cleanup.
@@ -80,6 +81,36 @@ pub(crate) fn apply_v3_direct_response_projection_hooks(
     if strip_client_response_id {
         crate::shared_parts::strip_v3_response_id_from_json_body(payload);
     }
+}
+
+pub(crate) fn project_v3_direct_json_response(
+    payload: &mut serde_json::Value,
+    strip_client_response_id: bool,
+    retain_response_cipher: bool,
+    provider_protocol: V3HubProviderWireProtocol,
+) -> crate::shared_parts::V3DirectSourceResult<()> {
+    let (projected, ()) = crate::operation_runner::response::ResponseStage::Project.run(
+        std::mem::take(payload),
+        move |mut payload| {
+            apply_v3_direct_response_projection_hooks(
+                &mut payload,
+                strip_client_response_id,
+                retain_response_cipher,
+                provider_protocol,
+            );
+            Ok((payload, ()))
+        },
+        |error| {
+            crate::shared_parts::direct_plain_error(
+                routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
+                "V3DirectResp14ProviderProjectionPrepared",
+                "direct_response_projection_operator_failed",
+                error,
+            )
+        },
+    )?;
+    *payload = projected;
+    Ok(())
 }
 
 /// Direct response payload projection with the request-local declared tool

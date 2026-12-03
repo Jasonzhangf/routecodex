@@ -27,6 +27,13 @@ const files = [
 
 const mutations = [
   {
+    name: 'required-response-graph-missing',
+    mutate(tmp) {
+      fs.rmSync(path.join(tmp, 'docs/architecture/dagpipe/v3.operation_runner.response.graph.json'));
+    },
+    expect: /missing required operation graph .*v3\.operation_runner\.response\.graph\.json/u,
+  },
+  {
     name: 'runtime-bound-capture-missing-http-call',
     mutate(tmp) {
       const file = path.join(tmp, 'v3/crates/routecodex-v3-server/src/endpoint_handlers.rs');
@@ -1589,8 +1596,7 @@ try {
   fs.rmSync(canonicalOutboundTmp, { recursive: true, force: true });
 }
 
-// Positive fixture: removing deferred response and error graph files must
-// not block the Node 01 gate. The verifier should still PASS.
+// Positive fixture: the deferred error graph can be absent.
 const noDeferredTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v3-operation-runner-no-deferred-graphs-'));
 try {
   for (const rel of files) {
@@ -1599,7 +1605,6 @@ try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.cpSync(src, dest);
   }
-  fs.rmSync(path.join(noDeferredTmp, 'docs/architecture/dagpipe/v3.operation_runner.response.graph.json'));
   fs.rmSync(path.join(noDeferredTmp, 'docs/architecture/dagpipe/v3.operation_runner.error.graph.json'));
   const result = spawnSync(process.execPath, [verifyScript], {
     cwd: noDeferredTmp,

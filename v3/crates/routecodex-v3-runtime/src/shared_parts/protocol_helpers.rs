@@ -169,7 +169,7 @@ pub(crate) fn apply_direct_provider_response_compat_value(
     );
     let resp02 = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01)
         .map_err(|error| format!("profile {profile} request_id {request_id}: {error}"))?;
-    Ok(resp02.raw().payload.0.as_ref().clone())
+    Ok(std::sync::Arc::unwrap_or_clone(resp02.previous.payload.0))
 }
 
 pub(crate) async fn project_provider_raw_to_client_payload_for_complete_response_hooks(
@@ -434,19 +434,50 @@ pub(crate) fn project_direct_json_provider_body(
             },
         )
     })?;
-    if thinking_tags {
-        parsed = provider_compat_core::apply_cc_sol_response_compat(parsed);
-    }
-    if deepseek_console_go {
-        parsed = provider_compat_core::apply_deepseek_console_go_response_compat(parsed);
-    }
-    if let Some(profile) = provider_response_compat {
-        parsed = apply_direct_provider_response_compat(
-            parsed,
-            profile,
+    if !parsed.is_object() {
+        return enforce_v3_provider_json_attempt_admission(
             compat_plan.provider_protocol,
-            request_id,
-            compat_plan.custom_tool_function_binding.as_ref(),
+            &parsed,
+            provider_id,
+            status,
+        )
+        .map(|()| parsed);
+    }
+    if thinking_tags || deepseek_console_go || provider_response_compat.is_some() {
+        let profile = provider_response_compat.map(str::to_owned);
+        let provider_protocol = compat_plan.provider_protocol;
+        let request_id = request_id.to_owned();
+        let binding = compat_plan.custom_tool_function_binding.clone();
+        (parsed, ()) = crate::operation_runner::response::ResponseStage::Compat.run(
+            parsed,
+            move |mut payload| {
+                if thinking_tags {
+                    payload = provider_compat_core::apply_cc_sol_response_compat(payload);
+                }
+                if deepseek_console_go {
+                    payload =
+                        provider_compat_core::apply_deepseek_console_go_response_compat(payload);
+                }
+                if let Some(profile) = profile.as_deref() {
+                    payload = apply_direct_provider_response_compat(
+                        payload,
+                        profile,
+                        provider_protocol,
+                        &request_id,
+                        binding.as_ref(),
+                    )?;
+                }
+                Ok((payload, ()))
+            },
+            |error| {
+                direct_internal_error(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3DirectResp14ProviderCompat",
+                    "direct_provider_response_compat_operator_failed",
+                    error,
+                    V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared,
+                )
+            },
         )?;
     }
     // Complete-attempt success acceptance for the buffered JSON body: a
