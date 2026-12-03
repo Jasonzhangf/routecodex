@@ -40,6 +40,31 @@ fn loopback_guard(
 }
 
 /// feature_id: v3.server_internal_observability_projection
+/// GET /_routecodex/routing/topology — returns canonical four-layer routing topology.
+pub(crate) async fn routing_topology(
+    State(state): State<Arc<V3ListenerState>>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(response) = loopback_guard(&state, "/_routecodex/routing/topology", remote) {
+        return response;
+    }
+    let now_ms = now_ms();
+    match routecodex_v3_runtime::project_v3_routing_topology(
+        &state.manifest,
+        &state.server.id,
+        &state.provider_health.runtime_health(),
+        now_ms,
+    ) {
+        Some(projection) => Json(projection).into_response(),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "routing topology unavailable"})),
+        )
+            .into_response(),
+    }
+}
+
+/// feature_id: v3.server_internal_observability_projection
 /// GET /_routecodex/health/cooldown-pool — returns current cooldown entries for this listener.
 pub(crate) async fn cooldown_pool(
     State(state): State<Arc<V3ListenerState>>,
