@@ -12,7 +12,6 @@
 //! 骨架执行流程（路由 -> 选择 -> 决策 -> 策略 -> wire -> transport -> 发送 ->
 //! 响应投影 -> 客户端帧 + 失败策略循环）在 `crate::kernel::execute_v3_direct_runtime_kernel_core`
 //! 中只实现一份。
-use crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use crate::nodes::{V3ChatDirect11Policy, V3Req04StandardizedChat};
 use crate::V3DirectOutboundHooks;
 use crate::{
@@ -20,7 +19,7 @@ use crate::{
     shared_parts::V3DirectSourceResult,
 };
 use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind, V3InternalErrorCode};
-use routecodex_v3_provider_responses::{V3Provider12ResponsesWirePayload, V3ProviderResp14Raw};
+use routecodex_v3_provider_responses::V3ProviderResp14Raw;
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use std::future::Future;
 use std::pin::Pin;
@@ -87,27 +86,6 @@ pub trait V3DirectProtocolCodec {
         selected: V3Target10ConcreteProviderSelected,
         standardized: &Self::Standardized,
     ) -> Self::Policy;
-
-    fn run_request_projection(
-        policy: &Self::Policy,
-        request_key_catalog: &V3DirectRequestKeyHookCatalog,
-        drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-        Self::request_hooks().run_wire(
-            Self::policy_body(policy).clone(),
-            policy,
-            request_key_catalog,
-            drop_context,
-        )
-    }
-
-    fn run_provider_transport(
-        wire: V3Provider12ResponsesWirePayload,
-        retain_request_cipher: bool,
-    ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>
-    {
-        Self::request_hooks().run_transport(wire, retain_request_cipher)
-    }
 
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,

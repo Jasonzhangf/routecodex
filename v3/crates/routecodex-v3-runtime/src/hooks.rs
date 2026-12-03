@@ -234,18 +234,6 @@ impl V3HookRegistry {
         (self.route)(selected, standardized)
     }
 
-    pub fn run_request_projection(
-        &self,
-        policy: &V3ResponsesDirect11Policy,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-        (self.request_hooks)().run_wire(
-            policy.request_body.clone(),
-            policy,
-            &self.request_key_catalog,
-            &V3ProjectionDropContext::disabled(),
-        )
-    }
-
     pub(crate) fn run_provider_request(
         &self,
         policy: &V3ResponsesDirect11Policy,
@@ -265,13 +253,6 @@ impl V3HookRegistry {
 
     pub(crate) fn direct_sse_typed_hooks(&self) -> V3DirectSseTypedHookCatalog {
         self.direct_sse_typed_hooks
-    }
-
-    pub fn run_provider_transport(
-        &self,
-        wire: V3Provider12ResponsesWirePayload,
-    ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
-        (self.request_hooks)().run_transport(wire, true)
     }
 
     pub async fn run_response_projection_with_context(
@@ -482,14 +463,55 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog(
 }
 
 #[cfg(test)]
+pub(crate) fn run_direct_wire_in_outbound_graph<
+    P: Send + Sync + 'static,
+    S: Send + 'static,
+    A: Send + 'static,
+>(
+    hooks: V3DirectOutboundHooks<P, S, A>,
+    input: Value,
+    policy: std::sync::Arc<P>,
+    key_catalog: &V3DirectRequestKeyHookCatalog,
+    drop_context: &V3ProjectionDropContext,
+) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    let V3DirectOutboundHooks {
+        project,
+        compat,
+        encode,
+        ..
+    } = hooks;
+    let p1 = std::sync::Arc::clone(&policy);
+    let p2 = std::sync::Arc::clone(&policy);
+    let key_catalog = *key_catalog;
+    let d1 = drop_context.clone();
+    let d2 = drop_context.clone();
+    let (body, mut wire) =
+        crate::operation_runner::provider_request::run_provider_request_outbound(
+            input,
+            move |body| project(body, &p1, &key_catalog, &d1),
+            move |body, projected| compat(body, projected, &p2, &d2),
+            move |body, compatible| {
+                let mut wire = encode(body, compatible, &policy)?;
+                Ok((std::mem::take(wire.body_mut()), wire))
+            },
+            |body, wire| Ok((body, wire)),
+            crate::operation_runner::provider_request::direct_outbound_graph_error,
+            None,
+        )?;
+    *wire.body_mut() = body;
+    Ok(wire)
+}
+
+#[cfg(test)]
 pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop_context(
     policy: &V3ResponsesDirect11Policy,
     key_catalog: &V3DirectRequestKeyHookCatalog,
     drop_context: &V3ProjectionDropContext,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    responses_direct_outbound_hooks().run_wire(
+    run_direct_wire_in_outbound_graph(
+        responses_direct_outbound_hooks(),
         policy.request_body.clone(),
-        policy,
+        std::sync::Arc::new(policy.clone()),
         key_catalog,
         drop_context,
     )
@@ -922,9 +944,10 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
     key_catalog: &V3DirectRequestKeyHookCatalog,
     drop_context: &V3ProjectionDropContext,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    chat_direct_outbound_hooks().run_wire(
+    run_direct_wire_in_outbound_graph(
+        chat_direct_outbound_hooks(),
         policy.request_body.clone(),
-        policy,
+        std::sync::Arc::new(policy.clone()),
         key_catalog,
         drop_context,
     )

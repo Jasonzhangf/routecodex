@@ -60,6 +60,7 @@ pub(crate) enum RequestStage {
     Transport,
 }
 
+#[derive(Debug)]
 pub struct V3DirectProviderRequest {
     pub transport: V3Transport13ResponsesHttpRequest,
     pub stream_intent: V3ResponsesStreamIntent,
@@ -68,6 +69,7 @@ pub struct V3DirectProviderRequest {
     pub namespace_identities: NamespaceToolAliases,
 }
 
+#[derive(Debug)]
 pub enum V3DirectProviderRequestError {
     Projection(V3DirectSourceError),
     Transport(V3DirectSourceError),
@@ -93,27 +95,6 @@ pub struct V3DirectOutboundHooks<P, S, A> {
 impl<P: Send + Sync + 'static, S: Send + 'static, A: Send + 'static>
     V3DirectOutboundHooks<P, S, A>
 {
-    pub(crate) fn run_transport(
-        &self,
-        mut wire: V3Provider12ResponsesWirePayload,
-        retain_request_cipher: bool,
-    ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
-        let transport = self.transport;
-        let input = std::mem::take(wire.body_mut());
-        let (body, mut request) = RequestStage::Transport.run(
-            input,
-            None,
-            move |body| {
-                *wire.body_mut() = body;
-                let mut request = transport(wire, retain_request_cipher)?;
-                Ok((std::mem::take(request.body_mut()), request))
-            },
-            direct_outbound_graph_error,
-        )?;
-        *request.body_mut() = body;
-        Ok(request)
-    }
-
     pub(crate) fn run(
         self,
         input: Value,
@@ -142,46 +123,9 @@ impl<P: Send + Sync + 'static, S: Send + 'static, A: Send + 'static>
             trace,
         )
     }
-
-    pub(crate) fn run_wire(
-        &self,
-        input: Value,
-        policy: &P,
-        key_catalog: &V3DirectRequestKeyHookCatalog,
-        drop_context: &V3ProjectionDropContext,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload>
-    where
-        P: Clone,
-    {
-        let project = self.project;
-        let compat = self.compat;
-        let encode = self.encode;
-        let policy = Arc::new(policy.clone());
-        let projection_policy = Arc::clone(&policy);
-        let compat_policy = Arc::clone(&policy);
-        let key_catalog = *key_catalog;
-        let projection_context = drop_context.clone();
-        let compat_context = drop_context.clone();
-        let failure = Arc::new(Mutex::new(None));
-        let (operators, wire) = bind_provider_wire(
-            move |body| project(body, &projection_policy, &key_catalog, &projection_context),
-            move |body, projected| compat(body, projected, &compat_policy, &compat_context),
-            move |body, compatible| {
-                let mut wire = encode(body, compatible, &policy)?;
-                Ok((std::mem::take(wire.body_mut()), wire))
-            },
-            &failure,
-            direct_outbound_graph_error,
-        );
-        let result = super::precompiled::run_precompiled_request_wire(input, operators);
-        let (body, mut wire) =
-            finish_request_graph(result, failure, wire, direct_outbound_graph_error)?;
-        *wire.body_mut() = body;
-        Ok(wire)
-    }
 }
 
-fn direct_outbound_graph_error(message: String) -> V3DirectSourceError {
+pub(crate) fn direct_outbound_graph_error(message: String) -> V3DirectSourceError {
     direct_plain_error(
         V3ErrorSourceKind::RuntimeFailure,
         "V3RequestProjection",

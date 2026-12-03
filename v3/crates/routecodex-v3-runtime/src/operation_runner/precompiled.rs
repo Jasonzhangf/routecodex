@@ -158,7 +158,6 @@ struct PreparedOperationRunner {
     request_ingress: CompiledGraph,
     request_planning: CompiledGraph,
     request_outbound: CompiledGraph,
-    request_wire: CompiledGraph,
     response: CompiledGraph,
     response_after_normalization: CompiledGraph,
     error: CompiledGraph,
@@ -263,17 +262,6 @@ impl PreparedOperationRunner {
             &registry,
             &BTreeSet::new(),
         )?;
-        let request_wire = pipeline_runtime::compile(
-            prepare_graph_range(
-                &request_graph,
-                request.node_ids(),
-                "project_standard_provider_request",
-                Some("encode_provider_wire"),
-                &format!("{}.wire", request_graph.id),
-            )?,
-            &registry,
-            &BTreeSet::new(),
-        )?;
         let response =
             pipeline_runtime::compile(response_graph.clone(), &registry, &BTreeSet::new())?;
         let response_after_normalization = pipeline_runtime::compile(
@@ -324,7 +312,6 @@ impl PreparedOperationRunner {
             request_ingress,
             request_planning,
             request_outbound,
-            request_wire,
             response,
             response_after_normalization,
             error,
@@ -739,22 +726,6 @@ pub(super) fn run_precompiled_request_planning(
         V3OperationGraph::Request,
         &runner.request_planning,
         (REQUEST_INGRESS_OUTPUT_ARC, "governed-request"),
-        input,
-        operators,
-        None,
-        None,
-    )
-}
-
-pub(super) fn run_precompiled_request_wire(
-    input: Value,
-    operators: Vec<Box<dyn Operator>>,
-) -> Result<Value, OperationRunnerError> {
-    let runner = precompiled_runner()?;
-    runner.run_graph(
-        V3OperationGraph::Request,
-        &runner.request_wire,
-        ("governed-request", "provider-wire"),
         input,
         operators,
         None,
