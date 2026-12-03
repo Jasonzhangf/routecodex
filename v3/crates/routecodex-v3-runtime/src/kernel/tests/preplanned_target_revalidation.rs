@@ -169,3 +169,73 @@ async fn direct_kernel_revalidates_preplanned_target_against_session_alternative
         "cooled preplanned provider must not reach transport"
     );
 }
+
+#[tokio::test]
+async fn direct_kernel_consumes_exact_preplanned_native_ingress() {
+    let scope = "preplanned_native_ingress";
+    let manifest = scoped_test_manifest(reselection_manifest(), scope);
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let raw = crate::nodes::build_v3_server_03_http_request_raw_with_purpose_and_scope(
+        "test".into(),
+        test_failure_session_scope(scope),
+        scope.into(),
+        scope.into(),
+        "POST".into(),
+        "/v1/responses".into(),
+        V3RequestPurpose::Conversation,
+        Some(7777),
+        Some(format!("test-pipeline:{scope}")),
+        json!({"model":"client-model","input":"normalized history","stream":false}),
+    );
+    let plan = plan_v3_responses_protocol_execution_with_provider_health(
+        &manifest,
+        raw.clone(),
+        health.clone(),
+        1_500_000,
+    )
+    .unwrap();
+    assert_eq!(plan.native_ingress.as_ref().unwrap().body, raw.body);
+
+    struct CaptureNativeIngress(Mutex<Vec<Value>>);
+    #[async_trait]
+    impl ResponsesTransport for CaptureNativeIngress {
+        async fn send(
+            &self,
+            request: V3Transport13ResponsesHttpRequest,
+        ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+            self.0.lock().unwrap().push(request.body().clone());
+            Ok(V3ProviderResp14Raw::from_json(
+                request.request_id(),
+                request.provider_id(),
+                200,
+                vec![V3ProviderResponseHeader {
+                    name: "content-type".into(),
+                    value: b"application/json".to_vec(),
+                }],
+                br#"{"id":"resp_native","output_text":"ok"}"#.to_vec(),
+            ))
+        }
+    }
+    let transport = CaptureNativeIngress(Mutex::new(Vec::new()));
+    // Keep raw evidence distinct. Re-normalizing this raw value would fail;
+    // the execution must instead consume the already normalized typed value.
+    let mut evidence_raw = raw;
+    evidence_raw.body = json!({"previous_response_id":42,"input":"raw evidence"});
+    let output = execute_v3_responses_direct_runtime_kernel_core(
+        V3ResponsesDirectRuntimeCoreState::new()
+            .with_provider_health(health)
+            .with_now_epoch_ms(1_500_000)
+            .with_initial_plan(&plan),
+        &manifest,
+        evidence_raw,
+        crate::register_responses_direct_hooks(),
+        &transport,
+    )
+    .await;
+    assert_eq!(output.client_payload.status, 200, "{output:?}");
+    let bodies = transport.0.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0]["input"], "normalized history");
+    assert_eq!(bodies[0]["stream"], false);
+    assert!(bodies[0].get("previous_response_id").is_none());
+}

@@ -694,6 +694,35 @@ targets = [{ kind = "provider_model", provider = "primary", model = "primary-mod
 }
 
 #[test]
+fn responses_preplan_checks_continuation_before_routing_the_normalized_body() {
+    let manifest = test_manifest();
+    let failure = plan_v3_responses_protocol_execution_with_provider_health(
+        &manifest,
+        V3Server03HttpRequestRaw {
+            request_purpose: V3RequestPurpose::Conversation,
+            port: None,
+            pipeline_id: None,
+            server_id: "test".into(),
+            failure_session_scope: test_failure_session_scope("preplan-continuation"),
+            request_id: "req-preplan-continuation".into(),
+            execution_id: "exec-preplan-continuation".into(),
+            method: "POST".into(),
+            path: "/v1/responses".into(),
+            body: json!({
+                "model": "client-model",
+                "input": "continue",
+                "previous_response_id": "resp_existing"
+            }),
+        },
+        V3ProviderFailureRuntimeHealth::from_manifest(&manifest),
+        0,
+    )
+    .expect_err("preplanning must read previous_response_id from the Normalize output");
+    assert!(failure.source.message.contains("non-continuation responses requests"));
+    assert!(!failure.node_trace.contains(&"V3Router05RequestClassified"));
+}
+
+#[test]
 fn relay_only_same_protocol_responses_is_planned_as_hub_relay() {
     let mut manifest = test_manifest();
     manifest

@@ -54,34 +54,39 @@ pub struct ProviderReqCompat06ProviderCompat {
 pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     input: V3HubReqOutbound07ProviderSemantic,
 ) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {
-    build_provider_req_compat_06_with_trace(input, None)
-}
-
-pub(crate) fn build_provider_req_compat_06_with_trace(
-    input: V3HubReqOutbound07ProviderSemantic,
-    trace: Option<&mut Vec<&'static str>>,
-) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {
-    let profile = match input.selected_target().compatibility_profile.as_deref() {
-        Some(profile) => V3ProviderCompatProfileId::from_config(Some(profile)),
-        None => V3ProviderCompatProfileId::Passthrough,
-    };
+    let profile = V3ProviderCompatProfileId::from_config(
+        input.selected_target().compatibility_profile.as_deref(),
+    );
     let error_profile = profile.as_str().to_string();
-    let (output, (input, profile, outcome)) = RequestStage::Compat.run(
+    let (body, mut output) = RequestStage::Compat.run(
         input.provider_semantic_payload().clone(),
-        trace,
+        None,
         move |body| {
-            let (body, outcome) = apply_provider_private_request(
-                body,
-                input.selected_target(),
-                input.provider_protocol,
-                &profile,
-                input.governed_payload(),
-                input.previous.previous.execution,
-                input.entry_protocol(),
-            )?;
-            Ok((body, (input, profile, outcome)))
+            let mut output = adjust_relay_provider_request(input, body)?;
+            let body = Arc::unwrap_or_clone(std::mem::take(&mut output.node.payload.0));
+            Ok((body, output))
         },
         |error| V3ProviderCompatError::other("request_operator", error_profile, error),
+    )?;
+    output.node.payload.0 = Arc::new(body);
+    Ok(output)
+}
+
+pub(crate) fn adjust_relay_provider_request(
+    input: V3HubReqOutbound07ProviderSemantic,
+    body: Value,
+) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {
+    let profile = V3ProviderCompatProfileId::from_config(
+        input.selected_target().compatibility_profile.as_deref(),
+    );
+    let (output, outcome) = apply_provider_private_request(
+        body,
+        input.selected_target(),
+        input.provider_protocol,
+        &profile,
+        input.governed_payload(),
+        input.previous.previous.execution,
+        input.entry_protocol(),
     )?;
     let namespace_registry = input.namespace_registry.clone();
     let mut drops = input.drops.clone();
@@ -146,6 +151,7 @@ fn apply_provider_private_request(
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn apply_v3_provider_req_compat_to_provider_payload(
     payload: Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
@@ -169,7 +175,8 @@ pub(crate) type V3ProviderRequestCompatProjection = (
     Option<provider_compat_core::CompatRestorePlan>,
 );
 
-pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
+#[cfg(test)]
+fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
     payload: Value,
     selected: &V3TargetCandidate,
     provider_protocol: V3HubProviderWireProtocol,
@@ -194,7 +201,7 @@ pub(crate) fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
     Ok((payload, binding, drops, restore_plan))
 }
 
-fn adjust_v3_provider_request(
+pub(crate) fn adjust_v3_provider_request(
     payload: Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
     provider_protocol: V3HubProviderWireProtocol,

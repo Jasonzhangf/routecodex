@@ -32,36 +32,39 @@ pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     target: V3ResponsesProviderTarget,
     stream_intent: Option<V3ResponsesStreamIntent>,
 ) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
-    build_v3_provider_req_outbound_08_with_trace(input, request_id, target, stream_intent, None)
-}
-
-pub(crate) fn build_v3_provider_req_outbound_08_with_trace(
-    input: ProviderReqCompat06ProviderCompat,
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    stream_intent: Option<V3ResponsesStreamIntent>,
-    trace: Option<&mut Vec<&'static str>>,
-) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
-    verify_target_matches_selection(&input, &target)?;
     let request_id = request_id.into();
-    let protocol = input.previous.provider_protocol;
-    let (body, mut wire) = RequestStage::Wire.run(
-        Arc::unwrap_or_clone(input.payload.0),
-        trace,
+    let mut input = input;
+    let (body, mut output) = RequestStage::Wire.run(
+        Arc::unwrap_or_clone(std::mem::take(&mut input.payload.0)),
+        None,
         move |body| {
-            let mut wire = build_provider_wire_payload(
-                request_id,
-                target,
-                stream_intent,
-                body,
-                input.custom_tool_function_binding,
-                input.namespace_registry,
-            )?;
-            Ok((std::mem::take(wire.body_mut()), wire))
+            let mut output =
+                encode_relay_provider_wire(input, request_id, target, stream_intent, body)?;
+            Ok((std::mem::take(output.wire.body_mut()), output))
         },
         V3ProviderReqOutbound08Error::Runner,
     )?;
-    *wire.body_mut() = body;
+    *output.wire.body_mut() = body;
+    Ok(output)
+}
+
+pub(crate) fn encode_relay_provider_wire(
+    input: ProviderReqCompat06ProviderCompat,
+    request_id: String,
+    target: V3ResponsesProviderTarget,
+    stream_intent: Option<V3ResponsesStreamIntent>,
+    body: Value,
+) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
+    verify_target_matches_selection(&input, &target)?;
+    let protocol = input.previous.provider_protocol;
+    let wire = build_provider_wire_payload(
+        request_id,
+        target,
+        stream_intent,
+        body,
+        input.custom_tool_function_binding,
+        input.namespace_registry,
+    )?;
     Ok(V3ProviderReqOutbound08WirePayload { protocol, wire })
 }
 

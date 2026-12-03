@@ -5,7 +5,8 @@ use super::{
     V3HubReqChatProcess04Governed, V3HubReqInbound01ClientRaw, V3HubReqInbound02Normalized,
     V3HubRequestSemanticProtocol, V3ToolThinkingTurnContext,
 };
-use crate::operation_runner::provider_request::RequestStage;
+use crate::operation_runner::plan_execution::{V3PlanExecutionCompleted, V3PlanExecutionStop};
+use crate::operation_runner::provider_request::{run_request_planning, RequestStage};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -222,18 +223,94 @@ fn run_govern_chat_request(
         payload,
         None,
         move |payload| {
-            normalized.previous.payload.0 = Arc::new(payload);
-            if let Some(history) = image_history {
-                history.project_canonical_chat(Arc::make_mut(&mut normalized.previous.payload.0));
-            }
-            let side_output = govern_chat_request_at_req04(&mut normalized, &profile, events)?;
-            let payload = Arc::unwrap_or_clone(std::mem::take(&mut normalized.previous.payload.0));
-            Ok((payload, (normalized, side_output)))
+            govern_normalized_relay_request(normalized, payload, &profile, events, image_history)
         },
         |reason| V3HubRelayRequestError::Operator { reason },
     )?;
     normalized.previous.payload.0 = Arc::new(payload);
     Ok((normalized, side_output))
+}
+
+fn govern_normalized_relay_request(
+    mut normalized: V3HubReqInbound02Normalized,
+    payload: Value,
+    profile: &V3HubRequestHookProfile,
+    events: Vec<V3HubRelayRequestHookEvent>,
+    image_history: Option<crate::image_history::V3ImageHistoryView>,
+) -> Result<
+    (
+        Value,
+        (
+            V3HubReqInbound02Normalized,
+            Box<GovernChatRequestSideOutput>,
+        ),
+    ),
+    V3HubRelayRequestError,
+> {
+    normalized.previous.payload.0 = Arc::new(payload);
+    if let Some(history) = image_history {
+        history.project_canonical_chat(Arc::make_mut(&mut normalized.previous.payload.0));
+    }
+    let side_output = govern_chat_request_at_req04(&mut normalized, profile, events)?;
+    let payload = Arc::unwrap_or_clone(std::mem::take(&mut normalized.previous.payload.0));
+    Ok((payload, (normalized, side_output)))
+}
+
+fn finish_relay_request_governance(
+    normalized: V3HubReqInbound02Normalized,
+    side_output: Box<GovernChatRequestSideOutput>,
+) -> V3HubRelayRequestOutcome {
+    let governed = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(normalized);
+    V3HubRelayRequestOutcome {
+        governed,
+        tool_output_count: side_output.tool_output_count,
+        events: side_output.events,
+        tool_thinking_enabled: side_output.tool_thinking_enabled,
+        tool_thinking_turn_context: side_output.tool_thinking_turn_context,
+    }
+}
+
+pub(crate) enum V3RelayRequestPlanningError {
+    Plan(V3PlanExecutionStop),
+    Govern(V3HubRelayRequestError),
+}
+
+impl From<V3PlanExecutionStop> for V3RelayRequestPlanningError {
+    fn from(error: V3PlanExecutionStop) -> Self {
+        Self::Plan(error)
+    }
+}
+
+pub(crate) fn plan_and_govern_relay_request(
+    mut normalized: V3HubReqInbound02Normalized,
+    profile: V3HubRequestHookProfile,
+    image_history: Option<crate::image_history::V3ImageHistoryView>,
+    plan: impl FnOnce(Value) -> Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop>
+        + Send
+        + 'static,
+) -> Result<(V3PlanExecutionCompleted, V3HubRelayRequestOutcome), V3RelayRequestPlanningError> {
+    let input = Arc::unwrap_or_clone(std::mem::take(&mut normalized.previous.payload.0));
+    let (payload, (plan, (mut normalized, side_output))) = run_request_planning(
+        input,
+        move |payload| plan(payload).map_err(V3RelayRequestPlanningError::Plan),
+        move |payload, plan| {
+            let (payload, governed) = govern_normalized_relay_request(
+                normalized,
+                payload,
+                &profile,
+                Vec::new(),
+                image_history,
+            )
+            .map_err(V3RelayRequestPlanningError::Govern)?;
+            Ok((payload, (plan, governed)))
+        },
+        |reason| V3RelayRequestPlanningError::Govern(V3HubRelayRequestError::Operator { reason }),
+    )?;
+    normalized.previous.payload.0 = Arc::new(payload);
+    Ok((
+        plan,
+        finish_relay_request_governance(normalized, side_output),
+    ))
 }
 
 impl V3HubRelayRequestHooks {
@@ -279,14 +356,7 @@ impl V3HubRelayRequestHooks {
     ) -> Result<V3HubRelayRequestOutcome, V3HubRelayRequestError> {
         let (normalized, side_output) =
             run_govern_chat_request(normalized, profile, events, image_history)?;
-        let governed = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(normalized);
-        Ok(V3HubRelayRequestOutcome {
-            governed,
-            tool_output_count: side_output.tool_output_count,
-            events: side_output.events,
-            tool_thinking_enabled: side_output.tool_thinking_enabled,
-            tool_thinking_turn_context: side_output.tool_thinking_turn_context,
-        })
+        Ok(finish_relay_request_governance(normalized, side_output))
     }
 }
 

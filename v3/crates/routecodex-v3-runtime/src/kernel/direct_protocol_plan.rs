@@ -51,98 +51,128 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 ) -> Result<V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolExecutionPlanFailure> {
     let mut trace = vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"];
-    let mut standardized = match crate::operation_runner::normalize_v3_direct_request(
+    struct DirectPlanPreparation {
+        allowed_modes: Vec<String>,
+        entry_protocol: &'static str,
+        request_is_compaction: bool,
+        has_history_images: bool,
+    }
+
+    let captured = captured_target.take();
+    let planned_manifest = std::sync::Arc::new(manifest.clone());
+    let prepared_manifest = std::sync::Arc::clone(&planned_manifest);
+    let image_history = image_history.cloned();
+    let ingress = match crate::operation_runner::run_v3_direct_request_ingress(
         raw,
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
         build_v3_req_04_standardized_responses_from_v3_server_03,
         |standardized| &mut standardized.body,
+        move |standardized| {
+            if standardized
+                .body
+                .get("previous_response_id")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(runtime_source(
+                    "V3HubReqInbound02Normalized",
+                    "protocol execution plan only handles non-continuation responses requests",
+                ));
+            }
+            let allowed_modes = match prepared_manifest
+                .servers
+                .get(&standardized.server_id)
+                .and_then(|server| server.execution.as_ref())
+            {
+                Some(execution) => execution.allowed_modes.clone(),
+                None => {
+                    return Err(runtime_source(
+                        "V3Execution11ProtocolDecision",
+                        format!(
+                            "server {} lacks execution allowed_modes",
+                            standardized.server_id
+                        ),
+                    ))
+                }
+            };
+            let request_is_compaction = standardized.request_purpose.is_compaction()
+                || standardized
+                    .endpoint
+                    .trim_end_matches('/')
+                    .ends_with("/responses/compact");
+            let entry_protocol = if standardized.endpoint.starts_with("/v1/messages") {
+                "anthropic"
+            } else {
+                "responses"
+            };
+            let has_history_images = entry_protocol == "responses"
+                && crate::image_history::has_unprojected_history_images(
+                    &standardized.body,
+                    image_history.as_ref(),
+                );
+            Ok(DirectPlanPreparation {
+                allowed_modes,
+                entry_protocol,
+                request_is_compaction,
+                has_history_images,
+            })
+        },
+        move |standardized, prepared| {
+            if let Some(target) = captured.clone() {
+                crate::operation_runner::V3ResolveTargetExecutionMode::CapturedHandoff {
+                    opaque_hit: target.opaque_hit,
+                    route_policy_pending: target.route_policy_pending,
+                    route_policy_scope: target.route_policy_scope,
+                }
+            } else {
+                crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
+                    manifest: std::sync::Arc::clone(&planned_manifest),
+                    server_id: standardized.server_id.clone(),
+                    endpoint_path: standardized.endpoint.clone(),
+                    entry_protocol: prepared.entry_protocol.to_string(),
+                    request_id: standardized.request_id.clone(),
+                    session_id: standardized.failure_session_scope.session_id().to_string(),
+                    conversation_id: standardized.failure_session_scope.session_id().to_string(),
+                    port: standardized.server_id.clone(),
+                    longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
+                        &planned_manifest,
+                        &standardized.server_id,
+                    ),
+                    is_compaction: prepared.request_is_compaction,
+                    now_epoch_ms,
+                }
+            }
+        },
+        |_, prepared| prepared.has_history_images,
     ) {
-        Ok(standardized) => standardized,
-        Err(error) => {
+        Ok(ingress) => ingress,
+        Err(crate::operation_runner::V3DirectRequestIngressError::Normalize(error)) => {
             trace.push("V3Req04StandardizedResponses");
             return Err(protocol_plan_source_failure(
                 runtime_source("V3Req04StandardizedResponses", error),
                 trace,
             ));
         }
+        Err(crate::operation_runner::V3DirectRequestIngressError::Prepare(error)) => {
+            trace.push("V3Req04StandardizedResponses");
+            return Err(protocol_plan_source_failure(error, trace));
+        }
+        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
+            crate::operation_runner::V3ResolveTargetOperatorError::Typed(source),
+        )) => {
+            trace.push("V3Req04StandardizedResponses");
+            return Err(protocol_plan_failure(source, trace));
+        }
+        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
+            crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault),
+        )) => {
+            trace.push("V3Req04StandardizedResponses");
+            return Err(crate::kernel::protocol_plan_operator_fault(fault, trace));
+        }
     };
     trace.push("V3Req04StandardizedResponses");
-    if standardized
-        .body
-        .get("previous_response_id")
-        .is_some_and(|value| !value.is_null())
-    {
-        return Err(protocol_plan_source_failure(
-            runtime_source(
-                "V3HubReqInbound02Normalized",
-                "protocol execution plan only handles non-continuation responses requests",
-            ),
-            trace,
-        ));
-    }
-    let allowed_modes = match manifest
-        .servers
-        .get(&standardized.server_id)
-        .and_then(|server| server.execution.as_ref())
-    {
-        Some(execution) => execution.allowed_modes.clone(),
-        None => {
-            return Err(protocol_plan_source_failure(
-                runtime_source(
-                    "V3Execution11ProtocolDecision",
-                    format!(
-                        "server {} lacks execution allowed_modes",
-                        standardized.server_id
-                    ),
-                ),
-                trace,
-            ))
-        }
-    };
-    let request_is_compaction = standardized.request_purpose.is_compaction()
-        || standardized
-            .endpoint
-            .trim_end_matches('/')
-            .ends_with("/responses/compact");
-    let entry_protocol = if standardized.endpoint.starts_with("/v1/messages") {
-        "anthropic"
-    } else {
-        "responses"
-    };
-    let has_history_images = entry_protocol == "responses"
-        && crate::image_history::has_unprojected_history_images(&standardized.body, image_history);
-    let request = std::mem::take(&mut standardized.body);
-    let (resolved_request, resolved_target) = if let Some(target) = captured_target.take() {
-        (request, target)
-    } else {
-        match crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-            request,
-            crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
-                manifest: std::sync::Arc::new(manifest.clone()),
-                server_id: standardized.server_id.clone(),
-                endpoint_path: standardized.endpoint.clone(),
-                entry_protocol: entry_protocol.to_string(),
-                request_id: standardized.request_id.clone(),
-                session_id: standardized.failure_session_scope.session_id().to_string(),
-                conversation_id: standardized.failure_session_scope.session_id().to_string(),
-                port: standardized.server_id.clone(),
-                longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
-                    manifest,
-                    &standardized.server_id,
-                ),
-                is_compaction: request_is_compaction,
-                now_epoch_ms,
-            },
-            has_history_images,
-        ) {
-            Ok(value) => value,
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {
-                return Err(protocol_plan_failure(source, trace))
-            }
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault)) => {
-                return Err(crate::kernel::protocol_plan_operator_fault(fault, trace))
-            }
-        }
-    };
+    let allowed_modes = ingress.prepared.allowed_modes.clone();
+    let standardized = ingress.standardized;
+    let resolved_target = ingress.target;
     // Retain the route hit and its pending observation through recovery rounds.
     // Capacity/health changes may reselect a target, never re-enter the Router.
     *captured_target = Some(crate::operation_runner::V3ResolveTargetSideOutput {
@@ -162,7 +192,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
     let provider_health = provider_health.into();
     let preplan =
         match crate::operation_runner::plan_execution::run_v3_plan_execution_preplan_operator_with_active_keys(
-            resolved_request,
+            standardized.body.clone(),
             manifest.clone(),
             crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::OpaqueHit(
                 resolved_target.opaque_hit,
@@ -221,6 +251,9 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
         Err(source) => return Err(protocol_plan_source_failure(source, trace)),
     }};
     Ok(V3ResponsesProtocolExecutionPlan {
+        request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
+        refill_prefix: Default::default(),
+        native_ingress: Some(standardized),
         decision: preplan.protocol_decision,
         node_trace: trace,
         expanded: preplan.expanded,
@@ -369,6 +402,10 @@ struct V3DryRunNoNetworkTransport {
 
 #[async_trait]
 impl ResponsesTransport for V3DryRunNoNetworkTransport {
+    fn is_offline(&self) -> bool {
+        true
+    }
+
     async fn send(
         &self,
         request: V3Transport13ResponsesHttpRequest,
@@ -518,8 +555,9 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         .get(&fixture.server_id)
         .map(|server| server.port);
     let dry_pipeline_id = format!("dry-pipeline-{}", fixture.fixture_id);
+    // Normalize the fixture under its isolated identity while reusing routing.
     let core_state = match initial_plan {
-        Some(plan) => V3ResponsesDirectRuntimeCoreState::new().with_initial_plan(plan),
+        Some(plan) => V3ResponsesDirectRuntimeCoreState::new().with_initial_route(plan),
         None => V3ResponsesDirectRuntimeCoreState::new(),
     }
     .with_client_identity_headers(client_identity_headers)

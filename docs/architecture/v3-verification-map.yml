@@ -4686,6 +4686,21 @@ features:
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
   candidate_test_bindings:
+  - node: capture_client_json
+    tests:
+    - multi_listener_server::issue4aeb668_refill_recovery_keeps_ordered_observations
+    - multi_listener_server::responses_relay_refill_does_not_resend_a_failed_identity
+    - multi_listener_server::responses_refill_direct_to_relay_keeps_continuation_request
+    - multi_listener_server::responses_refill_relay_to_direct_keeps_continuation_request
+    - multi_listener_server::responses_streaming_refill_handoffs_deliver_both_rounds
+    - no_response_adjudication_blackbox::refill_chat_relay_entry_bounded_refill_public
+  - node: project_standard_provider_request
+    tests:
+    - active_key_selection_public::provider_operators::native_direct_requests_use_the_same_provider_outbound_graph
+    - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
+    - active_key_selection_public::provider_operators::extension_direct_codec_uses_the_fixed_graph_and_stops_on_operator_failure
+    - active_key_selection_public::provider_operators::responses_registered_request_hook_edits_the_actual_provider_body_once
+    - active_key_selection_public::provider_operators::responses_preplan_cannot_send_a_different_requests_body
   - node: adjust_provider_private_request
     tests:
     - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once

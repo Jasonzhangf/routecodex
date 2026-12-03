@@ -583,23 +583,20 @@ fn plan_execution_operator_error(message: impl Into<String>) -> V3PlanExecutionS
     ))
 }
 
-pub(crate) async fn await_v3_plan_execution_with_deadline(
+pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecutionStop>>(
     deadline: std::time::Instant,
-    planning: impl std::future::Future<
-        Output = Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop>,
-    >,
-) -> Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop> {
+    planning: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), planning)
         .await
         .unwrap_or_else(|_| {
-            Err(V3PlanExecutionStop::Failed(
-                build_v3_error_01_source_raised(
-                    V3ErrorSourceKind::RuntimeFailure,
-                    "V3OperationRunnerPlanExecution",
-                    "request_residence_deadline_exceeded",
-                    "target planning exceeded the request residence deadline",
-                ),
+            Err(V3PlanExecutionStop::Failed(build_v3_error_01_source_raised(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3OperationRunnerPlanExecution",
+                "request_residence_deadline_exceeded",
+                "target planning exceeded the request residence deadline",
             ))
+            .into())
         })
 }
 
@@ -677,53 +674,79 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
 > {
     Box::pin(async move {
         let _ = request_local_busy_candidates;
-        let manifest = manifest.clone();
-        let scope = failure_session_scope.clone();
-        let health = provider_health.clone();
-        let exclusions = request_local_excluded_candidates.clone();
         super::provider_request::RequestStage::Plan.run(
             target_resolved_request,
             None,
-            move |request| {
-                let outcome = run_v3_plan_execution_operator_with_selection_state(
-                    request,
-                    manifest,
-                    target_source,
-                    scope,
-                    health,
-                    active_keys,
-                    exclusions,
-                    now_ms,
-                    deterministic_sample,
-                    preferred_selected,
-                    mode_policy,
-                )
-                .map_err(|error| plan_execution_operator_error(error.message))?;
-                match outcome {
-                    V3PlanExecutionOutcome::Selected {
-                        execution_planned_request,
-                        plan,
-                    } => Ok((execution_planned_request, plan)),
-                    V3PlanExecutionOutcome::Exhausted {
-                        expanded,
-                        exhaustion,
-                        source,
-                    } => Err(V3PlanExecutionStop::Exhausted {
-                        expanded: Box::new(expanded),
-                        exhaustion: Box::new(exhaustion),
-                        source,
-                    }),
-                    V3PlanExecutionOutcome::Failed(source) => {
-                        Err(V3PlanExecutionStop::Failed(source))
-                    }
-                    V3PlanExecutionOutcome::OperatorFault(fault) => {
-                        Err(V3PlanExecutionStop::OperatorFault(fault))
-                    }
-                }
-            },
+            prepare_attempt_planning(
+                manifest,
+                target_source,
+                failure_session_scope,
+                provider_health,
+                active_keys,
+                request_local_excluded_candidates,
+                now_ms,
+                deterministic_sample,
+                preferred_selected,
+                mode_policy,
+            ),
             plan_execution_operator_error,
         )
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_attempt_planning(
+    manifest: &V3Config05ManifestPublished,
+    target_source: V3PlanExecutionTargetSource,
+    failure_session_scope: &V3ProviderFailureSessionScope,
+    provider_health: &V3ProviderFailureRuntimeHealth,
+    active_keys: Option<Arc<V3ActiveKeySelectionState>>,
+    request_local_excluded_candidates: &BTreeMap<String, u8>,
+    now_ms: u64,
+    deterministic_sample: u64,
+    preferred_selected: Option<V3PreferredSelection>,
+    mode_policy: V3PlanExecutionModePolicy,
+) -> impl FnOnce(Value) -> Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop> + Send + 'static
+{
+    let manifest = manifest.clone();
+    let scope = failure_session_scope.clone();
+    let health = provider_health.clone();
+    let exclusions = request_local_excluded_candidates.clone();
+    move |request| {
+        let outcome = run_v3_plan_execution_operator_with_selection_state(
+            request,
+            manifest,
+            target_source,
+            scope,
+            health,
+            active_keys,
+            exclusions,
+            now_ms,
+            deterministic_sample,
+            preferred_selected,
+            mode_policy,
+        )
+        .map_err(|error| plan_execution_operator_error(error.message))?;
+        match outcome {
+            V3PlanExecutionOutcome::Selected {
+                execution_planned_request,
+                plan,
+            } => Ok((execution_planned_request, plan)),
+            V3PlanExecutionOutcome::Exhausted {
+                expanded,
+                exhaustion,
+                source,
+            } => Err(V3PlanExecutionStop::Exhausted {
+                expanded: Box::new(expanded),
+                exhaustion: Box::new(exhaustion),
+                source,
+            }),
+            V3PlanExecutionOutcome::Failed(source) => Err(V3PlanExecutionStop::Failed(source)),
+            V3PlanExecutionOutcome::OperatorFault(fault) => {
+                Err(V3PlanExecutionStop::OperatorFault(fault))
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -26,6 +26,10 @@ impl V3ProviderRequestDryRunNoNetworkTransport {
 
 #[async_trait::async_trait]
 impl ResponsesTransport for V3ProviderRequestDryRunNoNetworkTransport {
+    fn is_offline(&self) -> bool {
+        true
+    }
+
     async fn send(
         &self,
         request: V3Transport13ResponsesHttpRequest,

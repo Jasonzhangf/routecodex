@@ -30,9 +30,19 @@ const files = [
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_anthropic_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
 ];
 
 const mutations = [
+  {
+    name: 'external-direct-codec-can-skip-the-shared-outbound-runner',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('C::request_hooks().run(', 'C::legacy_provider_request('));
+    },
+    expect: /Direct request must call run_direct_provider_request_outbound for project_standard_provider_request/u,
+  },
   {
     name: 'required-response-graph-missing',
     mutate(tmp) {
@@ -45,9 +55,9 @@ const mutations = [
     mutate(tmp) {
       const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs');
       const source = fs.readFileSync(file, 'utf8');
-      fs.writeFileSync(file, source.replace('normalize_v3_direct_request(', 'legacy_normalize_request('));
+      fs.writeFileSync(file, source.replace('run_v3_direct_request_ingress(', 'legacy_normalize_request('));
     },
-    expect: /Direct request must call normalize_v3_direct_request for normalize_request_losslessly/u,
+    expect: /Direct request must call run_v3_direct_request_ingress for normalize_request_losslessly/u,
   },
   {
     name: 'runtime-bound-capture-missing-http-call',

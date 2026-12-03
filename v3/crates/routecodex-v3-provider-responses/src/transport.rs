@@ -860,6 +860,11 @@ pub trait ResponsesTransport: Send + Sync {
         None
     }
 
+    /// Offline fixture transports consume prepared requests without dispatch-time auth or recovery.
+    fn is_offline(&self) -> bool {
+        false
+    }
+
     #[must_use = "transport send futures must be awaited"]
     async fn send(
         &self,

@@ -80,18 +80,34 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
     };
 
     let max_refills = crate::hub_v1::v3_chat_process_refill_max_consecutive();
-    let owned_plan = initial_plan.cloned();
+    let mut owned_plan = initial_plan.cloned();
+    let V3ResponsesRefillPrefix {
+        items: mut accumulated_items,
+        usage: mut accumulated_usage,
+    } = owned_plan
+        .as_mut()
+        .map(|plan| std::mem::take(&mut plan.refill_prefix))
+        .unwrap_or_default();
+    let inherited_prefix = !accumulated_items.is_empty() || accumulated_usage.is_some();
     let mut payload = raw.body.clone();
-    let mut accumulated_items: Vec<Value> = Vec::new();
-    let mut accumulated_usage: Option<crate::hub_v1::V3RuntimeUsageSummary> = None;
     let mut accumulated_attempts: Option<usize> = None;
     let mut accumulated_timing: Option<crate::V3RuntimeTimingSummary> = None;
     let mut timing_complete = true;
     let mut accumulated_node_trace = Vec::new();
     let mut accumulated_failures = Vec::new();
-    let mut delivered_sse_frames: Vec<Vec<u8>> = Vec::new();
-    let mut synthesized_output_index: usize = 0;
+    let mut delivered_sse_frames: Vec<Vec<u8>> = accumulated_items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            direct_runtime_helpers_stream::build_direct_sse_output_item_done_frame(index, item)
+        })
+        .collect();
+    let mut synthesized_output_index = accumulated_items.len();
     let mut rounds = 0usize;
+    let mut request_origin_kind = initial_plan.map_or(
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+        |plan| plan.request_origin_kind,
+    );
 
     loop {
         let mut round_raw = raw.clone();
@@ -100,6 +116,9 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
         let plan_for_round = owned_plan.as_ref().map(|plan| {
             let mut plan = plan.clone();
             if rounds > 0 {
+                // Later rounds have a new body, so consume native ingress only
+                // for the client round while retaining the captured route.
+                plan.native_ingress = None;
                 // The original client execution owns the route-policy commit.
                 // A refill must not commit the same pending transaction twice.
                 plan._route_policy_pending = None;
@@ -118,6 +137,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
         if rounds == 0 {
             state = state.with_observability_accumulator(observability_accumulator.clone());
         }
+        state.request_origin_kind = request_origin_kind;
         if let Some(plan) = plan_for_round.as_ref() {
             state = state.with_initial_plan(plan);
         }
@@ -286,7 +306,23 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                         if let Some(observability) = output.observability.as_mut() {
                             accumulated_failures.append(&mut observability.provider_failure_events);
                         }
-                        payload = next_payload;
+                        (payload, request_origin_kind) =
+                            match crate::operation_runner::capture_refill_client_json(
+                                next_payload,
+                                &raw.request_id,
+                                control.refill_used(),
+                            ) {
+                                Ok(captured) => captured,
+                                Err(error) => {
+                                    return direct_runtime_helpers_stream::source_failure_output(
+                                        runtime_source("capture_client_json", error.to_string()),
+                                        None,
+                                        accumulated_node_trace,
+                                        &hook_registry,
+                                    );
+                                }
+                            };
+                        accumulated_node_trace.push("capture_client_json");
                         rounds += 1;
                         continue;
                     }
@@ -296,110 +332,112 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
 
         // No further execution: deliver the current real result. Fold the final
         // round into the accumulated chain before writing it back.
-        if rounds > 0 {
-            if let Some(finalized) = finalized_response.as_ref() {
-                crate::hub_v1::accumulate_v3_chat_process_refill_usage(
-                    &mut accumulated_usage,
-                    crate::hub_v1::extract_v3_runtime_usage_summary(finalized),
-                );
-            }
-
-            match &output.client_payload.body {
-                V3ClientBody::Json(_) => {
-                    if let V3ClientBody::Json(mut body) = std::mem::replace(
-                        &mut output.client_payload.body,
-                        V3ClientBody::Bytes(Vec::new()),
-                    ) {
-                        crate::hub_v1::merge_v3_chat_process_refill_output_items(
-                            &mut body,
-                            &accumulated_items,
-                        );
-                        if let Some(usage) = accumulated_usage.as_ref() {
-                            crate::hub_v1::write_v3_chat_process_refill_usage(&mut body, usage);
-                        }
-                        output.client_payload.body = V3ClientBody::Json(body);
-                    }
+        if rounds > 0 || inherited_prefix {
+            if !deliver_immediately {
+                if let Some(finalized) = finalized_response.as_ref() {
+                    crate::hub_v1::accumulate_v3_chat_process_refill_usage(
+                        &mut accumulated_usage,
+                        crate::hub_v1::extract_v3_runtime_usage_summary(finalized),
+                    );
                 }
-                V3ClientBody::CommittedSse(_) => {
-                    if let V3ClientBody::CommittedSse(stream) = std::mem::replace(
-                        &mut output.client_payload.body,
-                        V3ClientBody::Bytes(Vec::new()),
-                    ) {
-                        let chunks = collect_direct_committed_sse(stream).await;
-                        let segments =
-                            direct_runtime_helpers_stream::split_direct_sse_committed_chunks(
-                                &chunks,
+                match &output.client_payload.body {
+                    V3ClientBody::Json(_) => {
+                        if let V3ClientBody::Json(mut body) = std::mem::replace(
+                            &mut output.client_payload.body,
+                            V3ClientBody::Bytes(Vec::new()),
+                        ) {
+                            crate::hub_v1::merge_v3_chat_process_refill_output_items(
+                                &mut body,
+                                &accumulated_items,
                             );
-                        for segment in &segments {
-                            let is_terminal = segment.value.as_ref().is_some_and(|value| {
-                                matches!(
-                                    value.get("type").and_then(Value::as_str),
-                                    Some(
-                                        "response.completed"
-                                            | "response.incomplete"
-                                            | "response.done"
-                                            | "response.failed"
+                            if let Some(usage) = accumulated_usage.as_ref() {
+                                crate::hub_v1::write_v3_chat_process_refill_usage(&mut body, usage);
+                            }
+                            output.client_payload.body = V3ClientBody::Json(body);
+                        }
+                    }
+                    V3ClientBody::CommittedSse(_) => {
+                        if let V3ClientBody::CommittedSse(stream) = std::mem::replace(
+                            &mut output.client_payload.body,
+                            V3ClientBody::Bytes(Vec::new()),
+                        ) {
+                            let chunks = collect_direct_committed_sse(stream).await;
+                            let segments =
+                                direct_runtime_helpers_stream::split_direct_sse_committed_chunks(
+                                    &chunks,
+                                );
+                            for segment in &segments {
+                                let is_terminal = segment.value.as_ref().is_some_and(|value| {
+                                    matches!(
+                                        value.get("type").and_then(Value::as_str),
+                                        Some(
+                                            "response.completed"
+                                                | "response.incomplete"
+                                                | "response.done"
+                                                | "response.failed"
+                                        )
                                     )
-                                )
-                            });
-                            let bytes = if is_terminal {
-                                // The terminal response owns the whole
-                                // accumulated business list, not just the last
-                                // round.
-                                direct_runtime_helpers_stream::rewrite_direct_sse_terminal_output_items(
+                                });
+                                let bytes = if is_terminal {
+                                    // The terminal response owns the whole
+                                    // accumulated business list, not just the last
+                                    // round.
+                                    direct_runtime_helpers_stream::rewrite_direct_sse_terminal_output_items(
                                     &segment.bytes,
                                     &accumulated_items,
                                     accumulated_usage.as_ref(),
                                 )
-                            } else {
-                                // Prior rounds already occupy indexes
-                                // 0..accumulated; do not let this round reuse them.
-                                direct_runtime_helpers_stream::shift_direct_sse_output_index(
-                                    &segment.bytes,
-                                    accumulated_items.len(),
-                                )
-                            };
-                            delivered_sse_frames.push(bytes);
-                        }
-                        match rebuild_direct_committed_sse(
-                            &delivered_sse_frames,
-                            control.attempt_budget(),
-                        ) {
-                            Ok(committed) => {
-                                output.client_payload.body = V3ClientBody::CommittedSse(committed);
+                                } else {
+                                    // Prior rounds already occupy indexes
+                                    // 0..accumulated; do not let this round reuse them.
+                                    direct_runtime_helpers_stream::shift_direct_sse_output_index(
+                                        &segment.bytes,
+                                        accumulated_items.len(),
+                                    )
+                                };
+                                delivered_sse_frames.push(bytes);
                             }
-                            Err(reason) => {
-                                // Assembling the multi-round delivery is the last
-                                // local step. A failure here is a real local
-                                // failure and must enter the typed Error chain;
-                                // it must never ship an empty 200 body as if the
-                                // request had succeeded.
-                                accumulated_node_trace.append(&mut output.node_trace);
-                                if let Some(observability) = output.observability.as_mut() {
-                                    accumulated_failures
-                                        .append(&mut observability.provider_failure_events);
+                            match rebuild_direct_committed_sse(
+                                &delivered_sse_frames,
+                                control.attempt_budget(),
+                            ) {
+                                Ok(committed) => {
+                                    output.client_payload.body =
+                                        V3ClientBody::CommittedSse(committed);
                                 }
-                                let mut failure =
-                                    direct_runtime_helpers_stream::source_failure_output(
-                                        direct_runtime_helpers_stream::runtime_source(
-                                            "V3ChatProcessRefillDeliveryAssembly",
-                                            reason,
-                                        ),
-                                        None,
-                                        vec!["V3ChatProcessRefillDeliveryAssembly"],
-                                        &hook_registry,
+                                Err(reason) => {
+                                    // Assembling the multi-round delivery is the last
+                                    // local step. A failure here is a real local
+                                    // failure and must enter the typed Error chain;
+                                    // it must never ship an empty 200 body as if the
+                                    // request had succeeded.
+                                    accumulated_node_trace.append(&mut output.node_trace);
+                                    if let Some(observability) = output.observability.as_mut() {
+                                        accumulated_failures
+                                            .append(&mut observability.provider_failure_events);
+                                    }
+                                    let mut failure =
+                                        direct_runtime_helpers_stream::source_failure_output(
+                                            direct_runtime_helpers_stream::runtime_source(
+                                                "V3ChatProcessRefillDeliveryAssembly",
+                                                reason,
+                                            ),
+                                            None,
+                                            vec!["V3ChatProcessRefillDeliveryAssembly"],
+                                            &hook_registry,
+                                        );
+                                    prepend_refill_observations(
+                                        &mut failure,
+                                        accumulated_node_trace,
+                                        accumulated_failures,
                                     );
-                                prepend_refill_observations(
-                                    &mut failure,
-                                    accumulated_node_trace,
-                                    accumulated_failures,
-                                );
-                                return failure;
+                                    return failure;
+                                }
                             }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
 
             if let Some(observability) = output.observability.as_mut() {
@@ -430,6 +468,16 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
             }
         }
 
+        if let Some(handoff) = output.protocol_relay_handoff.as_mut() {
+            if request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup
+            {
+                handoff.refill_request = Some((payload, request_origin_kind));
+                handoff.refill_prefix = V3ResponsesRefillPrefix {
+                    items: accumulated_items,
+                    usage: accumulated_usage,
+                };
+            }
+        }
         prepend_refill_observations(&mut output, accumulated_node_trace, accumulated_failures);
         return output;
     }
@@ -494,10 +542,12 @@ fn append_direct_sse_intermediate_content(
                 || event_type == "response.output_text.delta"
         });
         if is_content {
-            prepared.push(direct_runtime_helpers_stream::shift_direct_sse_output_index(
-                &segment.bytes,
-                offset,
-            ));
+            prepared.push(
+                direct_runtime_helpers_stream::shift_direct_sse_output_index(
+                    &segment.bytes,
+                    offset,
+                ),
+            );
             kept += 1;
         }
     }

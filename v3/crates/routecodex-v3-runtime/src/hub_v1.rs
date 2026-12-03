@@ -17,7 +17,6 @@ pub use provider_compat_error::{
     extract_v3_provider_compat_boundary_field, provider_compat_boundary_source,
     V3ProviderCompatError, V3ProviderCompatErrorClassification,
 };
-pub(crate) use provider_req_compat_06_provider_compat::apply_v3_provider_req_compat_to_provider_payload_with_drops;
 
 #[path = "hub_v1/operators/provider_compat/provider_request_dry_run.rs"]
 mod provider_request_dry_run;
@@ -27,7 +26,7 @@ pub(crate) use provider_request_dry_run::{
 };
 mod provider_compat_shared;
 pub(crate) use provider_compat_shared::{
-    build_v3_direct_provider_target, build_v3_provider_transport_request_for_protocol,
+    build_v3_direct_provider_target, construct_direct_provider_transport,
     is_v3_retain_response_cipher, provider_protocol_compat_id,
     provider_wire_protocol_for_provider_type, provider_wire_protocol_for_selected_candidate,
     v3_provider_profile_requires_upstream_sse,

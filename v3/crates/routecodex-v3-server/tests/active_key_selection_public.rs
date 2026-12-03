@@ -244,6 +244,7 @@ struct Entry {
 struct FixtureOptions<'a> {
     provider: &'a str,
     snapshots: bool,
+    direct_samples: bool,
 }
 
 impl Drop for Entry {
@@ -379,7 +380,9 @@ capabilities = ["text", "tools"]
 {pools}
 "#,
             declaration = hub_v1_fixture::hub_v1_test_declaration(),
-            debug = if options.snapshots {
+            debug = if options.direct_samples {
+                "[debug]\nsnapshots = true\ncodex_samples = true\nsnapshot_direct = true\nsnapshot_stages = \"client-response\"\n"
+            } else if options.snapshots {
                 "[debug]\nsnapshots = true\n"
             } else {
                 ""
