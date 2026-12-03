@@ -20,6 +20,27 @@ pub(crate) enum V3RelayRequestIngressError<E> {
     Runner(OperationRunnerError),
 }
 
+pub(crate) fn normalize_v3_direct_request<T: Send + 'static>(
+    mut raw: crate::nodes::V3Server03HttpRequestRaw,
+    normalize: fn(crate::nodes::V3Server03HttpRequestRaw) -> Result<T, String>,
+    body_mut: fn(&mut T) -> &mut Value,
+) -> Result<T, String> {
+    use super::provider_request::RequestStage;
+
+    let (body, mut standardized) = RequestStage::Normalize.run(
+        std::mem::take(&mut raw.body),
+        None,
+        move |body| {
+            raw.body = body;
+            let mut standardized = normalize(raw)?;
+            Ok((std::mem::take(body_mut(&mut standardized)), standardized))
+        },
+        |error| error,
+    )?;
+    *body_mut(&mut standardized) = body;
+    Ok(standardized)
+}
+
 pub(crate) fn run_v3_relay_request_ingress<E: Send + 'static>(
     mut request: V3HubReqInbound01ClientRaw,
     normalize: impl FnOnce(V3HubReqInbound01ClientRaw) -> Result<V3HubReqInbound02Normalized, E>

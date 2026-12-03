@@ -134,7 +134,11 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     // stage-3 丢弃记录要写「客户端原始值」，必须在 Req04 归一化之前取句柄：
     // `standardized.body` 之后会被 control prepare 与 before-send 改写。
     let client_original_body = std::sync::Arc::new(raw.body.clone());
-    let mut standardized = match build_v3_req_04_standardized_responses_from_v3_server_03(raw) {
+    let mut standardized = match crate::operation_runner::normalize_v3_direct_request(
+        raw,
+        build_v3_req_04_standardized_responses_from_v3_server_03,
+        |standardized| &mut standardized.body,
+    ) {
         Ok(standardized) => standardized,
         Err(error) => {
             trace.push("V3Req04StandardizedResponses");
@@ -764,7 +768,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 }
             }};
         }
-        let mut wire = match hook_registry
+        let wire = match hook_registry
             .run_request_projection_with_drop_context(&policy, &projection_drop_context)
         {
             Ok(value) => value,
@@ -781,14 +785,12 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 )
             })
             .unwrap_or(false);
-        routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-            wire.body_mut(),
-            retain_request_cipher,
-        );
         trace.push("V3Provider12ResponsesWirePayload");
         let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
         let ns_tool_identities = wire.namespace_identities().clone();
-        let transport_request = match hook_registry.run_provider_transport(wire) {
+        let transport_request = match hook_registry
+            .run_provider_transport_with_cipher_policy(wire, retain_request_cipher)
+        {
             Ok(value) => value,
             Err(source) => {
                 recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")

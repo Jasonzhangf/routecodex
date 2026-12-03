@@ -1360,6 +1360,33 @@ if (!captureSlice) {
 }
 
 const requestNodesById = new Map((requestGraph.nodes ?? []).map((node) => [node.id, node]));
+const runtimeSource = 'v3/crates/routecodex-v3-runtime/src';
+const directRequestBindings = [
+  ['normalize_request_losslessly', 'normalize_v3_direct_request',
+    ['kernel.rs', 'kernel/v3_direct_core.rs', 'kernel/direct_protocol_plan.rs']],
+  ['govern_chat_request', 'govern_v3_direct_request',
+    ['hooks.rs', 'kernel/v3_direct_protocol_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
+  ['project_standard_provider_request', 'project_v3_direct_provider_request',
+    ['hooks.rs', 'kernel/v3_direct_anthropic_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
+];
+const requestStages = requestChain?.entry_contract?.candidate_stage_bindings?.request_stages ?? [];
+for (const [node, symbol, callers] of directRequestBindings) {
+  const binding = requestStages.find((stage) => stage.node === node);
+  if (binding?.direct_consumer_symbol !== symbol) {
+    failures.push(`v3-mainline-call-map.yml: ${node} must declare Direct consumer ${symbol}`);
+    continue;
+  }
+  for (const caller of callers) {
+    const rel = `${runtimeSource}/${caller}`;
+    const file = path.join(root, rel);
+    if (!binding.direct_callers?.includes(rel)
+        || !fs.existsSync(file)
+        || !fs.readFileSync(file, 'utf8').includes(`${symbol}(`)) {
+      failures.push(`${rel}: Direct request must call ${symbol} for ${node}`);
+    }
+  }
+}
+
 const requestStageArcContract = [
   {
     nodeId: 'resolve_target',

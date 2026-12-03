@@ -23,9 +23,25 @@ const files = [
   'docs/architecture/v3-verification-map.yml',
   'v3/crates/routecodex-v3-server/src/endpoint_handlers.rs',
   'v3/crates/routecodex-v3-server/src/websocket.rs',
+  'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_anthropic_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs',
 ];
 
 const mutations = [
+  {
+    name: 'direct-preplan-bypasses-registered-normalization',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('normalize_v3_direct_request(', 'legacy_normalize_request('));
+    },
+    expect: /Direct request must call normalize_v3_direct_request for normalize_request_losslessly/u,
+  },
   {
     name: 'runtime-bound-capture-missing-http-call',
     mutate(tmp) {

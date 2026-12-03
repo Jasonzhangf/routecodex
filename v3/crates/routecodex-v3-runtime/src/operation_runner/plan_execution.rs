@@ -532,41 +532,55 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
         None,
         mode_policy,
     );
-    let _preplan_request = target_resolved_request;
-    let output = operator.execute_plan();
-    match output {
-        PlanExecutionOperatorOutput::Preplanned {
-            expanded,
-            decision,
-            request_local_excluded_candidates,
-        } => Ok(V3PlanExecutionPreplan {
-            expanded,
-            protocol_decision: decision,
-            request_local_excluded_candidates,
-        }),
-        PlanExecutionOperatorOutput::Exhausted {
-            expanded,
-            exhaustion,
-            source,
-            ..
-        } => Err(V3PlanExecutionStop::Exhausted {
-            expanded: Box::new(expanded),
-            exhaustion: Box::new(exhaustion),
-            source,
-        }),
-        PlanExecutionOperatorOutput::Failed(source) => Err(V3PlanExecutionStop::Failed(source)),
-        PlanExecutionOperatorOutput::OperatorFault(fault) => {
-            Err(V3PlanExecutionStop::OperatorFault(fault))
-        }
-        PlanExecutionOperatorOutput::Selected { .. } => Err(V3PlanExecutionStop::Failed(
-            build_v3_error_01_source_raised(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3OperationRunnerPlanExecution",
-                "plan_execution_operator_failed",
-                "preplanning plan_execution operator returned an admitting output",
-            ),
-        )),
-    }
+    super::provider_request::RequestStage::Plan
+        .run(
+            target_resolved_request,
+            None,
+            move |request| match operator.execute_plan() {
+                PlanExecutionOperatorOutput::Preplanned {
+                    expanded,
+                    decision,
+                    request_local_excluded_candidates,
+                } => Ok((
+                    request,
+                    V3PlanExecutionPreplan {
+                        expanded,
+                        protocol_decision: decision,
+                        request_local_excluded_candidates,
+                    },
+                )),
+                PlanExecutionOperatorOutput::Exhausted {
+                    expanded,
+                    exhaustion,
+                    source,
+                    ..
+                } => Err(V3PlanExecutionStop::Exhausted {
+                    expanded: Box::new(expanded),
+                    exhaustion: Box::new(exhaustion),
+                    source,
+                }),
+                PlanExecutionOperatorOutput::Failed(source) => {
+                    Err(V3PlanExecutionStop::Failed(source))
+                }
+                PlanExecutionOperatorOutput::OperatorFault(fault) => {
+                    Err(V3PlanExecutionStop::OperatorFault(fault))
+                }
+                PlanExecutionOperatorOutput::Selected { .. } => Err(plan_execution_operator_error(
+                    "preplanning plan_execution operator returned an admitting output",
+                )),
+            },
+            plan_execution_operator_error,
+        )
+        .map(|(_, plan)| plan)
+}
+
+fn plan_execution_operator_error(message: impl Into<String>) -> V3PlanExecutionStop {
+    V3PlanExecutionStop::Failed(build_v3_error_01_source_raised(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3OperationRunnerPlanExecution",
+        "plan_execution_operator_failed",
+        message,
+    ))
 }
 
 pub(crate) async fn await_v3_plan_execution_with_deadline(
@@ -667,14 +681,6 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
         let scope = failure_session_scope.clone();
         let health = provider_health.clone();
         let exclusions = request_local_excluded_candidates.clone();
-        let runner_error = |message| {
-            V3PlanExecutionStop::Failed(build_v3_error_01_source_raised(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3OperationRunnerPlanExecution",
-                "plan_execution_operator_failed",
-                message,
-            ))
-        };
         super::provider_request::RequestStage::Plan.run(
             target_resolved_request,
             None,
@@ -692,7 +698,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
                     preferred_selected,
                     mode_policy,
                 )
-                .map_err(|error| runner_error(error.message))?;
+                .map_err(|error| plan_execution_operator_error(error.message))?;
                 match outcome {
                     V3PlanExecutionOutcome::Selected {
                         execution_planned_request,
@@ -715,7 +721,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
                     }
                 }
             },
-            runner_error,
+            plan_execution_operator_error,
         )
     })
 }

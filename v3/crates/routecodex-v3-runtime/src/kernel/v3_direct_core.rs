@@ -147,7 +147,11 @@ where
     let client_original_body = std::sync::Arc::new(raw.body.clone());
     let request_purpose = raw.request_purpose;
     let request_is_compaction = request_purpose.is_compaction();
-    let mut standardized = match C::build_standardized(raw) {
+    let mut standardized = match crate::operation_runner::normalize_v3_direct_request(
+        raw,
+        C::build_standardized,
+        C::body_mut,
+    ) {
         Ok(standardized) => standardized,
         Err(error) => {
             trace.push(C::STANDARDIZED_STAGE);
@@ -610,7 +614,7 @@ where
                 }
             }};
         }
-        let mut wire =
+        let wire =
             match C::run_request_projection(&policy, request_key_catalog, &projection_drop_context)
             {
                 Ok(value) => value,
@@ -621,10 +625,6 @@ where
         let retain_request_cipher = crate::hub_v1::is_v3_retain_response_cipher(
             expanded.candidates.len(),
             &C::policy_target(&policy).candidate.model_id,
-        );
-        routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-            wire.body_mut(),
-            retain_request_cipher,
         );
         trace.push("V3Provider12ResponsesWirePayload");
         // 客户端声明的响应 transport intent（wire 构建后即固定）。provider 契约
@@ -641,7 +641,7 @@ where
             );
         let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
         let namespace_identities = wire.namespace_identities().clone();
-        let transport_request = match C::run_provider_transport(wire) {
+        let transport_request = match C::run_provider_transport(wire, retain_request_cipher) {
             Ok(value) => value,
             Err(source) => {
                 recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")

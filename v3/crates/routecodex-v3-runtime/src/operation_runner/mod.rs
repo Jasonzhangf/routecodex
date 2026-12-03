@@ -95,6 +95,7 @@ pub use precompiled::{
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
     V3OperationGraph,
 };
+pub(crate) use request_ingress::normalize_v3_direct_request;
 pub(crate) use resolve_target::{
     run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
     V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,

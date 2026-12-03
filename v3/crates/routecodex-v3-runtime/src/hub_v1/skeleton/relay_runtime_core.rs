@@ -516,9 +516,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     request_id: &str,
     drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
     expected_provider_type: Option<&str>,
-    retain_response_cipher: bool,
     header_overrides: Vec<V3ProviderRequestHeader>,
-    emit_req09_trace: bool,
     trace: &mut Vec<&'static str>,
 ) -> Result<V3RelayRequestOutboundGraphResult, V3RelayRequestGraphError> {
     crate::operation_runner::initialize_v3_operation_runner_graphs()
@@ -561,7 +559,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
     let namespace_registry = req_compat.namespace_registry.clone();
 
-    let mut req08 = super::build_v3_provider_req_outbound_08_with_trace(
+    let req08 = super::build_v3_provider_req_outbound_08_with_trace(
         req_compat,
         request_id,
         target,
@@ -569,14 +567,6 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
         observe.then_some(&mut *trace),
     )
     .map_err(V3RelayRequestGraphError::Wire)?;
-    if retain_response_cipher {
-        if let Some(wire) = req08.provider_wire_mut() {
-            routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-                wire.body_mut(),
-                true,
-            );
-        }
-    }
     trace.push("V3ProviderReqOutbound08WirePayload");
 
     let transport_request = super::build_v3_provider_req_outbound_09_with_trace(
@@ -585,9 +575,6 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
         observe.then_some(&mut *trace),
     )
     .map_err(V3RelayRequestGraphError::Transport)?;
-    if emit_req09_trace {
-        trace.push("V3ProviderReqOutbound09TransportRequest");
-    }
 
     Ok(V3RelayRequestOutboundGraphResult {
         restore_plan,
@@ -1424,9 +1411,7 @@ where
             request_id,
             &drop_ctx,
             C::EXPECTED_PROVIDER_TYPE,
-            retain_response_cipher,
             provider_header_overrides.clone(),
-            false,
             &mut trace,
         ) {
             Ok(out) => out,

@@ -1,3 +1,4 @@
+use super::request_ingress::NormalizeRequestOperator;
 use super::{define_graph_callback_operator, precompiled::run_precompiled_request_node};
 use pipeline_runtime::Operator;
 use serde_json::Value;
@@ -39,6 +40,7 @@ define_graph_callback_operator!(
 
 #[derive(Clone, Copy)]
 pub(crate) enum RequestStage {
+    Normalize,
     Resolve,
     Plan,
     Govern,
@@ -46,6 +48,44 @@ pub(crate) enum RequestStage {
     Compat,
     Wire,
     Transport,
+}
+
+pub(crate) fn project_v3_direct_provider_request(
+    payload: Value,
+    project: impl FnOnce(Value) -> V3DirectSourceResult<Value> + Send + 'static,
+) -> V3DirectSourceResult<Value> {
+    RequestStage::Project
+        .run(
+            payload,
+            None,
+            move |body| project(body).map(|body| (body, ())),
+            |error| {
+                direct_plain_error(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3RequestProjection",
+                    "provider_request_projection_operator_failed",
+                    error,
+                )
+            },
+        )
+        .map(|(body, ())| body)
+}
+
+pub(crate) fn govern_v3_direct_request<T: Send + 'static>(
+    body: &mut Value,
+    hook: impl FnOnce(Value) -> V3DirectSourceResult<(Value, T)> + Send + 'static,
+) -> V3DirectSourceResult<T> {
+    let (governed, output) =
+        RequestStage::Govern.run(std::mem::take(body), None, hook, |error| {
+            direct_plain_error(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3RequestGovernance",
+                "direct_request_governance_operator_failed",
+                error,
+            )
+        })?;
+    *body = governed;
+    Ok(output)
 }
 
 pub(crate) fn run_v3_encode_direct_provider_wire(
@@ -103,6 +143,10 @@ impl RequestStage {
             payload
         };
         let (node, operator): (_, Box<dyn Operator>) = match self {
+            Self::Normalize => (
+                "normalize_request_losslessly",
+                Box::new(NormalizeRequestOperator::new(callback)),
+            ),
             Self::Resolve => (
                 "resolve_target",
                 Box::new(ResolveTargetOperator::new(callback)),

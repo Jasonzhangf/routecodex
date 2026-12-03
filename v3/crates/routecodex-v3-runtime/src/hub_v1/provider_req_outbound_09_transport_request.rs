@@ -18,11 +18,13 @@ pub(crate) fn build_v3_provider_req_outbound_09_with_trace(
     provider_headers: Vec<V3ProviderRequestHeader>,
     trace: Option<&mut Vec<&'static str>>,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    let protocol = input.provider_protocol();
-    let wire = input
-        .wire
-        .ok_or_else(|| "provider transport requires typed Provider12 wire output".to_string())?;
-    build_v3_provider_transport_request_with_trace(protocol, wire, provider_headers, trace)
+    build_v3_provider_transport_request_with_trace(
+        input.protocol,
+        input.wire,
+        provider_headers,
+        true,
+        trace,
+    )
 }
 
 #[cfg(test)]
@@ -155,7 +157,6 @@ mod tests {
             Some(V3ResponsesStreamIntent::Json),
         )
         .expect("R08 wire")
-        .0
     }
 
     #[test]
@@ -278,10 +279,10 @@ mod tests {
             selected,
             V3HubProviderWireProtocol::Responses,
         );
-        let wire = req08.provider_wire().unwrap();
+        let wire = req08.provider_wire();
         let context = V3ProviderWireTransportContext::from_wire(wire);
         let transport = build_v3_provider_transport_request_from_parts(
-            req08.provider_protocol(),
+            req08.protocol,
             context,
             json!({"not": "the captured wire body"}),
             Vec::new(),
@@ -292,27 +293,6 @@ mod tests {
             transport.provider_request_projection()["body"],
             *transport.body()
         );
-        assert!(req08.provider_wire().is_some());
-    }
-
-    #[test]
-    fn construct_transport_request_requires_typed_wire_side_output() {
-        let selected = selected_candidate("responses");
-        let req08 = r08(
-            json!({
-                "model": "client-model",
-                "messages": [{"role": "user", "content": "missing-wire"}]
-            }),
-            selected,
-            V3HubProviderWireProtocol::Responses,
-        );
-        let missing_wire = super::super::V3ProviderReqOutbound08WirePayload {
-            previous: req08.previous,
-            wire: None,
-        };
-        let error = build_v3_provider_req_outbound_09_transport_from_wire(missing_wire, Vec::new())
-            .expect_err("transport creation must not invent a wire body");
-        assert!(error.contains("typed Provider12 wire output"), "{error}");
     }
 
     #[test]
@@ -348,15 +328,10 @@ mod tests {
         )
         .unwrap()
         .with_stream_intent(V3ResponsesStreamIntent::Json);
-        let req08 = r08(
-            json!({
-                "model": "client-model",
-                "messages": [{"role": "user", "content": "compact-body"}]
-            }),
-            selected,
-            V3HubProviderWireProtocol::Responses,
-        );
-        let req08 = V3ProviderReqOutbound08WirePayload::from_test_parts(req08.previous, wire);
+        let req08 = V3ProviderReqOutbound08WirePayload {
+            protocol: V3HubProviderWireProtocol::Responses,
+            wire,
+        };
         let transport =
             build_v3_provider_req_outbound_09_transport_from_wire(req08, Vec::new()).unwrap();
         assert_eq!(

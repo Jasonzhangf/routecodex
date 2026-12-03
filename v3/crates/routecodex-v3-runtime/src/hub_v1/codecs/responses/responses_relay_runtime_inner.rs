@@ -668,9 +668,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &input.request_id,
                     &projection_drop_context,
                     None,
-                    false,
                     Vec::new(),
-                    false,
                     &mut trace,
                 ) {
                     Ok(out) => out,
