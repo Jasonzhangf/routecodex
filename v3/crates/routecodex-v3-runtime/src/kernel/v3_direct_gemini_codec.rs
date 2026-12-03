@@ -223,20 +223,27 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
             initial_concurrency_budget: candidate.initial_concurrency_budget,
             concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
         };
-        build_v3_provider_12_responses_wire_payload(policy.request_id.clone(), target, wire_body)
-            .map(|wire| {
-                wire.with_stream_intent(if policy.requested_stream {
-                    V3ResponsesStreamIntent::Sse
-                } else {
-                    V3ResponsesStreamIntent::Json
-                })
-            })
-            .map_err(|error| {
-                crate::hooks::build_v3_provider_error_source(
-                    "V3Provider12ResponsesWirePayload",
-                    error,
-                )
-            })
+        let request_id = policy.request_id.clone();
+        let requested_stream = policy.requested_stream;
+        crate::operation_runner::provider_request::run_v3_encode_direct_provider_wire(
+            wire_body,
+            move |body| {
+                build_v3_provider_12_responses_wire_payload(request_id, target, body)
+                    .map(|wire| {
+                        wire.with_stream_intent(if requested_stream {
+                            V3ResponsesStreamIntent::Sse
+                        } else {
+                            V3ResponsesStreamIntent::Json
+                        })
+                    })
+                    .map_err(|error| {
+                        crate::hooks::build_v3_provider_error_source(
+                            "V3Provider12ResponsesWirePayload",
+                            error,
+                        )
+                    })
+            },
+        )
     }
 
     fn run_provider_transport(

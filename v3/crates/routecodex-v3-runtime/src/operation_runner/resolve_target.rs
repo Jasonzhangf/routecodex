@@ -227,6 +227,28 @@ pub(crate) fn run_v3_resolve_target_operator_with_history_images(
     mode: V3ResolveTargetExecutionMode,
     has_unprojected_history_images: bool,
 ) -> Result<(Value, V3ResolveTargetSideOutput), V3ResolveTargetOperatorError> {
+    super::provider_request::RequestStage::Resolve.run(
+        canonical_request,
+        None,
+        move |request| resolve_request_target(request, mode, has_unprojected_history_images),
+        |error| {
+            V3ResolveTargetOperatorError::Typed(
+                routecodex_v3_error::build_v3_error_01_source_raised(
+                    routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
+                    "V3Router05RequestClassified",
+                    "resolve_target_operator_failed",
+                    error,
+                ),
+            )
+        },
+    )
+}
+
+pub(super) fn resolve_request_target(
+    canonical_request: Value,
+    mode: V3ResolveTargetExecutionMode,
+    has_unprojected_history_images: bool,
+) -> Result<(Value, V3ResolveTargetSideOutput), V3ResolveTargetOperatorError> {
     match resolve_target_from_value(&canonical_request, &mode, has_unprojected_history_images) {
         Ok(side_output) => Ok((canonical_request, side_output)),
         Err(Ok(source)) => Err(V3ResolveTargetOperatorError::Typed(source)),

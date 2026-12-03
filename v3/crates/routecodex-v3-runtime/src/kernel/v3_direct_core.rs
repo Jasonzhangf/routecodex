@@ -185,7 +185,7 @@ where
     };
     let availability = provider_health.session_bound_availability(&direct_failure_session_scope);
     let resolved = crate::operation_runner::run_v3_resolve_target_operator(
-        C::body(&standardized).clone(),
+        std::mem::take(C::body_mut(&mut standardized)),
         crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
             manifest: std::sync::Arc::new(manifest.clone()),
             server_id: C::server_id(&standardized).to_string(),
@@ -273,7 +273,7 @@ where
             attempt_budget.residence_deadline(),
             crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
             attempt_budget.clone(),
-            C::body(&standardized).clone(),
+            std::mem::take(C::body_mut(&mut standardized)),
             manifest,
             target_source.clone(),
             &direct_failure_session_scope,
@@ -691,7 +691,8 @@ where
             }
         };
         trace.push("V3Transport13ResponsesHttpRequest");
-        provider_request_snapshot = crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
+        provider_request_snapshot =
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
         if !request_is_compaction
             && provider_health.provider_blocked_until_compact(
                 &direct_failure_session_scope,
@@ -740,7 +741,15 @@ where
                 &C::policy_target(&policy).candidate.provider_id,
                 transport_request.stream_intent(),
             ),
-            crate::attempt_recovery::send_with_recovery(transport, transport_request, manifest, &selected.candidate, &provider_health, &direct_failure_session_scope, &request_execution_control),
+            crate::attempt_recovery::send_with_recovery(
+                transport,
+                transport_request,
+                manifest,
+                &selected.candidate,
+                &provider_health,
+                &direct_failure_session_scope,
+                &request_execution_control,
+            ),
         )
         .await
         .unwrap_or_else(|_elapsed| {
@@ -1005,29 +1014,35 @@ where
             if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
                 json_has_source_summary =
                     crate::hub_v1::has_v3_source_explicit_nonempty_summary(&parsed);
-                provider_response_snapshot =
-                    (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
-                        || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
-                    .then(|| {
-                        json!({
-                            "status": provider_raw.status(),
-                            "providerId": provider_raw.provider_id(),
-                            "bodyKind": "json",
-                            "body": parsed,
-                        })
-                    });
+                provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(
+                    manifest,
+                    "provider-response",
+                ) || crate::attempt_recovery::diagnostics_triggered(
+                    &request_execution_control,
+                ))
+                .then(|| {
+                    json!({
+                        "status": provider_raw.status(),
+                        "providerId": provider_raw.provider_id(),
+                        "bodyKind": "json",
+                        "body": parsed,
+                    })
+                });
             } else {
-                provider_response_snapshot =
-                    (crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
-                        || crate::attempt_recovery::diagnostics_triggered(&request_execution_control))
-                    .then(|| {
-                        json!({
-                            "status": provider_raw.status(),
-                            "providerId": provider_raw.provider_id(),
-                            "bodyKind": "json",
-                            "body": json!({"rawBody": String::from_utf8_lossy(body)}),
-                        })
-                    });
+                provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(
+                    manifest,
+                    "provider-response",
+                ) || crate::attempt_recovery::diagnostics_triggered(
+                    &request_execution_control,
+                ))
+                .then(|| {
+                    json!({
+                        "status": provider_raw.status(),
+                        "providerId": provider_raw.provider_id(),
+                        "bodyKind": "json",
+                        "body": json!({"rawBody": String::from_utf8_lossy(body)}),
+                    })
+                });
             }
         }
         if provider_raw.status() >= 400 {
@@ -1862,7 +1877,11 @@ where
             terminal_disposition: None,
             diagnostic_source: None,
             diagnostic_cause: None,
-            provider_request_snapshot: crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-request").then(|| provider_request_snapshot.value()),
+            provider_request_snapshot: crate::attempt_recovery::capture_snapshot_stage(
+                manifest,
+                "provider-request",
+            )
+            .then(|| provider_request_snapshot.value()),
             provider_response_snapshot,
             node_trace: trace,
             error_chain: None,

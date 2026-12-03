@@ -357,17 +357,24 @@ fn project_anthropic_direct_request(
         initial_concurrency_budget: candidate.initial_concurrency_budget,
         concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
     };
-    build_v3_provider_12_responses_wire_payload(policy.request_id.clone(), target, request_body)
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Provider12ResponsesWirePayload",
-                "anthropic_direct_provider_wire_build_failed",
-                error.to_string(),
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-            )
-            .map(|(_, source)| source)
-        })
+    let request_id = policy.request_id.clone();
+    crate::operation_runner::provider_request::run_v3_encode_direct_provider_wire(
+        request_body,
+        move |body| {
+            build_v3_provider_12_responses_wire_payload(request_id, target, body).map_err(|error| {
+                raise_v3_source_via_err01(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3Provider12ResponsesWirePayload",
+                    "anthropic_direct_provider_wire_build_failed",
+                    error.to_string(),
+                    V3Err01SourceInput::Internal(
+                        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+                    ),
+                )
+                .map(|(_, source)| source)
+            })
+        },
+    )
 }
 
 #[cfg(test)]

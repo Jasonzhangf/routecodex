@@ -15,6 +15,7 @@ const ERROR_GRAPH_JSON: &str =
 
 const REQUEST_GRAPH_INPUT_ARC: &str = "source-request";
 const REQUEST_GRAPH_OUTPUT_ARC: &str = "transport-request";
+const REQUEST_INGRESS_OUTPUT_ARC: &str = "target-resolved-request";
 const RESPONSE_GRAPH_INPUT_ARC: &str = "provider-raw";
 const RESPONSE_GRAPH_OUTPUT_ARC: &str = "client-frame-candidate";
 const ERROR_GRAPH_INPUT_ARC: &str = "source-failure";
@@ -153,6 +154,7 @@ impl Operator for ScopedOperatorSlot {
 
 struct PreparedOperationRunner {
     request: CompiledGraph,
+    request_ingress: CompiledGraph,
     response: CompiledGraph,
     error: CompiledGraph,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
@@ -223,6 +225,11 @@ impl PreparedOperationRunner {
 
         let request =
             pipeline_runtime::compile(request_graph.clone(), &registry, &BTreeSet::new())?;
+        let request_ingress = pipeline_runtime::compile(
+            prepare_request_ingress(&request_graph)?,
+            &registry,
+            &BTreeSet::new(),
+        )?;
         let response =
             pipeline_runtime::compile(response_graph.clone(), &registry, &BTreeSet::new())?;
         let error = pipeline_runtime::compile(error_graph.clone(), &registry, &BTreeSet::new())?;
@@ -259,6 +266,7 @@ impl PreparedOperationRunner {
 
         Ok(Self {
             request,
+            request_ingress,
             response,
             error,
             nodes,
@@ -302,7 +310,18 @@ impl PreparedOperationRunner {
             ),
             V3OperationGraph::Error => (&self.error, ERROR_GRAPH_INPUT_ARC, ERROR_GRAPH_OUTPUT_ARC),
         };
-        let execution_id = next_execution_id(kind, "whole_graph");
+        self.run_graph(kind, graph, (input_arc, output_arc), input, operators)
+    }
+
+    fn run_graph(
+        &self,
+        kind: V3OperationGraph,
+        graph: &CompiledGraph,
+        (input_arc, output_arc): (&str, &str),
+        input: Value,
+        operators: Vec<Box<dyn Operator>>,
+    ) -> Result<Value, OperationRunnerError> {
+        let execution_id = next_execution_id(kind, graph.id());
         let mut bound_slots = BoundSlots {
             execution_id: execution_id.clone(),
             slots: Vec::new(),
@@ -433,6 +452,34 @@ fn prepare_node_slice(
     })
 }
 
+fn prepare_request_ingress(graph: &Graph) -> Result<Graph, OperationRunnerError> {
+    let normalize = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "normalize_request_losslessly")
+        .ok_or_else(|| OperationRunnerError::new("request graph omitted normalization"))?;
+    let resolve = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == "resolve_target")
+        .ok_or_else(|| OperationRunnerError::new("request graph omitted target resolution"))?;
+    let edge = graph
+        .edges
+        .iter()
+        .find(|edge| edge.from == normalize.id && edge.to == resolve.id)
+        .ok_or_else(|| {
+            OperationRunnerError::new(
+                "request graph omitted normalization to target resolution edge",
+            )
+        })?;
+    let mut ingress = prepare_node_slice(graph, normalize)?;
+    ingress.id = format!("{}.ingress", graph.id);
+    ingress.nodes.push(resolve.clone());
+    ingress.edges.push(edge.clone());
+    ingress.outputs = vec![REQUEST_INGRESS_OUTPUT_ARC.to_string()];
+    Ok(ingress)
+}
+
 fn operator_name(name: &str) -> Result<&'static str, OperationRunnerError> {
     OPERATOR_NAMES
         .iter()
@@ -522,6 +569,20 @@ pub(super) fn run_precompiled_request_node(
         .remove(&node.output_arc)
         .map(|output| output.payload)
         .ok_or_else(|| OperationRunnerError::new(format!("request node {node_id} has no output")))
+}
+
+pub(super) fn run_precompiled_request_ingress(
+    input: Value,
+    operators: Vec<Box<dyn Operator>>,
+) -> Result<Value, OperationRunnerError> {
+    let runner = precompiled_runner()?;
+    runner.run_graph(
+        V3OperationGraph::Request,
+        &runner.request_ingress,
+        (super::CLIENT_JSON_ARC, REQUEST_INGRESS_OUTPUT_ARC),
+        input,
+        operators,
+    )
 }
 
 pub fn run_precompiled_response_graph(

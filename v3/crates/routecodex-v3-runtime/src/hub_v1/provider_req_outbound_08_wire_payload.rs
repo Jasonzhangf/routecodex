@@ -1,5 +1,5 @@
-use super::{ProviderReqCompat06ProviderCompat, V3ProviderCompatProfileId};
-use crate::operation_runner::provider_request::ProviderRequestStage;
+use super::ProviderReqCompat06ProviderCompat;
+use crate::operation_runner::provider_request::RequestStage;
 use provider_compat_core::{
     namespace_tools::NamespaceToolIdentityRegistry, CustomToolFunctionBinding,
 };
@@ -66,7 +66,7 @@ pub(crate) fn build_v3_provider_req_outbound_08_with_trace(
     let request_id = request_id.into();
     let binding = input.custom_tool_function_binding().cloned();
     let registry = input.namespace_registry.clone();
-    let (body, mut wire) = ProviderRequestStage::Wire.run(
+    let (body, mut wire) = RequestStage::Wire.run(
         input.provider_semantic_payload().clone(),
         trace,
         move |body| {
@@ -143,10 +143,6 @@ fn build_provider_wire_payload(
 }
 
 impl V3ProviderReqOutbound08WirePayload {
-    pub(crate) fn compat_profile(&self) -> &V3ProviderCompatProfileId {
-        self.previous.profile()
-    }
-
     #[cfg(test)]
     pub(crate) fn provider_wire(&self) -> Option<&V3Provider12ResponsesWirePayload> {
         self.wire.as_ref()

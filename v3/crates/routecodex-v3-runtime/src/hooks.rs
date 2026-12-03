@@ -11,6 +11,7 @@ use crate::nodes::{
     build_v3_responses_direct_11_policy_from_v3_target_10, V3ChatDirect11Policy,
     V3Req04StandardizedResponses, V3ResponsesDirect11Policy,
 };
+use crate::operation_runner::provider_request::run_v3_encode_direct_provider_wire;
 use crate::operation_runner::V3Err01SourceInput;
 use crate::projection_drop_log::V3ProjectionDropContext;
 use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
@@ -683,35 +684,35 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
     } else {
         routecodex_v3_provider_responses::V3ResponsesRequestEndpoint::Responses
     };
-    routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
-        policy.request_id.clone(),
-        V3ResponsesProviderTarget {
-            provider_id: candidate.provider_id.clone(),
-            interface_id: candidate.interface_id.clone(),
-            provider_type: candidate.provider_type.clone(),
-            base_url: candidate.base_url.clone(),
-            canonical_model_id: candidate.model_id.clone(),
-            wire_model: candidate.wire_model.clone(),
-            compatibility_profile: candidate.compatibility_profile.clone(),
-            headers: candidate.headers.clone(),
-            sse_first_frame_timeout_ms: candidate.sse_first_frame_timeout_ms,
-            auth: V3ProviderAuthHandle {
-                alias: candidate.auth_alias.clone(),
-                secret,
-            },
-            responses_transport: candidate.responses_transport,
-            websocket_v2_url: candidate.websocket_v2_url.clone(),
-            provider_request_cleanup: candidate.provider_request_cleanup.clone(),
-            request_timeout_ms: candidate.request_timeout_ms,
-            initial_concurrency_budget: candidate.initial_concurrency_budget,
-            concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
+    let request_id = policy.request_id.clone();
+    let target = V3ResponsesProviderTarget {
+        provider_id: candidate.provider_id.clone(),
+        interface_id: candidate.interface_id.clone(),
+        provider_type: candidate.provider_type.clone(),
+        base_url: candidate.base_url.clone(),
+        canonical_model_id: candidate.model_id.clone(),
+        wire_model: candidate.wire_model.clone(),
+        compatibility_profile: candidate.compatibility_profile.clone(),
+        headers: candidate.headers.clone(),
+        sse_first_frame_timeout_ms: candidate.sse_first_frame_timeout_ms,
+        auth: V3ProviderAuthHandle {
+            alias: candidate.auth_alias.clone(),
+            secret,
         },
-        request_body,
-        namespace_registry,
-        endpoint,
-    )
-    .map(|wire| wire.with_custom_tool_function_binding(custom_tool_function_binding))
-    .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+        responses_transport: candidate.responses_transport,
+        websocket_v2_url: candidate.websocket_v2_url.clone(),
+        provider_request_cleanup: candidate.provider_request_cleanup.clone(),
+        request_timeout_ms: candidate.request_timeout_ms,
+        initial_concurrency_budget: candidate.initial_concurrency_budget,
+        concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
+    };
+    run_v3_encode_direct_provider_wire(request_body, move |body| {
+        routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
+            request_id, target, body, namespace_registry, endpoint,
+        )
+        .map(|wire| wire.with_custom_tool_function_binding(custom_tool_function_binding))
+        .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+    })
 }
 
 pub(crate) fn responses_direct_provider_transport_hook(
@@ -970,32 +971,32 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
         )
         .map(|(_, source)| source)
     })?;
-    build_v3_provider_12_responses_wire_payload(
-        policy.request_id.clone(),
-        V3ResponsesProviderTarget {
-            provider_id: candidate.provider_id.clone(),
-            interface_id: candidate.interface_id.clone(),
-            provider_type: candidate.provider_type.clone(),
-            base_url: candidate.base_url.clone(),
-            canonical_model_id: candidate.model_id.clone(),
-            wire_model: candidate.wire_model.clone(),
-            compatibility_profile: candidate.compatibility_profile.clone(),
-            headers: candidate.headers.clone(),
-            sse_first_frame_timeout_ms: candidate.sse_first_frame_timeout_ms,
-            auth: V3ProviderAuthHandle {
-                alias: candidate.auth_alias.clone(),
-                secret,
-            },
-            responses_transport: candidate.responses_transport,
-            websocket_v2_url: candidate.websocket_v2_url.clone(),
-            provider_request_cleanup: candidate.provider_request_cleanup.clone(),
-            request_timeout_ms: candidate.request_timeout_ms,
-            initial_concurrency_budget: candidate.initial_concurrency_budget,
-            concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
+    let request_id = policy.request_id.clone();
+    let target = V3ResponsesProviderTarget {
+        provider_id: candidate.provider_id.clone(),
+        interface_id: candidate.interface_id.clone(),
+        provider_type: candidate.provider_type.clone(),
+        base_url: candidate.base_url.clone(),
+        canonical_model_id: candidate.model_id.clone(),
+        wire_model: candidate.wire_model.clone(),
+        compatibility_profile: candidate.compatibility_profile.clone(),
+        headers: candidate.headers.clone(),
+        sse_first_frame_timeout_ms: candidate.sse_first_frame_timeout_ms,
+        auth: V3ProviderAuthHandle {
+            alias: candidate.auth_alias.clone(),
+            secret,
         },
-        wire_body,
-    )
-    .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+        responses_transport: candidate.responses_transport,
+        websocket_v2_url: candidate.websocket_v2_url.clone(),
+        provider_request_cleanup: candidate.provider_request_cleanup.clone(),
+        request_timeout_ms: candidate.request_timeout_ms,
+        initial_concurrency_budget: candidate.initial_concurrency_budget,
+        concurrency_acquire_timeout_ms: candidate.concurrency_acquire_timeout_ms,
+    };
+    run_v3_encode_direct_provider_wire(wire_body, move |body| {
+        build_v3_provider_12_responses_wire_payload(request_id, target, body)
+            .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+    })
 }
 
 pub(crate) fn chat_direct_provider_transport_hook(

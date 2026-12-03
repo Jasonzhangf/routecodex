@@ -228,8 +228,12 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             ),
         )
     } else if pinned_selected.is_none() && !initial_selected_target_present {
+        let has_history_images = crate::image_history::has_unprojected_history_images(
+            &standardized.body,
+            request_execution_control.image_history.as_ref(),
+        );
         let resolved = crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-            standardized.body.clone(),
+            std::mem::take(&mut standardized.body),
             crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
                 manifest: std::sync::Arc::new(manifest.clone()),
                 server_id: standardized.server_id.clone(),
@@ -246,10 +250,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 is_compaction: request_is_compaction,
                 now_epoch_ms,
             },
-            crate::image_history::has_unprojected_history_images(
-                &standardized.body,
-                request_execution_control.image_history.as_ref(),
-            ),
+            has_history_images,
         );
         let (resolved_request, resolved_target) = match resolved {
             Ok(value) => value,
@@ -359,7 +360,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     attempt_budget.residence_deadline(),
                     crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                         attempt_budget.clone(),
-                    standardized.body.clone(),
+                    std::mem::take(&mut standardized.body),
                     manifest,
                     source.clone(),
                     &direct_failure_session_scope,

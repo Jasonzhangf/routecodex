@@ -68,12 +68,34 @@ pub(crate) fn build_v3_provider_transport_request_for_protocol(
     provider_protocol: V3HubProviderWireProtocol,
     wire: V3Provider12ResponsesWirePayload,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    build_v3_provider_transport_request_from_parts(
-        provider_protocol,
-        V3ProviderWireTransportContext::from_wire(&wire),
-        wire.body().clone(),
-        Vec::new(),
-    )
+    build_v3_provider_transport_request_with_trace(provider_protocol, wire, Vec::new(), None)
+}
+
+pub(super) fn build_v3_provider_transport_request_with_trace(
+    provider_protocol: V3HubProviderWireProtocol,
+    mut wire: V3Provider12ResponsesWirePayload,
+    provider_headers: Vec<V3ProviderRequestHeader>,
+    trace: Option<&mut Vec<&'static str>>,
+) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    use crate::operation_runner::provider_request::RequestStage;
+
+    let context = V3ProviderWireTransportContext::from_wire(&wire);
+    let (body, mut transport) = RequestStage::Transport.run(
+        std::mem::take(wire.body_mut()),
+        trace,
+        move |body| {
+            let mut transport = build_v3_provider_transport_request_from_parts(
+                provider_protocol,
+                context,
+                body,
+                provider_headers,
+            )?;
+            Ok((std::mem::take(transport.body_mut()), transport))
+        },
+        |error| error,
+    )?;
+    *transport.body_mut() = body;
+    Ok(transport)
 }
 
 #[derive(Clone)]

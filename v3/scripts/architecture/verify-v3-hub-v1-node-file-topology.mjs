@@ -85,6 +85,8 @@ const nodeOwners = array(h1Function?.node_owner_files)
     node: entry?.node,
     ownerFile: entry?.owner_file,
     builderSymbol: entry?.builder_symbol,
+    outputType: entry?.output_type,
+    outputTypeFile: entry?.output_type_file,
   }))
   .filter((owner) => owner.node);
 if (!nodeOwners.length) fail(`${FUNCTION_MAP}: H1 node_owner_files missing`);
@@ -94,6 +96,7 @@ const sourceFiles = [
   rootFile,
   ...rustFiles(HUB_SOURCE_DIR),
   ...rustFiles(HUB_TEST_DIR),
+  ...nodeOwners.map((owner) => owner.outputTypeFile),
 ].filter(Boolean).filter((file, index, arr) => arr.indexOf(file) === index);
 
 function typeDefinitionPattern(symbol) {
@@ -141,9 +144,18 @@ for (const owner of nodeOwners) {
     continue;
   }
   checkFileExists(owner.ownerFile);
-  const nodeDefs = typeDefinitionFiles(owner.node);
-  if (nodeDefs.length !== 1 || nodeDefs[0] !== owner.ownerFile) {
-    fail(`${owner.node}: expected one definition in ${owner.ownerFile}, got ${nodeDefs.join(', ') || 'none'}`);
+  if (Boolean(owner.outputType) !== Boolean(owner.outputTypeFile)) {
+    fail(`${owner.node}: output type and its owner file must be declared together`);
+  }
+  const outputType = owner.outputType ?? owner.node;
+  const outputTypeFile = owner.outputTypeFile ?? owner.ownerFile;
+  checkFileExists(outputTypeFile);
+  const nodeDefs = typeDefinitionFiles(outputType);
+  if (nodeDefs.length !== 1 || nodeDefs[0] !== outputTypeFile) {
+    fail(`${outputType}: expected one definition in ${outputTypeFile}, got ${nodeDefs.join(', ') || 'none'}`);
+  }
+  if (outputType !== owner.node && typeDefinitionFiles(owner.node).length) {
+    fail(`${owner.node}: obsolete stage wrapper duplicates output type ${outputType}`);
   }
   const builderDefs = fnDefinitionFiles(owner.builderSymbol);
   if (builderDefs.length !== 1 || builderDefs[0] !== owner.ownerFile) {

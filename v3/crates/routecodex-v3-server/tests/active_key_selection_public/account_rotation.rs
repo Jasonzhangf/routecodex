@@ -1,4 +1,36 @@
 use super::*;
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::handshake::server::{Callback, ErrorResponse, Request, Response},
+};
+
+struct AccountUpgrade {
+    authorization: &'static str,
+    reject_status: Option<u16>,
+}
+
+impl AccountUpgrade {
+    const A: Self = Self {
+        authorization: "Bearer active-public-A",
+        reject_status: None,
+    };
+    const B: Self = Self {
+        authorization: "Bearer active-public-B",
+        reject_status: None,
+    };
+}
+
+impl Callback for AccountUpgrade {
+    fn on_request(self, request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+        assert_eq!(request.headers()["authorization"], self.authorization);
+        if let Some(status) = self.reject_status {
+            let mut rejection = ErrorResponse::new(Some("ordinary upgrade refusal".into()));
+            *rejection.status_mut() = status.try_into().unwrap();
+            return Err(rejection);
+        }
+        Ok(response)
+    }
+}
 
 const ROUTES: &str = r#"
 [route_groups.active_public.pools.default]
@@ -296,13 +328,7 @@ async fn account_rotation_is_shared_across_routes_and_isolated_between_listeners
 async fn a_stale_websocket_selection_rebuilds_the_request_before_sending_a_frame() {
     use futures_util::{SinkExt, StreamExt};
     use tokio::sync::oneshot;
-    use tokio_tungstenite::{
-        accept_hdr_async,
-        tungstenite::{
-            handshake::server::{Request, Response},
-            Message,
-        },
-    };
+    use tokio_tungstenite::tungstenite::Message;
     let _home = LOCK.lock().await;
     let websocket_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let websocket_addr = websocket_listener.local_addr().unwrap();
@@ -314,19 +340,9 @@ async fn a_stale_websocket_selection_rebuilds_the_request_before_sending_a_frame
         assert_eq!(old_io.peek(&mut handshake_byte).await.unwrap(), 1);
         old_connecting.send(()).unwrap();
         allow_upgrade.await.unwrap();
-        let mut stale = accept_hdr_async(old_io, |request: &Request, response: Response| {
-            assert_eq!(request.headers()["authorization"], "Bearer active-public-A");
-            Ok(response)
-        })
-        .await
-        .unwrap();
+        let mut stale = accept_hdr_async(old_io, AccountUpgrade::A).await.unwrap();
         let (new_io, _) = websocket_listener.accept().await.unwrap();
-        let mut current = accept_hdr_async(new_io, |request: &Request, response: Response| {
-            assert_eq!(request.headers()["authorization"], "Bearer active-public-B");
-            Ok(response)
-        })
-        .await
-        .unwrap();
+        let mut current = accept_hdr_async(new_io, AccountUpgrade::B).await.unwrap();
         let frame = current.next().await.unwrap().unwrap();
         let outbound: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
         assert_eq!(outbound["model"], "wire");
@@ -463,22 +479,19 @@ async fn websocket_connection_refusal_switches_to_the_next_account() {
 
 #[tokio::test]
 async fn ordinary_websocket_upgrade_rejections_leave_the_current_account_in_place() {
-    use tokio_tungstenite::{
-        accept_hdr_async,
-        tungstenite::handshake::server::{ErrorResponse, Request, Response},
-    };
     let _home = LOCK.lock().await;
     for status in [400, 429] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let upstream = tokio::spawn(async move {
             let (connection, _) = listener.accept().await.unwrap();
-            let result = accept_hdr_async(connection, |request: &Request, _: Response| {
-                assert_eq!(request.headers()["authorization"], "Bearer active-public-A");
-                let mut rejection = ErrorResponse::new(Some("ordinary upgrade refusal".into()));
-                *rejection.status_mut() = status.try_into().unwrap();
-                Err(rejection)
-            })
+            let result = accept_hdr_async(
+                connection,
+                AccountUpgrade {
+                    reject_status: Some(status),
+                    ..AccountUpgrade::A
+                },
+            )
             .await;
             assert!(result.is_err());
         });
@@ -577,24 +590,14 @@ async fn incomplete_websocket_upgrade_body_cannot_rotate_or_project_a_final_http
 async fn websocket_business_io_distinguishes_a_reset_from_an_invalid_frame() {
     use futures_util::{SinkExt, StreamExt};
     use tokio::io::AsyncWriteExt;
-    use tokio_tungstenite::{
-        accept_hdr_async,
-        tungstenite::{
-            handshake::server::{Request, Response},
-            Message,
-        },
-    };
+    use tokio_tungstenite::tungstenite::Message;
     let _home = LOCK.lock().await;
     for reset in [true, false] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let upstream = tokio::spawn(async move {
             let (connection, _) = listener.accept().await.unwrap();
-            let mut socket =
-                accept_hdr_async(connection, |request: &Request, response: Response| {
-                    assert_eq!(request.headers()["authorization"], "Bearer active-public-A");
-                    Ok(response)
-                })
+            let mut socket = accept_hdr_async(connection, AccountUpgrade::A)
                 .await
                 .unwrap();
             let frame = socket.next().await.unwrap().unwrap();
@@ -655,13 +658,7 @@ async fn websocket_business_io_distinguishes_a_reset_from_an_invalid_frame() {
 #[tokio::test]
 async fn websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiting() {
     use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::{
-        accept_hdr_async,
-        tungstenite::{
-            handshake::server::{Request, Response},
-            Message,
-        },
-    };
+    use tokio_tungstenite::tungstenite::Message;
     let _home = LOCK.lock().await;
     for code in ["insufficient_quota", "rate_limit_exceeded"] {
         for stream in [false, true] {
@@ -669,11 +666,7 @@ async fn websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiti
             let address = listener.local_addr().unwrap();
             let upstream = tokio::spawn(async move {
                 let (connection, _) = listener.accept().await.unwrap();
-                let mut socket =
-                    accept_hdr_async(connection, |request: &Request, response: Response| {
-                        assert_eq!(request.headers()["authorization"], "Bearer active-public-A");
-                        Ok(response)
-                    })
+                let mut socket = accept_hdr_async(connection, AccountUpgrade::A)
                     .await
                     .unwrap();
                 let frame = socket.next().await.unwrap().unwrap();
@@ -729,25 +722,17 @@ async fn websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiti
 async fn a_reselected_websocket_account_reconnects_after_a_failed_reused_send() {
     use futures_util::{SinkExt, StreamExt};
     use tokio::sync::oneshot;
-    use tokio_tungstenite::{
-        accept_hdr_async,
-        tungstenite::{
-            handshake::server::{Request, Response},
-            Message,
-        },
-    };
+    use tokio_tungstenite::tungstenite::Message;
     let _home = LOCK.lock().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (abort_old, await_abort) = oneshot::channel();
     let (old_dropped, await_drop) = oneshot::channel();
     let upstream = tokio::spawn(async move {
-        let authorize_a = |request: &Request, response: Response| {
-            assert_eq!(request.headers()["authorization"], "Bearer active-public-A");
-            Ok(response)
-        };
         let (connection, _) = listener.accept().await.unwrap();
-        let mut original = accept_hdr_async(connection, authorize_a).await.unwrap();
+        let mut original = accept_hdr_async(connection, AccountUpgrade::A)
+            .await
+            .unwrap();
         let first = original.next().await.unwrap().unwrap();
         assert!(first
             .to_text()
@@ -763,7 +748,9 @@ async fn a_reselected_websocket_account_reconnects_after_a_failed_reused_send() 
         old_dropped.send(()).unwrap();
 
         let (connection, _) = listener.accept().await.unwrap();
-        let mut replacement = accept_hdr_async(connection, authorize_a).await.unwrap();
+        let mut replacement = accept_hdr_async(connection, AccountUpgrade::A)
+            .await
+            .unwrap();
         let frame = replacement.next().await.unwrap().unwrap();
         assert!(frame.to_text().unwrap().contains("use-recovered-socket"));
         replacement
@@ -825,10 +812,6 @@ fn websocket_completed(id: &str) -> String {
 async fn a_stale_websocket_selection_preserves_the_previous_http_failure() {
     use futures_util::StreamExt;
     use tokio::sync::oneshot;
-    use tokio_tungstenite::{
-        accept_hdr_async,
-        tungstenite::handshake::server::{Request, Response},
-    };
     let _home = LOCK.lock().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -840,12 +823,7 @@ async fn a_stale_websocket_selection_preserves_the_previous_http_failure() {
         assert_eq!(io.peek(&mut handshake_byte).await.unwrap(), 1);
         connecting.send(()).unwrap();
         allow_upgrade.await.unwrap();
-        let mut socket = accept_hdr_async(io, |request: &Request, response: Response| {
-            assert_eq!(request.headers()["authorization"], "Bearer active-public-B");
-            Ok(response)
-        })
-        .await
-        .unwrap();
+        let mut socket = accept_hdr_async(io, AccountUpgrade::B).await.unwrap();
         if let Ok(Some(Ok(frame))) =
             tokio::time::timeout(Duration::from_millis(200), socket.next()).await
         {

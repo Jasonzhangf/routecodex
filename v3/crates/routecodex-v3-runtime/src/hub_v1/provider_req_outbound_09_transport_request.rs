@@ -1,45 +1,10 @@
-use super::{
-    build_v3_provider_transport_request_from_parts, V3ProviderReqOutbound08WirePayload,
-    V3ProviderWireTransportContext,
-};
-use crate::operation_runner::provider_request::ProviderRequestStage;
+use super::provider_compat_shared::build_v3_provider_transport_request_with_trace;
+use super::V3ProviderReqOutbound08WirePayload;
+#[cfg(test)]
+use super::{build_v3_provider_transport_request_from_parts, V3ProviderWireTransportContext};
 use routecodex_v3_provider_responses::{
     V3ProviderRequestHeader, V3Transport13ResponsesHttpRequest,
 };
-use serde_json::Value;
-
-#[derive(Debug)]
-pub struct V3ProviderReqOutbound09TransportRequest {
-    pub(crate) previous: V3ProviderReqOutbound08WirePayload,
-    pub(crate) transport: Option<V3Transport13ResponsesHttpRequest>,
-}
-
-pub fn build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08(
-    input: V3ProviderReqOutbound08WirePayload,
-) -> V3ProviderReqOutbound09TransportRequest {
-    V3ProviderReqOutbound09TransportRequest {
-        previous: input,
-        transport: None,
-    }
-}
-
-impl V3ProviderReqOutbound09TransportRequest {
-    pub fn compat_profile_id(&self) -> &str {
-        self.previous.compat_profile().as_str()
-    }
-
-    pub fn provider_request_projection(&self) -> Option<Value> {
-        self.transport
-            .as_ref()
-            .map(V3Transport13ResponsesHttpRequest::provider_request_projection)
-    }
-
-    pub fn provider_request_body(&self) -> Option<&Value> {
-        self.transport
-            .as_ref()
-            .map(V3Transport13ResponsesHttpRequest::body)
-    }
-}
 
 pub fn build_v3_provider_req_outbound_09_transport_from_wire(
     input: V3ProviderReqOutbound08WirePayload,
@@ -54,25 +19,10 @@ pub(crate) fn build_v3_provider_req_outbound_09_with_trace(
     trace: Option<&mut Vec<&'static str>>,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
     let protocol = input.provider_protocol();
-    let mut wire = input
+    let wire = input
         .wire
         .ok_or_else(|| "provider transport requires typed Provider12 wire output".to_string())?;
-    let context = V3ProviderWireTransportContext::from_wire(&wire);
-    let (_, transport) = ProviderRequestStage::Transport.run(
-        std::mem::take(wire.body_mut()),
-        trace,
-        move |body| {
-            let transport = build_v3_provider_transport_request_from_parts(
-                protocol,
-                context,
-                body,
-                provider_headers,
-            )?;
-            Ok((transport.body().clone(), transport))
-        },
-        |error| error,
-    )?;
-    Ok(transport)
+    build_v3_provider_transport_request_with_trace(protocol, wire, provider_headers, trace)
 }
 
 #[cfg(test)]

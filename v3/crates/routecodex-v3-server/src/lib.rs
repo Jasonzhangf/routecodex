@@ -2189,7 +2189,7 @@ fn record_v3_flight_record(
             Arc::clone(&state.codex_sample_store),
             root,
         );
-        let _ = store.enqueue(bundle);
+        drop(store.enqueue(bundle));
     }
 }
 

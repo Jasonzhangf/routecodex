@@ -341,6 +341,13 @@ impl V3Transport13ResponsesRequest {
         }
     }
 
+    pub fn body_mut(&mut self) -> &mut Value {
+        match &mut self.kind {
+            V3Transport13ResponsesRequestKind::Http { body, .. } => body,
+            V3Transport13ResponsesRequestKind::WebSocketV2 { event, .. } => event,
+        }
+    }
+
     pub fn stream_intent(&self) -> V3ResponsesStreamIntent {
         match &self.kind {
             V3Transport13ResponsesRequestKind::Http { stream_intent, .. }

@@ -257,7 +257,7 @@ fn provider_failure_output_keeps_real_http_witness_outside_error06_body() {
     let _upstream = routecodex_v3_error::V3ExternalHttpWitness::new(
         429,
         vec![("retry-after".to_string(), b"17".to_vec())],
-        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec().into(),
+        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
     );
     let terminal_projection = V3ErrorHandlingCenter::project_terminal_decision(
         V3ErrorHandlingCenter::decide_provider(
@@ -416,9 +416,7 @@ impl ResponsesTransport for JsonSnapTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_snap_json","status":"completed","output_text":"ok"}"#
-                .to_vec()
-                .into(),
+            br#"{"id":"resp_snap_json","status":"completed","output_text":"ok"}"#.to_vec(),
         ))
     }
 }

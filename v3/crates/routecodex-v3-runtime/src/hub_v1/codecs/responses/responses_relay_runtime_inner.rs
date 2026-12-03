@@ -230,9 +230,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             manifest.debug.projection_drop_log_file.clone(),
             std::sync::Arc::clone(&original_client_payload),
         );
-        let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01)
-            .map_err(V3ResponsesRelayRuntimeError::ClientInboundCanonical)?;
-        trace.push("V3HubReqInbound02Normalized");
         let request_hook_profile = responses_relay_request_hook_profile(manifest, &input.server_id);
         let deterministic_sample = v3_relay_provider_target_selection_sample(&input.request_id);
         let resolve_mode = match initial_expanded.as_ref() {
@@ -254,27 +251,43 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 deterministic_sample,
             },
         };
-        let (target_resolved_request, resolved_target) =
-            match crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-                req02.payload().clone(),
+        let image_history = initial_relay_seeds
+            .request_execution_control
+            .as_ref()
+            .and_then(|control| control.image_history.clone());
+        use crate::operation_runner::{V3RelayRequestIngressError, V3ResolveTargetOperatorError};
+        let (mut req02, resolved_target) =
+            match crate::operation_runner::run_v3_relay_request_ingress(
+                req01,
+                build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01,
                 resolve_mode,
-                crate::image_history::has_unprojected_history_images(
-                    req02.payload(),
-                    initial_relay_seeds
-                        .request_execution_control
-                        .as_ref()
-                        .and_then(|control| control.image_history.as_ref()),
-                ),
+                move |payload| {
+                    crate::image_history::has_unprojected_history_images(
+                        payload,
+                        image_history.as_ref(),
+                    )
+                },
+                &mut trace,
             ) {
-                Ok(resolved) => resolved,
-                Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {
+                Ok(ingress) => ingress,
+                Err(V3RelayRequestIngressError::Normalize(error)) => {
+                    return Err(V3ResponsesRelayRuntimeError::ClientInboundCanonical(error));
+                }
+                Err(V3RelayRequestIngressError::Runner(error)) => {
+                    return Err(V3ResponsesRelayRuntimeError::StaticRegistry(
+                        error.to_string(),
+                    ));
+                }
+                Err(V3RelayRequestIngressError::Resolve(V3ResolveTargetOperatorError::Typed(
+                    source,
+                ))) => {
                     return Err(V3ResponsesRelayRuntimeError::Target(format!(
                         "{}: {}",
                         source.code, source.message
                     )));
                 }
-                Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(
-                    fault,
+                Err(V3RelayRequestIngressError::Resolve(
+                    V3ResolveTargetOperatorError::OperatorFault(fault),
                 )) => {
                     return Ok(provider_failure_output(
                         V3ResponsesRelayProviderFailure::from(fault),
@@ -283,6 +296,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     ));
                 }
             };
+        let target_resolved_request =
+            std::sync::Arc::unwrap_or_clone(std::mem::take(&mut req02.previous.payload.0));
         route_policy_pending = resolved_target.route_policy_pending;
         let target_source = match initial_expanded.clone() {
             Some(expanded) => V3PlanExecutionTargetSource::Expanded(expanded),
@@ -381,7 +396,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
         let retained_expanded = initial_plan.expanded;
         failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
         let mut initial_selected = Some((initial_plan.selected, initial_plan.protocol_decision));
-        let mut req02 = req02;
         req02.previous.payload.0 = std::sync::Arc::new(execution_planned_request);
         let request_outcome = {
             compile_v3_hub_relay_request_hooks().run_from_normalized_with_image_history(
@@ -438,7 +452,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     attempt_budget.residence_deadline(),
                     crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                         attempt_budget.clone(),
-                    (*req05.previous.previous.previous.payload.0).clone(),
+                    std::sync::Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
                     manifest,
                     V3PlanExecutionTargetSource::Expanded(retained_expanded.clone()),
                     &input.failure_session_scope,
