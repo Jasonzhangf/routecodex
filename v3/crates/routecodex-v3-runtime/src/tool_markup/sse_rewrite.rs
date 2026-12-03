@@ -217,7 +217,8 @@ pub(crate) fn rewrite_v3_direct_dsml_attempt(
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut events = Vec::new();
     for bytes in frames {
-        let Ok(decoded) = decoder.push(build_v3_sse_transport_in_01_raw_chunk(bytes.as_ref())) else {
+        let Ok(decoded) = decoder.push(build_v3_sse_transport_in_01_raw_chunk(bytes.as_ref()))
+        else {
             return Ok(None);
         };
         for frame in decoded {

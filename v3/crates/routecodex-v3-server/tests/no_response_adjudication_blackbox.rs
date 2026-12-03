@@ -3304,8 +3304,12 @@ mod empty_attempt_adjudication_blackbox {
         std::env::remove_var(RECOVERY_KEY_ENV);
 
         let mut headers = headers.unwrap();
-        let first_key = headers.try_recv().expect("first candidate received the request");
-        let second_key = headers.try_recv().expect("next candidate received the request");
+        let first_key = headers
+            .try_recv()
+            .expect("first candidate received the request");
+        let second_key = headers
+            .try_recv()
+            .expect("next candidate received the request");
         assert_ne!(first_key, second_key);
         assert!(headers.try_recv().is_err());
         assert_eq!(captures.try_recv().unwrap()["model"], "wire-test");

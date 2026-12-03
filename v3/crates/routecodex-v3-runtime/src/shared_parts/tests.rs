@@ -324,17 +324,18 @@ fn direct_json_compat_keeps_non_object_body_on_provider_error_lane() {
         provider_compat_profile: Some("chat:openai".to_owned()),
         custom_tool_function_binding: None,
     };
-    let source = expect_ordinary_source(super::protocol_helpers::project_direct_json_provider_body(
-        b"[]",
-        "provider",
-        "request",
-        200,
-        false,
-        false,
-        plan.provider_response_compat_profile(),
-        &plan,
-        false,
-    ));
+    let source =
+        expect_ordinary_source(super::protocol_helpers::project_direct_json_provider_body(
+            b"[]",
+            "provider",
+            "request",
+            200,
+            false,
+            false,
+            plan.provider_response_compat_profile(),
+            &plan,
+            false,
+        ));
     assert_eq!(source.source_kind, V3ErrorSourceKind::ProviderFailure);
     assert_eq!(source.code, "provider_response_empty");
 }

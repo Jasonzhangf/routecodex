@@ -474,9 +474,7 @@ fn prepare_response_after_normalization<'a>(
     suffix.edges = graph
         .edges
         .iter()
-        .filter(|edge| {
-            selected.contains(edge.from.as_str()) && selected.contains(edge.to.as_str())
-        })
+        .filter(|edge| selected.contains(edge.from.as_str()) && selected.contains(edge.to.as_str()))
         .cloned()
         .collect();
     suffix.outputs = graph.outputs.clone();
