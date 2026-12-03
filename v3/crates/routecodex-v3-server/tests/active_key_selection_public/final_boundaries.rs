@@ -34,7 +34,7 @@ async fn cooldown(entry: &Entry) -> Value {
 
 const NOW: u64 = 1_800_000_000_000;
 
-fn raw_request(
+pub(super) fn raw_request(
     port: u16,
     endpoint: &str,
     payload: Value,

@@ -254,12 +254,17 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     let mut relay_seeds = initial_relay_seeds.clone();
     relay_seeds.active_keys = provider_health.active_keys();
     let mut payload = input.payload.clone();
-    let mut accumulated_items: Vec<Value> = Vec::new();
-    let mut accumulated_usage: Option<V3RuntimeUsageSummary> = None;
+    let prefix = std::mem::take(&mut relay_seeds.refill_prefix);
+    let mut accumulated_items = prefix.items;
+    let mut accumulated_usage = prefix.usage;
+    let inherited_prefix = !accumulated_items.is_empty() || accumulated_usage.is_some();
     let mut accumulated_attempts: Option<usize> = None;
     let mut accumulated_trace = Vec::new();
     let mut accumulated_failures = Vec::new();
     let mut rounds = 0usize;
+    let mut request_origin_kind = initial_relay_seeds
+        .request_origin_kind
+        .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry);
     loop {
         let mut seeds = relay_seeds.clone();
         seeds.request_execution_control = Some(control.clone());
@@ -276,10 +281,10 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             payload: payload.clone(),
             ..input.clone()
         };
-        let invocation_source = if rounds == 0 {
-            V3HubInvocationSource::Client
-        } else {
+        let invocation_source = if request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup {
             V3HubInvocationSource::Refill
+        } else {
+            V3HubInvocationSource::Client
         };
         let chat_process_refill = V3ResponsesRelayRefillSignal::default();
         let mut output = execute_v3_responses_relay_runtime_inner_with_refill(
@@ -334,14 +339,22 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                         if let Some(observability) = output.observability.as_mut() {
                             accumulated_failures.append(&mut observability.provider_failure_events);
                         }
-                        payload = next_payload;
+                        (payload, request_origin_kind) = crate::operation_runner::capture_refill_client_json(
+                            next_payload,
+                            &input.request_id,
+                            control.refill_used(),
+                        )
+                        .map_err(|error| {
+                            V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string())
+                        })?;
+                        accumulated_trace.push("capture_client_json");
                         rounds += 1;
                         continue;
                     }
                 }
             }
         }
-        if rounds > 0 {
+        if rounds > 0 || inherited_prefix {
             if let Some(mut finalized) = output.finalized_response.take() {
                 // The refill loop only accumulates usage when it launches the
                 // next execution. Fold the final execution's usage in before
@@ -389,6 +402,12 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                 };
                 accumulated_failures.append(events);
                 *events = accumulated_failures;
+            }
+            if let Some(handoff) = output.protocol_direct_handoff.as_mut() {
+                handoff.plan.refill_prefix = crate::kernel::V3ResponsesRefillPrefix {
+                    items: accumulated_items,
+                    usage: accumulated_usage,
+                };
             }
         }
         output.provider_snapshots = Some(snapshots.into_payload(

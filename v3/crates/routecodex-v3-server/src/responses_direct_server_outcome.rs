@@ -385,7 +385,10 @@ async fn execute_responses_direct_server_outcome_inner(
             server_id: state.server.id.clone(),
             failure_session_scope: provider_failure_session_scope,
             request_id: request_id.clone(),
-            payload: payload.clone(),
+            payload: handoff.refill_request.as_ref().map_or_else(
+                || payload.clone(),
+                |(payload, _)| payload.clone(),
+            ),
         };
         let capture_provider_request = state
             .debug

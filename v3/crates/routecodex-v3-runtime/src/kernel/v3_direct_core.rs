@@ -21,7 +21,7 @@ pub async fn execute_v3_direct_runtime_kernel_core<C, T: ResponsesTransport + ?S
 ) -> V3ResponsesDirectRuntimeOutput
 where
     C: V3DirectProtocolCodec + Send + Sync + 'static,
-    C::Control: Clone + Send + Sync + 'static,
+    C::Control: Send + Sync + 'static,
     C::Standardized: Send + Sync + 'static,
     C::Policy: Send + Sync + 'static,
 {
@@ -59,7 +59,7 @@ pub async fn execute_v3_direct_runtime_kernel_core_with_key_catalog<
 ) -> V3ResponsesDirectRuntimeOutput
 where
     C: V3DirectProtocolCodec + Send + Sync + 'static,
-    C::Control: Clone + Send + Sync + 'static,
+    C::Control: Send + Sync + 'static,
     C::Standardized: Send + Sync + 'static,
     C::Policy: Send + Sync + 'static,
 {
@@ -95,7 +95,7 @@ pub async fn execute_v3_direct_runtime_kernel_core_with_active_keys<
     active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 ) -> V3ResponsesDirectRuntimeOutput
 where
-    C::Control: Clone + Send + Sync + 'static,
+    C::Control: Send + Sync + 'static,
     C::Standardized: Send + Sync + 'static,
     C::Policy: Send + Sync + 'static,
 {
@@ -121,7 +121,7 @@ async fn execute_v3_direct_runtime_kernel_core_resident<
     C,
     T: ResponsesTransport + ?Sized + 'static,
 >(
-    mut control: C::Control,
+    control: C::Control,
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
     transport: &T,
@@ -135,7 +135,7 @@ async fn execute_v3_direct_runtime_kernel_core_resident<
 ) -> V3ResponsesDirectRuntimeOutput
 where
     C: V3DirectProtocolCodec + Send + Sync + 'static,
-    C::Control: Clone + Send + Sync + 'static,
+    C::Control: Send + Sync + 'static,
     C::Standardized: Send + Sync + 'static,
     C::Policy: Send + Sync + 'static,
 {
@@ -147,13 +147,65 @@ where
     let client_original_body = std::sync::Arc::new(raw.body.clone());
     let request_purpose = raw.request_purpose;
     let request_is_compaction = request_purpose.is_compaction();
-    let mut standardized = match crate::operation_runner::normalize_v3_direct_request(
+    struct DirectIngressPreparation<C> {
+        control: C,
+        request_execution_control: crate::nodes::V3RequestExecutionControl,
+        failure_session_scope: V3ProviderFailureSessionScope,
+        compaction_turn_limit_generation: Option<u64>,
+    }
+
+    let planned_manifest = std::sync::Arc::new(manifest.clone());
+    let control_manifest = std::sync::Arc::clone(&planned_manifest);
+    let ingress_health = provider_health.clone();
+    let ingress = match crate::operation_runner::run_v3_direct_request_ingress(
         raw,
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
         C::build_standardized,
         C::body_mut,
+        move |standardized| -> Result<DirectIngressPreparation<C::Control>, String> {
+            let request_execution_control = crate::nodes::V3RequestExecutionControl::from_manifest(
+                &control_manifest,
+                C::server_id(standardized),
+            )
+            .map_err(|error| error.to_string())?;
+            let failure_session_scope = C::failure_session_scope(&control, standardized);
+            let compaction_turn_limit_generation = request_is_compaction.then(|| {
+                request_execution_control.retain_compaction_generation(
+                    ingress_health.compaction_turn_limit_generation(&failure_session_scope),
+                )
+            }).flatten();
+            Ok(DirectIngressPreparation {
+                control,
+                request_execution_control,
+                failure_session_scope,
+                compaction_turn_limit_generation,
+            })
+        },
+        move |standardized, prepared| {
+            crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
+                manifest: std::sync::Arc::clone(&planned_manifest),
+                server_id: C::server_id(standardized).to_string(),
+                endpoint_path: C::endpoint(standardized).to_string(),
+                entry_protocol: C::ENTRY_PROTOCOL.to_string(),
+                request_id: C::request_id(standardized).to_string(),
+                session_id: prepared.failure_session_scope.session_id().to_string(),
+                conversation_id: prepared.failure_session_scope.session_id().to_string(),
+                port: C::server_id(standardized).to_string(),
+                longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
+                    &planned_manifest,
+                    C::server_id(standardized),
+                ),
+                is_compaction: request_is_compaction
+                    || C::endpoint(standardized)
+                        .trim_end_matches('/')
+                        .ends_with("/responses/compact"),
+                now_epoch_ms,
+            }
+        },
+        |_, _| false,
     ) {
-        Ok(standardized) => standardized,
-        Err(error) => {
+        Ok(ingress) => ingress,
+        Err(crate::operation_runner::V3DirectRequestIngressError::Normalize(error)) => {
             trace.push(C::STANDARDIZED_STAGE);
             return direct_runtime_helpers_stream::source_failure_output(
                 runtime_source(C::STANDARDIZED_STAGE, error),
@@ -162,64 +214,29 @@ where
                 &crate::hooks::register_responses_direct_hooks(),
             );
         }
-    };
-    trace.push(C::STANDARDIZED_STAGE);
-    let request_execution_control = match crate::nodes::V3RequestExecutionControl::from_manifest(
-        manifest,
-        C::server_id(&standardized),
-    ) {
-        Ok(control) => control,
-        Err(error) => {
+        Err(crate::operation_runner::V3DirectRequestIngressError::Prepare(error)) => {
+            trace.push(C::STANDARDIZED_STAGE);
             return direct_runtime_helpers_stream::source_failure_output(
                 runtime_source("V3ExecutionAttemptBudget", error),
                 None,
                 trace,
                 &crate::hooks::register_responses_direct_hooks(),
-            )
+            );
         }
-    };
-    let attempt_budget = request_execution_control.attempt_budget();
-    let direct_failure_session_scope = C::failure_session_scope(&control, &standardized);
-    let compaction_turn_limit_generation = if request_is_compaction {
-        request_execution_control.retain_compaction_generation(
-            provider_health.compaction_turn_limit_generation(&direct_failure_session_scope),
-        )
-    } else {
-        None
-    };
-    let availability = provider_health.session_bound_availability(&direct_failure_session_scope);
-    let resolved = crate::operation_runner::run_v3_resolve_target_operator(
-        std::mem::take(C::body_mut(&mut standardized)),
-        crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
-            manifest: std::sync::Arc::new(manifest.clone()),
-            server_id: C::server_id(&standardized).to_string(),
-            endpoint_path: C::endpoint(&standardized).to_string(),
-            entry_protocol: C::ENTRY_PROTOCOL.to_string(),
-            request_id: C::request_id(&standardized).to_string(),
-            session_id: direct_failure_session_scope.session_id().to_string(),
-            conversation_id: direct_failure_session_scope.session_id().to_string(),
-            port: C::server_id(&standardized).to_string(),
-            longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
-                manifest,
-                C::server_id(&standardized),
-            ),
-            is_compaction: request_is_compaction
-                || C::endpoint(&standardized)
-                    .trim_end_matches('/')
-                    .ends_with("/responses/compact"),
-            now_epoch_ms,
-        },
-    );
-    let (resolved_request, resolved_target) = match resolved {
-        Ok(value) => value,
-        Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {
+        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
+            crate::operation_runner::V3ResolveTargetOperatorError::Typed(source),
+        )) => {
+            trace.push(C::STANDARDIZED_STAGE);
             return error_output(
                 source,
                 trace,
                 &crate::hooks::register_responses_direct_hooks(),
             );
         }
-        Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault)) => {
+        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
+            crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault),
+        )) => {
+            trace.push(C::STANDARDIZED_STAGE);
             return direct_runtime_helpers_stream::operator_fault_output(
                 fault,
                 trace,
@@ -227,7 +244,15 @@ where
             );
         }
     };
-    *C::body_mut(&mut standardized) = resolved_request;
+    trace.push(C::STANDARDIZED_STAGE);
+    let mut standardized = ingress.standardized;
+    let mut control = ingress.prepared.control;
+    let request_execution_control = ingress.prepared.request_execution_control;
+    let direct_failure_session_scope = ingress.prepared.failure_session_scope;
+    let attempt_budget = request_execution_control.attempt_budget();
+    let compaction_turn_limit_generation = ingress.prepared.compaction_turn_limit_generation;
+    let availability = provider_health.session_bound_availability(&direct_failure_session_scope);
+    let resolved_target = ingress.target;
     let route_policy_pending = resolved_target.route_policy_pending;
     let route_policy_scope = resolved_target.route_policy_scope;
     trace.extend([
@@ -472,7 +497,7 @@ where
                 )
             }
         };
-        let policy = C::run_route(selected.clone(), &standardized);
+        let policy = Arc::new(C::run_route(selected.clone(), &standardized));
         trace.push(C::POLICY_STAGE);
         // stage-3 丢弃上下文：请求身份 + 入口端口 + 客户端原始 payload 句柄 +
         // 独立丢弃日志路径。客户端原始 payload 在此保留为 Arc 句柄向下传递，
@@ -614,39 +639,42 @@ where
                 }
             }};
         }
-        let wire =
-            match C::run_request_projection(&policy, request_key_catalog, &projection_drop_context)
-            {
-                Ok(value) => value,
-                Err(source) => {
-                    recover_post_selection_build_error!(source, "V3RequestProjection")
-                }
-            };
         let retain_request_cipher = crate::hub_v1::is_v3_retain_response_cipher(
             expanded.candidates.len(),
             &C::policy_target(&policy).candidate.model_id,
         );
+        use crate::kernel::V3DirectProviderRequestError;
+        let observe = manifest.debug.snapshots || manifest.debug.codex_samples;
+        let request = match C::request_hooks().run(
+            C::policy_body(&policy).clone(),
+            Arc::clone(&policy),
+            *request_key_catalog,
+            &projection_drop_context,
+            retain_request_cipher,
+            observe.then_some(&mut trace),
+        ) {
+            Ok(request) => request,
+            Err(V3DirectProviderRequestError::Projection(source)) => {
+                recover_post_selection_build_error!(source, "V3RequestProjection")
+            }
+            Err(V3DirectProviderRequestError::Transport(source)) => {
+                trace.push("V3Provider12ResponsesWirePayload");
+                recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")
+            }
+        };
         trace.push("V3Provider12ResponsesWirePayload");
         // 客户端声明的响应 transport intent（wire 构建后即固定）。provider 契约
         // 可能强制上游走 SSE（如 OpenCode Zen 免费层），但客户端响应格式仍由
         // 该 intent 决定：JSON 客户端必须拿到缓冲后的 JSON，而不是泄漏的 SSE。
         let client_response_wants_json =
-            wire.stream_intent() == routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json;
+            request.stream_intent == routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json;
         // 只有声明了“上游必须 SSE”的 provider 契约（如 OpenCode Zen 免费层）才会把
         // JSON 客户端的上游请求强制成 SSE，因此也只有该契约下的 JSON 客户端需要把
         // 上游 SSE 折叠回 JSON。其他 provider 保持既有直通行为不变。
-        let provider_requires_upstream_sse =
-            crate::hub_v1::v3_provider_profile_requires_upstream_sse(
-                wire.target().compatibility_profile.as_deref(),
-            );
-        let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
-        let namespace_identities = wire.namespace_identities().clone();
-        let transport_request = match C::run_provider_transport(wire, retain_request_cipher) {
-            Ok(value) => value,
-            Err(source) => {
-                recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")
-            }
-        };
+        let provider_requires_upstream_sse = request.upstream_requires_sse;
+        let custom_tool_function_binding = request.custom_tool_function_binding;
+        let namespace_identities = request.namespace_identities;
+        let transport_request = request.transport;
         let provider_protocol =
             match crate::hub_v1::provider_wire_protocol_for_selected_candidate(&selected.candidate)
             {

@@ -823,6 +823,7 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
                 V3AnthropicRelayRuntimeError::ExecutionControlRequest(error.to_string())
             })?;
     let mut refill = super::relay_runtime_core::V3RelayRefillCarrier {
+        request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         restore_plan: None,
         active_keys: None,
         request_execution_control,

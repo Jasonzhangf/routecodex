@@ -12977,32 +12977,53 @@ struct NestedHandoffCase {
 
 #[tokio::test]
 async fn issue4aeb668_refill_recovery_keeps_ordered_observations() {
-    assert_refill_round_observations(false, false).await;
+    assert_refill_round_observations(false, false, false, false).await;
 }
 
 #[tokio::test]
 async fn issue4aeb668_refill_exhaustion_keeps_prior_observations() {
-    assert_refill_round_observations(true, false).await;
+    assert_refill_round_observations(true, false, false, false).await;
 }
 
 #[tokio::test]
 async fn responses_relay_refill_does_not_resend_a_failed_identity() {
-    assert_refill_round_observations(false, true).await;
+    assert_refill_round_observations(false, true, false, false).await;
 }
 
 #[tokio::test]
 async fn responses_relay_refill_projects_only_the_final_error_after_exhaustion() {
-    assert_refill_round_observations(true, true).await;
+    assert_refill_round_observations(true, true, false, false).await;
 }
 
-async fn assert_refill_round_observations(exhausted: bool, relay: bool) {
-    type RefillObservationState = Arc<(Arc<Mutex<Vec<Value>>>, bool)>;
+#[tokio::test]
+async fn responses_refill_direct_to_relay_keeps_continuation_request() {
+    assert_refill_round_observations(false, false, true, false).await;
+}
+
+#[tokio::test]
+async fn responses_refill_relay_to_direct_keeps_continuation_request() {
+    assert_refill_round_observations(false, true, true, false).await;
+}
+
+#[tokio::test]
+async fn responses_streaming_refill_handoffs_deliver_both_rounds() {
+    assert_refill_round_observations(false, false, true, true).await;
+    assert_refill_round_observations(false, true, true, true).await;
+}
+
+async fn assert_refill_round_observations(
+    exhausted: bool,
+    relay: bool,
+    switch_mode: bool,
+    stream: bool,
+) {
+    type RefillObservationState = Arc<(Arc<Mutex<Vec<Value>>>, bool, bool)>;
 
     let _guard = TEST_LOCK.lock().await;
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(None);
     let home = TestHomeGuard::new("issue4aeb668-refill-observations");
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let state: RefillObservationState = Arc::new((calls.clone(), exhausted));
+    let state: RefillObservationState = Arc::new((calls.clone(), exhausted, stream));
     let app = Router::new().route("/v1/responses", post(
         |State(state): State<RefillObservationState>,
          axum::Json(body): axum::Json<Value>| async move {
@@ -13031,9 +13052,15 @@ async fn assert_refill_round_observations(exhausted: bool, relay: bool) {
                     "role":"assistant","status":"completed","content":[{"type":"output_text","text":model}]}],
                     "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}})
             };
-            Response::builder().status(if failed { 503 } else { 200 })
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&response).unwrap())).unwrap()
+            if state.2 && !failed {
+                let event = json!({"type":"response.completed","response":response});
+                Response::builder().status(200).header("content-type", "text/event-stream")
+                    .body(Body::from(format!("event: response.completed\ndata: {event}\n\ndata: [DONE]\n\n"))).unwrap()
+            } else {
+                Response::builder().status(if failed { 503 } else { 200 })
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&response).unwrap())).unwrap()
+            }
         }
     )).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13048,9 +13075,10 @@ async fn assert_refill_round_observations(exhausted: bool, relay: bool) {
             .unwrap();
     });
     std::env::set_var("V3_REFILL_OBSERVATIONS_KEY", "refill-observations-secret");
-    let process = if relay { "chat" } else { "direct" };
     let providers = ["first", "second", "last"]
         .map(|id| {
+            let provider_relay = if id == "last" && switch_mode { !relay } else { relay };
+            let process = if provider_relay { "chat" } else { "direct" };
             format!(
                 r#"
 [providers.{id}]
@@ -13106,7 +13134,7 @@ targets = [
     let root = format!("http://{}", handle.listeners[0].addr);
     let response = client
         .post(format!("{root}/v1/responses"))
-        .json(&json!({"model":"client-test","input":"issue4aeb668-refill","stream":false}))
+        .json(&json!({"model":"client-test","input":"issue4aeb668-refill","stream":stream}))
         .send()
         .await;
     let business = if exhausted {
@@ -13120,12 +13148,18 @@ targets = [
     } else {
         let response = response.expect("real refill recovery must deliver");
         assert_eq!(response.status(), 200);
-        Some(
-            response
-                .json::<Value>()
-                .await
-                .expect("real refill response body"),
-        )
+        if stream {
+            let body = response.text().await.expect("complete refill stream");
+            let completions = body.lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                .filter(|event| event["type"] == "response.completed")
+                .collect::<Vec<_>>();
+            assert_eq!(completions.len(), 1, "{body}");
+            Some(completions[0]["response"].clone())
+        } else {
+            Some(response.json::<Value>().await.expect("real refill response body"))
+        }
     };
     let logs: Value = client
         .get(format!("{root}/_routecodex/debug/logs"))
@@ -13171,11 +13205,14 @@ targets = [
         "actual execution/recovery sequence: {calls:?}"
     );
     if let Some(body) = business {
-        let output = body["output"].to_string();
-        assert!(
-            output.contains("wire-second") && output.contains("wire-last"),
-            "both real rounds must survive: {body}"
-        );
+        let output_texts = body["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.pointer("/content/0/text").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(output_texts, ["wire-second", "wire-last"], "{body}");
+        assert_eq!(body["usage"]["total_tokens"], 10, "{body}");
     }
     let transport = if relay {
         "V3ProviderReqOutbound09TransportRequest"
@@ -13186,8 +13223,35 @@ targets = [
         .as_array()
         .unwrap()
         .iter()
-        .filter(|event| event["node_id"] == transport)
+        .filter(|event| {
+            event["node_id"] == transport
+                || (switch_mode && event["node_id"] == if relay {
+                    "V3Transport13ResponsesHttpRequest"
+                } else {
+                    "V3ProviderReqOutbound09TransportRequest"
+                })
+        })
         .count();
+    if !exhausted {
+        let refill_captures = logs["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["node_id"] == "capture_client_json")
+            .count();
+        assert_eq!(refill_captures, 1, "one Capture for the newly generated refill: {logs}");
+        let refill_normalizations = logs["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["node_id"] == "normalize_request_losslessly:internal_followup")
+            .count();
+        assert_eq!(
+            refill_normalizations,
+            if switch_mode { 2 } else { 1 },
+            "Normalize must receive the refill origin in each execution mode: {logs}"
+        );
+    }
     assert_eq!(
         sends,
         if exhausted { 10 } else { 5 },

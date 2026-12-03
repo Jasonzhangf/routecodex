@@ -112,43 +112,34 @@ pub(crate) fn anthropic_messages_url(base_url: &str) -> String {
     format!("{}/v1/messages?beta=true", base_url.trim_end_matches('/'))
 }
 
-pub(crate) fn build_v3_provider_transport_request_for_protocol(
+#[cfg(test)]
+fn build_v3_provider_transport_request_for_protocol(
     provider_protocol: V3HubProviderWireProtocol,
     wire: V3Provider12ResponsesWirePayload,
     retain_request_cipher: bool,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    build_v3_provider_transport_request_with_trace(
-        provider_protocol,
-        wire,
-        Vec::new(),
-        retain_request_cipher,
-        None,
-    )
+    build_v3_provider_transport_request(provider_protocol, wire, Vec::new(), retain_request_cipher)
 }
 
-pub(super) fn build_v3_provider_transport_request_with_trace(
+pub(super) fn build_v3_provider_transport_request(
     provider_protocol: V3HubProviderWireProtocol,
     mut wire: V3Provider12ResponsesWirePayload,
     provider_headers: Vec<V3ProviderRequestHeader>,
     retain_request_cipher: bool,
-    trace: Option<&mut Vec<&'static str>>,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
     use crate::operation_runner::provider_request::RequestStage;
 
     let context = V3ProviderWireTransportContext::from_wire(&wire);
     let (body, mut transport) = RequestStage::Transport.run(
         std::mem::take(wire.body_mut()),
-        trace,
-        move |mut body| {
-            routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-                &mut body,
-                retain_request_cipher,
-            );
-            let mut transport = build_v3_provider_transport_request_from_parts(
+        None,
+        move |body| {
+            let mut transport = construct_provider_transport_request(
                 provider_protocol,
                 context,
                 body,
                 provider_headers,
+                retain_request_cipher,
             )?;
             Ok((std::mem::take(transport.body_mut()), transport))
         },
@@ -156,6 +147,40 @@ pub(super) fn build_v3_provider_transport_request_with_trace(
     )?;
     *transport.body_mut() = body;
     Ok(transport)
+}
+
+pub(crate) fn construct_provider_transport_request(
+    provider_protocol: V3HubProviderWireProtocol,
+    context: V3ProviderWireTransportContext,
+    mut body: serde_json::Value,
+    provider_headers: Vec<V3ProviderRequestHeader>,
+    retain_request_cipher: bool,
+) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
+        &mut body,
+        retain_request_cipher,
+    );
+    build_v3_provider_transport_request_from_parts(
+        provider_protocol,
+        context,
+        body,
+        provider_headers,
+    )
+}
+
+pub(crate) fn construct_direct_provider_transport(
+    provider_protocol: V3HubProviderWireProtocol,
+    mut wire: V3Provider12ResponsesWirePayload,
+    retain_request_cipher: bool,
+) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    let context = V3ProviderWireTransportContext::from_wire(&wire);
+    construct_provider_transport_request(
+        provider_protocol,
+        context,
+        std::mem::take(wire.body_mut()),
+        Vec::new(),
+        retain_request_cipher,
+    )
 }
 
 #[derive(Clone)]

@@ -200,6 +200,7 @@ pub fn execute_v3_p5_routing_runtime<R: V3ProviderAvailabilityReader>(
     }
     let standardized = match crate::operation_runner::normalize_v3_direct_request(
         raw,
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
         build_v3_req_04_standardized_responses_from_v3_server_03,
         |standardized| &mut standardized.body,
     ) {

@@ -3,14 +3,15 @@ use crate::hub_v1::V3AnthropicRelayClientHeader;
 use crate::kernel::direct_request_key_hooks::{
     apply_v3_direct_request_key_hook, V3DirectRequestKeyHookCatalog, V3DirectRequestProtocol,
 };
-use crate::kernel::V3DirectProtocolCodec;
 use crate::nodes::V3Server03HttpRequestRaw;
+use crate::operation_runner::provider_request::adjust_direct_provider_request;
 use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
+use crate::{V3DirectOutboundHooks, V3DirectProtocolCodec};
 use routecodex_v3_error::{V3ErrorSourceKind, V3InternalErrorCode};
 use routecodex_v3_provider_responses::{
     build_v3_provider_12_responses_wire_payload, V3Provider12ResponsesWirePayload,
-    V3ProviderResp14Raw, V3Transport13ResponsesHttpRequest,
+    V3ProviderResp14Raw,
 };
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use serde_json::Value;
@@ -46,6 +47,8 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
     type Standardized = V3Req04StandardizedAnthropic;
     type Policy = V3AnthropicDirect11Policy;
     type Control = Vec<V3AnthropicRelayClientHeader>;
+    type Projected = ();
+    type Compatible = ();
 
     const ENTRY_PROTOCOL: &'static str = "anthropic";
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol =
@@ -115,33 +118,48 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
         }
     }
 
-    fn run_request_projection(
-        policy: &Self::Policy,
-        request_key_catalog: &V3DirectRequestKeyHookCatalog,
-        _drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-        project_anthropic_direct_request(policy, request_key_catalog)
+    fn policy_body(policy: &Self::Policy) -> &Value {
+        &policy.request_body
     }
 
-    fn run_provider_transport(
-        wire: V3Provider12ResponsesWirePayload,
-        retain_request_cipher: bool,
-    ) -> crate::shared_parts::V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
-        crate::hub_v1::build_v3_provider_transport_request_for_protocol(
-            crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
-            wire,
-            retain_request_cipher,
-        )
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Transport13ResponsesHttpRequest",
-                "anthropic_provider_transport_error",
-                error,
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-            )
-            .map(|(_, source)| source)
-        })
+    fn request_hooks() -> V3DirectOutboundHooks<Self::Policy, (), ()> {
+        V3DirectOutboundHooks {
+            project: |body, policy, catalog, _| {
+                let mut catalog = *catalog;
+                project_anthropic_direct_standard_request(
+                    body,
+                    &policy.target.candidate,
+                    &mut catalog,
+                )
+                .map(|body| (body, ()))
+            },
+            compat: |body, (), policy, _| {
+                let (body, _) = adjust_direct_provider_request(
+                    body,
+                    &policy.target.candidate,
+                    crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
+                    None,
+                )
+                .map_err(anthropic_direct_compat_failure)?;
+                Ok((body, ()))
+            },
+            encode: |body, (), policy| {
+                encode_anthropic_direct_provider_wire(
+                    policy.request_id.clone(),
+                    &policy.target.candidate,
+                    &policy.client_headers,
+                    body,
+                )
+            },
+            transport: |wire, retain_request_cipher| {
+                crate::hub_v1::construct_direct_provider_transport(
+                    crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
+                    wire,
+                    retain_request_cipher,
+                )
+                .map_err(anthropic_direct_transport_failure)
+            },
+        }
     }
 
     fn provider_transport_handoff_scope(
@@ -260,26 +278,6 @@ fn merge_anthropic_client_headers(
     }
 }
 
-fn project_anthropic_direct_request(
-    policy: &V3AnthropicDirect11Policy,
-    request_key_catalog: &V3DirectRequestKeyHookCatalog,
-) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let candidate = &policy.target.candidate;
-    let (request_body, ()) =
-        crate::operation_runner::provider_request::project_v3_direct_provider_request(
-            policy.request_body.clone(),
-            {
-                let candidate = candidate.clone();
-                let mut catalog = *request_key_catalog;
-                move |body| {
-                    project_anthropic_direct_standard_request(body, &candidate, &mut catalog)
-                        .map(|body| (body, ()))
-                }
-            },
-        )?;
-    finish_anthropic_direct_provider_wire(policy, request_body)
-}
-
 fn project_anthropic_direct_standard_request(
     body: Value,
     candidate: &routecodex_v3_target::V3TargetCandidate,
@@ -312,30 +310,36 @@ fn project_anthropic_direct_standard_request(
         })
 }
 
-fn finish_anthropic_direct_provider_wire(
-    policy: &V3AnthropicDirect11Policy,
-    request_body: Value,
-) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let candidate = &policy.target.candidate;
-    let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
-        candidate.compatibility_profile.as_deref(),
-    );
-    let (request_body, _) = crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload(
-        request_body,
-        candidate,
-        crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
-        &profile,
+fn anthropic_direct_compat_failure(
+    error: crate::hub_v1::V3ProviderCompatError,
+) -> crate::shared_parts::V3DirectSourceError {
+    raise_v3_source_via_err01(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3AnthropicDirect11Policy",
+        "anthropic_direct_provider_compat_failed",
+        error.to_string(),
+        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
     )
-    .map_err(|error| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3AnthropicDirect11Policy",
-            "anthropic_direct_provider_compat_failed",
-            error.to_string(),
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-        )
-        .map(|(_, source)| source)
-    })?;
+    .map(|(_, source)| source)
+}
+
+fn anthropic_direct_transport_failure(error: String) -> crate::shared_parts::V3DirectSourceError {
+    raise_v3_source_via_err01(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3Transport13ResponsesHttpRequest",
+        "anthropic_provider_transport_error",
+        error,
+        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
+    )
+    .map(|(_, source)| source)
+}
+
+fn encode_anthropic_direct_provider_wire(
+    request_id: String,
+    candidate: &routecodex_v3_target::V3TargetCandidate,
+    headers: &[V3AnthropicRelayClientHeader],
+    body: Value,
+) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let mut target =
         crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
             raise_v3_source_via_err01(
@@ -347,25 +351,17 @@ fn finish_anthropic_direct_provider_wire(
             )
             .map(|(_, source)| source)
         })?;
-    merge_anthropic_client_headers(&mut target.headers, &policy.client_headers);
-    let request_id = policy.request_id.clone();
-    crate::operation_runner::provider_request::run_v3_encode_direct_provider_wire(
-        request_body,
-        move |body| {
-            build_v3_provider_12_responses_wire_payload(request_id, target, body).map_err(|error| {
-                raise_v3_source_via_err01(
-                    V3ErrorSourceKind::RuntimeFailure,
-                    "V3Provider12ResponsesWirePayload",
-                    "anthropic_direct_provider_wire_build_failed",
-                    error.to_string(),
-                    V3Err01SourceInput::Internal(
-                        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
-                    ),
-                )
-                .map(|(_, source)| source)
-            })
-        },
-    )
+    merge_anthropic_client_headers(&mut target.headers, headers);
+    build_v3_provider_12_responses_wire_payload(request_id, target, body).map_err(|error| {
+        raise_v3_source_via_err01(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3Provider12ResponsesWirePayload",
+            "anthropic_direct_provider_wire_build_failed",
+            error.to_string(),
+            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
+        )
+        .map(|(_, source)| source)
+    })
 }
 
 #[cfg(test)]
@@ -606,9 +602,10 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
         let policy = V3AnthropicDirectCodec::run_route(selected(), &standardized);
         assert_eq!(policy.client_headers, control);
 
-        let wire = project_anthropic_direct_request(
+        let wire = V3AnthropicDirectCodec::run_request_projection(
             &policy,
             &crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(),
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("project native anthropic request");
 

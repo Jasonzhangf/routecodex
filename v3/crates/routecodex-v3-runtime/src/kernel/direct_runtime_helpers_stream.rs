@@ -2368,6 +2368,8 @@ pub(crate) fn relay_handoff_output(
         node_trace: node_trace.clone(),
         error_chain: None,
         protocol_relay_handoff: Some(V3ResponsesProtocolRelayHandoff {
+            refill_request: None,
+            refill_prefix: Default::default(),
             active_keys,
             target,
             expanded,

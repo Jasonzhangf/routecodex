@@ -10,13 +10,14 @@ use crate::kernel::direct_request_key_hooks::{
 };
 use crate::kernel::v3_direct_protocol_codec::V3DirectResponseProjectionFuture;
 use crate::nodes::V3Server03HttpRequestRaw;
+use crate::operation_runner::provider_request::adjust_direct_provider_request;
 use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
-use crate::{V3DirectProtocolCodec, V3ToolThinkingTurnContext};
+use crate::{V3DirectOutboundHooks, V3DirectProtocolCodec, V3ToolThinkingTurnContext};
 use routecodex_v3_error::{V3ErrorSourceKind, V3InternalErrorCode};
 use routecodex_v3_provider_responses::{
     build_v3_provider_12_responses_wire_payload, V3Provider12ResponsesWirePayload,
-    V3ProviderResp14Raw, V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
+    V3ProviderResp14Raw, V3ResponsesStreamIntent,
 };
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use serde_json::Value;
@@ -54,6 +55,8 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
     type Standardized = V3Req04StandardizedGemini;
     type Policy = V3GeminiDirect11Policy;
     type Control = ();
+    type Projected = ();
+    type Compatible = ();
 
     const ENTRY_PROTOCOL: &'static str = "gemini";
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol =
@@ -126,102 +129,48 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
         }
     }
 
-    fn run_request_projection(
-        policy: &Self::Policy,
-        request_key_catalog: &V3DirectRequestKeyHookCatalog,
-        drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-        let candidate = &policy.target.candidate;
-        let (wire_body, ()) =
-            crate::operation_runner::provider_request::project_v3_direct_provider_request(
-                policy.request_body.clone(),
-                {
-                    let candidate = candidate.clone();
-                    let key_catalog = *request_key_catalog;
-                    let drop_context = drop_context.clone();
-                    move |body| {
-                        project_gemini_direct_standard_request(
-                            body,
-                            &candidate,
-                            &key_catalog,
-                            &drop_context,
-                        )
-                        .map(|body| (body, ()))
-                    }
-                },
-            )?;
-        let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
-            candidate.compatibility_profile.as_deref(),
-        );
-        let (wire_body, _) = crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload(
-            wire_body,
-            candidate,
-            crate::hub_v1::V3HubProviderWireProtocol::Gemini,
-            &profile,
-        )
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Req04StandardizedGemini",
-                "gemini_direct_provider_compat_failed",
-                error.to_string(),
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
-            )
-            .map(|(_, source)| source)
-        })?;
-        let target =
-            crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-                raise_v3_source_via_err01(
-                    V3ErrorSourceKind::RuntimeFailure,
-                    "V3Req04StandardizedGemini",
-                    "provider_auth_handle_missing",
-                    reason,
-                    V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
-                )
-                .map(|(_, source)| source)
-            })?;
-        let request_id = policy.request_id.clone();
-        let requested_stream = policy.requested_stream;
-        crate::operation_runner::provider_request::run_v3_encode_direct_provider_wire(
-            wire_body,
-            move |body| {
-                build_v3_provider_12_responses_wire_payload(request_id, target, body)
-                    .map(|wire| {
-                        wire.with_stream_intent(if requested_stream {
-                            V3ResponsesStreamIntent::Sse
-                        } else {
-                            V3ResponsesStreamIntent::Json
-                        })
-                    })
-                    .map_err(|error| {
-                        crate::hooks::build_v3_provider_error_source(
-                            "V3Provider12ResponsesWirePayload",
-                            error,
-                        )
-                    })
-            },
-        )
+    fn policy_body(policy: &Self::Policy) -> &Value {
+        &policy.request_body
     }
 
-    fn run_provider_transport(
-        wire: V3Provider12ResponsesWirePayload,
-        retain_request_cipher: bool,
-    ) -> crate::shared_parts::V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
-        crate::hub_v1::build_v3_provider_transport_request_for_protocol(
-            crate::hub_v1::V3HubProviderWireProtocol::Gemini,
-            wire,
-            retain_request_cipher,
-        )
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Req04StandardizedGemini",
-                "gemini_direct_provider_transport_error",
-                error,
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
-            )
-            .map(|(_, source)| source)
-        })
+    fn request_hooks() -> V3DirectOutboundHooks<Self::Policy, (), ()> {
+        V3DirectOutboundHooks {
+            project: |body, policy, key_catalog, drop_context| {
+                project_gemini_direct_standard_request(
+                    body,
+                    &policy.target.candidate,
+                    key_catalog,
+                    drop_context,
+                )
+                .map(|body| (body, ()))
+            },
+            compat: |body, (), policy, _| {
+                let (body, _) = adjust_direct_provider_request(
+                    body,
+                    &policy.target.candidate,
+                    crate::hub_v1::V3HubProviderWireProtocol::Gemini,
+                    None,
+                )
+                .map_err(gemini_direct_compat_failure)?;
+                Ok((body, ()))
+            },
+            encode: |body, (), policy| {
+                encode_gemini_direct_provider_wire(
+                    policy.request_id.clone(),
+                    &policy.target.candidate,
+                    policy.requested_stream,
+                    body,
+                )
+            },
+            transport: |wire, retain_request_cipher| {
+                crate::hub_v1::construct_direct_provider_transport(
+                    crate::hub_v1::V3HubProviderWireProtocol::Gemini,
+                    wire,
+                    retain_request_cipher,
+                )
+                .map_err(gemini_direct_transport_failure)
+            },
+        }
     }
 
     fn provider_transport_handoff_scope(
@@ -304,6 +253,51 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
     ) -> routecodex_v3_error::V3ProviderFailureSessionScope {
         standardized.failure_session_scope.clone()
     }
+}
+
+fn gemini_direct_compat_failure(
+    error: crate::hub_v1::V3ProviderCompatError,
+) -> crate::shared_parts::V3DirectSourceError {
+    gemini_direct_request_failure("gemini_direct_provider_compat_failed", error.to_string())
+}
+
+fn gemini_direct_transport_failure(error: String) -> crate::shared_parts::V3DirectSourceError {
+    gemini_direct_request_failure("gemini_direct_provider_transport_error", error)
+}
+
+fn gemini_direct_request_failure(
+    code: &'static str,
+    error: String,
+) -> crate::shared_parts::V3DirectSourceError {
+    raise_v3_source_via_err01(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3Req04StandardizedGemini",
+        code,
+        error,
+        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
+    )
+    .map(|(_, source)| source)
+}
+
+fn encode_gemini_direct_provider_wire(
+    request_id: String,
+    candidate: &routecodex_v3_target::V3TargetCandidate,
+    requested_stream: bool,
+    body: Value,
+) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    let target = crate::hub_v1::build_v3_direct_provider_target(candidate)
+        .map_err(|reason| gemini_direct_request_failure("provider_auth_handle_missing", reason))?;
+    build_v3_provider_12_responses_wire_payload(request_id, target, body)
+        .map(|wire| {
+            wire.with_stream_intent(if requested_stream {
+                V3ResponsesStreamIntent::Sse
+            } else {
+                V3ResponsesStreamIntent::Json
+            })
+        })
+        .map_err(|error| {
+            crate::hooks::build_v3_provider_error_source("V3Provider12ResponsesWirePayload", error)
+        })
 }
 
 fn project_gemini_direct_standard_request(

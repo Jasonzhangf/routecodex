@@ -14,6 +14,7 @@
 //! 中只实现一份。
 use crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use crate::nodes::{V3ChatDirect11Policy, V3Req04StandardizedChat};
+use crate::V3DirectOutboundHooks;
 use crate::{
     direct_response_hooks::V3DirectResponseCompatContext, operation_runner::V3Err01SourceInput,
     shared_parts::V3DirectSourceResult,
@@ -24,7 +25,7 @@ use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use std::future::Future;
 use std::pin::Pin;
 
-pub(crate) type V3DirectResponseProjectionFuture = Pin<
+pub type V3DirectResponseProjectionFuture = Pin<
     Box<
         dyn Future<Output = V3DirectSourceResult<crate::shared_parts::V3ProviderResponseProjection>>
             + Send,
@@ -55,8 +56,10 @@ pub(crate) fn build_direct_response_compat_context(
 
 pub trait V3DirectProtocolCodec {
     type Standardized;
-    type Policy;
+    type Policy: Clone + Send + Sync + 'static;
     type Control;
+    type Projected: Send + 'static;
+    type Compatible: Send + 'static;
 
     const ENTRY_PROTOCOL: &'static str;
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol;
@@ -76,6 +79,9 @@ pub trait V3DirectProtocolCodec {
         standardized: &Self::Standardized,
     ) -> &crate::hub_v1::V3ToolThinkingTurnContext;
     fn policy_target(policy: &Self::Policy) -> &V3Target10ConcreteProviderSelected;
+    fn policy_body(policy: &Self::Policy) -> &serde_json::Value;
+
+    fn request_hooks() -> V3DirectOutboundHooks<Self::Policy, Self::Projected, Self::Compatible>;
 
     fn run_route(
         selected: V3Target10ConcreteProviderSelected,
@@ -86,12 +92,22 @@ pub trait V3DirectProtocolCodec {
         policy: &Self::Policy,
         request_key_catalog: &V3DirectRequestKeyHookCatalog,
         drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload>;
+    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+        Self::request_hooks().run_wire(
+            Self::policy_body(policy).clone(),
+            policy,
+            request_key_catalog,
+            drop_context,
+        )
+    }
 
     fn run_provider_transport(
         wire: V3Provider12ResponsesWirePayload,
         retain_request_cipher: bool,
-    ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>;
+    ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>
+    {
+        Self::request_hooks().run_transport(wire, retain_request_cipher)
+    }
 
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,
@@ -199,6 +215,8 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
     type Standardized = V3Req04StandardizedChat;
     type Policy = V3ChatDirect11Policy;
     type Control = ();
+    type Projected = ();
+    type Compatible = ();
 
     const ENTRY_PROTOCOL: &'static str = "openai_chat";
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol =
@@ -243,24 +261,12 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
         crate::nodes::build_v3_chat_direct_11_policy_from_v3_target_10(selected, standardized)
     }
 
-    fn run_request_projection(
-        policy: &Self::Policy,
-        request_key_catalog: &V3DirectRequestKeyHookCatalog,
-        drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-        crate::hooks::chat_direct_request_projection_hook_with_key_catalog_and_drop_context(
-            policy,
-            request_key_catalog,
-            drop_context,
-        )
+    fn policy_body(policy: &Self::Policy) -> &serde_json::Value {
+        &policy.request_body
     }
 
-    fn run_provider_transport(
-        wire: V3Provider12ResponsesWirePayload,
-        retain_request_cipher: bool,
-    ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>
-    {
-        crate::hooks::chat_direct_provider_transport_hook(wire, retain_request_cipher)
+    fn request_hooks() -> V3DirectOutboundHooks<Self::Policy, (), ()> {
+        crate::hooks::chat_direct_outbound_hooks()
     }
 
     fn provider_transport_handoff_scope(

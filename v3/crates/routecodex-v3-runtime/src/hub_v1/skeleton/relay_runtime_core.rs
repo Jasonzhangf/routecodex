@@ -16,8 +16,10 @@ use super::relay_runtime_shared::{
 use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
 use crate::operation_runner::plan_execution::{
-    V3PlanExecutionModePolicy, V3PlanExecutionStop, V3PlanExecutionTargetSource,
+    prepare_attempt_planning, V3PlanExecutionModePolicy, V3PlanExecutionStop,
+    V3PlanExecutionTargetSource,
 };
+use crate::operation_runner::provider_request::run_provider_request_outbound;
 use crate::provider_failure_runtime_policy::{
     v3_relay_provider_policy_now_epoch_ms, v3_relay_provider_target_selection_sample,
     V3ProviderFailureRuntimeHealth, V3RelayProviderFailurePolicyContext,
@@ -441,6 +443,7 @@ pub(crate) struct V3RelayChatProcessRound {
 /// 因此连续续杯额度不会在轮间被重置。骨架只写 `round`，调用方只读它并决定是否
 /// 发起下一次执行。
 pub(crate) struct V3RelayRefillCarrier {
+    pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
     pub(crate) restore_plan:
         Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
@@ -485,11 +488,12 @@ pub(crate) fn build_v3_relay_chat_process_round(
     }
 }
 
-pub(crate) struct V3RelayRequestOutboundGraphResult {
+pub(crate) struct V3RelayRequestOutboundGraphResult<
+    T = routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
+> {
     pub(crate) restore_plan:
         Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
-    pub(crate) transport_request:
-        routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
+    pub(crate) transport_request: T,
     pub(crate) opencode_zen_tcm_bridge:
         Option<provider_compat_core::opencode_zen_tcm::OpencodeZenTcmBridgeBinding>,
     pub(crate) custom_tool_function_binding:
@@ -519,24 +523,14 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     header_overrides: Vec<V3ProviderRequestHeader>,
     trace: &mut Vec<&'static str>,
 ) -> Result<V3RelayRequestOutboundGraphResult, V3RelayRequestGraphError> {
-    crate::operation_runner::initialize_v3_operation_runner_graphs()
-        .map_err(|error| V3RelayRequestGraphError::Target(error.to_string()))?;
-
-    let req07 = super::build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(
-        req06,
-        provider_wire_protocol,
-    )
-    .map_err(|error| V3RelayRequestGraphError::Projection(error))?;
-    trace.push("V3HubReqOutbound07ProviderSemantic");
-
+    let input = req06.previous.governed_payload().clone();
+    // This lookup only carries manifest data. The Compat stage consumes its
+    // result after projection, preserving the first failure and typed owner.
     let target = super::relay_runtime_shared::provider_target(
         manifest,
-        req07.selected_target(),
+        &req06.selected_target,
         expected_provider_type,
-    )
-    .map_err(V3RelayRequestGraphError::Target)?;
-    let upstream_requires_sse =
-        super::v3_provider_profile_requires_upstream_sse(target.compatibility_profile.as_deref());
+    );
     let stream_intent = (provider_wire_protocol == super::V3HubProviderWireProtocol::Gemini)
         .then_some(match transport_intent {
             super::V3HubTransportIntent::Json => {
@@ -548,42 +542,110 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
         });
 
     let observe = manifest.debug.snapshots || manifest.debug.codex_samples;
-    let req_compat = super::provider_req_compat_06_drop::record_projected_drops(
-        drop_context,
-        super::build_provider_req_compat_06_with_trace(req07, observe.then_some(&mut *trace))
-            .map_err(V3RelayRequestGraphError::Compat)?,
+    let drop_context = drop_context.clone();
+    let request_id = request_id.to_string();
+    let mut graph_trace = Vec::new();
+    let output = run_provider_request_outbound(
+        input,
+        move |payload| {
+            let mut request =
+                super::project_relay_provider_request(req06, provider_wire_protocol, payload)
+                    .map_err(V3RelayRequestGraphError::Projection)?;
+            let payload =
+                Arc::unwrap_or_clone(std::mem::take(&mut request.standard_provider_payload.0));
+            Ok((payload, request))
+        },
+        move |payload, request| {
+            let target = target.map_err(V3RelayRequestGraphError::Target)?;
+            let projected = super::adjust_relay_provider_request(request, payload)
+                .map_err(V3RelayRequestGraphError::Compat)?;
+            let mut request = super::provider_req_compat_06_drop::record_projected_drops(
+                &drop_context,
+                projected,
+            );
+            let payload = Arc::unwrap_or_clone(std::mem::take(&mut request.payload.0));
+            Ok((payload, (request, target)))
+        },
+        move |payload, (mut request, target)| {
+            let restore_plan = request.restore_plan.take();
+            let opencode_zen_tcm_bridge = request.opencode_zen_tcm_bridge.take();
+            let custom_tool_function_binding = request.custom_tool_function_binding().cloned();
+            let namespace_registry = request.namespace_registry.clone();
+            let upstream_requires_sse = super::v3_provider_profile_requires_upstream_sse(
+                target.compatibility_profile.as_deref(),
+            );
+            let mut wire = super::encode_relay_provider_wire(
+                request,
+                request_id,
+                target,
+                stream_intent,
+                payload,
+            )
+            .map_err(V3RelayRequestGraphError::Wire)?;
+            let payload = std::mem::take(wire.wire.body_mut());
+            Ok((
+                payload,
+                V3RelayRequestOutboundGraphResult {
+                    restore_plan,
+                    transport_request: wire,
+                    opencode_zen_tcm_bridge,
+                    custom_tool_function_binding,
+                    namespace_registry,
+                    upstream_requires_sse,
+                },
+            ))
+        },
+        move |payload, output| {
+            let V3RelayRequestOutboundGraphResult {
+                transport_request: wire,
+                restore_plan,
+                opencode_zen_tcm_bridge,
+                custom_tool_function_binding,
+                namespace_registry,
+                upstream_requires_sse,
+            } = output;
+            let context = super::provider_compat_shared::V3ProviderWireTransportContext::from_wire(
+                &wire.wire,
+            );
+            let mut transport_request =
+                super::provider_compat_shared::construct_provider_transport_request(
+                    wire.protocol,
+                    context,
+                    payload,
+                    header_overrides,
+                    true,
+                )
+                .map_err(V3RelayRequestGraphError::Transport)?;
+            let payload = std::mem::take(transport_request.body_mut());
+            Ok((
+                payload,
+                V3RelayRequestOutboundGraphResult {
+                    transport_request,
+                    restore_plan,
+                    opencode_zen_tcm_bridge,
+                    custom_tool_function_binding,
+                    namespace_registry,
+                    upstream_requires_sse,
+                },
+            ))
+        },
+        V3RelayRequestGraphError::Target,
+        Some(&mut graph_trace),
     );
-    trace.push("ProviderReqCompat06ProviderCompat");
-    let restore_plan = req_compat.restore_plan.clone();
-    let opencode_zen_tcm_bridge = req_compat.opencode_zen_tcm_bridge.clone();
-    let custom_tool_function_binding = req_compat.custom_tool_function_binding().cloned();
-    let namespace_registry = req_compat.namespace_registry.clone();
-
-    let req08 = super::build_v3_provider_req_outbound_08_with_trace(
-        req_compat,
-        request_id,
-        target,
-        stream_intent,
-        observe.then_some(&mut *trace),
-    )
-    .map_err(V3RelayRequestGraphError::Wire)?;
-    trace.push("V3ProviderReqOutbound08WirePayload");
-
-    let transport_request = super::build_v3_provider_req_outbound_09_with_trace(
-        req08,
-        header_overrides,
-        observe.then_some(&mut *trace),
-    )
-    .map_err(V3RelayRequestGraphError::Transport)?;
-
-    Ok(V3RelayRequestOutboundGraphResult {
-        restore_plan,
-        transport_request,
-        opencode_zen_tcm_bridge,
-        custom_tool_function_binding,
-        namespace_registry,
-        upstream_requires_sse,
-    })
+    for stage in graph_trace {
+        if observe {
+            trace.push(stage);
+        }
+        match stage {
+            "project_standard_provider_request" => trace.push("V3HubReqOutbound07ProviderSemantic"),
+            "adjust_provider_private_request" => trace.push("ProviderReqCompat06ProviderCompat"),
+            "encode_provider_wire" => trace.push("V3ProviderReqOutbound08WirePayload"),
+            _ => {}
+        }
+    }
+    let (payload, mut output) = output?;
+    *output.transport_request.body_mut() = payload;
+    Ok(output)
 }
 
 pub(crate) enum V3RelayResponseGraphInput {
@@ -1071,7 +1133,11 @@ where
     let req01 = build_v3_hub_req_inbound_01_client_raw(
         payload,
         C::ENTRY_PROTOCOL,
-        V3HubInvocationSource::Client,
+        if refill.request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup {
+            V3HubInvocationSource::Refill
+        } else {
+            V3HubInvocationSource::Client
+        },
         transport_intent,
     );
     trace.push("V3HubReqInbound01ClientRaw");
@@ -1102,7 +1168,7 @@ where
         },
     };
     use crate::operation_runner::{V3RelayRequestIngressError, V3ResolveTargetOperatorError};
-    let (mut req02, resolved_target) = match crate::operation_runner::run_v3_relay_request_ingress(
+    let (req02, resolved_target) = match crate::operation_runner::run_v3_relay_request_ingress(
         req01,
         |request| {
             C::validate_client_payload(&request.payload.0)?;
@@ -1145,36 +1211,36 @@ where
     };
     // Reuse the incoming absolute deadline, including during initial planning.
     let mut request_execution_control = refill.request_execution_control.clone();
-    let target_resolved_request =
-        Arc::unwrap_or_clone(std::mem::take(&mut req02.previous.payload.0));
-    let (execution_planned_request, initial_plan) =
+    let plan = prepare_attempt_planning(
+        manifest,
+        target_source,
+        &failure_session_scope,
+        &provider_health,
+        active_keys.clone(),
+        &failed_candidates,
+        v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
+        deterministic_sample,
+        retry_selected
+            .take()
+            .map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
+        V3PlanExecutionModePolicy::RelayOnly {
+            entry_protocol: C::ENTRY_PROTOCOL,
+        },
+    );
+    let (initial_plan, request_outcome) =
         match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
             request_execution_control
                 .attempt_budget()
                 .residence_deadline(),
-            crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
-                request_execution_control.attempt_budget(),
-                target_resolved_request,
-                manifest,
-                target_source,
-                &failure_session_scope,
-                &provider_health,
-                active_keys.clone(),
-                &failed_candidates,
-                &failed_candidates.busy_candidates,
-                v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
-                deterministic_sample,
-                allow_exhaustion_rescue_probe,
-                retry_selected.take().map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
-                V3PlanExecutionModePolicy::RelayOnly {
-                    entry_protocol: C::ENTRY_PROTOCOL,
-                },
-            ),
+            async move { plan_and_govern_relay_request(req02, request_hook_profile, None, plan) },
         )
         .await
         {
             Ok(plan) => plan,
-            Err(stop) => {
+            Err(V3RelayRequestPlanningError::Govern(error)) => {
+                return Err(V3RelayCoreError::Target(error.to_string()));
+            }
+            Err(V3RelayRequestPlanningError::Plan(stop)) => {
                 let failure = map_relay_plan_stop_to_failure::<C>(
                     stop,
                     &mut request_execution_control,
@@ -1187,14 +1253,10 @@ where
                 ));
             }
         };
-    req02.previous.payload.0 = std::sync::Arc::new(execution_planned_request);
     let retained_expanded = initial_plan.expanded;
     failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
     let planned_execution_mode = initial_plan.execution_mode;
     let mut initial_admitted = Some(initial_plan.selected);
-    let request_outcome = compile_v3_hub_relay_request_hooks()
-        .run_from_normalized(req02, &request_hook_profile)
-        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
     trace.push("V3HubReqChatProcess04Governed");
     let request_tool_thinking_enabled = request_outcome.tool_thinking_enabled();
     let req04 = request_outcome.into_governed();
@@ -2805,6 +2867,7 @@ where
         .map(|handoff| std::mem::take(&mut handoff.provider_failure_events))
         .unwrap_or_default();
     let mut carrier = V3RelayRefillCarrier {
+        request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         restore_plan: None,
         active_keys: initial_handoff
             .as_ref()
@@ -2876,7 +2939,14 @@ where
                                 &round.finalized_response,
                             ),
                         );
-                    payload = next_payload;
+                    (payload, carrier.request_origin_kind) = crate::operation_runner::capture_refill_client_json(
+                        next_payload,
+                        request_id,
+                        carrier.request_execution_control.refill_used(),
+                    )
+                    .map_err(|error| {
+                        (V3RelayCoreError::StaticRegistry(error.to_string()), failure_events.clone())
+                    })?;
                     continued = true;
                 }
             }

@@ -727,6 +727,7 @@ async fn refill_chat_relay_entry_bounded_refill_public() {
         source_summary_wire(false, "CHAT_RELAY_SECOND"),
         EntryOptions {
             attempt_bodies: vec![refill_round_wire(false, "CHAT_RELAY_FIRST")],
+            capture_client_response: true,
             // `EntryOptions::default()` pins `Some(0)`; this test runs the
             // compiled policy, which is the real production default.
             refill_max: None,
@@ -750,7 +751,33 @@ async fn refill_chat_relay_entry_bounded_refill_public() {
     while let Ok(body) = captures.try_recv() {
         captured.push(body);
     }
+    handle.wait_for_codex_sample_persistence().await.unwrap();
+    let port = handle.listeners[0].addr.port();
+    let sample_dir = routecodex_v3_debug::resolve_v3_codex_samples_root()
+        .unwrap()
+        .join(routecodex_v3_debug::format_v3_codex_sample_endpoint_dir(
+            "openai_chat",
+            "/v1/chat/completions",
+        ))
+        .join("ports")
+        .join(port.to_string());
+    let sample_path = std::fs::read_dir(sample_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("response.json"))
+        .find(|path| path.is_file())
+        .expect("client response sample for the isolated Chat Relay request");
+    let sample: Value = serde_json::from_slice(&std::fs::read(sample_path).unwrap()).unwrap();
     stop_entry(handle, shutdown).await;
+    assert_eq!(
+        sample["node_trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| node.as_str() == Some("normalize_request_losslessly:internal_followup"))
+            .count(),
+        1,
+        "the Chat Relay continuation must normalize with the captured refill origin: {sample}"
+    );
     assert_eq!(
         captured.len(),
         2,
@@ -6056,6 +6083,7 @@ async fn consume_response(result: Result<reqwest::Response, reqwest::Error>) -> 
 }
 
 struct EntryOptions {
+    capture_client_response: bool,
     memory_project_root: Option<std::path::PathBuf>,
     health_enabled: bool,
     status_override: Option<StatusCode>,
@@ -6083,6 +6111,7 @@ struct EntryOptions {
 impl Default for EntryOptions {
     fn default() -> Self {
         Self {
+            capture_client_response: false,
             memory_project_root: None,
             health_enabled: false,
             status_override: None,
@@ -6200,6 +6229,7 @@ async fn start_entry_configured(
     oneshot::Sender<()>,
 ) {
     let EntryOptions {
+        capture_client_response,
         memory_project_root,
         health_enabled,
         status_override,
@@ -6368,6 +6398,12 @@ targets = [{{ kind = "provider_model", provider = "test", model = "{model_key}"{
         manifest.debug.snapshots = true;
         manifest.debug.codex_samples = true;
         manifest.debug.full_codex_sampling = true;
+    }
+    if capture_client_response {
+        manifest.debug.snapshots = true;
+        manifest.debug.codex_samples = true;
+        manifest.debug.full_codex_sampling = true;
+        manifest.debug.snapshot_stages = Some("client-response".into());
     }
     let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
     (

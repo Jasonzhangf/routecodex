@@ -97,9 +97,10 @@ pub use precompiled::{
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
     V3OperationGraph,
 };
-pub(crate) use request_ingress::normalize_v3_direct_request;
+pub(crate) use request_ingress::{
+    normalize_v3_direct_request, run_v3_direct_request_ingress, V3DirectRequestIngressError,
+};
 pub(crate) use resolve_target::{
-    run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
     V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
 };
 
@@ -569,32 +570,18 @@ pub fn execute_v3_operation_runner_request_capture_client_json_with_origin(
     request_graph_entry()?.capture_client_json_with_origin(payload, origin)
 }
 
-pub(crate) fn execute_v3_operation_runner_request_project_standard_provider_request(
+pub(crate) fn capture_refill_client_json(
     payload: Value,
-    entry_protocol: crate::hub_v1::V3HubEntryProtocol,
-    transport_intent: crate::hub_v1::V3HubTransportIntent,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-    selected_target: routecodex_v3_target::V3TargetCandidate,
-) -> Result<crate::hub_v1::V3HubReqOutbound07StandardProjection, OperationRunnerError> {
-    let (payload, mut projection) = provider_request::RequestStage::Project.run(
-        payload,
-        None,
-        move |payload| {
-            let mut projection =
-                crate::hub_v1::project_v3_operation_runner_standard_provider_request(
-                    &payload,
-                    entry_protocol,
-                    transport_intent,
-                    provider_protocol,
-                    &selected_target,
-                )
-                .map_err(OperationRunnerError::new)?;
-            Ok((std::mem::take(&mut projection.payload), projection))
-        },
-        OperationRunnerError::new,
+    request_id: &str,
+    round: u32,
+) -> Result<(Value, V3RequestOriginKind), OperationRunnerError> {
+    let origin = V3RequestOrigin::new(
+        request_id,
+        format!("{request_id}-refill-{round}"),
+        V3RequestOriginKind::InternalFollowup,
     )?;
-    projection.payload = payload;
-    Ok(projection)
+    let captured = execute_v3_operation_runner_request_capture_client_json_with_origin(payload, &origin)?;
+    Ok((captured, origin.origin_kind))
 }
 
 #[cfg(test)]

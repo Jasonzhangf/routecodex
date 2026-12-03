@@ -95,6 +95,8 @@ pub struct V3ResponsesProtocolDirectHandoff {
 /// or Direct handoff. Grouped so the call sites stay compact.
 #[derive(Clone, Default)]
 pub struct V3ResponsesRelayRuntimeSeeds {
+    pub request_origin_kind: Option<crate::operation_runner::V3RequestOriginKind>,
+    pub(crate) refill_prefix: crate::kernel::V3ResponsesRefillPrefix,
     pub request_purpose: Option<crate::nodes::V3RequestPurpose>,
     /// Actual client identity headers for this request. Provider-declared
     /// headers retain precedence when the transport request merges them.

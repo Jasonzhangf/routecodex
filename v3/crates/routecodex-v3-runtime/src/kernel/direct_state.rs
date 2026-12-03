@@ -148,6 +148,8 @@ struct V3ResponsesDirectRuntimeCoreState {
     allow_exhaustion_rescue_probe: bool,
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_protocol_decision: Option<V3Execution11ProtocolDecision>,
+    initial_standardized_request: Option<V3Req04StandardizedResponses>,
+    request_origin_kind: crate::operation_runner::V3RequestOriginKind,
     // Candidate set from the Server-side protocol plan; always set together
     // with initial_selected_target so in-Target reselection keeps working
     // when routing was preplanned.
@@ -176,6 +178,8 @@ impl V3ResponsesDirectRuntimeCoreState {
             allow_exhaustion_rescue_probe: true,
             initial_selected_target: None,
             initial_protocol_decision: None,
+            initial_standardized_request: None,
+            request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
             initial_expanded: None,
             initial_request_local_excluded_candidates: BTreeMap::new(),
             initial_request_local_busy_candidates: BTreeSet::new(),
@@ -239,6 +243,7 @@ impl V3ResponsesDirectRuntimeCoreState {
     }
 
     fn with_initial_plan(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
+        self.initial_standardized_request = plan.native_ingress.clone();
         self.initial_selected_target = Some(plan.decision.target.clone());
         self.initial_protocol_decision = Some(plan.decision.clone());
         self.initial_expanded = Some(plan.expanded.clone());
@@ -289,6 +294,9 @@ pub struct V3ResponsesDirectRuntimeOutput {
 
 #[derive(Debug)]
 pub struct V3ResponsesProtocolRelayHandoff {
+    /// The captured refill when the current round differs from the client input.
+    pub refill_request: Option<(serde_json::Value, crate::operation_runner::V3RequestOriginKind)>,
+    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
     pub active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
@@ -305,6 +313,8 @@ pub struct V3ResponsesProtocolRelayHandoff {
 impl V3ResponsesProtocolRelayHandoff {
     pub fn relay_runtime_seeds(&self) -> crate::V3ResponsesRelayRuntimeSeeds {
         crate::V3ResponsesRelayRuntimeSeeds {
+            request_origin_kind: self.refill_request.as_ref().map(|(_, origin)| *origin),
+            refill_prefix: self.refill_prefix.clone(),
             active_keys: self.active_keys.clone(),
             route_policy_pending: self.route_policy_pending.clone(),
             route_policy_scope: self.route_policy_scope.clone(),
@@ -316,8 +326,20 @@ impl V3ResponsesProtocolRelayHandoff {
     }
 }
 
+/// Accepted prior rounds waiting for the final Responses projection.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct V3ResponsesRefillPrefix {
+    pub(crate) items: Vec<serde_json::Value>,
+    pub(crate) usage: Option<crate::hub_v1::V3RuntimeUsageSummary>,
+}
+
 #[derive(Debug, Clone)]
 pub struct V3ResponsesProtocolExecutionPlan {
+    pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
+    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
+    /// Native Normalize output from HTTP preplanning. Relay handoffs have no
+    /// native output and leave this unset; Direct normalizes their raw input.
+    pub(crate) native_ingress: Option<V3Req04StandardizedResponses>,
     pub decision: V3Execution11ProtocolDecision,
     pub node_trace: Vec<&'static str>,
     // Candidate set expanded at Target09 during planning; carried so the

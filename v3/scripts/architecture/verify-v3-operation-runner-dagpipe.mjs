@@ -1361,12 +1361,16 @@ if (!captureSlice) {
 const requestNodesById = new Map((requestGraph.nodes ?? []).map((node) => [node.id, node]));
 const runtimeSource = 'v3/crates/routecodex-v3-runtime/src';
 const directRequestBindings = [
-  ['normalize_request_losslessly', 'normalize_v3_direct_request',
+  ['normalize_request_losslessly', 'run_v3_direct_request_ingress',
     ['kernel.rs', 'kernel/v3_direct_core.rs', 'kernel/direct_protocol_plan.rs']],
   ['govern_chat_request', 'govern_v3_direct_request',
     ['hooks.rs', 'kernel/v3_direct_protocol_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
-  ['project_standard_provider_request', 'project_v3_direct_provider_request',
-    ['hooks.rs', 'kernel/v3_direct_anthropic_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
+  ['project_standard_provider_request', 'run_direct_provider_request_outbound',
+    [
+      ['hooks.rs', '(self.request_hooks)().run('],
+      ['kernel/v3_direct_core.rs', 'C::request_hooks().run('],
+      'operation_runner/provider_request.rs',
+    ]],
 ];
 const requestStages = requestChain?.entry_contract?.candidate_stage_bindings?.request_stages ?? [];
 for (const [node, symbol, callers] of directRequestBindings) {
@@ -1376,11 +1380,12 @@ for (const [node, symbol, callers] of directRequestBindings) {
     continue;
   }
   for (const caller of callers) {
-    const rel = `${runtimeSource}/${caller}`;
+    const [source, call] = Array.isArray(caller) ? caller : [caller, symbol + '('];
+    const rel = `${runtimeSource}/${source}`;
     const file = path.join(root, rel);
     if (!binding.direct_callers?.includes(rel)
         || !fs.existsSync(file)
-        || !fs.readFileSync(file, 'utf8').includes(`${symbol}(`)) {
+        || !fs.readFileSync(file, 'utf8').includes(call)) {
       failures.push(`${rel}: Direct request must call ${symbol} for ${node}`);
     }
   }

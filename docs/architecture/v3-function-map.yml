@@ -1603,7 +1603,7 @@ features:
     builder_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
   - node: V3ProviderReqOutbound09TransportRequest
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
-    builder_symbol: build_v3_provider_req_outbound_09_with_trace
+    builder_symbol: build_v3_provider_req_outbound_09_transport_from_wire
     output_type: V3Transport13ResponsesHttpRequest
     output_type_file: v3/crates/routecodex-v3-provider-responses/src/transport.rs
   - node: V3ProviderRespInbound01Raw
@@ -1685,7 +1685,7 @@ features:
   - build_v3_hub_req_outbound_07_from_v3_hub_req_target_06
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - build_v3_provider_req_outbound_08_wire_from_compat_06
-  - build_v3_provider_req_outbound_09_with_trace
+  - build_v3_provider_req_outbound_09_transport_from_wire
   - build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
   - build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
   - build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02
@@ -6576,7 +6576,7 @@ features:
   - normalize_v3_operation_runner_request_losslessly
   - project_v3_operation_runner_standard_provider_request
   - run_v3_single_node_operator
-  - run_v3_resolve_target_operator
+  - run_v3_direct_request_ingress
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - build_v3_provider_req_outbound_08_wire_from_compat_06
   - build_v3_provider_req_outbound_09_transport_from_wire
