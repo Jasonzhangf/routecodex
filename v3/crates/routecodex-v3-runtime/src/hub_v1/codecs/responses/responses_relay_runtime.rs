@@ -281,7 +281,9 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             payload: payload.clone(),
             ..input.clone()
         };
-        let invocation_source = if request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup {
+        let invocation_source = if request_origin_kind
+            == crate::operation_runner::V3RequestOriginKind::InternalFollowup
+        {
             V3HubInvocationSource::Refill
         } else {
             V3HubInvocationSource::Client
@@ -339,14 +341,15 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                         if let Some(observability) = output.observability.as_mut() {
                             accumulated_failures.append(&mut observability.provider_failure_events);
                         }
-                        (payload, request_origin_kind) = crate::operation_runner::capture_refill_client_json(
-                            next_payload,
-                            &input.request_id,
-                            control.refill_used(),
-                        )
-                        .map_err(|error| {
-                            V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string())
-                        })?;
+                        (payload, request_origin_kind) =
+                            crate::operation_runner::capture_refill_client_json(
+                                next_payload,
+                                &input.request_id,
+                                control.refill_used(),
+                            )
+                            .map_err(|error| {
+                                V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string())
+                            })?;
                         accumulated_trace.push("capture_client_json");
                         rounds += 1;
                         continue;

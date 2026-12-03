@@ -580,7 +580,8 @@ pub(crate) fn capture_refill_client_json(
         format!("{request_id}-refill-{round}"),
         V3RequestOriginKind::InternalFollowup,
     )?;
-    let captured = execute_v3_operation_runner_request_capture_client_json_with_origin(payload, &origin)?;
+    let captured =
+        execute_v3_operation_runner_request_capture_client_json_with_origin(payload, &origin)?;
     Ok((captured, origin.origin_kind))
 }
 

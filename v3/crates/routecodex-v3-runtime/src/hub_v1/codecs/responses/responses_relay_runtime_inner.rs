@@ -573,7 +573,9 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         request_payload: (*original_client_payload).clone(),
                         plan: V3ResponsesProtocolExecutionPlan {
                             refill_prefix: Default::default(),
-                            request_origin_kind: if invocation_source == V3HubInvocationSource::Refill {
+                            request_origin_kind: if invocation_source
+                                == V3HubInvocationSource::Refill
+                            {
                                 crate::operation_runner::V3RequestOriginKind::InternalFollowup
                             } else {
                                 crate::operation_runner::V3RequestOriginKind::ClientEntry

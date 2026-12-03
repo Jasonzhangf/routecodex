@@ -13077,7 +13077,11 @@ async fn assert_refill_round_observations(
     std::env::set_var("V3_REFILL_OBSERVATIONS_KEY", "refill-observations-secret");
     let providers = ["first", "second", "last"]
         .map(|id| {
-            let provider_relay = if id == "last" && switch_mode { !relay } else { relay };
+            let provider_relay = if id == "last" && switch_mode {
+                !relay
+            } else {
+                relay
+            };
             let process = if provider_relay { "chat" } else { "direct" };
             format!(
                 r#"
@@ -13150,7 +13154,8 @@ targets = [
         assert_eq!(response.status(), 200);
         if stream {
             let body = response.text().await.expect("complete refill stream");
-            let completions = body.lines()
+            let completions = body
+                .lines()
                 .filter_map(|line| line.strip_prefix("data: "))
                 .filter_map(|data| serde_json::from_str::<Value>(data).ok())
                 .filter(|event| event["type"] == "response.completed")
@@ -13158,7 +13163,12 @@ targets = [
             assert_eq!(completions.len(), 1, "{body}");
             Some(completions[0]["response"].clone())
         } else {
-            Some(response.json::<Value>().await.expect("real refill response body"))
+            Some(
+                response
+                    .json::<Value>()
+                    .await
+                    .expect("real refill response body"),
+            )
         }
     };
     let logs: Value = client
@@ -13225,11 +13235,13 @@ targets = [
         .iter()
         .filter(|event| {
             event["node_id"] == transport
-                || (switch_mode && event["node_id"] == if relay {
-                    "V3Transport13ResponsesHttpRequest"
-                } else {
-                    "V3ProviderReqOutbound09TransportRequest"
-                })
+                || (switch_mode
+                    && event["node_id"]
+                        == if relay {
+                            "V3Transport13ResponsesHttpRequest"
+                        } else {
+                            "V3ProviderReqOutbound09TransportRequest"
+                        })
         })
         .count();
     if !exhausted {
@@ -13239,7 +13251,10 @@ targets = [
             .iter()
             .filter(|event| event["node_id"] == "capture_client_json")
             .count();
-        assert_eq!(refill_captures, 1, "one Capture for the newly generated refill: {logs}");
+        assert_eq!(
+            refill_captures, 1,
+            "one Capture for the newly generated refill: {logs}"
+        );
         let refill_normalizations = logs["logs"]
             .as_array()
             .unwrap()

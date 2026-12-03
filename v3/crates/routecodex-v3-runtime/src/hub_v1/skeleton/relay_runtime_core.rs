@@ -1133,7 +1133,9 @@ where
     let req01 = build_v3_hub_req_inbound_01_client_raw(
         payload,
         C::ENTRY_PROTOCOL,
-        if refill.request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup {
+        if refill.request_origin_kind
+            == crate::operation_runner::V3RequestOriginKind::InternalFollowup
+        {
             V3HubInvocationSource::Refill
         } else {
             V3HubInvocationSource::Client
