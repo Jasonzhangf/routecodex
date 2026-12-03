@@ -50,25 +50,18 @@ pub(crate) enum RequestStage {
     Transport,
 }
 
-pub(crate) fn project_v3_direct_provider_request(
+pub(crate) fn project_v3_direct_provider_request<T: Send + 'static>(
     payload: Value,
-    project: impl FnOnce(Value) -> V3DirectSourceResult<Value> + Send + 'static,
-) -> V3DirectSourceResult<Value> {
-    RequestStage::Project
-        .run(
-            payload,
-            None,
-            move |body| project(body).map(|body| (body, ())),
-            |error| {
-                direct_plain_error(
-                    V3ErrorSourceKind::RuntimeFailure,
-                    "V3RequestProjection",
-                    "provider_request_projection_operator_failed",
-                    error,
-                )
-            },
+    project: impl FnOnce(Value) -> V3DirectSourceResult<(Value, T)> + Send + 'static,
+) -> V3DirectSourceResult<(Value, T)> {
+    RequestStage::Project.run(payload, None, project, |error| {
+        direct_plain_error(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3RequestProjection",
+            "provider_request_projection_operator_failed",
+            error,
         )
-        .map(|(body, ())| body)
+    })
 }
 
 pub(crate) fn govern_v3_direct_request<T: Send + 'static>(

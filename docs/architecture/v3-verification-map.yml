@@ -4600,8 +4600,8 @@ features:
   - both Relay paths run normalization and target resolution in one canonical ingress segment. Direct retains its native normalization and calls the same resolve_target operator for uncaptured routing.
   - Runtime initial planning and reselection bind plan_execution through the shared request stage executor. The graph carries the real request payload and the typed plan, exhaustion or fault stays outside JSON.
   - Relay Chat governance and standard projection bind the canonical operators using their actual request payload. Governance moves the resulting JSON back into the original normalized request and preserves the typed tool context.
-  - Direct and Relay invoke the registered Provider compatibility, wire and transport request operators, keeping the direct request hooks, configurable Provider account rotation and compatibility restore plan.
-  - the candidate binds request transforms through run_v3_single_node_operator, which selects the canonical graph node, creates an SDK Registry, calls pipeline_runtime::compile, and executes Runtime::run
+  - Direct and Relay invoke the registered Provider compatibility, wire and transport request operators, keeping the direct request hooks, configurable Provider account rotation and compatibility restore plan. Transport construction consumes the required typed wire payload produced by the encode operator.
+  - RequestStage binds native and Relay transforms through the precompiled run_precompiled_request_node executor. Relay normalization and target resolution execute together through run_precompiled_request_ingress.
   - the two Relay request callers execute adjust_provider_private_request, encode_provider_wire and construct_transport_request in run_v3_relay_request_outbound_graph through compiled SDK slices; successful SDK events appear in the existing opt-in request trace
   - the Responses request helper is synchronous so SDK execution does not enlarge the async transport poll frame
   - the real response callers bind adjust_provider_private_response, normalize_provider_response, and govern_chat_response through build_provider_resp_compat_02_from_v3_provider_resp_inbound_01, build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id, and V3HubRelayResponseHookRegistry::govern
@@ -4701,7 +4701,6 @@ features:
     tests:
     - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
     - provider_req_outbound_09_transport_request::tests::construct_transport_request_consumes_sdk_input_not_captured_wire_body
-    - provider_req_outbound_09_transport_request::tests::construct_transport_request_requires_typed_wire_side_output
   - node: adjust_provider_private_response
     tests:
     - provider_resp_compat_02_provider_compat::tests::canonical_adjust_node_executes_the_real_custom_tool_response_compat

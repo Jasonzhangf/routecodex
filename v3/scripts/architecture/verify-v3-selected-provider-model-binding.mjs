@@ -82,7 +82,7 @@ const directHook = directFunction('responses_direct_request_projection_hook_with
 const directProjection = directFunction('project_responses_direct_standard_request');
 const directWire = directFunction('finish_responses_direct_provider_wire');
 const providerWireBuilder = /\bbuild_v3_provider_12_responses_wire_payload(?:_with_registry(?:_for_endpoint)?)?\(/u;
-const directBodyTransfer = /let request_body = project_v3_direct_provider_request\([\s\S]*?project_responses_direct_standard_request\([\s\S]*?finish_responses_direct_provider_wire\(policy, provider_protocol, request_body, drop_context\)/u;
+const directBodyTransfer = /let \(request_body, namespace_registry\)\s*=\s*project_v3_direct_provider_request\([\s\S]*?project_responses_direct_standard_request\([\s\S]*?finish_responses_direct_provider_wire\(\s*policy,\s*provider_protocol,\s*request_body,\s*namespace_registry,\s*&profile,\s*drop_context,?\s*\)/u;
 if (!directBodyTransfer.test(directHook)
     || !directProjection.includes('bind_v3_selected_provider_model(')
     || providerWireBuilder.test(directHook)

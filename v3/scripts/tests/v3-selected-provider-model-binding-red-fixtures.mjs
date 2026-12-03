@@ -42,8 +42,8 @@ const cases = [
     name: 'Direct sends the original payload after running the projection',
     path: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
     mutate: (source) => source.replace(
-      'finish_responses_direct_provider_wire(policy, provider_protocol, request_body, drop_context)',
-      'finish_responses_direct_provider_wire(policy, provider_protocol, policy.request_body.clone(), drop_context)',
+      /(finish_responses_direct_provider_wire\(\s*policy,\s*provider_protocol,\s*)request_body,/u,
+      '$1policy.request_body.clone(),',
     ),
     diagnostic: /Direct must bind selected model before Provider12 wire build/u,
   },

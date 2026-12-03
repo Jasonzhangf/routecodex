@@ -372,8 +372,8 @@ impl PreparedOperationRunner {
         result
             .map_err(OperationRunnerError::from)?
             .outputs
-            .get(output_arc)
-            .map(|output| output.payload.clone())
+            .remove(output_arc)
+            .map(|output| output.payload)
             .ok_or_else(|| {
                 OperationRunnerError::new(format!(
                     "{} graph did not produce sink {output_arc}",

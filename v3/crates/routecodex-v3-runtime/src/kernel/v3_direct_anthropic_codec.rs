@@ -265,7 +265,7 @@ fn project_anthropic_direct_request(
     request_key_catalog: &V3DirectRequestKeyHookCatalog,
 ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let candidate = &policy.target.candidate;
-    let request_body =
+    let (request_body, ()) =
         crate::operation_runner::provider_request::project_v3_direct_provider_request(
             policy.request_body.clone(),
             {
@@ -273,6 +273,7 @@ fn project_anthropic_direct_request(
                 let mut catalog = *request_key_catalog;
                 move |body| {
                     project_anthropic_direct_standard_request(body, &candidate, &mut catalog)
+                        .map(|body| (body, ()))
                 }
             },
         )?;

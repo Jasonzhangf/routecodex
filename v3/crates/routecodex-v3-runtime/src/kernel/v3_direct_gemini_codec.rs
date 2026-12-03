@@ -132,7 +132,7 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
         drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
     ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
         let candidate = &policy.target.candidate;
-        let wire_body =
+        let (wire_body, ()) =
             crate::operation_runner::provider_request::project_v3_direct_provider_request(
                 policy.request_body.clone(),
                 {
@@ -146,6 +146,7 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
                             &key_catalog,
                             &drop_context,
                         )
+                        .map(|body| (body, ()))
                     }
                 },
             )?;

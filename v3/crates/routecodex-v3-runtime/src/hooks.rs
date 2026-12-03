@@ -23,6 +23,7 @@ use crate::shared_parts::{
     project_provider_raw_to_client_payload_with_plan_and_projection, V3DirectSourceError,
     V3DirectSourceResult, V3ProviderAttemptBody, V3ProviderResponseProjection,
 };
+use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
 use routecodex_v3_error::{
     V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness,
     V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
@@ -485,30 +486,44 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
     } else {
         provider_protocol
     };
-    let request_body = project_v3_direct_provider_request(policy.request_body.clone(), {
-        let candidate = candidate.clone();
-        let key_catalog = *key_catalog;
-        let drop_context = drop_context.clone();
-        move |body| {
-            project_responses_direct_standard_request(
-                body,
-                &candidate,
-                provider_protocol,
-                &key_catalog,
-                &drop_context,
-            )
-        }
-    })?;
-    finish_responses_direct_provider_wire(policy, provider_protocol, request_body, drop_context)
+    let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
+        candidate.compatibility_profile.as_deref(),
+    );
+    let (request_body, namespace_registry) =
+        project_v3_direct_provider_request(policy.request_body.clone(), {
+            let candidate = candidate.clone();
+            let key_catalog = *key_catalog;
+            let drop_context = drop_context.clone();
+            let profile = profile.clone();
+            move |body| {
+                project_responses_direct_standard_request(
+                    body,
+                    &candidate,
+                    provider_protocol,
+                    &profile,
+                    &key_catalog,
+                    &drop_context,
+                )
+            }
+        })?;
+    finish_responses_direct_provider_wire(
+        policy,
+        provider_protocol,
+        request_body,
+        namespace_registry,
+        &profile,
+        drop_context,
+    )
 }
 
 fn project_responses_direct_standard_request(
     body: Value,
     candidate: &routecodex_v3_target::V3TargetCandidate,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    profile: &crate::hub_v1::V3ProviderCompatProfileId,
     key_catalog: &V3DirectRequestKeyHookCatalog,
     drop_context: &V3ProjectionDropContext,
-) -> V3DirectSourceResult<Value> {
+) -> V3DirectSourceResult<(Value, NamespaceToolIdentityRegistry)> {
     let request_body = crate::selected_provider_model_binding::bind_v3_selected_provider_model(
         body, candidate,
     )
@@ -634,28 +649,13 @@ fn project_responses_direct_standard_request(
             .map(|(_, source)| source));
         }
     };
-    apply_v3_direct_request_key_hook_with_catalog(
+    let mut request_body = apply_v3_direct_request_key_hook_with_catalog(
         request_body,
         direct_request_protocol,
         key_catalog,
-    )
-}
-
-fn finish_responses_direct_provider_wire(
-    policy: &V3ResponsesDirect11Policy,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-    mut request_body: Value,
-    drop_context: &V3ProjectionDropContext,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let candidate = &policy.target.candidate;
-    let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
-        candidate.compatibility_profile.as_deref(),
-    );
-    let namespace_registry =
-        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
-            &request_body,
-            &crate::hub_v1::provider_protocol_compat_id(provider_protocol),
-        )
+    )?;
+    let protocol_id = crate::hub_v1::provider_protocol_compat_id(provider_protocol);
+    let namespace_registry = NamespaceToolIdentityRegistry::from_request(&request_body, &protocol_id)
         .and_then(|mut registry| {
             if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
                 && (matches!(
@@ -667,10 +667,7 @@ fn finish_responses_direct_provider_wire(
             {
                 registry.project_responses_passthrough_request(&mut request_body)?;
             } else {
-                registry.project_request(
-                    &mut request_body,
-                    &crate::hub_v1::provider_protocol_compat_id(provider_protocol),
-                )?;
+                registry.project_request(&mut request_body, &protocol_id)?;
             }
             Ok(registry)
         })
@@ -684,12 +681,24 @@ fn finish_responses_direct_provider_wire(
             )
             .map(|(_, source)| source)
         })?;
+    Ok((request_body, namespace_registry))
+}
+
+fn finish_responses_direct_provider_wire(
+    policy: &V3ResponsesDirect11Policy,
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    request_body: Value,
+    namespace_registry: NamespaceToolIdentityRegistry,
+    profile: &crate::hub_v1::V3ProviderCompatProfileId,
+    drop_context: &V3ProjectionDropContext,
+) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
+    let candidate = &policy.target.candidate;
     let (compat_body, custom_tool_function_binding, mut compat_drops, _restore_plan) =
         crate::hub_v1::apply_v3_provider_req_compat_to_provider_payload_with_drops(
             request_body,
             candidate,
             provider_protocol,
-            &profile,
+            profile,
         )
         .map_err(|error| {
             raise_v3_source_via_err01(
@@ -887,12 +896,13 @@ pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_cont
     drop_context: &V3ProjectionDropContext,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let candidate = &policy.target.candidate;
-    let wire_body = project_v3_direct_provider_request(policy.request_body.clone(), {
+    let (wire_body, ()) = project_v3_direct_provider_request(policy.request_body.clone(), {
         let candidate = candidate.clone();
         let key_catalog = *key_catalog;
         let drop_context = drop_context.clone();
         move |body| {
             project_chat_direct_standard_request(body, &candidate, &key_catalog, &drop_context)
+                .map(|body| (body, ()))
         }
     })?;
     finish_chat_direct_provider_wire(policy, wire_body, drop_context)
