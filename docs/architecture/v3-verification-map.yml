@@ -4397,10 +4397,12 @@ features:
   - Stable terminal and provider-attempt facts survive backfill, detail rotation and restart without counting a replay twice.
   - Identical fact replay does not grow the journal; lossless compaction keeps the latest contribution per identity and survives writer reopen.
   - Opening the usage ledger accounts for replacement facts without re-encoding unrelated facts on each row.
+  - The 640 MiB per-listener usage budget accepts existing facts beyond the previous byte and count limits, appends a new fact and preserves every contribution on readback.
   required_negative:
   - Slow writer close yields to caller deadlines without a completed receipt; one sealed close owner survives cancellation until the actual writer exit.
   - Failed statistic persistence cannot rotate away uncaptured detail or block proxy requests; incomplete coverage stays visible after later successful writes.
   - Fact and reader limits reject over-capacity input explicitly without deleting previous facts, clearing sticky coverage, or returning a complete report.
+  capacity_regression: observability_store::tests::provider_usage_default_budget_keeps_and_extends_history_over_legacy_limits
   required_gates:
   - npm run verify:v3-execution-control-payload-architecture
   - CARGO_NET_OFFLINE=true cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-debug --lib
