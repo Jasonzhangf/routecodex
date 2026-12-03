@@ -655,32 +655,35 @@ fn project_responses_direct_standard_request(
         key_catalog,
     )?;
     let protocol_id = crate::hub_v1::provider_protocol_compat_id(provider_protocol);
-    let namespace_registry = NamespaceToolIdentityRegistry::from_request(&request_body, &protocol_id)
-        .and_then(|mut registry| {
-            if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
-                && (matches!(
-                    profile,
-                    crate::hub_v1::V3ProviderCompatProfileId::Passthrough
-                ) || profile
-                    .as_str()
-                    .eq_ignore_ascii_case(provider_compat_core::XINGCHIAPI_AGENT_MESSAGE_PROFILE))
-            {
-                registry.project_responses_passthrough_request(&mut request_body)?;
-            } else {
-                registry.project_request(&mut request_body, &protocol_id)?;
-            }
-            Ok(registry)
-        })
-        .map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3ResponsesDirect11Policy",
-                "namespace_projection_failed",
-                error,
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-            )
-            .map(|(_, source)| source)
-        })?;
+    let namespace_registry =
+        NamespaceToolIdentityRegistry::from_request(&request_body, &protocol_id)
+            .and_then(|mut registry| {
+                if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
+                    && (matches!(
+                        profile,
+                        crate::hub_v1::V3ProviderCompatProfileId::Passthrough
+                    ) || profile.as_str().eq_ignore_ascii_case(
+                        provider_compat_core::XINGCHIAPI_AGENT_MESSAGE_PROFILE,
+                    ))
+                {
+                    registry.project_responses_passthrough_request(&mut request_body)?;
+                } else {
+                    registry.project_request(&mut request_body, &protocol_id)?;
+                }
+                Ok(registry)
+            })
+            .map_err(|error| {
+                raise_v3_source_via_err01(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3ResponsesDirect11Policy",
+                    "namespace_projection_failed",
+                    error,
+                    V3Err01SourceInput::Internal(
+                        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+                    ),
+                )
+                .map(|(_, source)| source)
+            })?;
     Ok((request_body, namespace_registry))
 }
 
