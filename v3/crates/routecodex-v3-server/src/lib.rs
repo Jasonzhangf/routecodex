@@ -1381,6 +1381,10 @@ fn build_v3_listener_router(state: V3ListenerState) -> Router {
             post(virtual_router_dry_run),
         )
         .route(
+            "/_routecodex/routing/topology",
+            get(webui_observability_endpoints::routing_topology),
+        )
+        .route(
             "/_routecodex/health/cooldown-pool",
             get(webui_observability_endpoints::cooldown_pool)
                 .post(webui_observability_endpoints::remove_cooldown),

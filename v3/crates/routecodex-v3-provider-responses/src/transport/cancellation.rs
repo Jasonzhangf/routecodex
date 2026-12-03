@@ -1,19 +1,21 @@
 use std::fmt;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-use tokio::sync::Notify;
+use std::sync::Arc;
+use tokio::sync::watch;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct V3ProviderCancellation {
-    inner: Arc<V3ProviderCancellationInner>,
+    tx: Arc<watch::Sender<bool>>,
+    rx: watch::Receiver<bool>,
 }
 
-#[derive(Default)]
-struct V3ProviderCancellationInner {
-    cancelled: AtomicBool,
-    notify: Notify,
+impl Default for V3ProviderCancellation {
+    fn default() -> Self {
+        let (tx, rx) = watch::channel(false);
+        Self {
+            tx: Arc::new(tx),
+            rx,
+        }
+    }
 }
 
 impl fmt::Debug for V3ProviderCancellation {
@@ -31,19 +33,18 @@ impl V3ProviderCancellation {
     }
 
     pub fn cancel(&self) {
-        self.inner.cancelled.store(true, Ordering::Release);
-        self.inner.notify.notify_one();
+        let _ = self.tx.send(true);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::Acquire)
+        *self.rx.borrow()
     }
 
     pub async fn cancelled(&self) {
-        let notified = self.inner.notify.notified();
         if self.is_cancelled() {
             return;
         }
-        notified.await;
+        let mut rx = self.rx.clone();
+        let _ = rx.wait_for(|&cancelled| cancelled).await;
     }
 }

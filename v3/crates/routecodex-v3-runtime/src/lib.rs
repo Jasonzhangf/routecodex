@@ -80,4 +80,9 @@ pub use routecodex_v3_provider_responses::{
     V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef,
     V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
 };
+pub mod routing_topology;
+pub use routing_topology::{
+    project_v3_routing_topology, project_v3_routing_topology_from_manifest,
+    V3RoutingTopologyProjection,
+};
 pub use runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};
