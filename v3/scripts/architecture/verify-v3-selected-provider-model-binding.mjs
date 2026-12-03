@@ -71,14 +71,23 @@ requireText(text.owner, files.owner, 'selected.wire_model.as_str()');
 requireText(text.owner, files.owner, 'wire_model != wire_model.trim()');
 if (ownerWrites !== 1) failures.push(`${files.owner}: shared owner must perform exactly one selected wire-model write, found ${ownerWrites}`);
 
-const directStart = text.direct.indexOf('fn responses_direct_request_projection_hook');
-const directEnd = text.direct.indexOf('\nfn ', directStart + 1);
-const directSource = directStart >= 0
-  ? text.direct.slice(directStart, directEnd >= 0 ? directEnd : undefined)
-  : '';
-const directBind = directSource.indexOf('bind_v3_selected_provider_model(');
-const directWire = directSource.search(/\bbuild_v3_provider_12_responses_wire_payload(?:_with_registry(?:_for_endpoint)?)?\(/u);
-if (directBind < 0 || directWire < 0 || directBind > directWire) {
+function directFunction(name) {
+  const start = text.direct.indexOf(`fn ${name}(`);
+  if (start < 0) return '';
+  const end = text.direct.indexOf('\n}', start);
+  return end >= 0 ? text.direct.slice(start, end) : '';
+}
+
+const directHook = directFunction('responses_direct_request_projection_hook_with_key_catalog_and_drop_context');
+const directProjection = directFunction('project_responses_direct_standard_request');
+const directWire = directFunction('finish_responses_direct_provider_wire');
+const providerWireBuilder = /\bbuild_v3_provider_12_responses_wire_payload(?:_with_registry(?:_for_endpoint)?)?\(/u;
+const directBodyTransfer = /let request_body = project_v3_direct_provider_request\([\s\S]*?project_responses_direct_standard_request\([\s\S]*?finish_responses_direct_provider_wire\(policy, provider_protocol, request_body, drop_context\)/u;
+if (!directBodyTransfer.test(directHook)
+    || !directProjection.includes('bind_v3_selected_provider_model(')
+    || providerWireBuilder.test(directHook)
+    || providerWireBuilder.test(directProjection)
+    || !providerWireBuilder.test(directWire)) {
   failures.push(`${files.direct}: Direct must bind selected model before Provider12 wire build`);
 }
 requireText(text.direct, files.direct, 'provider_model_binding_mismatch');

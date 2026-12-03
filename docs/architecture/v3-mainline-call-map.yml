@@ -6589,7 +6589,7 @@ chains:
   - step_id: v3-model-bind-01
     from_node: V3Target10ConcreteProviderSelected
     to_node: V3SelectedProviderModelBindingBlock
-    caller_symbol: responses_direct_request_projection_hook
+    caller_symbol: project_responses_direct_standard_request
     caller_file: v3/crates/routecodex-v3-runtime/src/hooks.rs
     callee_symbol: bind_v3_selected_provider_model
     callee_file: v3/crates/routecodex-v3-runtime/src/selected_provider_model_binding.rs
@@ -6607,9 +6607,9 @@ chains:
   - step_id: v3-model-bind-02
     from_node: V3SelectedProviderModelBindingBlock
     to_node: V3Provider12ResponsesWirePayload
-    caller_symbol: responses_direct_request_projection_hook
+    caller_symbol: finish_responses_direct_provider_wire
     caller_file: v3/crates/routecodex-v3-runtime/src/hooks.rs
-    callee_symbol: build_v3_provider_12_responses_wire_payload
+    callee_symbol: build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint
     callee_file: v3/crates/routecodex-v3-provider-responses/src/wire.rs
     status: anchored
     owner_feature_id: v3.route_selected_provider_model_binding
