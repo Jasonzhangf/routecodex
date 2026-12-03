@@ -402,6 +402,10 @@ struct V3DryRunNoNetworkTransport {
 
 #[async_trait]
 impl ResponsesTransport for V3DryRunNoNetworkTransport {
+    fn is_offline(&self) -> bool {
+        true
+    }
+
     async fn send(
         &self,
         request: V3Transport13ResponsesHttpRequest,
@@ -551,8 +555,9 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         .get(&fixture.server_id)
         .map(|server| server.port);
     let dry_pipeline_id = format!("dry-pipeline-{}", fixture.fixture_id);
+    // Normalize the fixture under its isolated identity while reusing routing.
     let core_state = match initial_plan {
-        Some(plan) => V3ResponsesDirectRuntimeCoreState::new().with_initial_plan(plan),
+        Some(plan) => V3ResponsesDirectRuntimeCoreState::new().with_initial_route(plan),
         None => V3ResponsesDirectRuntimeCoreState::new(),
     }
     .with_client_identity_headers(client_identity_headers)

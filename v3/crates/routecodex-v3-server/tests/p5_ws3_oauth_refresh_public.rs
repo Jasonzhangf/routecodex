@@ -147,7 +147,7 @@ impl Fixture {
     }
 }
 
-async fn start(oauth: bool) -> Fixture {
+async fn start(oauth: bool, dry_run: bool) -> Fixture {
     std::env::set_var("P5_WS3_OAUTH_KEY", "api-key");
     let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();
@@ -230,8 +230,9 @@ capabilities = ["text"]
 supports_streaming = true
 [debug]
 log_console = false
-snapshots = false
+snapshots = {dry_run}
 codex_samples = false
+dry_run = {dry_run}
 [route_groups.default.pools.default]
 targets = [{{ kind = "provider_model", provider = "main", model = "main", key = "{key}", priority = 1 }}]
 "#,
@@ -267,9 +268,53 @@ async fn request(fixture: &Fixture, input: &str) -> reqwest::Response {
 }
 
 #[tokio::test]
+async fn oauth_provider_request_dry_run_never_refreshes_or_sends() {
+    let (_home, _lock) = TEST_LOCK.lock().await;
+    let mut fixture = start(true, true).await;
+    let source = fixture._dir.path().join("auth.json");
+    let store = fixture._dir.path().join("store.json");
+    let expired_credential = serde_json::to_vec(&json!({
+        "tokens": {"access_token": "stale-token", "refresh_token": "refresh-one", "expires_at": 1}
+    }))
+    .unwrap();
+    std::fs::write(&source, &expired_credential).unwrap();
+    let preview = async {
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap()
+            .post(format!("{}/v1/responses", fixture.base()))
+            .header("x-routecodex-dry-run", "provider-request")
+            .json(&json!({"model":"main.main","input":"oauth-preview","stream":false}))
+            .send()
+            .await?;
+        Ok::<_, reqwest::Error>((response.status(), response.json::<Value>().await?))
+    }
+    .await;
+    let token_calls = fixture.token_calls.load(Ordering::SeqCst);
+    let model_called = fixture.seen.try_recv().is_ok();
+    let store_written = store.exists();
+    let source_after_request = std::fs::read(&source).unwrap();
+    fixture.stop().await;
+
+    assert_eq!(
+        token_calls, 0,
+        "preview must not refresh the selected OAuth credential"
+    );
+    assert!(!model_called);
+    assert!(!store_written);
+    assert_eq!(source_after_request, expired_credential);
+    let (status, preview) = preview.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["kind"], "provider_request");
+    assert_eq!(preview["providerRequest"]["body"]["model"], "main-wire");
+}
+
+#[tokio::test]
 async fn oauth_401_refreshes_once_replays_and_preserves_body() {
     let (_home, _lock) = TEST_LOCK.lock().await;
-    let mut fixture = start(true).await;
+    let mut fixture = start(true, false).await;
     let response = request(&fixture, "oauth-slow").await;
     assert_eq!(response.status(), StatusCode::OK);
     let (_, first, _) = fixture.seen.recv().await.unwrap();
@@ -284,14 +329,14 @@ async fn oauth_401_refreshes_once_replays_and_preserves_body() {
 async fn api_key_401_and_oauth_403_do_not_refresh() {
     {
         let (_home, _lock) = TEST_LOCK.lock().await;
-        let fixture = start(false).await;
+        let fixture = start(false, false).await;
         let response = request(&fixture, "api-key-401").await;
         assert!(response.status().is_client_error());
         assert_eq!(fixture.token_calls.load(Ordering::SeqCst), 0);
         fixture.stop().await;
     }
     let (_home, _lock) = TEST_LOCK.lock().await;
-    let fixture = start(true).await;
+    let fixture = start(true, false).await;
     let response = request(&fixture, "oauth-403").await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(fixture.token_calls.load(Ordering::SeqCst), 0);
@@ -301,7 +346,7 @@ async fn api_key_401_and_oauth_403_do_not_refresh() {
 #[tokio::test]
 async fn concurrent_401s_share_one_refresh() {
     let (_home, _lock) = TEST_LOCK.lock().await;
-    let mut fixture = start(true).await;
+    let mut fixture = start(true, false).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let base = fixture.base();
     let requests = (0..2).map(|index| {

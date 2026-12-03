@@ -244,6 +244,10 @@ impl V3ResponsesDirectRuntimeCoreState {
 
     fn with_initial_plan(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
         self.initial_standardized_request = plan.native_ingress.clone();
+        self.with_initial_route(plan)
+    }
+
+    fn with_initial_route(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
         self.initial_selected_target = Some(plan.decision.target.clone());
         self.initial_protocol_decision = Some(plan.decision.clone());
         self.initial_expanded = Some(plan.expanded.clone());

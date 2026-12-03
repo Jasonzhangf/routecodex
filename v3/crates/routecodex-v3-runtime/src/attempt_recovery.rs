@@ -152,6 +152,9 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
     scope: &V3ProviderFailureSessionScope,
     control: &V3RequestExecutionControl,
 ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+    if transport.is_offline() {
+        return transport.send(request).await;
+    }
     // WebSocket data is already encoded in an opaque Provider envelope. HTTP
     // rejections are the only recovery input; preserve the native WS transport.
     if request.transport_kind() != V3ProviderTransportKind::Http {
