@@ -80,7 +80,7 @@ const cases = [
     name: "CI omits canonical V3 verification",
     path: ".github/workflows/test.yml",
     mutate: (source) =>
-      source.replaceAll("        run: npm --prefix v3 run verify:ci\n", ""),
+      source.replace(/^        run: npm --prefix v3 run verify:ci(?: [^\n]*)?\n/gmu, ""),
     diagnostic: /CI must dispatch the canonical V3 verification stack/u,
   },
   {
