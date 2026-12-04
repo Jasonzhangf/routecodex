@@ -364,7 +364,7 @@ pub(crate) async fn collect_direct_sse_attempt(
             && !closeout_seen
         {
             committed
-                .push(b"data: [DONE]\n\n".to_vec())
+                .push(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel())
                 .map_err(|error| {
                     crate::shared_parts::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
