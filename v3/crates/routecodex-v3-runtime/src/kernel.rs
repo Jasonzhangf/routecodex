@@ -42,8 +42,8 @@ pub mod direct_request_key_hooks;
 mod direct_runtime_helpers_stream {
     pub(crate) use super::{
         build_direct_sse_output_item_done_frame, client_disconnect_terminal_output,
-        collect_direct_sse_attempt_after_terminal_with_hooks, direct_attempt_budget_error_source,
-        inspect_direct_sse_governed_frames, operator_fault_output, parse_direct_sse_json_frames,
+        direct_attempt_budget_error_source, inspect_direct_sse_governed_frames,
+        operator_fault_output, parse_direct_sse_json_frames,
         policy_failure_output_with_observability, project_and_collect_direct_sse_attempt,
         provider_terminal_output, rewrite_direct_sse_terminal_output_items, runtime_source,
         sdk_fault_leaf_source, shift_direct_sse_output_index, source_failure_output,

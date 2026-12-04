@@ -1467,10 +1467,18 @@ where
             &mut response_projection.attempt_payload.body,
             V3ProviderAttemptBody::Bytes(Vec::new()),
         );
-        let committed_client_sse = matches!(&attempt_body, V3ProviderAttemptBody::Sse(_));
-        let mut collapsed_sse_to_json = false;
+        let upstream_sse_attempt = matches!(&attempt_body, V3ProviderAttemptBody::Sse(_));
+        let fold_upstream_sse_to_json = upstream_sse_attempt
+            && client_response_wants_json
+            && provider_requires_upstream_sse
+            && C::ENTRY_PROTOCOL == "openai_chat";
         let (client_body, attempt_success_receipt) = match attempt_body {
             V3ProviderAttemptBody::Sse(stream) => {
+                let client_transport = if fold_upstream_sse_to_json {
+                    "json"
+                } else {
+                    "sse"
+                };
                 let target_observation =
                     bind_direct_sse_stream_observation(&mut response_projection.stream_observation);
                 let projected = crate::kernel::wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook(
@@ -1509,17 +1517,29 @@ where
                     direct_namespace_tool_identities,
                 );
                 let response_hooks = crate::hooks::register_responses_direct_hooks();
-                let committed = match crate::kernel::direct_runtime_helpers_stream::collect_direct_sse_attempt_after_terminal_with_hooks(
+                let prepared = collect_direct_sse_attempt(
                     projected,
                     response_projection.compat_plan.provider_protocol,
                     attempt_budget.clone(),
                     Some(manifest),
                     Some(C::request_id(&standardized)),
                     (C::ENTRY_PROTOCOL == "responses").then_some((&response_hooks, &direct_dsml_context)),
+                    !fold_upstream_sse_to_json,
                 )
                 .await
-                {
-                    Ok(committed) => committed,
+                .and_then(|attempt| {
+                    if fold_upstream_sse_to_json {
+                        frame_direct_sse_attempt_as_json(attempt).map(V3ClientBody::Json)
+                    } else {
+                        seal_direct_sse_attempt(
+                            response_projection.compat_plan.provider_protocol,
+                            attempt,
+                        )
+                        .map(V3ClientBody::CommittedSse)
+                    }
+                });
+                let client_body = match prepared {
+                    Ok(body) => body,
                     Err(Err(fault)) => {
                         runtime_timing.finish_external_if_active_nonfatal(
                             C::request_id(&standardized),
@@ -1603,7 +1623,7 @@ where
                                 provider_failure_event_sink,
                                 C::policy_target(&policy),
                                 C::ENTRY_PROTOCOL,
-                                "sse",
+                                client_transport,
                                 event.external_error_status,
                                 &provider_failure_events,
                                 &event,
@@ -1645,7 +1665,7 @@ where
                                 let mut observability = build_v3_direct_runtime_observability(
                                     C::policy_target(&policy),
                                     C::ENTRY_PROTOCOL,
-                                    "sse",
+                                    client_transport,
                                     policy_result.event.as_ref().map(|event| event.status),
                                     "failed",
                 provider_failure_events.clone(),
@@ -1664,37 +1684,16 @@ where
                         }
                     }
                 };
-                // 客户端要 JSON，但声明契约强制了上游 SSE：按客户端 intent 缓冲成
-                // JSON，不把 SSE 泄漏给非流式客户端。仅 Chat 入口使用 Chat chunk reducer。
-                if client_response_wants_json
-                    && provider_requires_upstream_sse
-                    && C::ENTRY_PROTOCOL == "openai_chat"
-                {
-                    let completion =
-                        match direct_client_sse_collapse::collapse_direct_client_sse_to_json(
-                            committed,
-                        )
-                        .await
-                        {
-                            Ok(completion) => completion,
-                            Err(source) => {
-                                return direct_runtime_helpers_stream::source_failure_output(
-                                    source,
-                                    last_external_http.clone(),
-                                    trace,
-                                    &crate::hooks::register_responses_direct_hooks(),
-                                )
-                            }
-                        };
-                    collapsed_sse_to_json = true;
-                    (
-                        V3ClientBody::Json(completion),
-                        V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
-                    )
-                } else {
-                    let receipt = V3AttemptSuccessReceipt::from_sealed_sse_attempt(&committed);
-                    (V3ClientBody::CommittedSse(committed), receipt)
-                }
+                let receipt = match &client_body {
+                    V3ClientBody::CommittedSse(committed) => {
+                        V3AttemptSuccessReceipt::from_sealed_sse_attempt(committed)
+                    }
+                    _ => {
+                        trace.push("V3ServerRespOutbound06ClientFrame");
+                        V3AttemptSuccessReceipt::from_buffered_terminal_attempt()
+                    }
+                };
+                (client_body, receipt)
             }
             V3ProviderAttemptBody::Json(mut body) => {
                 let normalization = if C::ENTRY_PROTOCOL == "responses" {
@@ -1846,7 +1845,7 @@ where
             ),
         };
         let mut client_headers = std::mem::take(&mut response_projection.attempt_payload.headers);
-        if collapsed_sse_to_json {
+        if fold_upstream_sse_to_json {
             // 上游 SSE 已被缓冲成 JSON，客户端帧必须按 JSON 投影，不能沿用
             // provider 的 text/event-stream content-type。
             client_headers.insert("content-type".to_string(), "application/json".to_string());
@@ -1917,7 +1916,7 @@ where
             provider_failure_events.clone(),
         );
         observability.attempts = Some(total_attempts(&accumulator, send_attempts));
-        if committed_client_sse {
+        if upstream_sse_attempt && !fold_upstream_sse_to_json {
             observability.timing = match response_projection.stream_observation.as_ref() {
                 Some(observation) => match observation.snapshot() {
                     Ok(snapshot) => snapshot.timing,
@@ -1932,8 +1931,10 @@ where
                 None => None,
             };
         } else {
-            runtime_timing
-                .finish_external_nonfatal(C::request_id(&standardized), "direct_complete");
+            runtime_timing.finish_external_if_active_nonfatal(
+                C::request_id(&standardized),
+                "direct_complete",
+            );
             observability.timing = runtime_timing
                 .finish_runtime_nonfatal(C::request_id(&standardized), "direct_complete");
         }

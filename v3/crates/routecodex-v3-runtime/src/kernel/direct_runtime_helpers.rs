@@ -1717,7 +1717,11 @@ fn build_v3_direct_provider_failure_observation(
 ) -> V3RuntimeProviderFailureObservation {
     let response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(source);
-    let observed_status = if response_processing_failure {
+    let empty_response =
+        source.source_kind == V3ErrorSourceKind::ProviderFailure && source.code == "provider_response_empty";
+    let observed_status = if empty_response {
+        502
+    } else if response_processing_failure {
         match source.internal_error.as_ref().map(|error| error.lane) {
             Some(routecodex_v3_error::V3InternalErrorLane::Request) => 598,
             _ => 599,
@@ -1750,7 +1754,8 @@ fn build_v3_direct_provider_failure_observation(
             .as_ref()
             .and_then(|external| external.status)
             .or_else(|| {
-                (response_processing_failure && (200..300).contains(&status)).then_some(status)
+                ((empty_response || response_processing_failure) && (200..300).contains(&status))
+                    .then_some(status)
             }),
         internal_code: source
             .internal_error

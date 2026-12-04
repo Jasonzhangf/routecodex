@@ -6446,6 +6446,7 @@ struct EntryOptions {
     capture_headers: bool,
     model_key: Option<String>,
     wire_model: Option<String>,
+    compatibility_profile: Option<&'static str>,
     live_forward: Option<LiveForward>,
     two_provider_route: bool,
     hold_attempt_open: bool,
@@ -6475,6 +6476,7 @@ impl Default for EntryOptions {
             capture_headers: false,
             model_key: None,
             wire_model: None,
+            compatibility_profile: None,
             live_forward: None,
             two_provider_route: false,
             hold_attempt_open: false,
@@ -6594,6 +6596,7 @@ async fn start_entry_configured(
         mixed,
         model_key,
         wire_model,
+        compatibility_profile,
         live_forward,
         two_provider_route,
         hold_attempt_open,
@@ -6676,6 +6679,9 @@ async fn start_entry_configured(
         .unwrap_or_default();
     let model_key = model_key.as_deref().unwrap_or("test");
     let wire_model = wire_model.as_deref().unwrap_or("wire-test");
+    let compatibility = compatibility_profile
+        .map(|profile| format!("compatibility_profile = \"{profile}\""))
+        .unwrap_or_default();
     // Anthropic's transport appends /v1/messages; Responses and Chat append
     // their endpoint to an API base that already includes /v1.
     let provider_base_url = if kind == "anthropic" {
@@ -6700,6 +6706,7 @@ default_model = "test"
 auth = {{ type = "api_key", entries = [{auth_entries_toml}] }}
 health = {{ enabled = {health_enabled}, failure_threshold = 2, cooldown_ms = 5000 }}
 responses = {{ process = "{process}", streaming = "always" }}
+{compatibility}
         [providers.test.models."{model_key}"]
 wire_name = "{wire_model}"
 # The mock target declares vision so a refill continuation may replay a native
@@ -11615,6 +11622,222 @@ async fn relay_chat_many_small_frames_commit_independently_for_concurrent_client
         assert_eq!(body.matches("\"finish_reason\":\"stop\"").count(), 1);
         assert_eq!(body.matches("[DONE]").count(), 1);
     }
+}
+
+#[tokio::test]
+async fn direct_chat_upstream_sse_returns_json_with_complete_tool_call() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let first = chat_sse_chunk(
+        json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_folded","type":"function",
+            "function":{"name":"lookup","arguments":"{\"value\":"}}]}),
+        Value::Null,
+    );
+    let second = chat_sse_chunk(
+        json!({"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]}),
+        Value::Null,
+    );
+    let terminal = chat_sse_chunk(json!({}), json!("tool_calls"));
+    let upstream = format!("{first}{second}{terminal}data: [DONE]\n\n");
+    for stream in [false, true] {
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            "openai_chat",
+            "direct",
+            StatusCode::OK,
+            "text/event-stream",
+            upstream.clone(),
+            EntryOptions {
+                compatibility_profile: Some("chat:opencode-zen-tcm"),
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let base = endpoint.trim_end_matches("/v1/responses");
+        let (media, body) = successful_transfer(
+            client()
+                .post(format!("{base}/v1/chat/completions"))
+                .json(&json!({"model":"test.test","stream":stream,
+                "messages":[{"role":"user","content":"direct upstream SSE"}],
+                "tools":[{"type":"function","function":{"name":"lookup","parameters":{
+                    "type":"object","properties":{"value":{"type":"integer"}}}}}]}))
+                .send()
+                .await,
+        )
+        .await;
+        stop_entry(handle, shutdown).await;
+
+        let wire = captures.recv().await.expect("first provider attempt");
+        assert_eq!(wire["stream"], true, "{wire}");
+        assert!(captures.recv().await.is_none());
+        if stream {
+            assert!(media.contains("text/event-stream"), "{media}");
+            assert!(
+                body.lines()
+                    .filter(|line| line.starts_with("data:"))
+                    .eq(upstream.lines().filter(|line| line.starts_with("data:"))),
+                "{body}"
+            );
+            continue;
+        }
+        assert!(media.contains("application/json"), "{media}");
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["object"], "chat.completion");
+        assert_eq!(value["choices"][0]["finish_reason"], "tool_calls");
+        let tool = &value["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(tool["id"], "call_folded");
+        assert_eq!(tool["function"]["name"], "lookup");
+        assert_eq!(tool["function"]["arguments"], "{\"value\":2}");
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
+#[tokio::test]
+async fn direct_chat_folded_json_frame_failure_recovers_before_commit() {
+    assert_direct_chat_folded_json_recovers(
+        json!({"content":"private rejected folded JSON"}),
+        "stop",
+        true,
+        "direct_sse_frame_operator_failed",
+        "causeStatus=599",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn direct_chat_folded_json_reducer_failure_recovers_before_commit() {
+    assert_direct_chat_folded_json_recovers(
+        json!({
+            "content":"private rejected folded JSON",
+            "tool_calls":[{"index":0,"id":"call_missing_name","type":"function",
+                "function":{"name":"","arguments":"{}"}}]
+        }),
+        "tool_calls",
+        false,
+        "direct_sse_non_stream_materialize_failed",
+        "causeStatus=599",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn direct_chat_folded_json_empty_attempt_preserves_both_statuses() {
+    assert_direct_chat_folded_json_recovers(
+        json!({"role":"assistant","content":""}),
+        "stop",
+        false,
+        "provider_response_empty",
+        "causeStatus=502",
+    )
+    .await;
+}
+
+async fn assert_direct_chat_folded_json_recovers(
+    rejected: Value,
+    terminal: &str,
+    inject_frame_fault: bool,
+    failure_code: &str,
+    cause_status: &str,
+) {
+    let _guard = TEST_LOCK.lock().await;
+    let log =
+        std::env::temp_dir().join(format!("rcc-folded-json-frame-{}.log", std::process::id()));
+    std::env::set_var("V3_NO_RESPONSE_TEST_LOG_FILE", &log);
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+    let first_id = "chatcmpl_rejected_folded_json";
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(first_id, inject_frame_fault);
+    let attempt = |id, delta: Value, terminal| {
+        let chunk = |delta, finish| {
+            format!(
+                "data: {}\n\n",
+                json!({
+                    "id": id, "object": "chat.completion.chunk", "model": "wire-test",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+                })
+            )
+        };
+        format!(
+            "{}{}data: [DONE]\n\n",
+            chunk(delta, Value::Null),
+            chunk(json!({}), json!(terminal))
+        )
+    };
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "openai_chat",
+        "direct",
+        StatusCode::OK,
+        "text/event-stream",
+        String::new(),
+        EntryOptions {
+            auth_entries: vec![
+                ("first".into(), KEY_ENV.into()),
+                ("second".into(), RECOVERY_KEY_ENV.into()),
+            ],
+            attempt_bodies: vec![
+                attempt(first_id, rejected, terminal),
+                attempt(
+                    "chatcmpl_accepted_folded_json",
+                    json!({"content":"visible successor"}),
+                    "stop",
+                ),
+            ],
+            compatibility_profile: Some("chat:opencode-zen-tcm"),
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let base = endpoint.trim_end_matches("/v1/responses");
+    let response = client()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({"model":"test.test","stream":false,
+            "messages":[{"role":"user","content":"recover folded JSON"}]}))
+        .send()
+        .await;
+    let media = response
+        .as_ref()
+        .ok()
+        .and_then(|response| response.headers().get("content-type"))
+        .and_then(|header| header.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let consumed = consume_response(response).await;
+    stop_entry(handle, shutdown).await;
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(first_id, false);
+    let observed = std::fs::read_to_string(&log).unwrap_or_default();
+    if log.exists() {
+        std::fs::remove_file(log).unwrap();
+    }
+    std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
+    std::env::remove_var(KEY_ENV);
+    std::env::remove_var(RECOVERY_KEY_ENV);
+    assert_eq!(consumed.status, Some(StatusCode::OK));
+    assert!(
+        consumed.transport_error.is_none(),
+        "{:?}",
+        consumed.transport_error
+    );
+    let body = consumed.body;
+    for _ in 0..2 {
+        let wire = captures.recv().await.expect("routed provider attempt");
+        assert_eq!(wire["stream"], true, "{wire}");
+    }
+    assert!(captures.recv().await.is_none());
+    assert!(media.contains("application/json"), "{media}");
+    let value: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["id"], "chatcmpl_accepted_folded_json");
+    assert_eq!(
+        value["choices"][0]["message"]["content"],
+        "visible successor"
+    );
+    assert!(!body.contains("private rejected folded JSON"), "{body}");
+    assert!(
+        observed.lines().any(|line| {
+            line.contains(cause_status)
+                && line.contains("externalStatus=200")
+                && line.contains(failure_code)
+        }),
+        "{observed}"
+    );
 }
 
 /// The first candidate closes an orphan tool envelope across two Responses
