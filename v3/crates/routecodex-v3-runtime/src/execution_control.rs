@@ -123,27 +123,7 @@ impl Default for V3AttemptStoreLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3AttemptStoreError {
-    ResidenceDeadlineExceeded(String),
-    LocalResourceExhausted(String),
-    InvalidAttemptState(String),
-    /// The complete-attempt text governance must decide a committed tail, but
-    /// the registered owner refused to project it as business content. The
-    /// transport ends detectably without projecting further frames.
-    PostCommitGovernedTail(String),
-}
-
-impl fmt::Display for V3AttemptStoreError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ResidenceDeadlineExceeded(message)
-            | Self::LocalResourceExhausted(message)
-            | Self::InvalidAttemptState(message)
-            | Self::PostCommitGovernedTail(message) => formatter.write_str(message),
-        }
-    }
-}
+pub use routecodex_v3_error::V3AttemptStoreError;
 
 #[derive(Clone)]
 pub(crate) struct V3AttemptBudget {

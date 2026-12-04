@@ -216,6 +216,9 @@ pub(crate) fn raise_v3_source_via_err01(
             message.clone(),
             *internal_code,
         ),
+        V3Err01SourceInput::ClientFrameStore(cause) => {
+            routecodex_v3_error::build_v3_relay_client_frame_store_source(cause.clone())
+        }
         V3Err01SourceInput::External(external_error) => build_v3_error_01_source_raised_external(
             source_kind.clone(),
             source_stage,

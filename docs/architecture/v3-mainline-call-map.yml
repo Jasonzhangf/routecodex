@@ -9717,7 +9717,7 @@ chains:
 - chain_id: v3.operation_runner.dagpipe.response
   owner_feature_id: v3.unified_operation_runner_design
   manifest: docs/architecture/dagpipe/v3.operation_runner.response.graph.json
-  summary: Relay JSON runs the complete response graph. Already normalized Anthropic output starts at governance in a suffix compiled from the same graph. The Responses SSE framer consumes the client-semantic response in Frame and returns a sealed typed stream. Direct buffered JSON uses Compat, complete-response governance and the registered Responses projection hook in canonical node slices.
+  summary: Relay JSON runs the complete response graph. Already normalized Anthropic output starts at governance in a suffix compiled from the same graph. Relay SSE codecs pass their client-semantic response or protocol frame payload through the same Frame slice. Direct buffered JSON uses Compat, complete-response governance and the registered Responses projection hook in canonical node slices.
   entry_contract:
     node: V3OperationRunnerCompatResponse
     owner_doc: docs/design/v3-unified-operation-runner-design.md
@@ -9784,8 +9784,13 @@ chains:
           caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
           business_input: final client-semantic event after complete-response hooks
           typed_output: validated committed stream holding the original frame bytes and attempt reservation
-        scope: four Relay JSON closeouts, Responses semantic-to-SSE construction, and Direct complete-attempt SSE sealing
-        output: framed client Value or a budgeted typed stream with validated terminal
+        relay_sse_callers:
+        - build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05_with_budget in v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+        - project_v3_anthropic_client_sse_stream_with_budget in v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
+        - frame_projected_sse_attempt in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+        streaming_json_encoding: The Frame operator encodes projected Chat and Gemini business JSON directly. Runtime executes the compiled Frame slice once on the fully governed attempt before committing it.
+        scope: four Relay JSON closeouts, four Relay SSE client projections, and Direct complete-attempt SSE sealing
+        output: framed client Value, SSE frame bytes staged for Runtime commit, or a budgeted stream with validated terminal
         boundary: frame staging only; RuntimeClientCommit and transport delivery remain outside the graph
       sdk_wired_acceptance_pending:
       - node: inverse_project_client_response
@@ -9903,6 +9908,34 @@ chains:
       produces: [v3.operation_runner.client_frame_candidate]
       side_channel_reads: []
       side_channel_writes: []
+  - step_id: v3-op-runner-relay-sse-frame-01
+    from_node: V3OperationRunnerInverseProjectClient
+    to_node: V3OperationRunnerFrameClient
+    caller_symbol: frame_projected_sse_attempt
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: ResponseStage::run
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs
+    status: runtime_bound
+    owner_feature_id: v3.unified_operation_runner_design
+    resource_flow:
+      consumes: [v3.operation_runner.client_semantic_response, v3.execution.attempt_payload_store]
+      produces: [v3.operation_runner.client_frame_candidate]
+      side_channel_reads: []
+      side_channel_writes: []
+  - step_id: v3-op-runner-anthropic-sse-frame-01
+    from_node: V3OperationRunnerInverseProjectClient
+    to_node: V3OperationRunnerFrameClient
+    caller_symbol: project_v3_anthropic_client_sse_stream_with_budget
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
+    callee_symbol: ResponseStage::run
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs
+    status: runtime_bound
+    owner_feature_id: v3.unified_operation_runner_design
+    resource_flow:
+      consumes: [v3.operation_runner.client_semantic_response, v3.execution.attempt_budget]
+      produces: [v3.operation_runner.client_frame_candidate]
+      side_channel_reads: []
+      side_channel_writes: [v3.execution.attempt_payload_store]
   - step_id: v3-op-runner-refill-reentry-relay-01
     from_node: V3OperationRunnerGovernResponse
     to_node: V3OperationRunnerCaptureClientJson
