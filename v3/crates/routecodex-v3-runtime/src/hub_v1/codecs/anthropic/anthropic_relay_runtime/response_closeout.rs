@@ -6,6 +6,7 @@ pub(super) async fn closeout_anthropic_relay_sse_response<F>(
     request_id: &str,
     response_hook_profile: &V3HubRelayResponseHookProfile,
     projection_drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
+    client_transport: V3HubTransportIntent,
     trace: &mut Vec<&'static str>,
     refill: Option<&mut crate::hub_v1::relay_runtime_core::V3RelayRefillCarrier>,
     project_client_response: F,
@@ -32,7 +33,11 @@ where
         .map_err(V3AnthropicRelayRuntimeError::Target)?;
     trace.push("V3HubRespInbound02Normalized");
     run_anthropic_response_graph(
-        V3RelayResponseGraphInput::Normalized(resp02),
+        if client_transport == V3HubTransportIntent::Sse {
+            V3RelayResponseGraphInput::NormalizedForSse(resp02)
+        } else {
+            V3RelayResponseGraphInput::Normalized(resp02)
+        },
         request_id,
         response_hook_profile,
         trace,
@@ -53,8 +58,13 @@ where
     F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
 {
     trace.push("V3ProviderRespInbound01Raw");
+    let input = if resp01.transport_intent == V3HubTransportIntent::Sse {
+        V3RelayResponseGraphInput::RawForSse(resp01)
+    } else {
+        V3RelayResponseGraphInput::Raw(resp01)
+    };
     run_anthropic_response_graph(
-        V3RelayResponseGraphInput::Raw(resp01),
+        input,
         request_id,
         response_hook_profile,
         trace,

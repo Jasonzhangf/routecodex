@@ -56,18 +56,39 @@ pub fn project_v3_anthropic_client_sse_stream(
         client_response,
         crate::nodes::V3AttemptBudget::process_default(),
     )
+    .map(|(_, stream)| stream)
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn project_v3_anthropic_client_sse_stream_with_budget(
     client_response: Value,
     budget: crate::nodes::V3AttemptBudget,
-) -> Result<crate::nodes::V3CommittedClientSseStream, String> {
+) -> Result<(Value, crate::nodes::V3CommittedClientSseStream), V3RelayCoreError> {
+    crate::operation_runner::response::ResponseStage::Frame.run(
+        client_response,
+        move |client_response| {
+            let stream = frame_v3_anthropic_client_sse(&client_response, budget)
+                .map_err(V3RelayCoreError::ResponseGovernance)?;
+            Ok((client_response, stream))
+        },
+        |reason| V3RelayCoreError::ResponseGovernance(
+            V3HubRelayResponseError::ClientFrameFailed { reason },
+        ),
+    )
+}
+
+fn frame_v3_anthropic_client_sse(
+    client_response: &Value,
+    budget: crate::nodes::V3AttemptBudget,
+) -> Result<crate::nodes::V3CommittedClientSseStream, V3HubRelayResponseError> {
+    let frame_error = |reason: &str| V3HubRelayResponseError::ClientFrameFailed {
+        reason: reason.to_string(),
+    };
+    let store_error = |error| V3HubRelayResponseError::ClientFrameStoreFailed { error };
     let events = client_response
         .get("events")
         .and_then(Value::as_array)
-        .cloned();
-    let events = events
-        .ok_or_else(|| "typed V3 Anthropic Relay SSE projection is missing events".to_string())?;
+        .ok_or_else(|| frame_error("typed V3 Anthropic Relay SSE projection is missing events"))?;
     let terminal_is_valid = events.last().is_some_and(|event| {
         event.get("event").and_then(Value::as_str) == Some("message_stop")
             && v3_anthropic_relay_sse_event_semantic(event)
@@ -76,26 +97,27 @@ pub(crate) fn project_v3_anthropic_client_sse_stream_with_budget(
                 == Some("message_stop")
     });
     if !terminal_is_valid {
-        return Err(
-            "typed V3 Anthropic Relay SSE projection is missing the final message_stop terminal"
-                .to_string(),
-        );
+        return Err(frame_error(
+            "typed V3 Anthropic Relay SSE projection is missing the final message_stop terminal",
+        ));
     }
     let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(budget)
-        .map_err(|error| error.to_string())?;
-    for event in &events {
+        .map_err(store_error)?;
+    for event in events {
         committed
-            .push(build_v3_anthropic_client_sse_event_chunk(event)?)
-            .map_err(|error| error.to_string())?;
+            .push(build_v3_anthropic_client_sse_event_chunk(event).map_err(|reason| {
+                V3HubRelayResponseError::ClientFrameFailed { reason }
+            })?)
+            .map_err(store_error)?;
         if event.get("event").and_then(Value::as_str) == Some("message_stop") {
             committed
                 .mark_last_frame_as_terminal()
-                .map_err(|error| error.to_string())?;
+                .map_err(store_error)?;
         }
     }
     committed
         .seal_after_validated_terminal()
-        .map_err(|error| error.to_string())
+        .map_err(store_error)
 }
 
 fn build_v3_anthropic_client_sse_event_chunk(event: &Value) -> Result<Vec<u8>, String> {

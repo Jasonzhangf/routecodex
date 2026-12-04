@@ -19,6 +19,7 @@ const REQUEST_INGRESS_OUTPUT_ARC: &str = "target-resolved-request";
 const REQUEST_OUTBOUND_GRAPH_ID: &str = "v3.operation_runner.request.outbound";
 const RESPONSE_GRAPH_INPUT_ARC: &str = "provider-raw";
 const RESPONSE_GRAPH_OUTPUT_ARC: &str = "client-frame-candidate";
+const RESPONSE_PROJECTION_OUTPUT_ARC: &str = "client-semantic-response";
 const ERROR_GRAPH_INPUT_ARC: &str = "source-failure";
 const ERROR_GRAPH_OUTPUT_ARC: &str = "internal-error-outcome";
 const OPERATOR_NAMES: &[&str] = &[
@@ -160,6 +161,8 @@ struct PreparedOperationRunner {
     request_outbound: CompiledGraph,
     response: CompiledGraph,
     response_after_normalization: CompiledGraph,
+    response_projection: CompiledGraph,
+    normalized_response_projection: CompiledGraph,
     error: CompiledGraph,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
 }
@@ -264,6 +267,17 @@ impl PreparedOperationRunner {
         )?;
         let response =
             pipeline_runtime::compile(response_graph.clone(), &registry, &BTreeSet::new())?;
+        let response_projection = pipeline_runtime::compile(
+            prepare_graph_range(
+                &response_graph,
+                response.node_ids(),
+                "adjust_provider_private_response",
+                Some("inverse_project_client_response"),
+                &format!("{}.project", response_graph.id),
+            )?,
+            &registry,
+            &BTreeSet::new(),
+        )?;
         let response_after_normalization = pipeline_runtime::compile(
             prepare_graph_range(
                 &response_graph,
@@ -271,6 +285,17 @@ impl PreparedOperationRunner {
                 "govern_chat_response",
                 None,
                 &format!("{}.govern_chat_response", response_graph.id),
+            )?,
+            &registry,
+            &BTreeSet::new(),
+        )?;
+        let normalized_response_projection = pipeline_runtime::compile(
+            prepare_graph_range(
+                &response_graph,
+                response.node_ids(),
+                "govern_chat_response",
+                Some("inverse_project_client_response"),
+                &format!("{}.normalized_project", response_graph.id),
             )?,
             &registry,
             &BTreeSet::new(),
@@ -314,6 +339,8 @@ impl PreparedOperationRunner {
             request_outbound,
             response,
             response_after_normalization,
+            response_projection,
+            normalized_response_projection,
             error,
             nodes,
         })
@@ -792,6 +819,28 @@ pub(crate) fn run_precompiled_normalized_response_graph(
         V3OperationGraph::Response,
         &runner.response_after_normalization,
         ("canonical-response", RESPONSE_GRAPH_OUTPUT_ARC),
+        input,
+        operators,
+        None,
+        None,
+    )
+}
+
+pub(crate) fn run_precompiled_response_projection_graph(
+    input: Value,
+    operators: Vec<Box<dyn Operator>>,
+    is_raw: bool,
+) -> Result<Value, OperationRunnerError> {
+    let runner = precompiled_runner()?;
+    let (graph, input_arc) = if is_raw {
+        (&runner.response_projection, RESPONSE_GRAPH_INPUT_ARC)
+    } else {
+        (&runner.normalized_response_projection, "canonical-response")
+    };
+    runner.run_graph(
+        V3OperationGraph::Response,
+        graph,
+        (input_arc, RESPONSE_PROJECTION_OUTPUT_ARC),
         input,
         operators,
         None,

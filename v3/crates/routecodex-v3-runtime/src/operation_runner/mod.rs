@@ -91,11 +91,13 @@ macro_rules! define_graph_callback_operator {
     };
 }
 pub(crate) use define_graph_callback_operator;
-pub(crate) use precompiled::run_precompiled_normalized_response_graph;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
     V3OperationGraph,
+};
+pub(crate) use precompiled::{
+    run_precompiled_normalized_response_graph, run_precompiled_response_projection_graph,
 };
 pub(crate) use request_ingress::{
     normalize_v3_direct_request, run_v3_direct_request_ingress, V3DirectRequestIngressError,
@@ -103,6 +105,8 @@ pub(crate) use request_ingress::{
 pub(crate) use resolve_target::{
     V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
 };
+#[cfg(feature = "test-hooks")]
+pub use response::v3_test_set_response_frame_fault;
 
 const REQUEST_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.request.graph.json");
