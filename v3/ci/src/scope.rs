@@ -206,17 +206,17 @@ pub fn write_scope(
     ) {
         writeln!(output, "{key}={value}").map_err(|e| e.to_string())?;
     }
-    writeln!(
-        output,
-        "v3_test_args={}",
-        cargo_test_args(entries, pull_request && diff.is_pull_range())
-    )
-    .map_err(|e| e.to_string())
+    let scoped_test_args = scoped_cargo_test_args(entries, pull_request && diff.is_pull_range());
+    let test_args = scoped_test_args
+        .as_deref()
+        .unwrap_or("--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle");
+    writeln!(output, "v3_test_args={test_args}").map_err(|e| e.to_string())?;
+    writeln!(output, "v3_test_run_host={}", scoped_test_args.is_none()).map_err(|e| e.to_string())
 }
 
-fn cargo_test_args(entries: &[Entry], pull_request: bool) -> String {
+fn scoped_cargo_test_args(entries: &[Entry], pull_request: bool) -> Option<String> {
     if !pull_request {
-        return "--workspace".into();
+        return None;
     }
     let mut crates = BTreeSet::new();
     for entry in entries {
@@ -248,16 +248,18 @@ fn cargo_test_args(entries: &[Entry], pull_request: bool) -> String {
                     crates.insert("routecodex-v3-admin");
                 }
             }
-            _ => return "--workspace".into(),
+            _ => return None,
         }
     }
     if crates.is_empty() {
-        "--workspace".into()
+        None
     } else {
-        crates
-            .iter()
-            .map(|name| format!("-p {name}"))
-            .collect::<Vec<_>>()
-            .join(" ")
+        Some(
+            crates
+                .iter()
+                .map(|name| format!("-p {name}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 }

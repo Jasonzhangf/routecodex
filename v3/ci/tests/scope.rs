@@ -226,6 +226,8 @@ fn package_and_workflow_changes_select_their_own_gates() {
 
 #[test]
 fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
+    let workspace_phase =
+        "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
     let repo = Repo::new();
     let base = repo.commit();
     for (name, expected) in [
@@ -233,16 +235,23 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
         ("routecodex-v3-lifecycle", "-p routecodex-v3-lifecycle"),
         ("routecodex-v3-server", "-p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"),
         ("routecodex-v3-admin", "-p routecodex-v3-admin -p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"),
-        ("routecodex-v3-runtime", "--workspace"),
-        ("provider-compat-core", "--workspace"),
+        ("routecodex-v3-runtime", workspace_phase),
+        ("provider-compat-core", workspace_phase),
     ] {
         repo.git(&["reset", "--hard", &base]);
         let path = format!("v3/crates/{name}/src/lib.rs");
         repo.write(&path, "pub const FIXTURE: bool = true;\n");
         repo.git(&["add", &path]);
         let head = repo.commit();
-        assert_eq!(workflow_scope(&repo, &base, &head, "pull_request")["v3_test_args"], expected);
-        assert_eq!(workflow_scope(&repo, &base, &head, "push")["v3_test_args"], "--workspace");
+        let push_scope = workflow_scope(&repo, &base, &head, "push");
+        assert_eq!(push_scope["v3_test_args"], workspace_phase);
+        assert_eq!(push_scope["v3_test_run_host"], "true");
+        let pull_scope = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(pull_scope["v3_test_args"], expected);
+        assert_eq!(
+            pull_scope["v3_test_run_host"],
+            (expected == workspace_phase).to_string()
+        );
     }
 }
 
@@ -396,6 +405,7 @@ fn shell_and_json_syntax_are_checked_from_the_index() {
 fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
     let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
     assert!(workflow.contains("steps.changed.outputs.v3_test_args"));
+    assert!(workflow.contains("steps.changed.outputs.v3_test_run_host"));
     assert_eq!(workflow.matches("ROUTECODEX_GATE_SCOPE_OUTPUT").count(), 1);
     assert!(
         step(&workflow, "Changed-path fast gate and scope classification")
@@ -428,10 +438,18 @@ fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
         "Build (release)",
         "Install direct V3 CLI binary",
         "Install built V3 CLI shim",
+        "Run scoped tests after install",
         "Run host tests after install",
     ] {
         assert!(!step(&workflow, name).contains("!cancelled()"), "{name}");
     }
+    let scoped = step(&workflow, "Run scoped tests after install");
+    assert!(scoped.contains("needs.v3-fast-gates.outputs.v3_canonical_outcome != 'success'"));
+    assert!(scoped.contains("needs.scope.outputs.v3_test_args"));
+    assert!(scoped.contains("-- --test-threads=1 --nocapture"));
+    let host = step(&workflow, "Run host tests after install");
+    assert!(host.contains("needs.v3-fast-gates.outputs.v3_canonical_outcome == 'success' || needs.scope.outputs.v3_test_run_host == 'true'"));
+    assert!(host.contains("-p routecodex-v3-cli -p routecodex-v3-lifecycle"));
     assert!(
         step(&workflow, "V3 cargo test stack environment regression")
             .contains("test:v3-cargo-test-stack-env-regression")
