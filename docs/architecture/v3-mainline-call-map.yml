@@ -8813,7 +8813,7 @@ chains:
   - step_id: v3-provider-compat-custom-tool-function-sse-01
     from_node: V3ProviderResp14Raw
     to_node: V3DirectResp15ClientPayloadReady
-    caller_symbol: apply_custom_tool_function_sse_chunk_buffered
+    caller_symbol: apply_custom_tool_function_sse_frame
     caller_file: v3/crates/routecodex-v3-runtime/src/shared_custom_tool_function_sse.rs
     callee_symbol: apply_custom_tool_function_sse_event_compat
     callee_file: v3/crates/provider-compat-core/src/lib.rs
