@@ -26,6 +26,7 @@ jobs:
       v3_router: ${{ steps.changed.outputs.v3_router }}
       v3_tool: ${{ steps.changed.outputs.v3_tool }}
       v3_test_args: ${{ steps.changed.outputs.v3_test_args }}
+      v3_test_run_host: ${{ steps.changed.outputs.v3_test_run_host }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -144,7 +145,8 @@ jobs:
     needs: [scope, v3-fast-gates]
     if: needs.scope.outputs.v3_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Allow both 75-minute Cargo phases to finish cleanup after build and install.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -202,13 +204,16 @@ jobs:
           name: v3-installed-protocol-matrix
           path: ${{ runner.temp }}/v3-installed-protocol-matrix
           if-no-files-found: warn
-      - name: Run host tests after install
+      - name: Run scoped tests after install
+        if: needs.v3-fast-gates.outputs.v3_canonical_outcome != 'success'
+        env:
+          V3_TEST_ARGS: ${{ needs.scope.outputs.v3_test_args }}
         run: |
-          if [[ '${{ needs.scope.outputs.v3_architecture }}' == 'true' && '${{ needs.v3-fast-gates.outputs.v3_canonical_outcome }}' == 'success' ]]; then
-            node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli -p routecodex-v3-lifecycle -- --nocapture
-          else
-            node v3/scripts/run-v3-cargo-test.mjs ${{ needs.scope.outputs.v3_test_args }} -- --nocapture
-          fi
+          read -r -a test_args <<< "$V3_TEST_ARGS"
+          node v3/scripts/run-v3-cargo-test.mjs "${test_args[@]}" -- --test-threads=1 --nocapture
+      - name: Run host tests after install
+        if: needs.v3-fast-gates.outputs.v3_canonical_outcome == 'success' || needs.scope.outputs.v3_test_run_host == 'true'
+        run: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli -p routecodex-v3-lifecycle -- --nocapture
       - name: V3 cargo test stack environment regression
         if: needs.scope.outputs.v3_build == 'true'
         run: npm --prefix v3 run --silent test:v3-cargo-test-stack-env-regression
