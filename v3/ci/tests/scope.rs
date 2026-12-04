@@ -402,6 +402,55 @@ fn shell_and_json_syntax_are_checked_from_the_index() {
 }
 
 #[test]
+fn pr_canonical_verification_leaves_release_build_to_the_required_consumer() {
+    let fixture = tempfile::tempdir().unwrap();
+    fs::copy(
+        format!("{SOURCE}/v3/scripts/verify-ci.mjs"),
+        fixture.path().join("verify-ci.mjs"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("_common.mjs"),
+        "export async function run(command, arguments_) { console.log([command, ...arguments_].join(' ')); }\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("test.mjs"),
+        "console.log('workspace tests');\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let result = std::process::Command::new("node")
+            .current_dir(fixture.path())
+            .arg("verify-ci.mjs")
+            .args(args)
+            .output()
+            .unwrap();
+        require(&result, true);
+        combined(&result)
+    };
+    let local = run(&[]);
+    let pull_request = run(&["--skip-release-build"]);
+    assert!(local.contains("node scripts/build.mjs"));
+    assert_eq!(
+        pull_request,
+        local.replace("node scripts/build.mjs\n", ""),
+        "the pull request must retain every canonical stage except the duplicated build"
+    );
+    let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
+    assert!(step(&workflow, "V3 canonical verification stack")
+        .contains("needs.scope.outputs.v3_build == 'true' && '-- --skip-release-build'"));
+    let (_, required_job) = workflow.split_once("\n  test:\n").unwrap();
+    let (condition, steps) = required_job.split_once("\n    steps:\n").unwrap();
+    assert!(condition.contains("needs: [scope, v3-fast-gates]"));
+    assert!(condition.contains("if: needs.scope.outputs.v3_build == 'true'"));
+    assert!(step(steps, "Build (release)").contains("npm run build:min"));
+    assert!(step(steps, "Install direct V3 CLI binary").contains("npm run install:v3"));
+    let release = fs::read_to_string(format!("{SOURCE}/.github/workflows/release.yml")).unwrap();
+    assert!(!step(&release, "Verify V3 canonical build domain").contains("--skip-release-build"));
+}
+
+#[test]
 fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
     let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
     assert!(workflow.contains("steps.changed.outputs.v3_test_args"));

@@ -9,5 +9,7 @@ await run('npm', ['run', '--silent', 'test:v3-cargo-test-timeout-regression']);
 await run('node', ['scripts/verify-red.mjs'], { timeoutMs: 30 * 60_000 });
 // Each test phase owns its timeout. Let the phases complete within their own budgets.
 await import('./test.mjs');
-await run('node', ['scripts/build.mjs'], { timeoutMs: 25 * 60_000 });
+if (!process.argv.includes('--skip-release-build')) {
+  await run('node', ['scripts/build.mjs'], { timeoutMs: 25 * 60_000 });
+}
 process.stdout.write('[v3 verify:ci] PASS\n');
