@@ -8,6 +8,46 @@
 //   -> client frame，失败走统一 failure policy 循环。
 // 协议差异全部收敛在 `V3DirectProtocolCodec`。
 
+fn prepare_direct_json_response_frame(
+    body: serde_json::Value,
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    provider_id: String,
+    provider_status: u16,
+) -> crate::shared_parts::V3DirectSourceResult<serde_json::Value> {
+    crate::operation_runner::response::ResponseStage::Frame.run(
+        body,
+        move |body| {
+            crate::shared_parts::enforce_v3_provider_json_attempt_admission(
+                provider_protocol,
+                &body,
+                &provider_id,
+                provider_status,
+            )?;
+            Ok((body, ()))
+        },
+        |reason| {
+            crate::shared_parts::direct_internal_error(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3DirectResp15ClientPayloadReady",
+                "direct_json_frame_operator_failed",
+                reason,
+                routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
+            )
+        },
+    )
+    .map(|(body, ())| body)
+}
+
+fn direct_json_frame_failure_status(source: &V3Error01SourceRaised, provider_status: u16) -> u16 {
+    if source.source_kind == V3ErrorSourceKind::ProviderFailure {
+        // This branch follows a successful HTTP exchange. Keep the local
+        // empty-attempt status distinct from the upstream witness in source.
+        502
+    } else {
+        provider_status
+    }
+}
+
 pub async fn execute_v3_direct_runtime_kernel_core<C, T: ResponsesTransport + ?Sized + 'static>(
     control: C::Control,
     manifest: &V3Config05ManifestPublished,
@@ -1657,18 +1697,26 @@ where
                 }
             }
             V3ProviderAttemptBody::Json(mut body) => {
-                if C::ENTRY_PROTOCOL == "responses" {
-                    let normalization = crate::hooks::register_responses_direct_hooks()
+                let normalization = if C::ENTRY_PROTOCOL == "responses" {
+                    crate::hooks::register_responses_direct_hooks()
                         .project_complete_direct_json(&mut body, &direct_dsml_context)
-                        .map_err(crate::hooks::direct_complete_response_error_source);
-                    if let Err(source) = normalization.and_then(|()| {
-                        crate::shared_parts::enforce_v3_provider_json_attempt_admission(
-                            response_projection.compat_plan.provider_protocol,
-                            &body,
-                            &C::policy_target(&policy).candidate.provider_id,
-                            provider_status,
-                        )
-                    }) {
+                        .map_err(crate::hooks::direct_complete_response_error_source)
+                } else {
+                    Ok(())
+                };
+                let frame = normalization.and_then(|()| prepare_direct_json_response_frame(
+                    body,
+                    response_projection.compat_plan.provider_protocol,
+                    C::policy_target(&policy).candidate.provider_id.clone(),
+                    provider_status,
+                ));
+                let body = match frame {
+                    Ok(framed) => framed,
+                    Err(source) => {
+                        runtime_timing.finish_external_if_active_nonfatal(
+                            C::request_id(&standardized),
+                            "direct_json_frame_failed",
+                        );
                         let source = match source {
                             Ok(source) => source,
                             Err(fault) => {
@@ -1680,6 +1728,8 @@ where
                                 )
                             }
                         };
+                        let frame_failure_status =
+                            direct_json_frame_failure_status(&source, provider_status);
                         let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
                             &V3DirectProviderFailurePolicyContext {
                                 manifest: Some(manifest),
@@ -1691,7 +1741,7 @@ where
                                     },
                             C::policy_target(&policy),
                             source,
-                            provider_status,
+                            frame_failure_status,
                             &mut V3DirectProviderFailurePolicyState {
                                 failed_candidates: &mut failed_candidates,
                                 trace: &mut trace,
@@ -1783,7 +1833,8 @@ where
                             }
                         }
                     }
-                }
+                };
+                trace.push("V3ServerRespOutbound06ClientFrame");
                 (
                     V3ClientBody::Json(body),
                     V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),

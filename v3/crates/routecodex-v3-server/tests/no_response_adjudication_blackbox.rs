@@ -711,6 +711,208 @@ async fn refill_direct_relay_content_parity_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+#[tokio::test]
+async fn native_direct_json_consumes_the_shared_response_frame() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "responses",
+        "direct",
+        StatusCode::OK,
+        "application/json",
+        text_response("direct JSON Frame payload").to_string(),
+        EntryOptions {
+            capture_client_response: true,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let (media, body) = successful_transfer(
+        client()
+            .post(&endpoint)
+            .json(&json!({"model":"test.test","input":"frame witness","stream":false}))
+            .send()
+            .await,
+    )
+    .await;
+    let base = endpoint.trim_end_matches("/v1/responses");
+    let diagnostics: Value = client()
+        .get(format!("{base}/_routecodex/debug/snapshots"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+    assert_one_attempt(&mut captures, "wire-test").await;
+    assert!(media.contains("application/json"), "{media}");
+    let value: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        value["output"][0]["content"][0]["text"],
+        "direct JSON Frame payload"
+    );
+    assert_eq!(
+        diagnostics["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| node["node_id"] == "V3ServerRespOutbound06ClientFrame")
+            .count(),
+        1,
+        "{diagnostics}"
+    );
+}
+
+struct NativeJsonFrameFaultGuard(&'static str);
+
+impl Drop for NativeJsonFrameFaultGuard {
+    fn drop(&mut self) {
+        routecodex_v3_runtime::operation_runner::v3_test_set_response_frame_fault(self.0, false);
+    }
+}
+
+fn native_direct_json_frame_response(provider: &str, id: &str, text: &str) -> Value {
+    if provider == "openai_chat" {
+        json!({"id":id,"object":"chat.completion","model":"wire-test",
+            "choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]})
+    } else {
+        let mut body = text_response(text);
+        body["id"] = json!(id);
+        body
+    }
+}
+
+#[tokio::test]
+async fn native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstream_status() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+    let rejected_id = "direct_json_frame_rejected";
+    for (provider, frame_fault, recover) in [
+        ("openai_chat", false, true),
+        ("openai_chat", true, true),
+        ("responses", true, true),
+        ("openai_chat", true, false),
+        ("responses", true, false),
+    ] {
+        routecodex_v3_runtime::operation_runner::v3_test_set_response_frame_fault(
+            rejected_id,
+            frame_fault,
+        );
+        let _fault_guard = NativeJsonFrameFaultGuard(rejected_id);
+        let log = std::env::temp_dir().join(format!(
+            "rcc-direct-json-frame-{}-{provider}-{frame_fault}-{recover}.log",
+            std::process::id()
+        ));
+        std::env::set_var("V3_NO_RESPONSE_TEST_LOG_FILE", &log);
+        let rejected = native_direct_json_frame_response(
+            provider,
+            rejected_id,
+            if frame_fault {
+                "private rejected JSON"
+            } else {
+                ""
+            },
+        )
+        .to_string();
+        let mut options = EntryOptions {
+            capture_client_response: true,
+            attempt_bodies: vec![rejected.clone()],
+            ..EntryOptions::default()
+        };
+        if recover {
+            options.auth_entries = vec![
+                ("first".to_owned(), KEY_ENV.to_owned()),
+                ("second".to_owned(), RECOVERY_KEY_ENV.to_owned()),
+            ];
+            options.attempt_bodies.push(
+                native_direct_json_frame_response(
+                    provider,
+                    "direct_json_frame_replacement",
+                    "accepted native replacement JSON",
+                )
+                .to_string(),
+            );
+        }
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            provider,
+            "direct",
+            StatusCode::OK,
+            "application/json",
+            rejected,
+            options,
+        )
+        .await;
+        let base = endpoint.trim_end_matches("/v1/responses");
+        let (path, request) = if provider == "openai_chat" {
+            (
+                "/v1/chat/completions",
+                json!({"model":"test.test","stream":false,
+                "messages":[{"role":"user","content":"native Direct JSON Frame recovery"}]}),
+            )
+        } else {
+            (
+                "/v1/responses",
+                json!({"model":"test.test","stream":false,
+                "input":"native Direct JSON Frame recovery"}),
+            )
+        };
+        let consumed = consume_response(
+            client()
+                .post(format!("{base}{path}"))
+                .json(&request)
+                .send()
+                .await,
+        )
+        .await;
+        stop_entry(handle, shutdown).await;
+        let mut attempts = 0;
+        while captures.recv().await.is_some() {
+            attempts += 1;
+        }
+        let observed = std::fs::read_to_string(&log).unwrap_or_default();
+        if log.exists() {
+            std::fs::remove_file(log).unwrap();
+        }
+        std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
+
+        assert!(
+            !consumed.body.contains("private rejected JSON"),
+            "{consumed:?}"
+        );
+        assert_no_error_payload(&consumed.body);
+        assert!(
+            observed.lines().any(|line| {
+                line.contains("externalStatus=200")
+                    && if frame_fault {
+                        line.contains("causeStatus=599")
+                            && line.contains("internalCode=500-220")
+                            && line.contains("direct_json_frame_operator_failed")
+                    } else {
+                        line.contains("causeStatus=502") && line.contains("provider_response_empty")
+                    }
+            }),
+            "{provider}: {observed}"
+        );
+        if recover {
+            assert_eq!(attempts, 2);
+            assert!(consumed.transport_error.is_none(), "{consumed:?}");
+            assert!(
+                consumed.body.contains("accepted native replacement JSON"),
+                "{consumed:?}"
+            );
+        } else {
+            assert_eq!(attempts, 3);
+            assert!(consumed.transport_error.is_some(), "{consumed:?}");
+            assert!(consumed.body.is_empty(), "{consumed:?}");
+        }
+    }
+    std::env::remove_var(KEY_ENV);
+    std::env::remove_var(RECOVERY_KEY_ENV);
+}
+
 /// Stable public ID: the `/v1/chat/completions` entry runs its Relay path
 /// through the same bounded-refill policy as the Responses entry. A chat client
 /// therefore receives both rounds of a prematurely-finished task in one

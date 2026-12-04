@@ -9717,7 +9717,7 @@ chains:
 - chain_id: v3.operation_runner.dagpipe.response
   owner_feature_id: v3.unified_operation_runner_design
   manifest: docs/architecture/dagpipe/v3.operation_runner.response.graph.json
-  summary: Relay JSON runs the complete response graph. Already normalized Anthropic output starts at governance in a suffix compiled from the same graph. Relay SSE codecs pass their client-semantic response or protocol frame payload through the same Frame slice. Direct buffered JSON uses Compat, complete-response governance and the registered Responses projection hook in canonical node slices.
+  summary: Relay JSON runs the complete response graph, with already normalized Anthropic output entering at governance. Relay SSE codecs use the shared Frame slice. Direct native JSON and SSE consume the shared Frame output after declared response hooks and before accepting the attempt.
   entry_contract:
     node: V3OperationRunnerCompatResponse
     owner_doc: docs/design/v3-unified-operation-runner-design.md
@@ -9789,7 +9789,9 @@ chains:
         - project_v3_anthropic_client_sse_stream_with_budget in v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
         - frame_projected_sse_attempt in v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
         streaming_json_encoding: The Frame operator encodes projected Chat and Gemini business JSON directly. Runtime executes the compiled Frame slice once on the fully governed attempt before committing it.
-        scope: four Relay JSON closeouts, four Relay SSE client projections, and Direct complete-attempt SSE sealing
+        direct_json_execution_symbol: prepare_direct_json_response_frame
+        direct_json_execution_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+        scope: four Relay JSON closeouts, four Relay SSE client projections, Direct native JSON closeout and Direct complete-attempt SSE sealing
         output: framed client Value, SSE frame bytes staged for Runtime commit, or a budgeted stream with validated terminal
         boundary: frame staging only; RuntimeClientCommit and transport delivery remain outside the graph
       sdk_wired_acceptance_pending:
@@ -9936,6 +9938,34 @@ chains:
       produces: [v3.operation_runner.client_frame_candidate]
       side_channel_reads: []
       side_channel_writes: [v3.execution.attempt_payload_store]
+  - step_id: v3-op-runner-resp-direct-responses-frame
+    from_node: V3DirectResp14ProviderProjectionPrepared
+    to_node: V3OperationRunnerFrameClient
+    caller_symbol: execute_v3_responses_direct_runtime_kernel_core_resident
+    caller_file: v3/crates/routecodex-v3-runtime/src/kernel.rs
+    callee_symbol: prepare_direct_json_response_frame
+    callee_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+    status: runtime_bound
+    owner_feature_id: v3.unified_operation_runner_design
+    resource_flow:
+      consumes: [v3.operation_runner.client_semantic_response]
+      produces: [v3.operation_runner.client_frame_candidate]
+      side_channel_reads: []
+      side_channel_writes: []
+  - step_id: v3-op-runner-resp-direct-generic-frame
+    from_node: V3DirectResp14ProviderProjectionPrepared
+    to_node: V3OperationRunnerFrameClient
+    caller_symbol: execute_v3_direct_runtime_kernel_core_resident
+    caller_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+    callee_symbol: prepare_direct_json_response_frame
+    callee_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+    status: runtime_bound
+    owner_feature_id: v3.unified_operation_runner_design
+    resource_flow:
+      consumes: [v3.operation_runner.client_semantic_response]
+      produces: [v3.operation_runner.client_frame_candidate]
+      side_channel_reads: []
+      side_channel_writes: []
   - step_id: v3-op-runner-refill-reentry-relay-01
     from_node: V3OperationRunnerGovernResponse
     to_node: V3OperationRunnerCaptureClientJson
@@ -10019,6 +10049,7 @@ chains:
       readers: [RuntimeClientCommit]
       staging_only: the graph sink is a staged candidate and never writes directly to a client body
       commit_owner: RuntimeClientCommit alone may submit the staged candidate to Server/SSE after execution_disposition=client_commit
+      direct_json_commit: Both native Direct kernels create the buffered attempt receipt after consuming the accepted Frame Value. A typed Frame failure enters the existing Direct provider failure policy before receipt publication.
       refill_rule: RespOutbound and frame staging return an empty candidate for refill_requested; Runtime discards it before the new request execution
       release: runtime_client_commit; empty_refill_candidate_released_by_attempt_cleanup_before_new_execution
     refill_continuation_signal:
