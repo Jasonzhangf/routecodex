@@ -35,11 +35,13 @@ mod test_ports;
 static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 const KEY_A_ENV: &str = "STRICT_ATTEMPT_BUFFER_KEY_A";
 const KEY_B_ENV: &str = "STRICT_ATTEMPT_BUFFER_KEY_B";
+const FRAME_FAULT_RESPONSE_ID: &str = "resp_strict_buffer_frame_fault";
 
 #[derive(Clone, Copy)]
 enum Scenario {
     Barrier,
     FailedPrefix,
+    FrameFault { backup: bool },
 }
 
 #[derive(Clone)]
@@ -80,7 +82,7 @@ fn direct_completed(text: &str) -> String {
         json!({
             "type": "response.completed",
             "response": {
-                "id": "resp_strict_buffer",
+                "id": if text == "frame-fault-prefix" { FRAME_FAULT_RESPONSE_ID } else { "resp_strict_buffer" },
                 "object": "response",
                 "status": "completed",
                 "model": "wire-strict",
@@ -154,6 +156,8 @@ async fn upstream(
         "failed-prefix"
     } else if auth_alias == "b" {
         "backup-success"
+    } else if matches!(state.scenario, Scenario::FrameFault { .. }) {
+        "frame-fault-prefix"
     } else if relay {
         "relay-prefix"
     } else {
@@ -171,7 +175,7 @@ async fn upstream(
     };
     let release = Arc::clone(&state.release);
     let prefix_sent = state.prefix_sent.clone();
-    let hold_terminal = auth_alias != "b";
+    let hold_terminal = auth_alias != "b" && !matches!(state.scenario, Scenario::FrameFault { .. });
     let stream = stream::unfold(
         (Some(prefix_frame), false),
         move |(frame, terminal_sent)| {
@@ -283,12 +287,16 @@ async fn start(
     let provider_type = if relay { "openai_chat" } else { "responses" };
     let process = if relay { "chat" } else { "direct" };
     let provider_id = if relay { "relay" } else { "primary" };
-    let alternate_auth = if matches!(scenario, Scenario::FailedPrefix) {
+    let has_backup = matches!(
+        scenario,
+        Scenario::FailedPrefix | Scenario::FrameFault { backup: true }
+    );
+    let alternate_auth = if has_backup {
         format!(r#", {{ alias = "b", env = "{KEY_B_ENV}" }}"#)
     } else {
         String::new()
     };
-    let targets = if matches!(scenario, Scenario::FailedPrefix) {
+    let targets = if has_backup {
         format!(
             r#"targets = [
   {{ kind = "provider_model", provider = "{provider_id}", interface = "default", model = "test", key = "a", priority = 2 }},
@@ -525,4 +533,91 @@ async fn strict_buffer_direct_failed_prefix_reselects_once() {
 #[tokio::test]
 async fn strict_buffer_relay_failed_prefix_reselects_once() {
     assert_failed_prefix_reselects_once(true).await;
+}
+
+struct FrameFaultGuard;
+
+impl Drop for FrameFaultGuard {
+    fn drop(&mut self) {
+        routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(
+            FRAME_FAULT_RESPONSE_ID,
+            false,
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_frame_fault_preserves_upstream_status_and_recovers_or_breaks_transport() {
+    let _test = TEST_LOCK.lock().await;
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(
+        FRAME_FAULT_RESPONSE_ID,
+        true,
+    );
+    let _fault = FrameFaultGuard;
+    for backup in [true, false] {
+        let (entry, mut captures, _prefix_sent) =
+            start(false, Scenario::FrameFault { backup }).await;
+        let mut socket = send_request(
+            &entry,
+            json!({"model":"test","input":"hello","stream":true}),
+        )
+        .await;
+        let wire = read_to_end(&mut socket, Vec::new()).await;
+        let text = wire_text(&wire);
+        let port = entry.handle.listeners[0].addr.port();
+        let records_path = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".rcc/logs")
+            .join(format!("server-v3-{port}.request-records.jsonl"));
+        entry.stop().await;
+        let mut attempts = Vec::new();
+        while let Some(attempt) = captures.recv().await {
+            attempts.push(attempt.auth_alias);
+        }
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(!text.contains("frame-fault-prefix"), "{text}");
+        assert!(!text.contains("direct_sse_frame_operator_failed"), "{text}");
+        if backup {
+            assert_eq!(attempts, ["a", "b"]);
+            assert!(text.contains("backup-success"), "{text}");
+            assert!(text.contains("event: response.completed"), "{text}");
+        } else {
+            assert!(!attempts.is_empty());
+            assert!(attempts.iter().all(|alias| *alias == "a"));
+            assert!(!text.contains("event: response.completed"), "{text}");
+            assert!(!text.ends_with("0\r\n\r\n"), "{text}");
+        }
+        let rows = std::fs::read_to_string(records_path).unwrap();
+        let failed = rows
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .map(|row| row["row"].clone())
+            .find(|row| row["event_type"] == "request.provider_attempt_failed")
+            .unwrap_or_else(|| panic!("missing Frame failure: {rows}"));
+        let error = &failed["meta"]["observed_error"];
+        assert_eq!(failed["meta"]["provider_status"], 200);
+        assert_eq!(error["external_error_status"], 200);
+        assert_eq!(error["internal_code"], "500-220");
+        assert_eq!(
+            failed["meta"]["error_category"],
+            "direct_sse_frame_operator_failed"
+        );
+        assert!(error["cooldown_until_ms"].is_null());
+        if !backup {
+            let terminal = rows
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .map(|row| row["row"].clone())
+                .find(|row| row["event_type"] == "request.failed")
+                .unwrap_or_else(|| panic!("missing terminal failure: {rows}"));
+            let chain = terminal["meta"]["observed_error"]["chain"]
+                .as_array()
+                .unwrap();
+            assert!(
+                chain.iter().any(|node| {
+                    node["node"] == "V3Error06ClientProjected" && node["code"] == "599"
+                }),
+                "{terminal}"
+            );
+        }
+    }
 }

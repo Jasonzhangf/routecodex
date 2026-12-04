@@ -41,7 +41,9 @@ supporting_edges:
     callee: v3_request_wants_sse
     callee_file: v3/crates/routecodex-v3-server/src/lib.rs
 commit_contract:
-  attempt_dag: docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  response_dag: docs/architecture/dagpipe/v3.operation_runner.response.graph.json
+  response_slice: frame_committed_client_response
+  attempt_lifecycle: docs/architecture/wiki/v3-direct-sse-accept-skeleton.md
   client_transport_accept: may establish the HTTP/SSE channel and transport-only keepalive before provider completion
   client_semantic_commit: forbidden until one complete provider attempt passes protocol terminal validation, required response governance and deliverability
   attempt_buffer: provider projected frames remain runtime-owned and are not exposed to the client while the attempt is pending

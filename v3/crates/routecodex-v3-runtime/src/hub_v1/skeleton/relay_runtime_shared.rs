@@ -373,6 +373,8 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         terminal_source
             .clone()
             .or_else(|| failure.attempt_source.clone())
+    } else if response_processing_code.is_some() {
+        failure.attempt_source.clone()
     } else {
         None
     };
@@ -549,7 +551,11 @@ pub(crate) fn build_v3_runtime_provider_failure_observation_from_policy_event(
             .and_then(|external| external.code.clone()),
         // The real upstream HTTP status; `None` for a response-less failure.
         external_error_status: event.provider_status,
-        internal_code: None,
+        internal_code: event
+            .diagnostic_source
+            .internal_error
+            .as_ref()
+            .map(|internal| internal.internal_code.to_owned()),
         // V3RelayProviderFailurePolicyEvent does not carry the upstream request
         // id: record an honest unknown rather than a synthesised value.
         upstream_request_id: None,
@@ -920,6 +926,30 @@ pub(crate) fn provider_response_governance_failure(
             provider_request_failure("V3HubRespChatProcess03Governed", "relay_unharvestable_tool_markup", "recognized incomplete tool invocation cannot be delivered"),
             Some(routecodex_v3_error::V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup),
         ),
+        V3RelayCoreError::ResponseGovernance(
+            error @ (super::V3HubRelayResponseError::ClientFrameFailed { .. }
+            | super::V3HubRelayResponseError::ClientFrameStoreFailed { .. }),
+        ) => {
+            let mut failure = provider_request_failure(
+                "V3ServerRespOutbound06ClientFrame",
+                "relay_client_frame_failed",
+                &error,
+            );
+            failure.status = 599;
+            if let super::V3HubRelayResponseError::ClientFrameStoreFailed { error } = error {
+                match crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    failure.source_stage,
+                    "relay_client_frame_failed",
+                    provider_failure_message(&failure),
+                    crate::operation_runner::V3Err01SourceInput::ClientFrameStore(error),
+                ) {
+                    Ok((_, source)) => failure.attempt_source = Some(source),
+                    Err(fault) => failure.error_operator_fault = Some(fault),
+                }
+            }
+            (failure, Some(routecodex_v3_error::V3InternalErrorCode::V3RelayClientFrameProcessing))
+        }
         V3RelayCoreError::ResponseGovernance(error) => {
             let mut failure = provider_request_failure("V3HubRespChatProcess03Governed", "relay_response_processing_failure", error);
             failure.status = 599;
@@ -1477,6 +1507,34 @@ pub(crate) fn relay_request_execution_control(
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+
+    #[test]
+    fn relay_client_frame_store_failure_retains_its_typed_error01_cause() {
+        let cause = routecodex_v3_error::V3AttemptStoreError::LocalResourceExhausted(
+            "provider SSE attempt exceeded its frame limit (6)".to_owned(),
+        );
+        let (failure, code) = provider_response_governance_failure(
+            V3RelayCoreError::ResponseGovernance(
+                crate::hub_v1::V3HubRelayResponseError::ClientFrameStoreFailed {
+                    error: cause.clone(),
+                },
+            ),
+            "request",
+            "provider",
+        );
+        assert_eq!(failure.status, 599);
+        assert_eq!(
+            code,
+            Some(routecodex_v3_error::V3InternalErrorCode::V3RelayClientFrameProcessing)
+        );
+        let source = failure.attempt_source.expect("typed Error01 source");
+        assert!(routecodex_v3_error::is_v3_recoverable_response_processing_source(&source));
+        assert_eq!(source.source_stage, "V3ServerRespOutbound06ClientFrame");
+        assert_eq!(
+            source.internal_error.unwrap().client_frame_store_cause,
+            Some(cause)
+        );
+    }
 
     #[test]
     fn incomplete_provider_http_error_body_is_not_an_external_http_witness() {

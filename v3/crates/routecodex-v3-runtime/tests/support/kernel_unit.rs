@@ -228,6 +228,7 @@ async fn runtime_executes_adjacent_responses_direct_chain() {
             "V3Transport13ResponsesHttpRequest",
             "V3ProviderResp14Raw",
             "V3DirectResp14ProviderProjectionPrepared",
+            "V3ServerRespOutbound06ClientFrame",
             "V3DirectResp15ClientPayloadReady",
             "V3Resp15ClientPayload",
         ]

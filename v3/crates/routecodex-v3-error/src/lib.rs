@@ -31,6 +31,7 @@ pub enum V3InternalErrorCode {
     V3DirectResp14UnharvestableToolMarkup,
     V3HubRelayResp03UnharvestableToolMarkup,
     V3HubRelayResp03Processing,
+    V3RelayClientFrameProcessing,
     V3DirectResp15ClientPayloadReady,
     V3Server16HttpFrame,
     V3DebugArtifact,
@@ -56,6 +57,29 @@ pub struct V3InternalErrorEnvelope {
     pub owner_feature_id: &'static str,
     pub module_block: &'static str,
     pub stage: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_frame_store_cause: Option<V3AttemptStoreError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum V3AttemptStoreError {
+    ResidenceDeadlineExceeded(String),
+    LocalResourceExhausted(String),
+    InvalidAttemptState(String),
+    /// The committed transport cannot deliver the remaining governed tail.
+    PostCommitGovernedTail(String),
+}
+
+impl std::fmt::Display for V3AttemptStoreError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ResidenceDeadlineExceeded(message)
+            | Self::LocalResourceExhausted(message)
+            | Self::InvalidAttemptState(message)
+            | Self::PostCommitGovernedTail(message) => formatter.write_str(message),
+        }
+    }
 }
 
 impl V3InternalErrorCode {
@@ -207,6 +231,14 @@ impl V3InternalErrorCode {
                 module_block: "500-23x",
                 title: "relay response governance processing failure",
             },
+            V3InternalErrorCode::V3RelayClientFrameProcessing => V3InternalErrorRegistryEntry {
+                code: "500-232",
+                lane: V3InternalErrorLane::Response,
+                node_id: "V3ServerRespOutbound06ClientFrame",
+                owner_feature_id: "v3.unified_operation_runner_design",
+                module_block: "500-23x",
+                title: "relay client frame processing failure",
+            },
             V3InternalErrorCode::V3DirectResp15ClientPayloadReady => V3InternalErrorRegistryEntry {
                 code: "500-220",
                 lane: V3InternalErrorLane::Response,
@@ -263,6 +295,7 @@ pub fn build_v3_internal_error_envelope(
         owner_feature_id: entry.owner_feature_id,
         module_block: entry.module_block,
         stage,
+        client_frame_store_cause: None,
     }
 }
 
@@ -798,6 +831,15 @@ fn issuee63d2f2_unharvestable_tool_is_502_while_processing_damage_stays_599() {
         V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared,
     );
     assert_eq!(internal_client_status(&damage), 599);
+    let frame_damage = build_v3_error_01_source_raised_internal(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3DirectResp15ClientPayloadReady",
+        "direct_sse_frame_operator_failed",
+        "direct response frame operator failed",
+        V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
+    );
+    assert_eq!(internal_client_status(&frame_damage), 599);
+    assert!(is_v3_recoverable_response_processing_source(&frame_damage));
     let relay_damage = build_v3_error_01_source_raised_internal(
         V3ErrorSourceKind::RuntimeFailure,
         "V3HubRespChatProcess03Governed",
@@ -852,6 +894,25 @@ pub fn build_v3_error_01_source_raised_internal(
             internal_code,
             source_stage,
         ))),
+        external_error: None,
+    }
+}
+
+pub fn build_v3_relay_client_frame_store_source(
+    cause: V3AttemptStoreError,
+) -> V3Error01SourceRaised {
+    let mut envelope = build_v3_internal_error_envelope(
+        V3InternalErrorCode::V3RelayClientFrameProcessing,
+        "V3ServerRespOutbound06ClientFrame",
+    );
+    let message = format!("client SSE framing failed: {cause}");
+    envelope.client_frame_store_cause = Some(cause);
+    V3Error01SourceRaised {
+        source_kind: V3ErrorSourceKind::RuntimeFailure,
+        source_stage: envelope.stage,
+        code: "relay_client_frame_failed".to_owned(),
+        message,
+        internal_error: Some(Box::new(envelope)),
         external_error: None,
     }
 }
@@ -981,8 +1042,10 @@ pub fn is_v3_recoverable_response_processing_source(source: &V3Error01SourceRais
             V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
             V3InternalErrorCode::V3ProviderResp14Raw,
             V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup,
+            V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
             V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup,
             V3InternalErrorCode::V3HubRelayResp03Processing,
+            V3InternalErrorCode::V3RelayClientFrameProcessing,
         ]
         .iter()
         .any(|code| {

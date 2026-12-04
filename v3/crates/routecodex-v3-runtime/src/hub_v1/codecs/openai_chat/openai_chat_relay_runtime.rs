@@ -466,7 +466,11 @@ fn project_json_response(
     let facts_proj = std::sync::Arc::clone(&shared_facts);
 
     let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
+        if transport_intent == V3HubTransportIntent::Sse {
+            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
+        } else {
+            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
+        },
         trace,
         move |compat| {
             let resp02 =
@@ -865,9 +869,9 @@ fn enqueue_sse_client_chunks(
         }
         state.terminal =
             state.terminal || openai_chat_sse_payload_has_terminal_finish_reason(&client_payload)?;
-        state
-            .pending
-            .push_back(Ok(format!("data: {client_payload}\n\n").into_bytes()));
+        state.pending.push_back(Ok(
+            FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_payload),
+        ));
     }
     Ok(())
 }
@@ -1079,7 +1083,11 @@ fn project_responses_sse_as_openai_chat_stream(
                                     &provider_outcome.response_control,
                                 )
                                 .map_err(|error| error.to_string())?;
-                                pending.push_back(format!("data: {governed}\n\n").into_bytes());
+                                pending.push_back(
+                                    FrameCommittedClientResponseJsonOperator::encode_sse_data(
+                                        &governed,
+                                    ),
+                                );
                             }
                             if event_type == "response.completed"
                                 || event_type == "response.incomplete"

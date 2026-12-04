@@ -1272,6 +1272,12 @@ pub enum V3HubRelayResponseError {
     },
     #[error("provider response compat failed: {reason}")]
     ProviderCompatFailed { reason: String },
+    #[error("client SSE framing failed: {reason}")]
+    ClientFrameFailed { reason: String },
+    #[error("client SSE framing failed: {error}")]
+    ClientFrameStoreFailed {
+        error: crate::nodes::V3AttemptStoreError,
+    },
     #[error("provider response contained no deliverable business content after Relay governance")]
     GovernedAttemptEmpty,
     #[error("provider response contains a recognized incomplete tool invocation")]

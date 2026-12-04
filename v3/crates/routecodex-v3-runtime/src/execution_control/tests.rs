@@ -227,11 +227,13 @@ fn execution_control_payload_architecture_anthropic_replay_reuses_request_reserv
         Ok(_) => panic!("client replay must not escape the active request reservation"),
         Err(error) => error,
     };
-    assert!(error.contains("request provider SSE resident byte limit"));
+    assert!(error
+        .to_string()
+        .contains("request provider SSE resident byte limit"));
     assert_eq!(budget.request_resident_bytes(), 4_095);
 
     drop(provider_attempt);
-    let replay =
+    let (_, replay) =
         crate::hub_v1::project_v3_anthropic_client_sse_stream_with_budget(response, budget.clone())
             .expect("released provider reservation must admit the same request replay");
     drop(replay);

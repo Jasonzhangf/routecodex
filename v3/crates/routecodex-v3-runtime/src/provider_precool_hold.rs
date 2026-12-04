@@ -100,7 +100,12 @@ impl V3ProviderFailureRuntimeHealth {
                     }),
             )?
         {
-            record.state = "cooldown".into();
+            record.state = if cooled.cooldown {
+                "cooldown"
+            } else {
+                "provider_failure_observed"
+            }
+            .into();
             record.failure_count = cooled.failure_streak;
             record.cooldown_until_ms = cooled.cooldown_until_ms;
             return Ok(record);

@@ -46,6 +46,7 @@ const KEY_ENV: &str = "V3_D9FD985_KEY";
 const SIBLING_ENV: &str = "V3_D9FD985_SIBLING";
 const KEY_SECRET: &str = "d9fd985-key-secret";
 const SIBLING_SECRET: &str = "d9fd985-sibling-secret";
+const TRIAL_FRAME_RESPONSE_ID: &str = "resp_frame_fault_recovery_trial";
 
 #[derive(Debug)]
 struct ObservationClock(AtomicU64);
@@ -285,6 +286,28 @@ async fn upstream(
         state.sibling_business.fetch_add(1, Ordering::SeqCst);
     }
     let is_cross_port_isolation_request = body["input"].as_str() == Some("other-port-same-key");
+    if body["input"].as_str() == Some("frame fault during recovery trial") {
+        let (id, text) = if state.fail_main {
+            (TRIAL_FRAME_RESPONSE_ID, "private primary frame")
+        } else {
+            ("resp_spare_trial_frame", "visible spare frame")
+        };
+        let event = json!({
+            "type":"response.completed",
+            "response":{
+                "id":id,"object":"response","status":"completed",
+                "output":[{"type":"message","id":"msg_trial","role":"assistant","status":"completed",
+                    "content":[{"type":"output_text","text":text,"annotations":[]}]}]
+            }
+        });
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream")
+            .body(Body::from(format!(
+                "event: response.completed\ndata: {event}\n\n"
+            )))
+            .unwrap();
+    }
     if model == "main"
         && authorization.contains(KEY_SECRET)
         && state.rate_limit_once.swap(false, Ordering::SeqCst)
@@ -732,6 +755,89 @@ async fn id9_probe_outcomes_are_port_local() {
     assert!(exact_primary_entry(&cooldown_entries(&client, &base_b).await).is_none());
     assert_eq!(primary.probe_count(), 0);
 
+    handle.shutdown().await;
+    let _ = primary_shutdown.send(());
+    let _ = spare_shutdown.send(());
+}
+
+struct TrialFrameFault;
+
+impl Drop for TrialFrameFault {
+    fn drop(&mut self) {
+        routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(
+            TRIAL_FRAME_RESPONSE_ID,
+            false,
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_frame_failure_releases_owned_provider_trial_without_deferring_it() {
+    let _guard = TEST_LOCK.lock().await;
+    let _home = TestHomeGuard::new("direct-frame-trial");
+    let _key = EnvGuard::set(KEY_ENV, KEY_SECRET);
+    let _sibling = EnvGuard::set(SIBLING_ENV, SIBLING_SECRET);
+    let (primary_base, primary, primary_shutdown) = start_upstream(true, false).await;
+    let (spare_base, spare, spare_shutdown) = start_upstream(false, true).await;
+    let (clock, _) = observation_clock();
+    let handle = routecodex_v3_server::spawn_v3_server_aggregate_with_health_observation_clock(
+        port_manifest(free_port(), free_port(), &primary_base, &spare_base),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let base = listener_base(&handle, "a");
+    let client = reqwest::Client::new();
+    for index in 0..10 {
+        let (status, _) = business_request(
+            &client,
+            &base,
+            "client-test",
+            &format!("cooldown preparation {index}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+    }
+    let entries = cooldown_entries(&client, &base).await;
+    let before = exact_primary_entry(&entries).expect("real failures must open cooldown");
+    let deadline = before["until_ms"].as_u64().unwrap();
+    clock.0.store(deadline, Ordering::SeqCst);
+    let primary_attempts = primary.business_count();
+    let spare_attempts = spare.business_count();
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(
+        TRIAL_FRAME_RESPONSE_ID,
+        true,
+    );
+    let fault = TrialFrameFault;
+
+    let response = client
+        .post(format!("{base}/v1/responses"))
+        .json(&json!({"model":"client-test","input":"frame fault during recovery trial","stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("visible spare frame"), "{body}");
+    assert!(!body.contains("private primary frame"), "{body}");
+    assert_eq!(primary.business_count(), primary_attempts + 1);
+    assert_eq!(spare.business_count(), spare_attempts + 1);
+    drop(fault);
+
+    let entries = cooldown_entries(&client, &base).await;
+    let after = exact_primary_entry(&entries).expect("local fault cannot resolve cooldown");
+    assert_eq!(after["until_ms"], before["until_ms"]);
+    assert_eq!(after["failure_count"], before["failure_count"]);
+    let (status, body) =
+        business_request(&client, &base, "client-test", "other-port-same-key").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        primary.business_count(),
+        primary_attempts + 2,
+        "the same clock must still admit the primary recovery trial"
+    );
+    assert_eq!(spare.business_count(), spare_attempts + 1);
+    assert!(exact_primary_entry(&cooldown_entries(&client, &base).await).is_none());
     handle.shutdown().await;
     let _ = primary_shutdown.send(());
     let _ = spare_shutdown.send(());

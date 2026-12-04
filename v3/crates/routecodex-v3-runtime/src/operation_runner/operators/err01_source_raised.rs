@@ -1,14 +1,16 @@
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    build_v3_error_01_source_raised_internal, V3Error01SourceRaised, V3ErrorSourceKind,
-    V3ExternalErrorLink, V3InternalErrorCode,
+    build_v3_error_01_source_raised_internal, build_v3_relay_client_frame_store_source,
+    V3AttemptStoreError, V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorLink,
+    V3InternalErrorCode,
 };
 use serde_json::Value;
 
 pub(crate) enum V3Err01SourceInput {
     Plain,
     Internal(V3InternalErrorCode),
+    ClientFrameStore(V3AttemptStoreError),
     External(V3ExternalErrorLink),
 }
 
@@ -34,6 +36,9 @@ pub(crate) fn run_v3_err01_source_raised_operator(
             message,
             internal_code,
         ),
+        V3Err01SourceInput::ClientFrameStore(cause) => {
+            build_v3_relay_client_frame_store_source(cause)
+        }
         V3Err01SourceInput::External(external_error) => build_v3_error_01_source_raised_external(
             source_kind,
             source_stage,

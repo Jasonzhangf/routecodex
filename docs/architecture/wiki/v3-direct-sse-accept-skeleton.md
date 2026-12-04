@@ -74,15 +74,27 @@ implementation.
 
 ## Full-attempt lifecycle lock
 
-```text
-Client request
-  -> transport accept / keepalive (no semantic response yet)
-  -> Direct provider attempt N buffer
-       -> provider codec + typed projection
-       -> terminal success? -- no --> discard + Error01..05 + reselect
-                              \-- yes -> release complete attempt
-  -> client semantic commit
+```mermaid
+stateDiagram-v2
+  state "缓冲本次上游响应" as buffering
+  state "校验并封口完整响应" as framing
+  state "交付已封口响应" as delivery
+  state "丢弃本次尝试并处理错误" as failed
+  state "取消本次尝试并释放资源" as cancelled
+  [*] --> buffering: 建立客户端通道
+  buffering --> framing: 已收到合法终态并完成响应钩子
+  buffering --> failed: 上游尝试失败
+  buffering --> cancelled: 客户端断开
+  framing --> delivery: 真实业务结果通过校验
+  framing --> failed: 缺少可交付结果或封口失败
+  delivery --> [*]: 客户端收到响应或结束读取
+  failed --> [*]: 错误链决定重选或结束请求
+  cancelled --> [*]: 取消及资源释放完成
 ```
+
+Direct 的已投影业务事件进入响应图的 `frame_committed_client_response`
+切片。算子完成可交付结果校验并返回封口后的帧流，Server 消费该流。
+重选开始独立的新尝试。取消由 Server 中止它持有的 Runtime 工作。
 
 The buffer is request-local and runtime-owned. It is not metadata, payload
 control state, session state, or a server-side reconstruction cache. The failed
