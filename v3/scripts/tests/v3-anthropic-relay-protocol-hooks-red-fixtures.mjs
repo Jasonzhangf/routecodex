@@ -10,6 +10,8 @@ const verifier = resolve(
   'v3/scripts/architecture/verify-v3-anthropic-relay-protocol-hooks.mjs',
 );
 const source = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_hooks.rs';
+const closeout = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime/response_closeout.rs';
+const codec = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs';
 const tests = 'v3/crates/routecodex-v3-runtime/tests/hub_anthropic_relay_protocol_hooks.rs';
 const fixtures = [
   [
@@ -20,18 +22,18 @@ const fixtures = [
     /missing run_v3_anthropic_relay_runtime_req_inbound/,
   ],
   [
-    'client projection static callback removed',
-    source,
-    'run_v3_anthropic_relay_client_projection_hook',
-    'removed_v3_anthropic_relay_client_projection_hook',
-    /missing run_v3_anthropic_relay_client_projection_hook/,
+    'production response graph call removed',
+    closeout,
+    'let client_response = crate::hub_v1::relay_runtime_core::run_v3_relay_response_json_graph(',
+    'let client_response = bypassed_response_graph(',
+    /missing let client_response = crate::hub_v1::relay_runtime_core::run_v3_relay_response_json_graph/,
   ],
   [
     'client side-channel validator removed',
-    source,
-    'validate_v3_anthropic_hub_response_payload_for_client_projection',
-    'unchecked_client_projection_payload',
-    /missing validate_v3_anthropic_hub_response_payload_for_client_projection/,
+    codec,
+    '    validate_v3_anthropic_hub_response_payload_for_client_projection(',
+    '    unchecked_client_projection_payload(',
+    /missing\s+validate_v3_anthropic_hub_response_payload_for_client_projection/,
   ],
   [
     'request inbound responses semantic codec removed',
@@ -48,18 +50,11 @@ const fixtures = [
     /missing entry_protocol != V3HubEntryProtocol::Anthropic/,
   ],
   [
-    'Relay execution guard inverted',
-    source,
-    'execution != V3HubExecutionMode::Relay',
-    'execution == V3HubExecutionMode::Relay',
-    /missing execution != V3HubExecutionMode::Relay/,
-  ],
-  [
-    'Responses provider wire replaced by Anthropic',
-    source,
-    'provider_wire_protocol != V3HubProviderWireProtocol::Responses',
-    'provider_wire_protocol != V3HubProviderWireProtocol::Anthropic',
-    /missing provider_wire_protocol != V3HubProviderWireProtocol::Responses|forbidden.*V3HubProviderWireProtocol::Anthropic/,
+    'production response graph output discarded',
+    closeout,
+    'Ok((client_response, V3RuntimeStreamObservation::default()))',
+    'Ok((Value::Null, V3RuntimeStreamObservation::default()))',
+    /missing Ok\(\(client_response/,
   ],
   [
     'side-channel negative coverage removed',
@@ -71,9 +66,9 @@ const fixtures = [
   [
     'wrong protocol negative coverage removed',
     tests,
-    'V3HubProviderWireProtocol::Anthropic,',
-    'V3HubProviderWireProtocol::Gemini,',
-    /missing V3HubProviderWireProtocol::Anthropic/,
+    'V3HubEntryProtocol::Responses,',
+    'V3HubEntryProtocol::Anthropic,',
+    /missing V3HubEntryProtocol::Responses/,
   ],
 ];
 
