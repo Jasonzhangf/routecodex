@@ -129,7 +129,7 @@ jobs:
       - name: V3 canonical verification stack
         id: v3_canonical
         if: ${{ !cancelled() && needs.scope.outputs.v3_architecture == 'true' }}
-        run: npm --prefix v3 run verify:ci
+        run: npm --prefix v3 run verify:ci ${{ needs.scope.outputs.v3_build == 'true' && '-- --skip-release-build' || '' }}
       - name: V3 DAGPipe graph governance
         if: ${{ !cancelled() && needs.scope.outputs.v3_architecture == 'true' }}
         run: npm run verify:v3-dagpipe-governance
