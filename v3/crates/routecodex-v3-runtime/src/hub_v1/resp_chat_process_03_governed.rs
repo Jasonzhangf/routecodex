@@ -327,10 +327,6 @@ impl V3HubRespChatProcess03Governed {
         self.provider_payload()
     }
 
-    pub(crate) fn provider_raw(&self) -> &V3ProviderRespInbound01Raw {
-        self.previous.provider_raw()
-    }
-
     pub fn terminality(&self) -> V3HubResponseTerminality {
         self.terminality
     }

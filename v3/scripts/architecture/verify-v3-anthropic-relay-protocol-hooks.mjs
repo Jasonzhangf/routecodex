@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 const root = process.cwd();
 const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_hooks.rs';
 const source = readFileSync(resolve(root, sourcePath), 'utf8');
+const closeoutPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime/response_closeout.rs';
+const codecPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs';
 const hub = readFileSync(resolve(root, 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs'), 'utf8');
 const tests = readFileSync(
   resolve(root, 'v3/crates/routecodex-v3-runtime/tests/hub_anthropic_relay_protocol_hooks.rs'),
@@ -41,20 +43,20 @@ function rustFiles(relative) {
 
 requireAll(source, sourcePath, [
   'run_v3_anthropic_relay_runtime_req_inbound',
-  'run_v3_anthropic_relay_client_projection_hook',
   'V3HubReqInbound01ClientRaw',
   'V3HubReqInbound02Normalized',
-  'V3HubRespOutbound05ClientSemantic',
   'build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01',
-  'try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector',
   'encode_v3_anthropic_request_as_responses_semantic',
-  'validate_v3_anthropic_hub_response_payload_for_client_projection',
   'entry_protocol != V3HubEntryProtocol::Anthropic',
-  'execution != V3HubExecutionMode::Relay',
-  'provider_wire_protocol != V3HubProviderWireProtocol::Responses',
   'EntryProtocolNotAnthropic',
-  'ExecutionModeNotRelay',
-  'ProviderWireProtocolNotResponses',
+]);
+requireAll(readFileSync(resolve(root, closeoutPath), 'utf8'), closeoutPath, [
+  'let client_response = crate::hub_v1::relay_runtime_core::run_v3_relay_response_json_graph(',
+  'project_client_response(&payload)',
+  'Ok((client_response, V3RuntimeStreamObservation::default()))',
+]);
+requireAll(readFileSync(resolve(root, codecPath), 'utf8'), codecPath, [
+  '    validate_v3_anthropic_hub_response_payload_for_client_projection(',
 ]);
 forbidAll(source, sourcePath, [
   /characterize_v3_anthropic_hub_semantic_to_provider_wire/,
@@ -77,13 +79,10 @@ requireAll(hub, 'fixed Hub v1 module registry', [
 ]);
 requireAll(tests, 'focused Anthropic Relay hook tests', [
   'anthropic_entry_req_inbound_hook_normalizes_to_chat_extension_before_req04',
-  'anthropic_client_projection_hook_preserves_responses_wire_axis',
-  'wrong_entry_execution_and_provider_wire_combinations_fail_explicitly',
-  'business_names_are_preserved_at_both_protocol_hook_boundaries',
+  'anthropic_request_hook_rejects_the_wrong_client_protocol',
+  'business_names_are_preserved_by_anthropic_request_normalization',
   'V3HubEntryProtocol::Anthropic',
-  'V3HubExecutionMode::Relay',
-  'V3HubProviderWireProtocol::Responses',
-  'V3HubProviderWireProtocol::Anthropic',
+  'V3HubEntryProtocol::Responses',
   'metadata_center',
   'debug_snapshot',
   'provider_protocol',

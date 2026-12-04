@@ -3530,6 +3530,154 @@ async fn anthropic_relay_empty_attempt_reselects_healthy_within_target_candidate
     std::env::remove_var(KEY_ENV);
 }
 
+#[tokio::test]
+async fn responses_relay_json_returns_visible_text_and_publishes_memory() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let project = tempfile::tempdir().unwrap();
+    let memory = json!({"memory": {"entries": [{
+        "schema": "routecodex.memory.raw-entry.v1",
+        "category": "knowledge",
+        "title": "Relay JSON frame proof",
+        "content": "The HTTP reply has only visible text.",
+        "tags": ["response-frame"]
+    }]}});
+    let mut upstream = text_response(&format!("Visible answer. {memory}"));
+    let opaque = json!({"keep": [null, true]});
+    upstream["opaque_provider_field"] = opaque.clone();
+    upstream["output"][0]["content"][0]["opaque_part"] = opaque.clone();
+    let (endpoint, handle, mut requests, _, shutdown) = start_entry_configured(
+        "responses",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        upstream.to_string(),
+        EntryOptions {
+            memory_project_root: Some(project.path().to_path_buf()),
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let response = consume_response(
+        client()
+            .post(&endpoint)
+            .json(&json!({"model": "test.test", "input": "Respond once.", "stream": false}))
+            .send()
+            .await,
+    )
+    .await;
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+
+    assert_eq!(requests.try_recv().unwrap()["model"], "wire-test");
+    assert!(
+        requests.try_recv().is_err(),
+        "expected one upstream attempt"
+    );
+    assert_eq!(response.status, Some(StatusCode::OK));
+    assert!(response.transport_error.is_none(), "{response:?}");
+    let payload: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(payload["status"], "completed");
+    assert_eq!(
+        payload["output"][0]["content"][0]["text"],
+        "Visible answer."
+    );
+    assert_eq!(payload["opaque_provider_field"], opaque);
+    assert_eq!(payload["output"][0]["content"][0]["opaque_part"], opaque);
+    assert!(!response.body.contains("\"memory\""));
+
+    let files = std::fs::read_dir(project.path().join("memory/L3"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(files.len(), 1);
+    let path = files[0].path();
+    assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("md"));
+    let markdown = std::fs::read_to_string(path).unwrap();
+    assert!(markdown.contains("<!-- project-memory:v1 "));
+    assert!(markdown.contains("# Relay JSON frame proof"));
+    assert!(markdown.contains("The HTTP reply has only visible text."));
+}
+
+#[tokio::test]
+async fn gemini_relay_json_projection_preserves_opaque_fields_and_tool_arguments() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let upstream = json!({
+        "id": "resp_inverse",
+        "status": "completed",
+        "opaque_root": {"keep": [1, {"nested": null}]},
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "hello", "opaque_part": {"keep": true}}]
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_inverse",
+                "namespace": "namespace_inverse",
+                "name": "tool",
+                "arguments": "broken json",
+                "opaque_tool": {"keep": true}
+            }
+        ]
+    });
+    let (_, handle, mut requests, _, shutdown) = start_entry_configured(
+        "responses",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        upstream.to_string(),
+        EntryOptions::default(),
+    )
+    .await;
+    let endpoint = format!(
+        "http://{}/v1beta/models/test.test:generateContent",
+        handle.listeners[0].addr
+    );
+    let response = consume_response(
+        client()
+            .post(endpoint)
+            .json(&json!({
+                "contents": [{"role": "user", "parts": [{"text": "Call the tool."}]}],
+                "tools": [{"functionDeclarations": [{
+                    "name": "tool", "parameters": {"type": "object", "properties": {}}
+                }]}]
+            }))
+            .send()
+            .await,
+    )
+    .await;
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+
+    assert_eq!(requests.try_recv().unwrap()["model"], "wire-test");
+    assert!(
+        requests.try_recv().is_err(),
+        "expected one upstream attempt"
+    );
+    assert_eq!(response.status, Some(StatusCode::OK));
+    assert!(response.transport_error.is_none(), "{response:?}");
+    let payload: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(
+        payload["opaque_root"],
+        json!({"keep": [1, {"nested": null}]})
+    );
+    assert_eq!(payload["responseId"], "resp_inverse");
+    assert_eq!(payload["candidates"][0]["finishReason"], "STOP");
+    assert_eq!(
+        payload["candidates"][0]["content"]["parts"],
+        json!([
+            {"text": "hello", "opaque_part": {"keep": true}},
+            {"functionCall": {
+                "id": "call_inverse", "namespace": "namespace_inverse", "name": "tool",
+                "args": "broken json", "opaque_tool": {"keep": true}
+            }}
+        ])
+    );
+}
+
 /// 5338ac6: the first complete attempt becomes empty only after memory stripping.
 /// A legal closeout must not commit that attempt instead of trying the next key.
 #[tokio::test]
@@ -8699,6 +8847,9 @@ async fn responses_structured_tool_values_survive_chat_and_responses_clients() {
                     for target in ["chat", "responses"] {
                         eprintln!("R10 case kind={kind} raw={raw:?} reason={reason:?} mode={mode} target={target}");
                         let mut original = json!({"type":kind,"id":"fc_original","call_id":"call_original","name":"lookup"});
+                        if mode == 0 {
+                            original["opaque_tool"] = json!({"keep": true});
+                        }
                         if let Some(raw) = &raw {
                             original[field] = raw.clone();
                         }
@@ -8777,6 +8928,9 @@ async fn responses_structured_tool_values_survive_chat_and_responses_clients() {
                                 .iter()
                                 .find(|item| item["type"] == kind)
                                 .unwrap();
+                            if mode == 0 {
+                                assert_eq!(actual["opaque_tool"], original["opaque_tool"]);
+                            }
                             match (original.get(field), actual.get(field)) {
                                 (Some(original), Some(Value::String(actual)))
                                     if !original.is_string() && kind == "function_call" =>
