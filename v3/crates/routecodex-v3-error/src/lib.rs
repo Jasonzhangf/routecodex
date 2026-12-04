@@ -981,6 +981,7 @@ pub fn is_v3_recoverable_response_processing_source(source: &V3Error01SourceRais
             V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
             V3InternalErrorCode::V3ProviderResp14Raw,
             V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup,
+            V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
             V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup,
             V3InternalErrorCode::V3HubRelayResp03Processing,
         ]

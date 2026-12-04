@@ -641,5 +641,5 @@ pub(crate) async fn project_provider_raw_to_client_payload(
         },
     )
     .expect("test raw compatibility profile must compile");
-    project_provider_raw_to_client_payload_inner(raw, &plan, false, false).await
+    project_provider_raw_to_client_payload_inner(raw, &plan, false, false, false).await
 }

@@ -1544,13 +1544,20 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     retain_response_cipher,
                     response_projection.compat_plan.provider_protocol,
                 )?;
-                crate::shared_parts::enforce_v3_provider_json_attempt_admission(
+                let framed_body = prepare_direct_json_response_frame(
+                    std::mem::take(body),
                     response_projection.compat_plan.provider_protocol,
-                    body,
-                    &policy.target.candidate.provider_id,
+                    policy.target.candidate.provider_id.clone(),
                     provider_status,
-                )
+                )?;
+                *body = framed_body;
+                trace.push("V3ServerRespOutbound06ClientFrame");
+                Ok(())
             }) {
+                runtime_timing.finish_external_if_active_nonfatal(
+                    &standardized.request_id,
+                    "direct_json_frame_failed",
+                );
                 let source = match source {
                     Ok(source) => source,
                     Err(fault) => {
@@ -1562,6 +1569,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         )
                     }
                 };
+                let frame_failure_status =
+                    direct_json_frame_failure_status(&source, provider_status);
                 let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
@@ -1573,7 +1582,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     },
                     &policy.target,
                     source,
-                    provider_status,
+                    frame_failure_status,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
                         trace: &mut trace,

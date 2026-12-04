@@ -103,6 +103,8 @@ pub(crate) use request_ingress::{
 pub(crate) use resolve_target::{
     V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
 };
+#[cfg(feature = "test-hooks")]
+pub use response::v3_test_set_response_frame_fault;
 
 const REQUEST_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.request.graph.json");
