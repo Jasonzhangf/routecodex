@@ -395,10 +395,7 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
                         outcome.response_control.record_response_governance_failure(error.clone())?;
                     }
                     let client = projection.map_err(|error| error.to_string())?;
-                    let mut frame = b"data: ".to_vec();
-                    serde_json::to_writer(&mut frame, &client).map_err(|error| error.to_string())?;
-                    frame.extend_from_slice(b"\n\n");
-                    Ok::<_, String>(frame)
+                    Ok::<_, String>(FrameCommittedClientResponseJsonOperator::encode_sse_data(&client))
                 }.await;
                 match projected {
                     // Provider success is committed by Runtime only after complete
@@ -694,7 +691,11 @@ fn project_json_response_with_source(
     let req_id_proj = req_id.clone();
 
     let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
+        if transport_intent == V3HubTransportIntent::Sse {
+            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
+        } else {
+            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
+        },
         trace,
         move |compat| {
             let mut resp02 =
@@ -958,9 +959,9 @@ fn enqueue_sse_client_chunks(
             &state.provider_outcome.response_control,
         )?;
         state.terminal = terminal;
-        state
-            .pending
-            .push_back(Ok(format!("data: {client_payload}\n\n").into_bytes()));
+        state.pending.push_back(Ok(
+            FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_payload),
+        ));
     }
     Ok(())
 }

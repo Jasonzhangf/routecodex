@@ -134,7 +134,7 @@ pub(crate) use provider_attempt_business_content::*;
 #[path = "hub_v1/operators/chat_process_resp/resp_chat_process_complete_chat_sse.rs"]
 mod resp_chat_process_complete_chat_sse;
 pub(crate) use resp_chat_process_complete_chat_sse::{
-    projected_sse_has_business_content, V3RelayCompleteResponseError,
+    projected_sse_frame_input, V3RelayCompleteResponseError,
 };
 #[cfg(test)]
 #[path = "hub_v1/sse_trees/provider_sse_json_codec_mcp_namespace_tests.rs"]

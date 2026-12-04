@@ -1384,7 +1384,7 @@ features:
   - Provider wire records malformed current-turn data:image input failure internally before transport and never projects a model-client error; valid current images remain normal payload
   - Provider transport resolves env and token-file auth only at send boundary
   - Provider raw response preserves JSON bytes and validated SSE event bytes
-  - A JSON client on a provider carrying the upstream-SSE contract receives a buffered JSON client body from the committed upstream SSE replay, while a provider without that contract keeps the previous pass-through behavior
+  - For a JSON client on Direct Chat, the declared upstream-SSE contract produces a complete Chat response from private buffered events. The shared Frame stages the JSON before Runtime commits it.
   - Provider HTTP transport accepts application/json raw response bodies for SSE-intent requests while preserving request-side Accept/stream SSE intent
   - Provider HTTP transport rejects text/event-stream raw responses for JSON-intent requests instead of silently switching provider response kind
   - Provider transport dispatches by selected provider_type; Anthropic targets use /v1/messages, x-api-key, anthropic-version, Anthropic wire, and Responses client projection
@@ -1413,6 +1413,7 @@ features:
   - auth secret values never enter manifest, Debug, Error, Provider wire Debug, transport request Debug, or client payload
   required_gates:
   - npm run test:v3-opencode-zen-provider-headers
+  - node v3/scripts/run-v3-cargo-test.mjs --locked -p routecodex-v3-server --test no_response_adjudication_blackbox -- --exact --test-threads=1 direct_chat_upstream_sse_returns_json_with_complete_tool_call direct_chat_folded_json_frame_failure_recovers_before_commit direct_chat_folded_json_reducer_failure_recovers_before_commit direct_chat_folded_json_empty_attempt_preserves_both_statuses
   - npm run test:v3-opencode-zen-tcm-bridge-blackbox
   - npm run test:v3-provider-responses
   - npm run test:v3-responses-direct-blackbox
@@ -4082,7 +4083,8 @@ features:
   - v3/crates/routecodex-v3-server/src/client_sse_transport.rs
   contract:
   - docs/goals/v3-responses-direct-precommit-sse-failure-test-design.md
-  - docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
+  - docs/architecture/wiki/v3-direct-sse-accept-skeleton.md
   - docs/architecture/v3-resource-operation-map.yml
   - docs/architecture/v3-function-map.yml
   - docs/architecture/v3-mainline-call-map.yml
@@ -4090,6 +4092,8 @@ features:
   - Direct and Relay stay transport-live while buffering. An accepted, fully governed response is projected once in protocol order.
   - OpenAI Chat [DONE] after terminal finish_reason commits the complete attempt.
   - A failed pre-commit attempt is discarded before any replacement attempt is exposed.
+  - A Direct Frame execution fault preserves the upstream HTTP 200 and the local internal 599. The declared successor can complete with no leaked prefix. Exhaustion breaks transport without a normal terminal or an error payload.
+  - A local Direct Frame failure releases a held recovery trial without delaying its next admissible business attempt.
   - A client cancellation while an attempt is pending aborts only the owned runtime work and releases the attempt reservation.
   - A provider SSE timeout recovers to a completed candidate while request residence remains.
   - issue0026412_relay_reselects_after_progressing_attempt_fails_past_residence proves that a real malformed Relay SSE attempt stays private and the next eligible candidate completes even after the original residence deadline. Both upstream attempt counts and the complete client terminal are checked.
@@ -4102,6 +4106,7 @@ features:
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test strict_attempt_buffer_public -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test client_cancel_terminal_public -- --nocapture --test-threads=1
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test issued9fd985_port_local_health -- direct_frame_failure_releases_owned_provider_trial_without_deferring_it --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --lib client_sse_channel_
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test e041a3b_response_timeout -- --test-threads=1
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_sse_full_attempt_commit -- --nocapture
@@ -4611,7 +4616,11 @@ features:
   - the real response callers bind adjust_provider_private_response, normalize_provider_response, and govern_chat_response through build_provider_resp_compat_02_from_v3_provider_resp_inbound_01, build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id, and V3HubRelayResponseHookRegistry::govern
   - request and response operator instance fields carry typed context outside business JSON; declared side outputs are consumed, and original typed errors remain errors
   - the thirteen scoped accepted candidate nodes are request capture_client_json, normalize_request_losslessly, resolve_target, plan_execution, govern_chat_request, project_standard_provider_request, adjust_provider_private_request, encode_provider_wire, construct_transport_request; and response adjust_provider_private_response, normalize_provider_response, govern_chat_response, frame_committed_client_response
-  - frame acceptance covers only the existing Responses JSON caller; identity, Direct, and hosted frame paths remain pending, so no addressable global frame node is claimed
+  - Frame acceptance covers four Relay JSON closeouts and four Relay SSE client protocols. For Anthropic SSE, the raw and normalized response slices end at Project, and the compiled Frame slice owns the projected event array and its replay budget. Chat and Gemini encode the projected events and run one compiled Frame slice after complete-attempt governance. Responses uses the existing semantic response to Frame path.
+  - the Server no_response_adjudication_blackbox public cases relay_chat_frame_fault_keeps_upstream_status_and_hides_failed_attempt and relay_anthropic_frame_budget_recovers_without_committing_failed_attempt verify internal 599 at the Frame source, upstream HTTP 200 preservation, failed-attempt isolation, and successor delivery. relay_chat_many_small_frames_commit_independently_for_concurrent_clients verifies frame counts and one terminal per concurrent request. issuee63d2f2_chat_sse_fragmented_label_preserves_visible_order verifies visible event order. b878f6c_gemini_relay_filtering_candidate_without_content_preserves_terminal and c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up verify protocol terminal and tool-history fidelity.
+  - native Direct JSON runs complete-payload admission in the shared Frame slice after registered response hooks. Runtime publishes the attempt receipt only after consuming that output. The public native_direct_json_consumes_the_shared_response_frame checks the actual JSON body and one Frame stage.
+  - native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstream_status checks both native Direct kernels through HTTP, with blank-result 502, fault-injected Frame 599, real upstream 200, successor delivery and detectable transport exhaustion.
+  - Direct SSE has independent public coverage for failed-attempt isolation, Frame recovery and trial ownership. The assembled SSE-to-JSON, hosted and listener rollout paths retain distinct acceptance.
   - resolve_target and plan_execution are SDK-wired through actual Direct kernel, four-protocol Relay, and Server non-admitting preplan callers; initial execution and reselection both use run_v3_plan_execution_operator_with_probes, the actual typed V3PlanExecutionModePolicy is consumed, and control does not mirror into payload
   - resolve_target and plan_execution passed the final combined58/58 matrix, Server127/127, and Runtime1358/0fail/1existingignored; no pending-node acceptance is inferred from those results
   - pre-dispatch protocol-plan failure projects through SDK02..06; kernel::tests::protocol_plan_failure_preserves_source_status_and_pool_exhausted preserves the real failure source and status, while multi_listener_server::responses_selection_exhaustion_never_reaches_the_client uses immutable authoring TOML, an enabled-provider wire-success control, exact Target09 provenance, zero disabled-phase captures, comments-only detectable SSE termination, and zero-byte JSON termination; tests::target_origin_health_neutrality::target_origin_json_and_sse_leave_exact_aggregate_health_and_persistence_unchanged supervises one owned child that compares every retained listener store through the gated Provider-owned typed observer for fresh and populated baselines across JSON and SSE, including isolated persistence content; after both aggregate phases release, the owned upstream favors shutdown, drains the actual backlog into the accepted counter before dropping the listener, joins, and records the final zero count; the module proves a queued arrival is counted and rejected both when shutdown is already ready and as an intentional post-phase child closeout failure, and proves direct-flush, assertion-plus-shutdown, and cleanup-only persistence stalls end with the exact child reaped, recorded addresses released, and the parent-owned HOME absent

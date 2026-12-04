@@ -1392,6 +1392,13 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     let _rate_limited = observed_status == 429;
     let is_response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(&source);
+    let frame_failure = is_response_processing_failure
+        && source.internal_error.as_ref().is_some_and(|error| {
+            error.internal_code
+                == routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady
+                    .registry_entry()
+                    .code
+        });
     let provider_http_status = source
         .external_error
         .as_ref()
@@ -1405,6 +1412,9 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             context.failure_session_scope,
             &selected.candidate.provider_id,
         );
+    }
+    let cancel_recovery_trial = session_turn_limit_rejected || frame_failure;
+    if cancel_recovery_trial {
         if let Some(control) = context.recovery_control {
             control
                 .cancel_business_recovery_trial(
@@ -1528,10 +1538,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         (rem, next_key, unified_alternative)
     };
     let final_eligible = remaining == 0 && next_provider_key.is_none();
-    let trial_failed = match context
-        .recovery_control
-        .filter(|_| !session_turn_limit_rejected)
-    {
+    let trial_failed = match context.recovery_control.filter(|_| !cancel_recovery_trial) {
         Some(control) => context
             .provider_health
             .settle_business_recovery_failure(
@@ -1710,7 +1717,11 @@ fn build_v3_direct_provider_failure_observation(
 ) -> V3RuntimeProviderFailureObservation {
     let response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(source);
-    let observed_status = if response_processing_failure {
+    let empty_response =
+        source.source_kind == V3ErrorSourceKind::ProviderFailure && source.code == "provider_response_empty";
+    let observed_status = if empty_response {
+        502
+    } else if response_processing_failure {
         match source.internal_error.as_ref().map(|error| error.lane) {
             Some(routecodex_v3_error::V3InternalErrorLane::Request) => 598,
             _ => 599,
@@ -1743,7 +1754,8 @@ fn build_v3_direct_provider_failure_observation(
             .as_ref()
             .and_then(|external| external.status)
             .or_else(|| {
-                (response_processing_failure && (200..300).contains(&status)).then_some(status)
+                ((empty_response || response_processing_failure) && (200..300).contains(&status))
+                    .then_some(status)
             }),
         internal_code: source
             .internal_error

@@ -1,5 +1,11 @@
 use super::V3ResponsesRelayClientStream;
 use crate::operation_runner::response::ResponseStage;
+use routecodex_v3_sse::{
+    build_v3_sse_transport_in_02_from_fields,
+    build_v3_sse_transport_in_03_from_v3_sse_transport_in_02,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField,
+    SseTransportIn03ValidatedFrameStream,
+};
 use serde_json::Value;
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.frame_committed_client_response";
@@ -20,6 +26,38 @@ where
         + 'static,
 {
     ResponseStage::Frame.run(client_semantic_response, frame_sse_fn, |error| error)
+}
+
+impl FrameCommittedClientResponseJsonOperator<fn(Value) -> Result<Value, String>> {
+    pub(crate) fn encode_sse_data(payload: &Value) -> Vec<u8> {
+        format!("data: {payload}\n\n").into_bytes()
+    }
+
+    pub(crate) fn encode_sse_event(
+        frame: &SseTransportIn03ValidatedFrameStream,
+        payload: &Value,
+    ) -> Result<Vec<u8>, String> {
+        let mut fields = Vec::with_capacity(frame.frame().fields().len());
+        let mut written = false;
+        for field in frame.frame().fields() {
+            if matches!(field, SseField::Named { name, .. } if name == "data") {
+                if !written {
+                    fields.push(SseField::Named {
+                        name: "data".into(),
+                        value: payload.to_string(),
+                    });
+                    written = true;
+                }
+            } else {
+                fields.push(field.clone());
+            }
+        }
+        let decoded =
+            build_v3_sse_transport_in_02_from_fields(fields).map_err(|error| error.to_string())?;
+        let validated = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(decoded)
+            .map_err(|error| error.to_string())?;
+        Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes())
+    }
 }
 
 #[cfg(test)]

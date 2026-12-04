@@ -8,7 +8,7 @@
 
 当前运行接线：
 - **Request**：HTTP、Responses WebSocket 和 Runtime 生成的 refill 共用 Capture 算子。新请求的 Direct 和 Relay 通过入口子图执行 Normalize 和 Resolve。Responses Direct 接收 Server 预规划时消费已归一化的请求和已规划目标，并在派发前重验候选。Relay 首轮以准备子图执行 Plan 和 Chat Process 治理。四协议 Direct 与 Relay 每次构造 Provider 请求均使用同一图的出站子图执行 Project、Compat、Wire、Transport。Direct codec 提供固定阶段的 hook，由共享骨架执行。Runtime 持有请求生命周期、候选准备、重选和网络发送。完整九节点的单次执行仍是测试入口。
-- **Response**：四协议 Relay JSON 走完整响应图，已归一化的 Anthropic 响应从治理节点进入同一图的后段。Responses 的语义响应转 SSE 在 Frame 算子内构造有预算和终态的流。Direct 缓冲 JSON 的 Provider 兼容、Responses 完整响应治理与回射使用对应节点，并与请求阶段共用单节点执行器。Direct 和 Relay 的原生 SSE 治理直接读取缓冲帧。原生 SSE 的完整 DAGPipe 接线及 hosted 回射仍待验收。
+- **Response**：四协议 Relay JSON 走完整响应图，已归一化的 Anthropic 响应从治理节点进入同一图的后段。Relay 四协议 SSE 和 Direct 原生 JSON、SSE 在完整尝试通过治理后复用 Frame 算子。Direct Chat 按声明读取上游 SSE 时，JSON 客户端的完整响应也在同一 Frame 算子收口。SSE 保留独立的缓冲预算和协议终态。Direct 缓冲 JSON 的 Provider 兼容、Responses 完整响应治理与回射使用对应节点。Hosted 回射与正式运行验收仍单独跟踪。
 - **Error**：生产 Err01 入口使用 `run_v3_err01_source_raised_operator`。恢复决策仍包含 Err02–Err05 的类型化 Rust 直接调用。完整错误图的生产执行与最终 Provider HTTP 错误的传输出口仍待验收。
 
 每次只推进一个模块，按以下顺序留下证据：

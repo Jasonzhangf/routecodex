@@ -42,8 +42,8 @@ pub mod direct_request_key_hooks;
 mod direct_runtime_helpers_stream {
     pub(crate) use super::{
         build_direct_sse_output_item_done_frame, client_disconnect_terminal_output,
-        collect_direct_sse_attempt_after_terminal_with_hooks, direct_attempt_budget_error_source,
-        inspect_direct_sse_governed_frames, operator_fault_output, parse_direct_sse_json_frames,
+        direct_attempt_budget_error_source, inspect_direct_sse_governed_frames,
+        operator_fault_output, parse_direct_sse_json_frames,
         policy_failure_output_with_observability, project_and_collect_direct_sse_attempt,
         provider_terminal_output, rewrite_direct_sse_terminal_output_items, runtime_source,
         sdk_fault_leaf_source, shift_direct_sse_output_index, source_failure_output,
@@ -1544,13 +1544,20 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     retain_response_cipher,
                     response_projection.compat_plan.provider_protocol,
                 )?;
-                crate::shared_parts::enforce_v3_provider_json_attempt_admission(
+                let framed_body = prepare_direct_json_response_frame(
+                    std::mem::take(body),
                     response_projection.compat_plan.provider_protocol,
-                    body,
-                    &policy.target.candidate.provider_id,
+                    policy.target.candidate.provider_id.clone(),
                     provider_status,
-                )
+                )?;
+                *body = framed_body;
+                trace.push("V3ServerRespOutbound06ClientFrame");
+                Ok(())
             }) {
+                runtime_timing.finish_external_if_active_nonfatal(
+                    &standardized.request_id,
+                    "direct_json_frame_failed",
+                );
                 let source = match source {
                     Ok(source) => source,
                     Err(fault) => {
@@ -1562,6 +1569,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         )
                     }
                 };
+                let frame_failure_status =
+                    direct_json_frame_failure_status(&source, provider_status);
                 let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
@@ -1573,7 +1582,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     },
                     &policy.target,
                     source,
-                    provider_status,
+                    frame_failure_status,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
                         trace: &mut trace,

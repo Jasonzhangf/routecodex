@@ -711,6 +711,208 @@ async fn refill_direct_relay_content_parity_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+#[tokio::test]
+async fn native_direct_json_consumes_the_shared_response_frame() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "responses",
+        "direct",
+        StatusCode::OK,
+        "application/json",
+        text_response("direct JSON Frame payload").to_string(),
+        EntryOptions {
+            capture_client_response: true,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let (media, body) = successful_transfer(
+        client()
+            .post(&endpoint)
+            .json(&json!({"model":"test.test","input":"frame witness","stream":false}))
+            .send()
+            .await,
+    )
+    .await;
+    let base = endpoint.trim_end_matches("/v1/responses");
+    let diagnostics: Value = client()
+        .get(format!("{base}/_routecodex/debug/snapshots"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+    assert_one_attempt(&mut captures, "wire-test").await;
+    assert!(media.contains("application/json"), "{media}");
+    let value: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        value["output"][0]["content"][0]["text"],
+        "direct JSON Frame payload"
+    );
+    assert_eq!(
+        diagnostics["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| node["node_id"] == "V3ServerRespOutbound06ClientFrame")
+            .count(),
+        1,
+        "{diagnostics}"
+    );
+}
+
+struct NativeJsonFrameFaultGuard(&'static str);
+
+impl Drop for NativeJsonFrameFaultGuard {
+    fn drop(&mut self) {
+        routecodex_v3_runtime::operation_runner::v3_test_set_response_frame_fault(self.0, false);
+    }
+}
+
+fn native_direct_json_frame_response(provider: &str, id: &str, text: &str) -> Value {
+    if provider == "openai_chat" {
+        json!({"id":id,"object":"chat.completion","model":"wire-test",
+            "choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]})
+    } else {
+        let mut body = text_response(text);
+        body["id"] = json!(id);
+        body
+    }
+}
+
+#[tokio::test]
+async fn native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstream_status() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+    let rejected_id = "direct_json_frame_rejected";
+    for (provider, frame_fault, recover) in [
+        ("openai_chat", false, true),
+        ("openai_chat", true, true),
+        ("responses", true, true),
+        ("openai_chat", true, false),
+        ("responses", true, false),
+    ] {
+        routecodex_v3_runtime::operation_runner::v3_test_set_response_frame_fault(
+            rejected_id,
+            frame_fault,
+        );
+        let _fault_guard = NativeJsonFrameFaultGuard(rejected_id);
+        let log = std::env::temp_dir().join(format!(
+            "rcc-direct-json-frame-{}-{provider}-{frame_fault}-{recover}.log",
+            std::process::id()
+        ));
+        std::env::set_var("V3_NO_RESPONSE_TEST_LOG_FILE", &log);
+        let rejected = native_direct_json_frame_response(
+            provider,
+            rejected_id,
+            if frame_fault {
+                "private rejected JSON"
+            } else {
+                ""
+            },
+        )
+        .to_string();
+        let mut options = EntryOptions {
+            capture_client_response: true,
+            attempt_bodies: vec![rejected.clone()],
+            ..EntryOptions::default()
+        };
+        if recover {
+            options.auth_entries = vec![
+                ("first".to_owned(), KEY_ENV.to_owned()),
+                ("second".to_owned(), RECOVERY_KEY_ENV.to_owned()),
+            ];
+            options.attempt_bodies.push(
+                native_direct_json_frame_response(
+                    provider,
+                    "direct_json_frame_replacement",
+                    "accepted native replacement JSON",
+                )
+                .to_string(),
+            );
+        }
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            provider,
+            "direct",
+            StatusCode::OK,
+            "application/json",
+            rejected,
+            options,
+        )
+        .await;
+        let base = endpoint.trim_end_matches("/v1/responses");
+        let (path, request) = if provider == "openai_chat" {
+            (
+                "/v1/chat/completions",
+                json!({"model":"test.test","stream":false,
+                "messages":[{"role":"user","content":"native Direct JSON Frame recovery"}]}),
+            )
+        } else {
+            (
+                "/v1/responses",
+                json!({"model":"test.test","stream":false,
+                "input":"native Direct JSON Frame recovery"}),
+            )
+        };
+        let consumed = consume_response(
+            client()
+                .post(format!("{base}{path}"))
+                .json(&request)
+                .send()
+                .await,
+        )
+        .await;
+        stop_entry(handle, shutdown).await;
+        let mut attempts = 0;
+        while captures.recv().await.is_some() {
+            attempts += 1;
+        }
+        let observed = std::fs::read_to_string(&log).unwrap_or_default();
+        if log.exists() {
+            std::fs::remove_file(log).unwrap();
+        }
+        std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
+
+        assert!(
+            !consumed.body.contains("private rejected JSON"),
+            "{consumed:?}"
+        );
+        assert_no_error_payload(&consumed.body);
+        assert!(
+            observed.lines().any(|line| {
+                line.contains("externalStatus=200")
+                    && if frame_fault {
+                        line.contains("causeStatus=599")
+                            && line.contains("internalCode=500-220")
+                            && line.contains("direct_json_frame_operator_failed")
+                    } else {
+                        line.contains("causeStatus=502") && line.contains("provider_response_empty")
+                    }
+            }),
+            "{provider}: {observed}"
+        );
+        if recover {
+            assert_eq!(attempts, 2);
+            assert!(consumed.transport_error.is_none(), "{consumed:?}");
+            assert!(
+                consumed.body.contains("accepted native replacement JSON"),
+                "{consumed:?}"
+            );
+        } else {
+            assert_eq!(attempts, 3);
+            assert!(consumed.transport_error.is_some(), "{consumed:?}");
+            assert!(consumed.body.is_empty(), "{consumed:?}");
+        }
+    }
+    std::env::remove_var(KEY_ENV);
+    std::env::remove_var(RECOVERY_KEY_ENV);
+}
+
 /// Stable public ID: the `/v1/chat/completions` entry runs its Relay path
 /// through the same bounded-refill policy as the Responses entry. A chat client
 /// therefore receives both rounds of a prematurely-finished task in one
@@ -6244,9 +6446,11 @@ struct EntryOptions {
     capture_headers: bool,
     model_key: Option<String>,
     wire_model: Option<String>,
+    compatibility_profile: Option<&'static str>,
     live_forward: Option<LiveForward>,
     two_provider_route: bool,
     hold_attempt_open: bool,
+    attempt_max_frames: Option<usize>,
     /// Test-only injection of the typed Chat Process refill limit.
     ///
     /// The harness default pins `Some(0)` so a test whose subject is not
@@ -6272,9 +6476,11 @@ impl Default for EntryOptions {
             capture_headers: false,
             model_key: None,
             wire_model: None,
+            compatibility_profile: None,
             live_forward: None,
             two_provider_route: false,
             hold_attempt_open: false,
+            attempt_max_frames: None,
             refill_max: Some(0),
         }
     }
@@ -6390,9 +6596,11 @@ async fn start_entry_configured(
         mixed,
         model_key,
         wire_model,
+        compatibility_profile,
         live_forward,
         two_provider_route,
         hold_attempt_open,
+        attempt_max_frames,
         refill_max,
     } = options;
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -6471,6 +6679,9 @@ async fn start_entry_configured(
         .unwrap_or_default();
     let model_key = model_key.as_deref().unwrap_or("test");
     let wire_model = wire_model.as_deref().unwrap_or("wire-test");
+    let compatibility = compatibility_profile
+        .map(|profile| format!("compatibility_profile = \"{profile}\""))
+        .unwrap_or_default();
     // Anthropic's transport appends /v1/messages; Responses and Chat append
     // their endpoint to an API base that already includes /v1.
     let provider_base_url = if kind == "anthropic" {
@@ -6495,6 +6706,7 @@ default_model = "test"
 auth = {{ type = "api_key", entries = [{auth_entries_toml}] }}
 health = {{ enabled = {health_enabled}, failure_threshold = 2, cooldown_ms = 5000 }}
 responses = {{ process = "{process}", streaming = "always" }}
+{compatibility}
         [providers.test.models."{model_key}"]
 wire_name = "{wire_model}"
 # The mock target declares vision so a refill continuation may replay a native
@@ -6521,6 +6733,16 @@ targets = [{{ kind = "provider_model", provider = "test", model = "{model_key}"{
     );
     let mut manifest =
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    if let Some(limit) = attempt_max_frames {
+        for server in manifest.servers.values_mut() {
+            server
+                .execution
+                .as_mut()
+                .unwrap()
+                .attempt_store
+                .attempt_max_frames = limit;
+        }
+    }
     if two_provider_route {
         let pool = manifest
             .route_groups
@@ -11070,6 +11292,236 @@ async fn issuee63d2f2_chat_sse_control_only_recovers_or_terminates() {
     std::env::remove_var(RECOVERY_KEY_ENV);
 }
 
+struct RelayFrameFaultGuard(&'static str);
+
+impl Drop for RelayFrameFaultGuard {
+    fn drop(&mut self) {
+        routecodex_v3_runtime::operation_runner::v3_test_set_response_frame_fault(self.0, false);
+    }
+}
+
+#[tokio::test]
+async fn relay_chat_frame_fault_keeps_upstream_status_and_hides_failed_attempt() {
+    let _guard = TEST_LOCK.lock().await;
+    let log = std::env::temp_dir().join(format!(
+        "rcc-relay-chat-frame-fault-{}.log",
+        std::process::id()
+    ));
+    std::env::set_var("V3_NO_RESPONSE_TEST_LOG_FILE", &log);
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+    let chunk = |id, delta, finish| {
+        format!(
+            "data: {}\n\n",
+            json!({"id":id,"object":"chat.completion.chunk","model":"wire-test",
+                "choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+        )
+    };
+    let attempt = |id, text| {
+        format!(
+            "{}{}data: [DONE]\n\n",
+            chunk(id, json!({"content":text}), Value::Null),
+            chunk(id, json!({}), json!("stop"))
+        )
+    };
+    let first_id = "chatcmpl_local_frame_fault";
+    routecodex_v3_runtime::operation_runner::v3_test_set_response_frame_fault(first_id, true);
+    let _fault = RelayFrameFaultGuard(first_id);
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "openai_chat",
+        "chat",
+        StatusCode::OK,
+        "text/event-stream",
+        String::new(),
+        EntryOptions {
+            health_enabled: true,
+            execution_mode: Some("relay".into()),
+            auth_entries: vec![
+                ("first".into(), KEY_ENV.into()),
+                ("second".into(), RECOVERY_KEY_ENV.into()),
+            ],
+            attempt_bodies: vec![
+                attempt(first_id, "private staged Relay frame"),
+                attempt(
+                    "chatcmpl_frame_replacement",
+                    "visible replacement Relay frame",
+                ),
+            ],
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let base = endpoint.trim_end_matches("/v1/responses");
+    let response = client()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({"model":"test.test","stream":true,
+            "messages":[{"role":"user","content":"controlled Relay Frame fault"}]}))
+        .send()
+        .await;
+    let (_, body) = successful_transfer(response).await;
+    assert_public_execution_mode(base, "relay", 1).await;
+    let health: Value = client()
+        .get(format!("{base}/_routecodex/health/cooldown-pool"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    stop_entry(handle, shutdown).await;
+    let mut attempts = 0;
+    while captures.recv().await.is_some() {
+        attempts += 1;
+    }
+    let observed = std::fs::read_to_string(&log).unwrap();
+    std::fs::remove_file(log).unwrap();
+    std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
+    std::env::remove_var(KEY_ENV);
+    std::env::remove_var(RECOVERY_KEY_ENV);
+    assert_eq!(attempts, 2);
+    assert!(body.contains("visible replacement Relay frame"), "{body}");
+    assert!(!body.contains("private staged Relay frame"), "{body}");
+    assert_eq!(body.matches("[DONE]").count(), 1, "{body}");
+    assert_no_error_payload(&body);
+    assert!(health["entries"].as_array().unwrap().is_empty(), "{health}");
+    assert!(
+        observed.lines().any(|line| {
+            line.contains("causeStatus=599")
+                && line.contains("externalStatus=200")
+                && line.contains("internalCode=500-232")
+                && line.contains("client SSE framing failed")
+        }),
+        "{observed}"
+    );
+}
+
+#[tokio::test]
+async fn relay_anthropic_frame_budget_recovers_without_committing_failed_attempt() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+    for provider_sse in [false, true] {
+        let log = std::env::temp_dir().join(format!(
+            "rcc-relay-anthropic-frame-budget-{}-{provider_sse}.log",
+            std::process::id()
+        ));
+        std::env::set_var("V3_NO_RESPONSE_TEST_LOG_FILE", &log);
+        let mut rejected = text_response("private staged Anthropic text");
+        rejected["output"].as_array_mut().unwrap().push(json!({
+            "id": "fc_budget",
+            "type": "function_call",
+            "call_id": "call_budget",
+            "name": "echo",
+            "arguments": "{}",
+            "status": "completed"
+        }));
+        let body = |value: Value| {
+            if provider_sse {
+                response_sse(&value)
+            } else {
+                value.to_string()
+            }
+        };
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            "responses",
+            "chat",
+            StatusCode::OK,
+            if provider_sse {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+            String::new(),
+            EntryOptions {
+                auth_entries: vec![
+                    ("first".into(), KEY_ENV.into()),
+                    ("second".into(), RECOVERY_KEY_ENV.into()),
+                ],
+                attempt_bodies: vec![
+                    body(rejected),
+                    body(text_response("visible replacement Anthropic text")),
+                ],
+                attempt_max_frames: Some(6),
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let base = endpoint.trim_end_matches("/v1/responses");
+        let response = client()
+            .post(format!("{base}/v1/messages"))
+            .json(&json!({
+                "model": "test.test",
+                "max_tokens": 64,
+                "stream": true,
+                "messages": [{"role": "user", "content": "controlled Anthropic Frame budget"}],
+                "tools": [{"name": "echo", "input_schema": {"type": "object"}}]
+            }))
+            .send()
+            .await;
+        let consumed = consume_response(response).await;
+        handle.wait_for_codex_sample_persistence().await.unwrap();
+        let sample_dir = routecodex_v3_debug::resolve_v3_codex_samples_root()
+            .unwrap()
+            .join(routecodex_v3_debug::format_v3_codex_sample_endpoint_dir(
+                "anthropic",
+                "/v1/messages",
+            ))
+            .join("ports")
+            .join(handle.listeners[0].addr.port().to_string());
+        let sample_path = std::fs::read_dir(sample_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("response.json"))
+            .find(|path| path.is_file())
+            .expect("client response sample for the isolated Anthropic Relay request");
+        let sample: Value = serde_json::from_slice(&std::fs::read(sample_path).unwrap()).unwrap();
+        stop_entry(handle, shutdown).await;
+        let mut attempts = 0;
+        while captures.recv().await.is_some() {
+            attempts += 1;
+        }
+        let observed = std::fs::read_to_string(&log).unwrap_or_default();
+        if log.exists() {
+            std::fs::remove_file(log).unwrap();
+        }
+        std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
+        assert_eq!(attempts, 2, "{consumed:?}\n{observed}");
+        assert!(consumed.transport_error.is_none(), "{consumed:?}");
+        let body = consumed.body;
+        assert!(
+            body.contains("visible replacement Anthropic text"),
+            "{body}"
+        );
+        assert!(!body.contains("private staged Anthropic text"), "{body}");
+        assert_eq!(body.matches("event: message_stop").count(), 1, "{body}");
+        let trace = sample["node_trace"].as_array().unwrap();
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|node| *node == "V3ServerRespOutbound06ClientFrame")
+                .count(),
+            1,
+            "{sample}"
+        );
+        assert_eq!(
+            trace.last().unwrap(),
+            "V3ServerRespOutbound06ClientFrame",
+            "{sample}"
+        );
+        assert_no_error_payload(&body);
+        assert!(
+            observed.lines().any(|line| {
+                line.contains("causeStatus=599")
+                    && line.contains("externalStatus=200")
+                    && line.contains("internalCode=500-232")
+                    && line.contains("exceeded its frame limit (6)")
+            }),
+            "{observed}"
+        );
+    }
+    std::env::remove_var(KEY_ENV);
+    std::env::remove_var(RECOVERY_KEY_ENV);
+}
+
 fn chat_sse_responses_deltas(deltas: &[&str], response: Value) -> String {
     let mut upstream = String::new();
     for delta in deltas {
@@ -11112,6 +11564,280 @@ fn chat_sse_chunk(delta: Value, finish_reason: Value) -> String {
             }]
         })
     )
+}
+
+#[tokio::test]
+async fn relay_chat_many_small_frames_commit_independently_for_concurrent_clients() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let frame_count = 600;
+    let request_count = 4;
+    let mut upstream =
+        chat_sse_chunk(json!({"content":"wire_frame_marker"}), Value::Null).repeat(frame_count);
+    upstream.push_str(&chat_sse_chunk(json!({}), json!("stop")));
+    upstream.push_str("data: [DONE]\n\n");
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "openai_chat",
+        "chat",
+        StatusCode::OK,
+        "text/event-stream",
+        upstream.clone(),
+        EntryOptions {
+            execution_mode: Some("relay".into()),
+            attempt_bodies: vec![upstream; request_count],
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let base = endpoint.trim_end_matches("/v1/responses");
+    let client = client();
+    let started = std::time::Instant::now();
+    let responses = futures_util::future::join_all((0..request_count).map(|index| {
+        let client = &client;
+        async move {
+            let response = client
+                .post(format!("{base}/v1/chat/completions"))
+                .json(&json!({"model":"test.test","stream":true,
+                    "messages":[{"role":"user","content":format!("independent Relay flow {index}")}]}))
+                .send()
+                .await;
+            successful_transfer(response).await.1
+        }
+    }))
+    .await;
+    eprintln!(
+        "relayed {request_count} responses with {frame_count} business frames each in {:?}",
+        started.elapsed()
+    );
+    assert_public_execution_mode(base, "relay", request_count).await;
+    stop_entry(handle, shutdown).await;
+    let mut attempts = 0;
+    while captures.recv().await.is_some() {
+        attempts += 1;
+    }
+    std::env::remove_var(KEY_ENV);
+    assert_eq!(attempts, request_count);
+    for body in responses {
+        assert_eq!(body.matches("wire_frame_marker").count(), frame_count);
+        assert_eq!(body.matches("\"finish_reason\":\"stop\"").count(), 1);
+        assert_eq!(body.matches("[DONE]").count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn direct_chat_upstream_sse_returns_json_with_complete_tool_call() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let first = chat_sse_chunk(
+        json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_folded","type":"function",
+            "function":{"name":"lookup","arguments":"{\"value\":"}}]}),
+        Value::Null,
+    );
+    let second = chat_sse_chunk(
+        json!({"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]}),
+        Value::Null,
+    );
+    let terminal = chat_sse_chunk(json!({}), json!("tool_calls"));
+    let upstream = format!("{first}{second}{terminal}data: [DONE]\n\n");
+    for stream in [false, true] {
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            "openai_chat",
+            "direct",
+            StatusCode::OK,
+            "text/event-stream",
+            upstream.clone(),
+            EntryOptions {
+                compatibility_profile: Some("chat:opencode-zen-tcm"),
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let base = endpoint.trim_end_matches("/v1/responses");
+        let (media, body) = successful_transfer(
+            client()
+                .post(format!("{base}/v1/chat/completions"))
+                .json(&json!({"model":"test.test","stream":stream,
+                "messages":[{"role":"user","content":"direct upstream SSE"}],
+                "tools":[{"type":"function","function":{"name":"lookup","parameters":{
+                    "type":"object","properties":{"value":{"type":"integer"}}}}}]}))
+                .send()
+                .await,
+        )
+        .await;
+        stop_entry(handle, shutdown).await;
+
+        let wire = captures.recv().await.expect("first provider attempt");
+        assert_eq!(wire["stream"], true, "{wire}");
+        assert!(captures.recv().await.is_none());
+        if stream {
+            assert!(media.contains("text/event-stream"), "{media}");
+            assert!(
+                body.lines()
+                    .filter(|line| line.starts_with("data:"))
+                    .eq(upstream.lines().filter(|line| line.starts_with("data:"))),
+                "{body}"
+            );
+            continue;
+        }
+        assert!(media.contains("application/json"), "{media}");
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["object"], "chat.completion");
+        assert_eq!(value["choices"][0]["finish_reason"], "tool_calls");
+        let tool = &value["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(tool["id"], "call_folded");
+        assert_eq!(tool["function"]["name"], "lookup");
+        assert_eq!(tool["function"]["arguments"], "{\"value\":2}");
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
+#[tokio::test]
+async fn direct_chat_folded_json_frame_failure_recovers_before_commit() {
+    assert_direct_chat_folded_json_recovers(
+        json!({"content":"private rejected folded JSON"}),
+        "stop",
+        true,
+        "direct_sse_frame_operator_failed",
+        "causeStatus=599",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn direct_chat_folded_json_reducer_failure_recovers_before_commit() {
+    assert_direct_chat_folded_json_recovers(
+        json!({
+            "content":"private rejected folded JSON",
+            "tool_calls":[{"index":0,"id":"call_missing_name","type":"function",
+                "function":{"name":"","arguments":"{}"}}]
+        }),
+        "tool_calls",
+        false,
+        "direct_sse_non_stream_materialize_failed",
+        "causeStatus=599",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn direct_chat_folded_json_empty_attempt_preserves_both_statuses() {
+    assert_direct_chat_folded_json_recovers(
+        json!({"role":"assistant","content":""}),
+        "stop",
+        false,
+        "provider_response_empty",
+        "causeStatus=502",
+    )
+    .await;
+}
+
+async fn assert_direct_chat_folded_json_recovers(
+    rejected: Value,
+    terminal: &str,
+    inject_frame_fault: bool,
+    failure_code: &str,
+    cause_status: &str,
+) {
+    let _guard = TEST_LOCK.lock().await;
+    let log =
+        std::env::temp_dir().join(format!("rcc-folded-json-frame-{}.log", std::process::id()));
+    std::env::set_var("V3_NO_RESPONSE_TEST_LOG_FILE", &log);
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+    let first_id = "chatcmpl_rejected_folded_json";
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(first_id, inject_frame_fault);
+    let attempt = |id, delta: Value, terminal| {
+        let chunk = |delta, finish| {
+            format!(
+                "data: {}\n\n",
+                json!({
+                    "id": id, "object": "chat.completion.chunk", "model": "wire-test",
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]
+                })
+            )
+        };
+        format!(
+            "{}{}data: [DONE]\n\n",
+            chunk(delta, Value::Null),
+            chunk(json!({}), json!(terminal))
+        )
+    };
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "openai_chat",
+        "direct",
+        StatusCode::OK,
+        "text/event-stream",
+        String::new(),
+        EntryOptions {
+            auth_entries: vec![
+                ("first".into(), KEY_ENV.into()),
+                ("second".into(), RECOVERY_KEY_ENV.into()),
+            ],
+            attempt_bodies: vec![
+                attempt(first_id, rejected, terminal),
+                attempt(
+                    "chatcmpl_accepted_folded_json",
+                    json!({"content":"visible successor"}),
+                    "stop",
+                ),
+            ],
+            compatibility_profile: Some("chat:opencode-zen-tcm"),
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let base = endpoint.trim_end_matches("/v1/responses");
+    let response = client()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({"model":"test.test","stream":false,
+            "messages":[{"role":"user","content":"recover folded JSON"}]}))
+        .send()
+        .await;
+    let media = response
+        .as_ref()
+        .ok()
+        .and_then(|response| response.headers().get("content-type"))
+        .and_then(|header| header.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let consumed = consume_response(response).await;
+    stop_entry(handle, shutdown).await;
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(first_id, false);
+    let observed = std::fs::read_to_string(&log).unwrap_or_default();
+    if log.exists() {
+        std::fs::remove_file(log).unwrap();
+    }
+    std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
+    std::env::remove_var(KEY_ENV);
+    std::env::remove_var(RECOVERY_KEY_ENV);
+    assert_eq!(consumed.status, Some(StatusCode::OK));
+    assert!(
+        consumed.transport_error.is_none(),
+        "{:?}",
+        consumed.transport_error
+    );
+    let body = consumed.body;
+    for _ in 0..2 {
+        let wire = captures.recv().await.expect("routed provider attempt");
+        assert_eq!(wire["stream"], true, "{wire}");
+    }
+    assert!(captures.recv().await.is_none());
+    assert!(media.contains("application/json"), "{media}");
+    let value: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(value["id"], "chatcmpl_accepted_folded_json");
+    assert_eq!(
+        value["choices"][0]["message"]["content"],
+        "visible successor"
+    );
+    assert!(!body.contains("private rejected folded JSON"), "{body}");
+    assert!(
+        observed.lines().any(|line| {
+            line.contains(cause_status)
+                && line.contains("externalStatus=200")
+                && line.contains(failure_code)
+        }),
+        "{observed}"
+    );
 }
 
 /// The first candidate closes an orphan tool envelope across two Responses
@@ -12400,7 +13126,7 @@ async fn refill_concurrent_cancel_public() {
 /// transport failure. The last eligible exact identity must stay health-neutral,
 /// and the client must see only a detectable termination with no provider error
 /// payload or fabricated success.
-async fn assert_public_execution_mode(base: &str, expected_mode: &str) {
+async fn assert_public_execution_mode(base: &str, expected_mode: &str, expected_requests: usize) {
     let logs: Value = client()
         .get(format!("{base}/_routecodex/debug/logs"))
         .send()
@@ -12421,14 +13147,15 @@ async fn assert_public_execution_mode(base: &str, expected_mode: &str) {
         .collect();
     assert_eq!(
         events.len(),
-        1,
-        "public request must enter exactly once with its actual mode: {logs}"
+        expected_requests,
+        "each public request must enter exactly once with its actual mode: {logs}"
     );
-    assert_eq!(
-        events[0]["details"]["execution_mode"], expected_mode,
-        "public request executed outside the selected mode: {}",
-        events[0]
-    );
+    for event in events {
+        assert_eq!(
+            event["details"]["execution_mode"], expected_mode,
+            "public request executed outside the selected mode: {event}"
+        );
+    }
 }
 
 async fn db1f482_truncated_openai_chat_sse_public_case(execution_mode: &str, content: &str) {
@@ -12494,7 +13221,7 @@ async fn db1f482_truncated_openai_chat_sse_public_case(execution_mode: &str, con
         "{execution_mode}: no fabricated success: {consumed:?}"
     );
     assert_no_error_payload(&consumed.body);
-    assert_public_execution_mode(base, execution_mode).await;
+    assert_public_execution_mode(base, execution_mode, 1).await;
 
     let health: Value = client()
         .get(format!("{base}/_routecodex/health/cooldown-pool"))
@@ -12611,7 +13338,7 @@ async fn db1f482_relay_client_disconnect_keeps_candidate_health_neutral_at_publi
             .is_err(),
         "client disconnect must not start another provider attempt"
     );
-    assert_public_execution_mode(base, "relay").await;
+    assert_public_execution_mode(base, "relay", 1).await;
     let health: Value = client()
         .get(format!("{base}/_routecodex/health/cooldown-pool"))
         .send()

@@ -254,6 +254,31 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         &crate::direct_response_hooks::V3DirectDsmlContext,
     )>,
 ) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
+    let attempt = collect_direct_sse_attempt(
+        stream,
+        provider_protocol,
+        attempt_budget,
+        manifest,
+        request_id,
+        response_hook,
+        true,
+    )
+    .await?;
+    seal_direct_sse_attempt(provider_protocol, attempt)
+}
+
+pub(crate) async fn collect_direct_sse_attempt(
+    stream: V3SseAttemptStream,
+    provider_protocol: V3HubProviderWireProtocol,
+    attempt_budget: crate::nodes::V3AttemptBudget,
+    manifest: Option<&V3Config05ManifestPublished>,
+    request_id: Option<&str>,
+    response_hook: Option<(
+        &crate::hooks::V3HookRegistry,
+        &crate::direct_response_hooks::V3DirectDsmlContext,
+    )>,
+    client_wants_sse: bool,
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseBuilder> {
     let mut stream = stream;
     let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(attempt_budget)
         .map_err(|error| {
@@ -334,7 +359,10 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
         // terminal without ever emitting it; synthesize the protocol closeout
         // so the committed client stream still ends with `[DONE]` (parity with
         // the chat relay path).
-        if provider_protocol == V3HubProviderWireProtocol::OpenAiChat && !closeout_seen {
+        if client_wants_sse
+            && provider_protocol == V3HubProviderWireProtocol::OpenAiChat
+            && !closeout_seen
+        {
             committed
                 .push(b"data: [DONE]\n\n".to_vec())
                 .map_err(|error| {
@@ -355,19 +383,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
                 )
             })?;
         apply_complete_response_hook(&mut committed, response_hook)?;
-        if !direct_sse_frames_have_business_content(provider_protocol, committed.frames()) {
-            return Err(direct_sse_empty_attempt_failure());
-        }
-        let sealed = committed.seal_after_validated_terminal();
-        let sealed = sealed.map_err(|error| {
-            crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3ExecutionAttemptPayloadStore",
-                "direct_sse_terminal_seal_rejected",
-                error.to_string(),
-            )
-        });
-        return sealed;
+        return Ok(committed);
     }
     Err(crate::shared_parts::direct_external_error(
         V3ErrorSourceKind::ProviderFailure,
@@ -411,17 +427,111 @@ fn apply_complete_response_hook(
     Ok(())
 }
 
-fn direct_sse_frames_have_business_content(
+pub(crate) fn seal_direct_sse_attempt(
     provider_protocol: V3HubProviderWireProtocol,
-    frames: &[Bytes],
-) -> bool {
+    committed: crate::nodes::V3CommittedClientSseBuilder,
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     let mut facts = crate::hub_v1::V3ProviderAttemptBusinessContent::default();
-    for frame in frames {
+    let mut final_event = None;
+    for frame in committed.frames() {
         for value in parse_direct_sse_json_frames(frame) {
-            facts.observe_event(provider_protocol, &value);
+            if value.is_object() {
+                if let Some(previous) = final_event.replace(value) {
+                    facts.observe_event(provider_protocol, &previous);
+                }
+            } else {
+                facts.observe_event(provider_protocol, &value);
+            }
         }
     }
-    facts.has_deliverable_business_content()
+    let final_event = final_event.ok_or_else(direct_sse_empty_attempt_failure)?;
+    let seal_error = |reason| {
+        crate::shared_parts::direct_plain_error(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3ExecutionAttemptPayloadStore",
+            "direct_sse_terminal_seal_rejected",
+            reason,
+        )
+    };
+    run_direct_sse_response_frame(final_event, move |final_event| {
+        facts.observe_event(provider_protocol, &final_event);
+        if !facts.has_deliverable_business_content() {
+            return Err(direct_sse_empty_attempt_failure());
+        }
+        let stream = committed
+            .seal_after_validated_terminal()
+            .map_err(|error| seal_error(error.to_string()))?;
+        Ok((final_event, stream))
+    })
+    .map(|(_, stream)| stream)
+}
+
+pub(crate) fn frame_direct_sse_attempt_as_json(
+    attempt: crate::nodes::V3CommittedClientSseBuilder,
+) -> crate::shared_parts::V3DirectSourceResult<Value> {
+    let mut facts = crate::hub_v1::V3ProviderAttemptBusinessContent::default();
+    let mut events = attempt
+        .frames()
+        .iter()
+        .flat_map(|frame| parse_direct_sse_json_frames(frame))
+        .inspect(|event| facts.observe_event(V3HubProviderWireProtocol::OpenAiChat, event));
+    let completion = direct_client_sse_collapse::collapse_direct_client_sse_to_json(&mut events);
+    if matches!(completion, Err(Ok(_))) {
+        // A reducer can stop early. Preserve the empty-attempt decision over
+        // the complete provider attempt before using its projection failure.
+        events.for_each(drop);
+        if !facts.has_deliverable_business_content() {
+            return Err(direct_sse_empty_attempt_failure());
+        }
+    }
+    let completion = completion?;
+    run_direct_sse_response_frame(completion, move |completion| {
+        if !facts.has_deliverable_business_content() {
+            return Err(direct_sse_empty_attempt_failure());
+        }
+        Ok((completion, ()))
+    })
+    .map(|(completion, ())| completion)
+}
+
+fn run_direct_sse_response_frame<T: Send + 'static>(
+    payload: Value,
+    frame: impl FnOnce(Value) -> crate::shared_parts::V3DirectSourceResult<(Value, T)> + Send + 'static,
+) -> crate::shared_parts::V3DirectSourceResult<(Value, T)> {
+    #[cfg(feature = "test-hooks")]
+    let payload = if payload
+        .pointer("/response/id")
+        .or_else(|| payload.get("id"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| TEST_DIRECT_SSE_FRAME_FAULT_IDS.lock().unwrap().contains(id))
+    {
+        Value::Null
+    } else {
+        payload
+    };
+    crate::operation_runner::response::ResponseStage::Frame.run(payload, frame, |reason| {
+        crate::shared_parts::direct_internal_error(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3DirectResp15ClientPayloadReady",
+            "direct_sse_frame_operator_failed",
+            reason,
+            routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
+        )
+    })
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_DIRECT_SSE_FRAME_FAULT_IDS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn v3_test_set_direct_sse_frame_fault(response_id: &str, enabled: bool) {
+    let mut faults = TEST_DIRECT_SSE_FRAME_FAULT_IDS.lock().unwrap();
+    if enabled {
+        faults.insert(response_id.to_owned());
+    } else {
+        faults.remove(response_id);
+    }
 }
 
 /// Typed provider-failure source for a complete Direct SSE attempt that carries
