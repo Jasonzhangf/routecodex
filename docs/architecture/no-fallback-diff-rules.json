@@ -860,16 +860,6 @@
     },
     {
       "ruleId": "catch-return-or-continue",
-      "pathContains": "scripts/verify-apply-patch-regressions.mjs",
-      "textContains": ""
-    },
-    {
-      "ruleId": "catch-return-or-continue",
-      "pathContains": "scripts/verify-apply-patch.mjs",
-      "textContains": ""
-    },
-    {
-      "ruleId": "catch-return-or-continue",
       "pathContains": "scripts/verify-codex-error-samples.mjs",
       "textContains": ""
     },
