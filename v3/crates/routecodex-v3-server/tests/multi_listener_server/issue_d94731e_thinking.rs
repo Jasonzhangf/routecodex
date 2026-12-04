@@ -1,6 +1,7 @@
 //! Test ID: responses_direct_d94731e_thinking_tags_public_blackbox
 //! Test ID: responses_direct_d94731e_thinking_reordered_wire_public_blackbox
 //! Test ID: responses_direct_d94731e_thinking_multipart_public_blackbox
+//! Test ID: responses_direct_d94731e_truncated_thinking_stream_commits_no_business_frames
 //!
 //! Public command:
 //! cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server
@@ -14,6 +15,16 @@ async fn issue_d94731e_thinking_upstream(Json(request): Json<Value>) -> Response
     assert_eq!(request["model"], "wire-thinking");
     assert_eq!(request["stream"], true);
     let events = match request["input"].as_str().unwrap() {
+        "truncated thinking stream" => {
+            return Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Body::from(concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_test\",",
+                    "\"output_index\":0,\"content_index\":0,\"delta\":\"must not be committed\"}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"truncated",
+                )))
+                .unwrap();
+        }
         "issue d94731e split thinking" => issue_d94731e_thinking_events(),
         "issue d94731e reordered thinking native call" => issue_d94731e_reordered_thinking_events(),
         "issue d94731e multipart thinking" => issue_d94731e_multipart_thinking_events(),
@@ -357,6 +368,15 @@ targets = [{{ kind = "provider_model", provider = "test", model = "thinking", ke
 }
 
 #[tokio::test]
+async fn responses_direct_d94731e_truncated_thinking_stream_commits_no_business_frames() {
+    let (status, body, transport_broke) =
+        read_thinking_public(true, "truncated thinking stream").await;
+    assert_eq!(status, StatusCode::OK.as_u16(), "{body}");
+    assert!(transport_broke, "{body}");
+    assert!(parse_sse_events(&body).is_empty(), "{body}");
+}
+
+#[tokio::test]
 async fn responses_direct_d94731e_thinking_tags_public_blackbox() {
     let (status, body) = run_thinking_public(true, "issue d94731e split thinking").await;
     assert_eq!(status, StatusCode::OK.as_u16(), "{body}");
@@ -490,6 +510,12 @@ async fn responses_direct_d94731e_thinking_multipart_public_blackbox() {
 }
 
 async fn run_thinking_public(with_profile: bool, input: &str) -> (u16, String) {
+    let (status, body, transport_broke) = read_thinking_public(with_profile, input).await;
+    assert!(!transport_broke, "{body}");
+    (status, body)
+}
+
+async fn read_thinking_public(with_profile: bool, input: &str) -> (u16, String, bool) {
     let _test_guard = TEST_LOCK.lock().await;
     std::env::set_var("V3_D94731E_THINKING_KEY", "controlled-d94731e-key");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -513,7 +539,7 @@ async fn run_thinking_public(with_profile: bool, input: &str) -> (u16, String) {
     .await
     .unwrap();
 
-    let response = reqwest::Client::new()
+    let mut response = reqwest::Client::new()
         .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
         .json(&json!({
             "model":"thinking",
@@ -524,14 +550,25 @@ async fn run_thinking_public(with_profile: bool, input: &str) -> (u16, String) {
         .await
         .unwrap();
     let status = response.status();
-    let body = response.text().await.unwrap();
+    let mut body = Vec::new();
+    let transport_broke = loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break false,
+            Err(_) => break true,
+        }
+    };
 
     handle.shutdown().await;
     shutdown_tx.send(()).unwrap();
     upstream.await.unwrap();
     std::env::remove_var("V3_D94731E_THINKING_KEY");
 
-    (status.as_u16(), body)
+    (
+        status.as_u16(),
+        String::from_utf8(body).unwrap(),
+        transport_broke,
+    )
 }
 
 fn parse_sse_events(body: &str) -> Vec<Value> {
