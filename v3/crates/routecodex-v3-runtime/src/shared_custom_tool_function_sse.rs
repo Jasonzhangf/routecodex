@@ -1,63 +1,6 @@
 use provider_compat_core::CustomToolFunctionSseState;
 
-pub(crate) fn apply_custom_tool_function_sse_chunk_buffered(
-    buffer: &mut Vec<u8>,
-    state: &mut CustomToolFunctionSseState,
-    chunk: &[u8],
-) -> Vec<u8> {
-    buffer.extend_from_slice(chunk);
-    let mut output = Vec::new();
-    while let Some(frame_end) = find_sse_frame_end(buffer) {
-        let frame: Vec<u8> = buffer.drain(..frame_end).collect();
-        output.extend(apply_custom_tool_function_sse_chunk(&frame, state));
-    }
-    output
-}
-
-/// SSE frames end at a blank line. Providers may terminate lines with LF, CRLF,
-/// or CR, so the custom-tool projection must recognize all three before it
-/// rewrites a frame. An unterminated CRLF is left buffered until more bytes
-/// arrive.
-fn find_sse_frame_end(buffer: &[u8]) -> Option<usize> {
-    let mut line_start = 0;
-    let mut index = 0;
-    while index < buffer.len() {
-        let ending_len = match buffer[index] {
-            b'\n' => 1,
-            b'\r' if buffer.get(index + 1) == Some(&b'\n') => 2,
-            b'\r' if buffer.get(index + 1).is_none() => return None,
-            b'\r' => 1,
-            _ => {
-                index += 1;
-                continue;
-            }
-        };
-        if index == line_start {
-            return Some(index + ending_len);
-        }
-        index += ending_len;
-        line_start = index;
-    }
-    None
-}
-
-/// Flush a trailing custom-tool frame the SSE decoder already accepted. When
-/// the decoder still holds bytes, the unterminated frame stays with the decoder
-/// so it surfaces as the typed provider SSE error instead of a partial client
-/// frame.
-pub(crate) fn flush_custom_tool_function_sse_buffer(
-    buffer: &mut Vec<u8>,
-    state: &mut CustomToolFunctionSseState,
-    decoder_has_remaining: bool,
-) -> Option<Vec<u8>> {
-    if buffer.is_empty() || decoder_has_remaining {
-        return None;
-    }
-    let frame = std::mem::take(buffer);
-    Some(apply_custom_tool_function_sse_chunk(&frame, state))
-}
-
-fn apply_custom_tool_function_sse_chunk(
+pub(crate) fn apply_custom_tool_function_sse_frame(
     frame: &[u8],
     state: &mut CustomToolFunctionSseState,
 ) -> Vec<u8> {
@@ -134,21 +77,14 @@ mod tests {
 
     #[test]
     fn custom_tool_function_sse_drops_partial_function_arguments_frame() {
-        let mut buffer = Vec::new();
         let mut state = custom_tool_state();
         let added = format!(
             "event: response.output_item.added\ndata: {{\"type\":\"response.output_item.added\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"{CUSTOM_TOOL_WIRE_NAME}\",\"arguments\":\"\"}}}}\n\n"
         );
-        assert!(!apply_custom_tool_function_sse_chunk_buffered(
-            &mut buffer,
-            &mut state,
-            added.as_bytes(),
-        )
-        .is_empty());
+        assert!(!apply_custom_tool_function_sse_frame(added.as_bytes(), &mut state).is_empty());
 
         let partial = b"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"input\\\":\\\"*** Begin \"}\n\n";
-        let projected =
-            apply_custom_tool_function_sse_chunk_buffered(&mut buffer, &mut state, partial);
+        let projected = apply_custom_tool_function_sse_frame(partial, &mut state);
         let text = String::from_utf8(projected).expect("projected partial delta");
         assert!(text.contains("event: response.custom_tool_call_input.delta"));
         assert!(text.contains("\"delta\":\"\""));
@@ -156,59 +92,32 @@ mod tests {
     }
 
     #[test]
-    fn custom_tool_function_sse_buffer_accepts_crlf_and_cr_frames() {
-        // A trailing CR-only terminator is held until the next byte, matching
-        // the shared SSE decoder, so each frame is followed by one sentinel
-        // byte that must remain buffered.
-        for frame in [
-            format!("event: response.output_item.added\r\ndata: {{\"type\":\"response.output_item.added\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"{CUSTOM_TOOL_WIRE_NAME}\",\"arguments\":\"\"}}}}\r\n\r\nx"),
-            format!("event: response.output_item.added\rdata: {{\"type\":\"response.output_item.added\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"{CUSTOM_TOOL_WIRE_NAME}\",\"arguments\":\"\"}}}}\r\rx"),
-        ] {
-            let mut buffer = Vec::new();
+    fn custom_tool_function_sse_projects_crlf_and_cr_frames() {
+        for ending in ["\r\n", "\r"] {
+            let frame = format!("event: response.output_item.added{ending}data: {{\"type\":\"response.output_item.added\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"{CUSTOM_TOOL_WIRE_NAME}\",\"arguments\":\"\"}}}}{ending}{ending}");
             let mut state = custom_tool_state();
-            let projected = apply_custom_tool_function_sse_chunk_buffered(
-                &mut buffer,
-                &mut state,
-                frame.as_bytes(),
-            );
+            let projected = apply_custom_tool_function_sse_frame(frame.as_bytes(), &mut state);
             let text = String::from_utf8(projected).expect("projected frame");
             assert!(text.contains("event: response.output_item.added"), "{text}");
             assert!(text.contains("\"type\":\"custom_tool_call\""), "{text}");
             assert!(!text.contains(CUSTOM_TOOL_WIRE_NAME), "{text}");
-            assert_eq!(
-                buffer,
-                b"x",
-                "only the trailing sentinel byte may remain buffered"
-            );
         }
     }
 
     #[test]
-    fn custom_tool_function_sse_flush_reprojects_complete_trailing_frame_only() {
-        let mut buffer = format!(
+    fn custom_tool_function_sse_projects_completed_response() {
+        let frame = format!(
             "event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"output\":[{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"{CUSTOM_TOOL_WIRE_NAME}\",\"arguments\":\"{{\\\"input\\\":\\\"done\\\"}}\"}}]}}}}"
-        )
-        .into_bytes();
+        );
         let mut state = custom_tool_state();
-        let projected = flush_custom_tool_function_sse_buffer(&mut buffer, &mut state, false)
-            .expect("complete trailing frame must flush");
-        let text = String::from_utf8(projected).expect("flushed frame");
+        let projected = apply_custom_tool_function_sse_frame(frame.as_bytes(), &mut state);
+        let text = String::from_utf8(projected).expect("projected completed frame");
         assert!(text.contains("\"type\":\"custom_tool_call\""), "{text}");
         assert!(!text.contains(CUSTOM_TOOL_WIRE_NAME), "{text}");
-        assert!(buffer.is_empty());
-
-        let mut buffer = b"data: {\"type\":\"response.completed\"".to_vec();
-        let mut state = CustomToolFunctionSseState::default();
-        assert!(
-            flush_custom_tool_function_sse_buffer(&mut buffer, &mut state, true).is_none(),
-            "unterminated decoder frame must stay with the decoder"
-        );
-        assert_eq!(buffer, b"data: {\"type\":\"response.completed\"");
     }
 
     #[test]
     fn custom_tool_function_sse_aggregates_multiline_data_before_mapping() {
-        let mut buffer = Vec::new();
         let mut state = custom_tool_state();
         let frame = format!(
             "event: response.output_item.done\n\
@@ -216,11 +125,7 @@ mod tests {
              data: \"output_index\":3,\"item\":{{\"id\":\"fc_multi\",\"type\":\"function_call\",\n\
              data: \"call_id\":\"call_multi\",\"name\":\"{CUSTOM_TOOL_WIRE_NAME}\",\"arguments\":\"{{\\\"input\\\":\\\"multi\\\"}}\"}}}}\n\n"
         );
-        let projected = apply_custom_tool_function_sse_chunk_buffered(
-            &mut buffer,
-            &mut state,
-            frame.as_bytes(),
-        );
+        let projected = apply_custom_tool_function_sse_frame(frame.as_bytes(), &mut state);
         let text = String::from_utf8(projected).expect("projected multiline frame");
         assert_eq!(
             text.lines()
@@ -247,11 +152,9 @@ mod tests {
 
     #[test]
     fn custom_tool_function_sse_preserves_malformed_multiline_data() {
-        let mut buffer = Vec::new();
         let mut state = CustomToolFunctionSseState::default();
         let frame = b"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\"\ndata: malformed\n\n";
-        let projected =
-            apply_custom_tool_function_sse_chunk_buffered(&mut buffer, &mut state, frame);
+        let projected = apply_custom_tool_function_sse_frame(frame, &mut state);
         assert_eq!(
             String::from_utf8(projected).expect("malformed frame stays utf8"),
             "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\"\ndata: malformed\n\n"
@@ -260,11 +163,9 @@ mod tests {
 
     #[test]
     fn custom_tool_function_sse_leaves_unbound_function_frames_untouched() {
-        let mut buffer = Vec::new();
         let mut state = custom_tool_state();
         let frame = b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"exec_command\",\"arguments\":\"\"}}\n\n";
-        let projected =
-            apply_custom_tool_function_sse_chunk_buffered(&mut buffer, &mut state, frame);
+        let projected = apply_custom_tool_function_sse_frame(frame, &mut state);
         let text = String::from_utf8(projected).expect("unbound frame stays utf8");
         assert!(
             text.contains("\"type\":\"function_call\""),
