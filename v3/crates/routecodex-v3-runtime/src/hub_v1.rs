@@ -147,9 +147,12 @@ pub use resp_chat_process_03_governed::*;
 mod resp_chat_process_codex_integer_values;
 pub use responses_relay_runtime::execute_v3_responses_relay_runtime_with_default_transport_health;
 mod resp_outbound_05_client_semantic;
-pub use resp_outbound_05_client_semantic::*;
+pub(crate) use resp_outbound_05_client_semantic::InverseProjectClientResponseOperator;
 mod server_resp_outbound_06_client_frame;
-pub use server_resp_outbound_06_client_frame::*;
+pub(crate) use server_resp_outbound_06_client_frame::{
+    execute_v3_operation_runner_response_frame_committed_client_sse,
+    FrameCommittedClientResponseJsonOperator,
+};
 
 #[path = "hub_v1/skeleton/relay_request.rs"]
 mod relay_request;

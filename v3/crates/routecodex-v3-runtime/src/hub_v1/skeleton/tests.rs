@@ -331,12 +331,46 @@ fn all_adjacent_builders_form_the_fixed_typed_topology() {
     let resp_compat =
         build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01).unwrap();
     let resp02 = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(resp_compat).unwrap();
-    let resp03 = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(resp02);
-    let resp05 = try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-        resp03, Ok,
-    )
-    .unwrap();
-    let _resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok).unwrap();
+    build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(resp02);
+}
+
+#[test]
+fn relay_json_response_graph_returns_frame_output_and_propagates_frame_errors() {
+    use super::relay_runtime_core::{run_v3_relay_response_json_graph, V3RelayResponseGraphInput};
+
+    for frame_error in [None, Some("JSON finalization failed explicitly")] {
+        let raw = build_v3_provider_resp_inbound_01_raw(
+            json!({"id": "resp_frame", "status": "completed", "output": []}),
+            V3HubEntryProtocol::Responses,
+            V3HubProviderWireProtocol::Responses,
+            V3HubExecutionMode::Relay,
+            V3HubInvocationSource::Client,
+            V3HubTransportIntent::Json,
+        );
+        let mut trace = Vec::new();
+        let result = run_v3_relay_response_json_graph(
+            V3RelayResponseGraphInput::Raw(raw),
+            &mut trace,
+            build_v3_hub_resp_inbound_02_from_provider_resp_compat_02,
+            |normalized| {
+                Ok(build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized))
+            },
+            |payload| Ok(json!({"projected_id": payload["id"]})),
+            move |payload| match frame_error {
+                Some(error) => Err(error.to_string()),
+                None => Ok(json!({"framed_id": payload["projected_id"]})),
+            },
+            |error| error.reason,
+            |error| error,
+        );
+        if let Some(error) = frame_error {
+            assert!(result.unwrap_err().contains(error));
+            assert_eq!(trace.last(), Some(&"V3HubRespOutbound05ClientSemantic"));
+        } else {
+            assert_eq!(result.unwrap(), json!({"framed_id": "resp_frame"}));
+            assert_eq!(trace.last(), Some(&"V3ServerRespOutbound06ClientFrame"));
+        }
+    }
 }
 
 #[test]

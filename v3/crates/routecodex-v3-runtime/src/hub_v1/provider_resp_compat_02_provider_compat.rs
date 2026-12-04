@@ -27,7 +27,7 @@ pub fn build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
     mut input: V3ProviderRespInbound01Raw,
 ) -> Result<ProviderRespCompat02ProviderCompat, V3ProviderCompatError> {
     let profile = input.compatibility_profile.clone();
-    let payload = apply_v3_provider_resp_compat(&input, &profile)?;
+    let payload = apply_v3_provider_resp_compat(&mut input, &profile)?;
     input.payload = V3HubResponsePayload(Arc::new(payload));
     Ok(ProviderRespCompat02ProviderCompat {
         previous: input,
@@ -92,12 +92,12 @@ impl ProviderRespCompat02ProviderCompat {
     }
 }
 
-pub(super) fn apply_v3_provider_resp_compat(
-    input: &V3ProviderRespInbound01Raw,
+fn apply_v3_provider_resp_compat(
+    input: &mut V3ProviderRespInbound01Raw,
     profile: &V3ProviderCompatProfileId,
 ) -> Result<Value, V3ProviderCompatError> {
     let mut payload = run_resp_inbound_stage3_compat(ReqOutboundCompatInput {
-        payload: input.payload.0.as_ref().clone(),
+        payload: Arc::unwrap_or_clone(std::mem::take(&mut input.payload.0)),
         adapter_context: AdapterContext {
             compatibility_profile: profile.as_optional_string(),
             provider_protocol: Some(provider_protocol_compat_id(input.provider_protocol)),
@@ -148,6 +148,28 @@ mod tests {
         compile_custom_tool_function_binding, CUSTOM_TOOL_FUNCTION_PROFILE,
     };
     use serde_json::json;
+
+    #[test]
+    fn canonical_adjust_node_moves_the_owned_response_payload() {
+        let input = super::super::build_v3_provider_resp_inbound_01_raw(
+            json!({"id": "resp_compat_owned"}),
+            super::super::V3HubEntryProtocol::Responses,
+            super::super::V3HubProviderWireProtocol::Responses,
+            super::super::V3HubExecutionMode::Relay,
+            super::super::V3HubInvocationSource::Client,
+            super::super::V3HubTransportIntent::Json,
+        );
+        let original_id = input.payload.0["id"].as_str().unwrap().as_ptr();
+
+        let output = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(input).unwrap();
+
+        assert_eq!(output.raw().payload.0["id"], "resp_compat_owned");
+        assert_eq!(
+            output.raw().payload.0["id"].as_str().unwrap().as_ptr(),
+            original_id,
+            "the Compat operator should consume its uniquely owned response"
+        );
+    }
 
     #[test]
     fn canonical_adjust_node_executes_the_real_custom_tool_response_compat() {

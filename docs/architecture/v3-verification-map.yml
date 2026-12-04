@@ -826,7 +826,6 @@ features:
   - v3-hub-relay-copy-probe-02
   - v3-hub-relay-copy-probe-03
   - v3-hub-relay-copy-probe-04
-  - v3-hub-relay-copy-probe-05
   required_contract:
   - Relay JSON request payload moves through Req01-Req04 without a runtime full-payload clone or JSON roundtrip
   - Relay SSE response permits only provider-inbound protocol event aggregation at the adjacent owner and retains one response exit without non-owner shape rebuild
@@ -2769,6 +2768,8 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_relay_runtime_closeout.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
+  - v3/crates/routecodex-v3-server/tests/no_response_adjudication_blackbox.rs
   - v3/crates/routecodex-v3-config
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server.rs
@@ -2790,6 +2791,9 @@ features:
   - controlled JSON and SSE prove the same fixed Req01-Req09 and Resp01-Resp06 topology
   - Responses Relay JSON and SSE enter the same fixed topology and do not enter P6 Direct policy nodes
   - Responses Relay source server entry binds /v1/responses to the hub relay runtime for both JSON and SSE and is covered by server-level closeout tests
+  - relay_json_response_graph_returns_frame_output_and_propagates_frame_errors proves that the production response graph returns the framing operator output and surfaces explicit framing failure
+  - responses_relay_json_returns_visible_text_and_publishes_memory verifies the HTTP payload and one L3 publication through the existing Relay JSON frame
+  - gemini_relay_json_projection_preserves_opaque_fields_and_tool_arguments verifies the first upstream attempt and the Gemini client output through the production Relay response graph
   - V2 default config projection binds /v1/responses to the Responses Direct runtime owner while explicit Relay remains a valid controlled/manual binding
   - v3-hub-relay-closeout-01 through v3-hub-relay-closeout-14 remain adjacent and anchored to docs/architecture/manifests/v3.hub_relay.runtime_closeout.mainline.yml
   - Responses Relay provider-facing JSON blackbox preserves tools and the current-turn function_call/function_call_output pairing
