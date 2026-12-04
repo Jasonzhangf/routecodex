@@ -355,19 +355,7 @@ pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
                 )
             })?;
         apply_complete_response_hook(&mut committed, response_hook)?;
-        if !direct_sse_frames_have_business_content(provider_protocol, committed.frames()) {
-            return Err(direct_sse_empty_attempt_failure());
-        }
-        let sealed = committed.seal_after_validated_terminal();
-        let sealed = sealed.map_err(|error| {
-            crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3ExecutionAttemptPayloadStore",
-                "direct_sse_terminal_seal_rejected",
-                error.to_string(),
-            )
-        });
-        return sealed;
+        return seal_direct_sse_attempt(provider_protocol, committed);
     }
     Err(crate::shared_parts::direct_external_error(
         V3ErrorSourceKind::ProviderFailure,
@@ -411,17 +399,80 @@ fn apply_complete_response_hook(
     Ok(())
 }
 
-fn direct_sse_frames_have_business_content(
+fn seal_direct_sse_attempt(
     provider_protocol: V3HubProviderWireProtocol,
-    frames: &[Bytes],
-) -> bool {
+    committed: crate::nodes::V3CommittedClientSseBuilder,
+) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     let mut facts = crate::hub_v1::V3ProviderAttemptBusinessContent::default();
-    for frame in frames {
+    let mut final_event = None;
+    for frame in committed.frames() {
         for value in parse_direct_sse_json_frames(frame) {
-            facts.observe_event(provider_protocol, &value);
+            if value.is_object() {
+                if let Some(previous) = final_event.replace(value) {
+                    facts.observe_event(provider_protocol, &previous);
+                }
+            } else {
+                facts.observe_event(provider_protocol, &value);
+            }
         }
     }
-    facts.has_deliverable_business_content()
+    let final_event = final_event.ok_or_else(direct_sse_empty_attempt_failure)?;
+    #[cfg(feature = "test-hooks")]
+    let final_event = if final_event
+        .pointer("/response/id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| TEST_DIRECT_SSE_FRAME_FAULT_IDS.lock().unwrap().contains(id))
+    {
+        Value::Null
+    } else {
+        final_event
+    };
+    let seal_error = |reason| {
+        crate::shared_parts::direct_plain_error(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3ExecutionAttemptPayloadStore",
+            "direct_sse_terminal_seal_rejected",
+            reason,
+        )
+    };
+    crate::operation_runner::response::ResponseStage::Frame
+        .run(
+            final_event,
+            move |final_event| {
+                facts.observe_event(provider_protocol, &final_event);
+                if !facts.has_deliverable_business_content() {
+                    return Err(direct_sse_empty_attempt_failure());
+                }
+                let stream = committed
+                    .seal_after_validated_terminal()
+                    .map_err(|error| seal_error(error.to_string()))?;
+                Ok((final_event, stream))
+            },
+            |reason| {
+                crate::shared_parts::direct_internal_error(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3DirectResp15ClientPayloadReady",
+                    "direct_sse_frame_operator_failed",
+                    reason,
+                    routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
+                )
+            },
+        )
+        .map(|(_, stream)| stream)
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_DIRECT_SSE_FRAME_FAULT_IDS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn v3_test_set_direct_sse_frame_fault(response_id: &str, enabled: bool) {
+    let mut faults = TEST_DIRECT_SSE_FRAME_FAULT_IDS.lock().unwrap();
+    if enabled {
+        faults.insert(response_id.to_owned());
+    } else {
+        faults.remove(response_id);
+    }
 }
 
 /// Typed provider-failure source for a complete Direct SSE attempt that carries

@@ -798,6 +798,15 @@ fn issuee63d2f2_unharvestable_tool_is_502_while_processing_damage_stays_599() {
         V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared,
     );
     assert_eq!(internal_client_status(&damage), 599);
+    let frame_damage = build_v3_error_01_source_raised_internal(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3DirectResp15ClientPayloadReady",
+        "direct_sse_frame_operator_failed",
+        "direct response frame operator failed",
+        V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
+    );
+    assert_eq!(internal_client_status(&frame_damage), 599);
+    assert!(is_v3_recoverable_response_processing_source(&frame_damage));
     let relay_damage = build_v3_error_01_source_raised_internal(
         V3ErrorSourceKind::RuntimeFailure,
         "V3HubRespChatProcess03Governed",
@@ -981,6 +990,7 @@ pub fn is_v3_recoverable_response_processing_source(source: &V3Error01SourceRais
             V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
             V3InternalErrorCode::V3ProviderResp14Raw,
             V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup,
+            V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
             V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup,
             V3InternalErrorCode::V3HubRelayResp03Processing,
         ]

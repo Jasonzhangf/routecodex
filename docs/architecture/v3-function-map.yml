@@ -5370,7 +5370,7 @@ features:
   - v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs
   - v3/crates/routecodex-v3-server/tests/client_cancel_terminal_public.rs
   - v3/crates/routecodex-v3-server/tests/strict_attempt_buffer_public.rs
-  - docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
   resource_bindings: [v3.sse.direct.full_attempt_buffer, v3.execution.attempt_control_state, v3.execution.attempt_budget, v3.execution.attempt_payload_store, v3.error.chain]
   entry_symbols:
   - V3CommittedClientSseBuilder
@@ -5399,7 +5399,7 @@ features:
   - v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs
   - v3/crates/routecodex-v3-server/tests/client_cancel_terminal_public.rs
   - v3/crates/routecodex-v3-server/tests/strict_attempt_buffer_public.rs
-  - docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
   - docs/architecture/manifests/v3.direct_sse_accept_skeleton.mainline.yml
   - docs/architecture/wiki/v3-direct-sse-accept-skeleton.md
   - docs/goals/v3-responses-direct-precommit-sse-failure-test-design.md
