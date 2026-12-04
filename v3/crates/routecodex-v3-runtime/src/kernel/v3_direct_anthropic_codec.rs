@@ -602,22 +602,17 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
         let policy = V3AnthropicDirectCodec::run_route(selected(), &standardized);
         assert_eq!(policy.client_headers, control);
 
-        let wire = V3AnthropicDirectCodec::run_request_projection(
-            &policy,
-            &crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(),
+        let key_catalog =
+            crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog();
+        let policy_arc = std::sync::Arc::new(policy);
+        let wire = crate::hooks::run_direct_wire_in_outbound_graph(
+            V3AnthropicDirectCodec::request_hooks(),
+            policy_arc.request_body.clone(),
+            std::sync::Arc::clone(&policy_arc),
+            &key_catalog,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
-        .expect("project native anthropic request");
-
-        assert_eq!(wire.body()["model"], "claude-wire");
-        assert_eq!(wire.body()["system"], original_body["system"]);
-        assert_eq!(wire.body()["messages"], original_body["messages"]);
-        assert_eq!(wire.body()["tools"], original_body["tools"]);
-        assert_eq!(wire.body()["metadata"], original_body["metadata"]);
-        assert_eq!(
-            wire.body()["x_future_field"],
-            original_body["x_future_field"]
-        );
+        .expect("project native anthropic wire");
         assert_eq!(
             wire.target().headers.get("anthropic-beta"),
             Some(&"prompt-caching-2024-07-31".to_string())
@@ -628,11 +623,22 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
             "provider-configured headers keep precedence"
         );
 
-        let transport = V3AnthropicDirectCodec::run_provider_transport(wire, true)
-            .expect("build native anthropic transport");
+        let request = V3AnthropicDirectCodec::request_hooks()
+            .run(
+                policy_arc.request_body.clone(),
+                policy_arc,
+                key_catalog,
+                &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+                true,
+                None,
+            )
+            .expect("project native anthropic request");
+
+        let transport = request.transport;
         assert_eq!(transport.request_id(), "req-anthropic-direct");
         assert_eq!(transport.provider_id(), "anthropic-provider");
         assert_eq!(transport.body()["model"], "claude-wire");
+        assert_eq!(transport.body()["system"], original_body["system"]);
         assert_eq!(transport.body()["messages"], original_body["messages"]);
         assert_eq!(transport.body()["tools"], original_body["tools"]);
         assert_eq!(transport.body()["metadata"], original_body["metadata"]);

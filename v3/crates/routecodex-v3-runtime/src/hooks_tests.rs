@@ -245,12 +245,17 @@ fn direct_request_projection_binds_selected_wire_model_before_provider_wire() {
         "provider-wire-model",
     );
 
-    let wire = registry
-        .run_request_projection(&policy)
+    let request = registry
+        .run_provider_request(
+            &policy,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+            true,
+            None,
+        )
         .expect("route-selected direct model must bind before Provider12");
 
-    assert_eq!(wire.body()["model"], "provider-wire-model");
-    assert_ne!(wire.body()["model"], "client-route-alias");
+    assert_eq!(request.transport.body()["model"], "provider-wire-model");
+    assert_ne!(request.transport.body()["model"], "client-route-alias");
 }
 
 #[test]
@@ -361,15 +366,20 @@ fn direct_hook_registry_mounts_request_key_catalog_at_runtime() {
         },
     );
     let registry = register_responses_direct_hooks_with_key_catalog(&catalog);
-    let wire = registry
-        .run_request_projection(&policy)
+    let request = registry
+        .run_provider_request(
+            &policy,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+            true,
+            None,
+        )
         .expect("registered request key catalog must be consumed by Direct");
-    assert!(wire.body()["instructions"]
+    assert!(request.transport.body()["instructions"]
         .as_str()
         .unwrap()
         .contains("direct system hook"));
-    assert_eq!(wire.body()["model"], "provider-wire-model");
-    assert!(wire.body().get("metadata").is_none());
+    assert_eq!(request.transport.body()["model"], "provider-wire-model");
+    assert!(request.transport.body().get("metadata").is_none());
 }
 
 #[test]
@@ -583,17 +593,22 @@ fn chat_direct_codec_consumes_the_registered_key_catalog() {
             rewrite: |_, _| Ok(()),
         },
     );
-    let wire = <crate::kernel::V3ChatDirectCodec as crate::kernel::V3DirectProtocolCodec>::run_request_projection(
-            &policy,
-            &catalog,
-            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
-        )
-        .expect("Chat codec must consume the adjacent typed key catalog");
-    assert!(wire.body()["messages"][0]["content"]
+    let request =
+        <crate::kernel::V3ChatDirectCodec as crate::kernel::V3DirectProtocolCodec>::request_hooks()
+            .run(
+                policy.request_body.clone(),
+                std::sync::Arc::new(policy),
+                catalog,
+                &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+                true,
+                None,
+            )
+            .expect("Chat codec must consume the adjacent typed key catalog");
+    assert!(request.transport.body()["messages"][0]["content"]
         .as_str()
         .unwrap()
         .contains("direct system hook"));
-    assert_eq!(wire.body()["model"], "provider-wire-model");
+    assert_eq!(request.transport.body()["model"], "provider-wire-model");
 }
 
 #[test]
@@ -618,26 +633,28 @@ fn responses_direct_openai_chat_target_uses_chat_transport_contract() {
         "tool_choice": "required"
     });
 
-    let wire = registry
-        .run_request_projection(&policy)
-        .expect("direct OpenAI Chat target must build provider wire");
-    assert!(wire.body().get("input").is_none());
-    assert_eq!(wire.body()["messages"][0]["role"], "user");
-    assert_eq!(wire.body()["messages"][0]["content"], "hello");
+    let request = registry
+        .run_provider_request(
+            &policy,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+            true,
+            None,
+        )
+        .expect("direct OpenAI Chat target must build provider transport");
+    assert!(request.transport.body().get("input").is_none());
+    assert_eq!(request.transport.body()["messages"][0]["role"], "user");
+    assert_eq!(request.transport.body()["messages"][0]["content"], "hello");
     assert!(
-        wire.body().get("tool_choice").is_none(),
+        request.transport.body().get("tool_choice").is_none(),
         "direct DeepSeek thinking wire must apply ProviderReqCompat06: {}",
-        wire.body()
+        request.transport.body()
     );
-    assert_eq!(wire.body()["tools"][1]["type"], "function");
+    assert_eq!(request.transport.body()["tools"][1]["type"], "function");
     assert_eq!(
-        wire.body()["tools"][1]["function"]["name"],
+        request.transport.body()["tools"][1]["function"]["name"],
         "multi_agent_v1__spawn_agent"
     );
-    let transport = registry
-        .run_provider_transport(wire)
-        .expect("direct OpenAI Chat target must use Chat transport");
-    assert!(transport.url().ends_with("/chat/completions"));
+    assert!(request.transport.url().ends_with("/chat/completions"));
 }
 
 #[test]
@@ -656,13 +673,18 @@ fn responses_direct_responses_target_applies_deepseek_thinking_compat() {
         "tool_choice": "required"
     });
 
-    let wire = registry
-        .run_request_projection(&policy)
-        .expect("direct Responses target must build provider wire");
+    let request = registry
+        .run_provider_request(
+            &policy,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+            true,
+            None,
+        )
+        .expect("direct Responses target must build provider transport");
     assert!(
-        wire.body().get("tool_choice").is_none(),
+        request.transport.body().get("tool_choice").is_none(),
         "direct Responses DeepSeek thinking wire must apply ProviderReqCompat06: {}",
-        wire.body()
+        request.transport.body()
     );
 }
 
