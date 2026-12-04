@@ -1,6 +1,46 @@
 use super::*;
 use crate::hub_v1::provider_compat_shared::is_v3_gpt_canonical_model;
 
+fn build_v3_chat_process_refill_continuation_request(
+    entry_protocol: V3HubEntryProtocol,
+    original_request_payload: &Value,
+    finalized_response: &Value,
+) -> Result<Value, String> {
+    super::build_v3_chat_process_refill_continuation_request(
+        entry_protocol,
+        original_request_payload,
+        finalized_response,
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+    )
+}
+
+#[test]
+fn refill_scrubs_native_search_marker_from_new_provider_message() {
+    let original = json!({"messages":[{"role":"user","content":"continue the task"}]});
+    let native_result = json!({"type":"web_search_tool_result","results":[]}).to_string();
+    let response = json!({"output":[{
+        "type":"message","role":"tool","tool_call_id":"srvtoolu_1","content":native_result,
+        "routecodex_chat_extension":{
+            "anthropic_tool_result_type":"web_search_tool_result",
+            "anthropic_tool_result_is_error":true
+        }
+    }]});
+    let continuation = build_v3_chat_process_refill_continuation_request(
+        V3HubEntryProtocol::Responses,
+        &original,
+        &response,
+    )
+    .unwrap();
+    let message = &continuation["messages"][1];
+    assert_eq!(message["role"], "tool");
+    assert_eq!(message["tool_call_id"], "srvtoolu_1");
+    assert_eq!(message["content"], native_result);
+    assert_eq!(
+        message["routecodex_chat_extension"],
+        json!({"anthropic_tool_result_is_error":true})
+    );
+}
+
 #[test]
 fn resp03_candidate_association_think_removal_and_split() {
     let mut payload = json!({

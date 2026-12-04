@@ -570,8 +570,12 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
     entry_protocol: V3HubEntryProtocol,
     original_request_payload: &Value,
     current_execution_finalized_response: &Value,
+    request_origin_kind: crate::operation_runner::V3RequestOriginKind,
 ) -> Result<Value, String> {
     let mut payload = original_request_payload.clone();
+    if request_origin_kind != crate::operation_runner::V3RequestOriginKind::InternalFollowup {
+        super::req_inbound_02_normalized::strip_caller_projection_keys(&mut payload);
+    }
     let Some(payload_object) = payload.as_object_mut() else {
         return Err("refill continuation requires an object request payload".to_string());
     };
@@ -638,13 +642,14 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
         {
             match item.get("type").and_then(Value::as_str) {
                 Some("message") => {
-                    let message = crate::hub_v1::
+                    let mut message = crate::hub_v1::
                         build_v3_chat_assistant_message_from_responses_output_item(&item)
                         .map_err(|error| {
                             format!(
                                 "refill continuation cannot convert a business Responses message to a Chat assistant message: {error}"
                             )
                         })?;
+                    super::req_inbound_02_normalized::strip_caller_projection_keys(&mut message);
                     crate::hub_v1::responses_openai_codec::
                         append_v3_openai_chat_message_preserving_tool_adjacency(
                             messages,

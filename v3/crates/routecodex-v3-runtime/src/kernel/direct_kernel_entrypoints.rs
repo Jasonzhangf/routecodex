@@ -264,6 +264,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                         crate::hub_v1::V3HubEntryProtocol::Responses,
                         &payload,
                         finalized,
+                        request_origin_kind,
                     )
                 {
                     if control.deadline_unix_ms().is_ok() && control.try_admit_refill(max_refills) {

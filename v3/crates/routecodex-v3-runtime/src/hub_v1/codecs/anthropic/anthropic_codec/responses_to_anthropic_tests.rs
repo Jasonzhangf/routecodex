@@ -228,6 +228,7 @@ fn anthropic_tool_use_normalizes_legacy_mcp_function_name() {
             }]
         }]),
         &mut system_parts,
+        false,
     )
     .expect("Anthropic messages must use the provider-safe MCP name");
     assert_eq!(

@@ -38,11 +38,13 @@ use response_projection::{
     project_v3_anthropic_terminal_as_responses_terminal, V3AnthropicResponseContentBlockKind,
     V3AnthropicTerminalKind,
 };
-pub(crate) use responses_to_anthropic::responses_web_search_tool_as_anthropic_tool;
 use responses_to_anthropic::{
     chat_messages_as_anthropic_messages, responses_input_as_anthropic_messages,
     responses_system_as_anthropic_system, responses_tool_choice_as_anthropic_tool_choice,
     responses_tools_for_anthropic_wire_with_drops,
+};
+pub(crate) use responses_to_anthropic::{
+    read_native_anthropic_web_search_results, responses_web_search_tool_as_anthropic_tool,
 };
 
 const ANTHROPIC_REQUEST_EXTENSION: &str = "anthropic_request";
@@ -422,13 +424,15 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
 pub fn encode_v3_responses_semantic_as_anthropic_request(
     input: Value,
 ) -> Result<Value, V3AnthropicCodecError> {
-    let (request, mut drops) = encode_v3_responses_semantic_as_anthropic_request_with_drops(input)?;
+    let (request, mut drops) =
+        encode_v3_responses_semantic_as_anthropic_request_with_drops(input, None)?;
     V3ProjectionDropContext::disabled().restamp_and_emit(&mut drops);
     Ok(request)
 }
 
 pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     input: Value,
+    entry_protocol: Option<V3HubEntryProtocol>,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), V3AnthropicCodecError> {
     let mut drops = Vec::new();
     namespace_tool_names::validate_anthropic_declared_tool_names(&input)
@@ -464,7 +468,11 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         system_parts.push(system);
     }
     let messages = if let Some(messages) = object.get("messages") {
-        chat_messages_as_anthropic_messages(messages, &mut system_parts)?
+        chat_messages_as_anthropic_messages(
+            messages,
+            &mut system_parts,
+            entry_protocol == Some(V3HubEntryProtocol::Responses),
+        )?
     } else {
         responses_input_as_anthropic_messages(object.get("input"), &mut system_parts)?
     };
@@ -935,9 +943,8 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
         .get("role")
         .cloned()
         .unwrap_or_else(|| Value::String("assistant".to_string()));
-    // MiniMax hosted web search（Mode A）：预收集同响应 web_search_tool_result
-    // 供 server_tool_use 投影消费（web_search_call results + 配对
-    // function_call_output）。content type 已在上方一次性分类；这里不做第二套判定。
+    // Index native hosted search results so the provider's call and its complete
+    // tool output can be projected together.
     let mut hosted_results_by_call: BTreeMap<String, (usize, Value)> = BTreeMap::new();
     for (index, kind, part) in &classified_blocks {
         if *kind != V3AnthropicResponseContentBlockKind::WebSearchToolResult {
@@ -1088,6 +1095,7 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
                     })?;
                 let hosted_results = hosted_results_by_call.get(call_id);
                 let mut results = Vec::new();
+                let mut sources = Vec::new();
                 if let Some((result_index, Value::Array(result_items))) = hosted_results {
                     for result in result_items {
                         let title = result
@@ -1105,22 +1113,25 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
                             .or_else(|| result.get("content"))
                             .and_then(Value::as_str)
                             .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                            .ok_or_else(|| {
-                                V3AnthropicCodecError::MalformedResponseContentBlock {
+                            .filter(|value| !value.is_empty());
+                        match (text, url) {
+                            (Some(text), _) => results.push(json!({
+                                "type": "text_result",
+                                "ref_id": call_id,
+                                "title": title,
+                                "url": url,
+                                "text": text
+                            })),
+                            (None, Some(url)) => sources.push(json!({"type": "url", "url": url})),
+                            (None, None) => {
+                                return Err(V3AnthropicCodecError::MalformedResponseContentBlock {
                                     index: *result_index,
                                     content_type: "web_search_tool_result".to_string(),
-                                    reason: "each result requires non-empty text or content"
+                                    reason: "each result requires non-empty text, content, or url"
                                         .to_string(),
-                                }
-                            })?;
-                        results.push(json!({
-                            "type": "text_result",
-                            "ref_id": call_id,
-                            "title": title,
-                            "url": url,
-                            "text": text
-                        }));
+                                });
+                            }
+                        }
                     }
                 }
                 let status = if hosted_results.is_some() {
@@ -1139,7 +1150,11 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
                 );
                 call.insert("name".to_string(), Value::String("web_search".to_string()));
                 call.insert("status".to_string(), Value::String(status.to_string()));
-                call.insert("action".to_string(), json!({"type":"search","query":query}));
+                let mut action = json!({"type":"search","query":query});
+                if !sources.is_empty() {
+                    action["sources"] = Value::Array(sources);
+                }
+                call.insert("action".to_string(), action);
                 call.insert("results".to_string(), Value::Array(results));
                 output_items.push(Value::Object(call));
                 // 配对 function_call_output（Codex hosted search 在 output

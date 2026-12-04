@@ -320,6 +320,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                     V3HubEntryProtocol::Responses,
                     &payload,
                     finalized,
+                    request_origin_kind,
                 ) {
                     // Request-local cancellation witness: the control carries no
                     // independent cancel flag, so the residence deadline is the
