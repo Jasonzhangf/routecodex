@@ -5,9 +5,7 @@ use crate::hub_v1::{
     parse_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome,
     V3RuntimeStreamObservation,
 };
-use crate::shared_custom_tool_function_sse::{
-    apply_custom_tool_function_sse_chunk_buffered, flush_custom_tool_function_sse_buffer,
-};
+use crate::shared_custom_tool_function_sse::apply_custom_tool_function_sse_frame;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{
     V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
@@ -16,7 +14,7 @@ use routecodex_v3_error::{
 use routecodex_v3_provider_responses::V3ProviderResp14Raw;
 use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderSseStream};
 use routecodex_v3_sse::{
-    build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder, SseTransportError,
+    SseField, SseIncrementalDecoder, SseTransportError, SseTransportIn03ValidatedFrameStream,
     SseTransportLimits,
 };
 
@@ -124,6 +122,12 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
     _request_id: Option<String>,
 ) -> V3ProviderAttemptSseStream {
+    enum FrameCompatibility {
+        CustomToolFunction(provider_compat_core::CustomToolFunctionSseState),
+        DeepSeekConsoleGo,
+        ThinkingTags,
+    }
+
     struct ObservedState {
         stream: V3ProviderSseStream,
         decoder: SseIncrementalDecoder,
@@ -132,11 +136,23 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
         done: bool,
         terminal_observed: bool,
         semantic_deadline: tokio::time::Instant,
-        compatibility_profile: Option<String>,
-        compatibility_buffer: Vec<u8>,
-        custom_tool_function_sse_state: provider_compat_core::CustomToolFunctionSseState,
+        compatibility: Option<FrameCompatibility>,
     }
 
+    let compatibility = match compatibility_profile {
+        Some(provider_compat_core::CUSTOM_TOOL_FUNCTION_PROFILE) => {
+            Some(FrameCompatibility::CustomToolFunction(
+                provider_compat_core::CustomToolFunctionSseState::new(
+                    custom_tool_function_binding.unwrap_or_default(),
+                ),
+            ))
+        }
+        Some("responses:deepseek-console-go") => Some(FrameCompatibility::DeepSeekConsoleGo),
+        Some(profile) if is_cc_sol_thinking_tags_profile(profile) => {
+            Some(FrameCompatibility::ThinkingTags)
+        }
+        _ => None,
+    };
     V3ProviderAttemptSseStream::new(Box::pin(stream::unfold(
         ObservedState {
             stream,
@@ -146,11 +162,7 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
             done: false,
             terminal_observed: false,
             semantic_deadline: tokio::time::Instant::now() + frame_interval_timeout,
-            compatibility_profile: compatibility_profile.map(ToOwned::to_owned),
-            compatibility_buffer: Vec::new(),
-            custom_tool_function_sse_state: provider_compat_core::CustomToolFunctionSseState::new(
-                custom_tool_function_binding.unwrap_or_default(),
-            ),
+            compatibility,
         },
         move |mut state| async move {
             if state.done {
@@ -187,94 +199,64 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
             };
             match next {
                 Some(Ok(chunk)) => {
-                    let custom_tool_function_profile = state.compatibility_profile.as_deref()
-                        == Some(provider_compat_core::CUSTOM_TOOL_FUNCTION_PROFILE);
-                    let client_chunk = if state.compatibility_profile.as_deref()
-                        == Some("responses:deepseek-console-go")
-                    {
-                        apply_deepseek_console_go_sse_chunk_buffered(
-                            &mut state.compatibility_buffer,
-                            &chunk,
-                        )
-                        .into()
-                    } else if custom_tool_function_profile {
-                        apply_custom_tool_function_sse_chunk_buffered(
-                            &mut state.compatibility_buffer,
-                            &mut state.custom_tool_function_sse_state,
-                            &chunk,
-                        )
-                        .into()
-                    } else if state
-                        .compatibility_profile
-                        .as_deref()
-                        .is_some_and(is_cc_sol_thinking_tags_profile)
-                    {
-                        apply_cc_sol_thinking_tags_to_sse_chunk_buffered(
-                            &mut state.compatibility_buffer,
-                            &chunk,
-                        )
-                        .into()
-                    } else {
-                        chunk.clone()
+                    let frames = match state.decoder.push_bytes(chunk.clone()) {
+                        Ok(frames) => frames,
+                        Err(error) => {
+                            state.done = true;
+                            return Some((
+                                Err(sse_transport_source(&state.provider_id, error)),
+                                state,
+                            ));
+                        }
                     };
-                    let result = observe_sse_frame_chunk(
+                    match observe_sse_frames(
                         &state.provider_id,
-                        &chunk,
-                        &mut state.decoder,
+                        &frames,
                         &state.usage_observation,
                         provider_protocol,
-                    );
-                    let result = match result {
+                    ) {
                         Ok((terminal, semantic)) => {
                             state.terminal_observed |= terminal;
-                            if terminal {
+                            if terminal || semantic {
                                 state.semantic_deadline =
                                     tokio::time::Instant::now() + frame_interval_timeout;
                             }
-                            if semantic && !terminal {
-                                state.semantic_deadline =
-                                    tokio::time::Instant::now() + frame_interval_timeout;
-                            }
-                            Ok(chunk)
                         }
-                        Err(error) => Err(error),
-                    };
-                    if result.is_err() {
-                        state.done = true;
+                        Err(error) => {
+                            state.done = true;
+                            return Some((Err(error), state));
+                        }
                     }
-                    Some((result.map(|_| client_chunk), state))
+                    let client_chunk = if let Some(compatibility) = &mut state.compatibility {
+                        let mut output = Vec::new();
+                        for frame in frames {
+                            let raw = frame
+                                .frame()
+                                .raw_bytes()
+                                .expect("incremental decoder frames carry provider bytes");
+                            output.extend(match compatibility {
+                                FrameCompatibility::CustomToolFunction(tool_state) => {
+                                    apply_custom_tool_function_sse_frame(raw, tool_state)
+                                }
+                                FrameCompatibility::DeepSeekConsoleGo => {
+                                    apply_deepseek_console_go_sse_chunk(raw)
+                                }
+                                FrameCompatibility::ThinkingTags => {
+                                    apply_cc_sol_thinking_tags_to_sse_chunk(raw)
+                                }
+                            });
+                        }
+                        output.into()
+                    } else {
+                        chunk
+                    };
+                    Some((Ok(client_chunk), state))
                 }
                 Some(Err(error)) => {
                     state.done = true;
                     Some((Err(provider_body_source(error)), state))
                 }
                 None => {
-                    let custom_tool_function_profile = state.compatibility_profile.as_deref()
-                        == Some(provider_compat_core::CUSTOM_TOOL_FUNCTION_PROFILE);
-                    let buffered_client_chunk = if state
-                        .compatibility_profile
-                        .as_deref()
-                        .is_some_and(is_cc_sol_thinking_tags_profile)
-                    {
-                        let buffered = std::mem::take(&mut state.compatibility_buffer);
-                        if buffered.is_empty() {
-                            None
-                        } else {
-                            Some(apply_cc_sol_thinking_tags_to_sse_chunk(&buffered))
-                        }
-                    } else if custom_tool_function_profile {
-                        flush_custom_tool_function_sse_buffer(
-                            &mut state.compatibility_buffer,
-                            &mut state.custom_tool_function_sse_state,
-                            !state.decoder.remaining_bytes().is_empty(),
-                        )
-                    } else {
-                        None
-                    };
-                    if let Some(client_chunk) = buffered_client_chunk {
-                        state.done = true;
-                        return Some((Ok(client_chunk.into()), state));
-                    }
                     let decoder = std::mem::replace(
                         &mut state.decoder,
                         SseIncrementalDecoder::new(SseTransportLimits::default()),
@@ -356,36 +338,8 @@ pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk(chunk: &[u8]) -> Vec<u8> {
     output.into_bytes()
 }
 
-pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk_buffered(
-    buffer: &mut Vec<u8>,
-    chunk: &[u8],
-) -> Vec<u8> {
-    buffer.extend_from_slice(chunk);
-    let mut output = Vec::new();
-    while let Some(end) = buffer.windows(2).position(|window| window == b"\n\n") {
-        let frame_end = end + 2;
-        let frame: Vec<u8> = buffer.drain(..frame_end).collect();
-        output.extend(apply_cc_sol_thinking_tags_to_sse_chunk(&frame));
-    }
-    output
-}
-
 pub(crate) fn is_cc_sol_thinking_tags_profile(profile: &str) -> bool {
     matches!(profile.trim(), "responses:thinking-tags" | "responses:cc")
-}
-
-pub(crate) fn apply_deepseek_console_go_sse_chunk_buffered(
-    buffer: &mut Vec<u8>,
-    chunk: &[u8],
-) -> Vec<u8> {
-    buffer.extend_from_slice(chunk);
-    let mut output = Vec::new();
-    while let Some(end) = buffer.windows(2).position(|window| window == b"\n\n") {
-        let frame_end = end + 2;
-        let frame: Vec<u8> = buffer.drain(..frame_end).collect();
-        output.extend(apply_deepseek_console_go_sse_chunk(&frame));
-    }
-    output
 }
 
 pub(crate) fn apply_deepseek_console_go_sse_chunk(frame: &[u8]) -> Vec<u8> {
@@ -425,16 +379,12 @@ pub(crate) fn apply_deepseek_console_go_sse_chunk(frame: &[u8]) -> Vec<u8> {
     output.into_bytes()
 }
 
-pub(crate) fn observe_sse_frame_chunk(
+fn observe_sse_frames(
     provider_id: &str,
-    chunk: &[u8],
-    decoder: &mut SseIncrementalDecoder,
+    frames: &[SseTransportIn03ValidatedFrameStream],
     usage_observation: &V3RuntimeStreamObservation,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
 ) -> V3DirectSourceResult<(bool, bool)> {
-    let frames = decoder
-        .push(build_v3_sse_transport_in_01_raw_chunk(chunk))
-        .map_err(|error| sse_transport_source(provider_id, error))?;
     let mut terminal_observed = false;
     let mut semantic_observed = false;
     for frame in frames {
