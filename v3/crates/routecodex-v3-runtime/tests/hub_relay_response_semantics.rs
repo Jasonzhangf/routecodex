@@ -1,11 +1,9 @@
 use routecodex_v3_runtime::{
     build_v3_provider_resp_inbound_01_raw,
     build_v3_provider_resp_inbound_01_raw_with_compat_profile, compile_v3_hub_relay_response_hooks,
-    try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector,
-    try_build_v3_server_resp_outbound_06_with_framer, V3HubEntryProtocol, V3HubExecutionMode,
-    V3HubInvocationSource, V3HubProviderWireProtocol, V3HubRelayResponseError,
-    V3HubRelayResponseHookProfile, V3HubResponseNormalizedKind, V3HubResponseTerminality,
-    V3HubTransportIntent, V3ProviderRespInbound01RawContext,
+    V3HubEntryProtocol, V3HubExecutionMode, V3HubInvocationSource, V3HubProviderWireProtocol,
+    V3HubRelayResponseError, V3HubRelayResponseHookProfile, V3HubResponseNormalizedKind,
+    V3HubResponseTerminality, V3HubTransportIntent, V3ProviderRespInbound01RawContext,
 };
 use serde_json::{json, Value};
 
@@ -223,7 +221,7 @@ fn resp03_preserves_completed_tool_call_response_before_tool_governance() {
 }
 
 #[test]
-fn resp05_consumes_resp03_governed_payload_without_semantic_repair() {
+fn resp03_applies_tool_governance_before_client_projection() {
     let hooks = compile_v3_hub_relay_response_hooks();
     let resp02 = hooks
         .normalize(relay_raw(
@@ -410,34 +408,6 @@ fn passthrough_response_chat_process_does_not_turn_shell_fence_text_into_tool_ca
     assert!(serialized.contains("```bash\\npwd\\n```"));
     assert!(!serialized.contains("requires_action"));
     assert!(!serialized.contains("exec_command"));
-}
-
-#[test]
-fn json_and_sse_use_the_same_single_response_exit() {
-    let hooks = compile_v3_hub_relay_response_hooks();
-    for transport in [V3HubTransportIntent::Json, V3HubTransportIntent::Sse] {
-        let resp02 = hooks
-            .normalize(relay_raw(
-                json!({"id":"resp_done","status":"completed","output":[]}),
-                transport,
-            ))
-            .unwrap();
-        let resp03 = hooks
-            .govern(resp02, &V3HubRelayResponseHookProfile::empty())
-            .unwrap();
-        let resp05 =
-            try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-                resp03.into_governed(),
-                Ok,
-            )
-            .unwrap();
-        let resp06 = try_build_v3_server_resp_outbound_06_with_framer(resp05, Ok).unwrap();
-        assert_eq!(
-            resp06.response_exit_node(),
-            "V3ServerRespOutbound06ClientFrame"
-        );
-        assert_eq!(resp06.transport_intent(), transport);
-    }
 }
 
 #[test]
