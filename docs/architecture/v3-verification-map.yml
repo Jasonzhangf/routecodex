@@ -1384,7 +1384,7 @@ features:
   - Provider wire records malformed current-turn data:image input failure internally before transport and never projects a model-client error; valid current images remain normal payload
   - Provider transport resolves env and token-file auth only at send boundary
   - Provider raw response preserves JSON bytes and validated SSE event bytes
-  - A JSON client on a provider carrying the upstream-SSE contract receives a buffered JSON client body from the committed upstream SSE replay, while a provider without that contract keeps the previous pass-through behavior
+  - For a JSON client on Direct Chat, the declared upstream-SSE contract produces a complete Chat response from private buffered events. The shared Frame stages the JSON before Runtime commits it.
   - Provider HTTP transport accepts application/json raw response bodies for SSE-intent requests while preserving request-side Accept/stream SSE intent
   - Provider HTTP transport rejects text/event-stream raw responses for JSON-intent requests instead of silently switching provider response kind
   - Provider transport dispatches by selected provider_type; Anthropic targets use /v1/messages, x-api-key, anthropic-version, Anthropic wire, and Responses client projection
@@ -1413,6 +1413,7 @@ features:
   - auth secret values never enter manifest, Debug, Error, Provider wire Debug, transport request Debug, or client payload
   required_gates:
   - npm run test:v3-opencode-zen-provider-headers
+  - node v3/scripts/run-v3-cargo-test.mjs --locked -p routecodex-v3-server --test no_response_adjudication_blackbox -- --exact --test-threads=1 direct_chat_upstream_sse_returns_json_with_complete_tool_call direct_chat_folded_json_frame_failure_recovers_before_commit direct_chat_folded_json_reducer_failure_recovers_before_commit direct_chat_folded_json_empty_attempt_preserves_both_statuses
   - npm run test:v3-opencode-zen-tcm-bridge-blackbox
   - npm run test:v3-provider-responses
   - npm run test:v3-responses-direct-blackbox
