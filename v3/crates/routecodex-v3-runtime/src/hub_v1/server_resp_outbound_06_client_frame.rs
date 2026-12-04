@@ -29,6 +29,15 @@ where
 }
 
 impl FrameCommittedClientResponseJsonOperator<fn(Value) -> Result<Value, String>> {
+    /// OpenAI Chat / Direct 客户端协议 `[DONE]` 终帧字节的唯一真源。
+    ///
+    /// 所有需要向客户端补发 SSE `[DONE]` 终结帧的路径（OpenAI Chat relay、
+    /// Direct chat relay）都必须通过本关联函数取字节，禁止再手写
+    /// `b"data: [DONE]\n\n"` 字面量。
+    pub(crate) fn seal_done_sentinel() -> Vec<u8> {
+        b"data: [DONE]\n\n".to_vec()
+    }
+
     pub(crate) fn encode_sse_data(payload: &Value) -> Vec<u8> {
         format!("data: {payload}\n\n").into_bytes()
     }
