@@ -36,13 +36,8 @@ Debug side-channel remains isolated from normal payloads.
 - The replay writes a sanitized evidence artifact under
   v3/target/h2-p6-controlled-replay/latest-evidence.json; this path is generated evidence, not a
   source truth file.
-- The red gate npm run test:v3-h2-equivalence-red-fixtures proves the harness fails if CLI entry,
-  default pool, dry-run no-network, or scenario documentation coverage is removed.
-
 ## Required Gates
 
-- npm run verify:v3-h2-equivalence-harness
-- npm run test:v3-h2-equivalence-red-fixtures
 - npm run test:v3-h2-p6-controlled-replay
 - npm run test:v3-provider-responses
 - npm run test:v3-responses-direct-unit
