@@ -4,7 +4,7 @@
 
 Source: `docs/architecture/v3-mainline-call-map.yml`
 
-Generated view: 96 functional paths, 577 caller edges.
+Generated view: 96 functional paths, 578 caller edges.
 
 This page renders the V3 mainline edge truth as top-down caller graphs. Each functional path is grouped by implementation module and each edge shows both the function call and the contract-node transition.
 
@@ -73,7 +73,7 @@ flowchart TD
   module_v3_runtime -->|5 edges / 1 paths| module_v3_debug
   module_v3_runtime -->|8 edges / 5 paths| module_v3_error
   module_v3_runtime -->|21 edges / 7 paths| module_v3_provider_responses
-  module_v3_runtime -->|65 edges / 23 paths| module_v3_runtime
+  module_v3_runtime -->|66 edges / 23 paths| module_v3_runtime
   module_v3_runtime -->|47 edges / 15 paths| module_v3_runtime__hub_v1
   module_v3_runtime -->|3 edges / 1 paths| module_v3_target
   module_v3_runtime -->|6 edges / 2 paths| module_v3_virtual_router
@@ -132,7 +132,7 @@ flowchart TD
 | v3-runtime | v3-debug | 5 | `v3.debug_error_foundation.mainline` |
 | v3-runtime | v3-error | 8 | `v3.debug_error_foundation.mainline`<br/>`v3.execution_control_payload_architecture`<br/>`v3.hub_relay.response_failure_entry`<br/>`v3.provider_key_health_model_granularity`<br/>`v3.route_policy.condition_evaluation` |
 | v3-runtime | v3-provider-responses | 21 | `v3.debug_error_foundation.mainline`<br/>`v3.provider_global_cooldown_persistence`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_key_health_model_granularity`<br/>`v3.responses_direct.required_mainline`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.selected_provider_model_binding` |
-| v3-runtime | v3-runtime | 65 | `v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.direct.request_key_hooks`<br/>`v3.direct_sse_accept_skeleton`<br/>`v3.execution_control_payload_architecture`<br/>`v3.memory_raw_capture`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.error`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.provider_tool_markup.direct_parser_binding`<br/>`v3.responses_direct.required_mainline`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding`<br/>`v3.sse_error_and_direct_consumer_pre_wiring`<br/>`v3.target.session_global_selection`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
+| v3-runtime | v3-runtime | 66 | `v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.direct.request_key_hooks`<br/>`v3.direct_sse_accept_skeleton`<br/>`v3.execution_control_payload_architecture`<br/>`v3.memory_raw_capture`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.error`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.provider_tool_markup.direct_parser_binding`<br/>`v3.responses_direct.required_mainline`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding`<br/>`v3.sse_error_and_direct_consumer_pre_wiring`<br/>`v3.target.session_global_selection`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
 | v3-runtime | v3-runtime::hub_v1 | 47 | `v3.console_human_readable_layering.mainline`<br/>`v3.error.raw_wire_evidence`<br/>`v3.hub_pipeline.v1.hook_registry_compile`<br/>`v3.hub_pipeline.v1.relay_payload_copy_runtime_probes`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.protocol.anthropic.characterization`<br/>`v3.protocol.gemini.characterization`<br/>`v3.protocol.openai_chat.characterization`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.resp03_tool_governance_gap_closeout`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
 | v3-runtime | v3-target | 3 | `v3.responses_direct.required_mainline` |
 | v3-runtime | v3-virtual-router | 6 | `v3.responses_direct.required_mainline`<br/>`v3.route_policy.condition_evaluation` |
@@ -3653,8 +3653,10 @@ Manifest: `docs/architecture/dagpipe/v3.operation_runner.response.graph.json`
 flowchart TD
   subgraph c_87_v3_operation_runner_dagpipe_response_m_v3_runtime["v3-runtime"]
     c_87_v3_operation_runner_dagpipe_response_6["v3-runtime<br/>run_precompiled_response_graph<br/><small>routecodex-v3-runtime/src/operation_runner/precompiled.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_9["v3-runtime<br/>execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_10["v3-runtime<br/>begin_refill_execution<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_7["v3-runtime<br/>seal_direct_sse_attempt<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_8["v3-runtime<br/>ResponseStage::run<br/><small>routecodex-v3-runtime/src/operation_runner/response.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_11["v3-runtime<br/>execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_12["v3-runtime<br/>begin_refill_execution<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
   end
   subgraph c_87_v3_operation_runner_dagpipe_response_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
     c_87_v3_operation_runner_dagpipe_response_0["v3-runtime::hub_v1<br/>normalize_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small>"]
@@ -3663,15 +3665,16 @@ flowchart TD
     c_87_v3_operation_runner_dagpipe_response_3["v3-runtime::hub_v1<br/>govern_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small>"]
     c_87_v3_operation_runner_dagpipe_response_4["v3-runtime::hub_v1<br/>run_json_response_hooks_with_invocation_source<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small>"]
     c_87_v3_operation_runner_dagpipe_response_5["v3-runtime::hub_v1<br/>run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_7["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs</small>"]
-    c_87_v3_operation_runner_dagpipe_response_8["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_9["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs</small>"]
+    c_87_v3_operation_runner_dagpipe_response_10["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small>"]
   end
   c_87_v3_operation_runner_dagpipe_response_0 -->|v3-op-runner-resp-01<br/>V3OperationRunnerCompatResponse → V3OperationRunnerNormalizeResponse| c_87_v3_operation_runner_dagpipe_response_1
   c_87_v3_operation_runner_dagpipe_response_2 -->|v3-op-runner-resp-02<br/>V3OperationRunnerNormalizeResponse → V3OperationRunnerGovernResponse| c_87_v3_operation_runner_dagpipe_response_3
   c_87_v3_operation_runner_dagpipe_response_4 -->|v3-op-runner-resp-03<br/>V3OperationRunnerGovernResponse → V3OperationRunnerInverseProjectClient| c_87_v3_operation_runner_dagpipe_response_5
   c_87_v3_operation_runner_dagpipe_response_5 -->|v3-op-runner-resp-04<br/>V3OperationRunnerInverseProjectClient → V3OperationRunnerFrameClient| c_87_v3_operation_runner_dagpipe_response_6
-  c_87_v3_operation_runner_dagpipe_response_7 -->|v3-op-runner-refill-reentry-relay-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_8
-  c_87_v3_operation_runner_dagpipe_response_9 -->|v3-op-runner-refill-reentry-direct-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_10
+  c_87_v3_operation_runner_dagpipe_response_7 -->|v3-op-runner-direct-sse-frame-01<br/>V3DirectResp14ProviderProjectionPrepared → V3OperationRunnerFrameClient| c_87_v3_operation_runner_dagpipe_response_8
+  c_87_v3_operation_runner_dagpipe_response_9 -->|v3-op-runner-refill-reentry-relay-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_10
+  c_87_v3_operation_runner_dagpipe_response_11 -->|v3-op-runner-refill-reentry-direct-01<br/>V3OperationRunnerGovernResponse → V3OperationRunnerCaptureClientJson| c_87_v3_operation_runner_dagpipe_response_12
 ```
 
 | Step | Node edge | Status | Caller | Callee | Owner |
@@ -3680,6 +3683,7 @@ flowchart TD
 | `v3-op-runner-resp-02` | `V3OperationRunnerNormalizeResponse` → `V3OperationRunnerGovernResponse` | runtime_bound | V3HubRelayResponseHookRegistry::govern<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | govern_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-resp-03` | `V3OperationRunnerGovernResponse` → `V3OperationRunnerInverseProjectClient` | runtime_bound | run_json_response_hooks_with_invocation_source<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small> | run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-resp-04` | `V3OperationRunnerInverseProjectClient` → `V3OperationRunnerFrameClient` | runtime_bound | run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | run_precompiled_response_graph<br/><small>routecodex-v3-runtime/src/operation_runner/precompiled.rs</small> | `v3.unified_operation_runner_design` |
+| `v3-op-runner-direct-sse-frame-01` | `V3DirectResp14ProviderProjectionPrepared` → `V3OperationRunnerFrameClient` | runtime_bound | seal_direct_sse_attempt<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small> | ResponseStage::run<br/><small>routecodex-v3-runtime/src/operation_runner/response.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-refill-reentry-relay-01` | `V3OperationRunnerGovernResponse` → `V3OperationRunnerCaptureClientJson` | runtime_bound | execute_v3_responses_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs</small> | execute_v3_responses_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small> | `v3.unified_operation_runner_design` |
 | `v3-op-runner-refill-reentry-direct-01` | `V3OperationRunnerGovernResponse` → `V3OperationRunnerCaptureClientJson` | runtime_bound | execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small> | begin_refill_execution<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small> | `v3.unified_operation_runner_design` |
 
@@ -3872,7 +3876,7 @@ flowchart TD
   subgraph c_95_v3_provider_response_error_policy_closeout_m_v3_runtime["v3-runtime"]
     c_95_v3_provider_response_error_policy_closeout_11["v3-runtime<br/>project_provider_raw_to_client_payload_inner<br/><small>routecodex-v3-runtime/src/shared_parts/mod.rs</small>"]
     c_95_v3_provider_response_error_policy_closeout_12["v3-runtime<br/>collect_direct_sse_attempt_after_terminal_with_hooks<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small>"]
-    c_95_v3_provider_response_error_policy_closeout_13["v3-runtime<br/>direct_sse_frames_have_business_content<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small>"]
+    c_95_v3_provider_response_error_policy_closeout_13["v3-runtime<br/>seal_direct_sse_attempt<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small>"]
   end
   subgraph c_95_v3_provider_response_error_policy_closeout_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
     c_95_v3_provider_response_error_policy_closeout_0["v3-runtime::hub_v1<br/>execute_v3_relay_runtime_core<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
@@ -3908,4 +3912,4 @@ flowchart TD
 | `v3-hub-relay-sse-empty-attempt-01` | `V3ProviderRespInbound01Raw` → `V3Error01SourceRaised` | anchored | build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs</small> | empty_provider_attempt_failure<br/><small>routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_attempt_business_content.rs</small> | `v3.provider_response_error_policy_closeout` |
 | `v3-hub-relay-json-empty-attempt-01` | `V3ProviderRespInbound01Raw` → `V3Error01SourceRaised` | anchored | execute_v3_responses_relay_runtime_inner<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small> | empty_provider_attempt_failure<br/><small>routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_attempt_business_content.rs</small> | `v3.provider_response_error_policy_closeout` |
 | `v3-direct-json-empty-attempt-01` | `V3ProviderResp14Raw` → `V3Error01SourceRaised` | anchored | project_provider_raw_to_client_payload_inner<br/><small>routecodex-v3-runtime/src/shared_parts/mod.rs</small> | v3_provider_json_attempt_has_deliverable_business_content<br/><small>routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_attempt_business_content.rs</small> | `v3.provider_response_error_policy_closeout` |
-| `v3-direct-sse-empty-attempt-01` | `V3ProviderResp14Raw` → `V3Error01SourceRaised` | anchored | collect_direct_sse_attempt_after_terminal_with_hooks<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small> | direct_sse_frames_have_business_content<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small> | `v3.provider_response_error_policy_closeout` |
+| `v3-direct-sse-empty-attempt-01` | `V3ProviderResp14Raw` → `V3Error01SourceRaised` | anchored | collect_direct_sse_attempt_after_terminal_with_hooks<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small> | seal_direct_sse_attempt<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small> | `v3.provider_response_error_policy_closeout` |

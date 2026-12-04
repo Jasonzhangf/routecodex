@@ -1392,6 +1392,13 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     let _rate_limited = observed_status == 429;
     let is_response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(&source);
+    let frame_failure = is_response_processing_failure
+        && source.internal_error.as_ref().is_some_and(|error| {
+            error.internal_code
+                == routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady
+                    .registry_entry()
+                    .code
+        });
     let provider_http_status = source
         .external_error
         .as_ref()
@@ -1405,6 +1412,9 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             context.failure_session_scope,
             &selected.candidate.provider_id,
         );
+    }
+    let cancel_recovery_trial = session_turn_limit_rejected || frame_failure;
+    if cancel_recovery_trial {
         if let Some(control) = context.recovery_control {
             control
                 .cancel_business_recovery_trial(
@@ -1528,10 +1538,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         (rem, next_key, unified_alternative)
     };
     let final_eligible = remaining == 0 && next_provider_key.is_none();
-    let trial_failed = match context
-        .recovery_control
-        .filter(|_| !session_turn_limit_rejected)
-    {
+    let trial_failed = match context.recovery_control.filter(|_| !cancel_recovery_trial) {
         Some(control) => context
             .provider_health
             .settle_business_recovery_failure(
