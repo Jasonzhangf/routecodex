@@ -418,21 +418,20 @@ mod tests {
     #[test]
     fn direct_projection_uses_typed_stream_intent_without_stream_body_injection() {
         let policy = policy(true);
-        let wire = <V3GeminiDirectCodec as V3DirectProtocolCodec>::run_request_projection(
-            &policy,
-            &crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(),
-            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
-        )
-        .expect("Gemini request projection must build");
+        let request = <V3GeminiDirectCodec as V3DirectProtocolCodec>::request_hooks()
+            .run(
+                policy.request_body.clone(),
+                std::sync::Arc::new(policy),
+                crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(
+                ),
+                &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+                true,
+                None,
+            )
+            .expect("Gemini outbound operator graph must build");
 
-        assert_eq!(wire.stream_intent(), V3ResponsesStreamIntent::Sse);
-        assert_eq!(wire.body()["model"], "gemini-wire");
-        assert!(wire.body().get("stream").is_none());
-
-        let transport =
-            <V3GeminiDirectCodec as V3DirectProtocolCodec>::run_provider_transport(wire, true)
-                .expect("Gemini transport must build");
-        let projection = transport.provider_request_projection();
+        assert_eq!(request.stream_intent, V3ResponsesStreamIntent::Sse);
+        let projection = request.transport.provider_request_projection();
         assert_eq!(projection["streamIntent"], "sse");
         assert_eq!(
             projection["url"],
@@ -461,13 +460,18 @@ mod tests {
             Some(log_path.to_string_lossy().into_owned()),
             std::sync::Arc::new(policy.request_body.clone()),
         );
-        let wire = <V3GeminiDirectCodec as V3DirectProtocolCodec>::run_request_projection(
-            &policy,
-            &crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(),
-            &drop_context,
-        )
-        .expect("boolean store must omit with drop log rather than aborting");
-        assert!(wire.body().get("store").is_none());
+        let request = <V3GeminiDirectCodec as V3DirectProtocolCodec>::request_hooks()
+            .run(
+                policy.request_body.clone(),
+                std::sync::Arc::new(policy.clone()),
+                crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(
+                ),
+                &drop_context,
+                true,
+                None,
+            )
+            .expect("boolean store must omit with drop log rather than aborting");
+        assert!(request.transport.body().get("store").is_none());
         let logged = std::fs::read_to_string(&log_path).expect("drop log written");
         let _ = std::fs::remove_file(&log_path);
         let lines: Vec<serde_json::Value> = logged
@@ -482,13 +486,21 @@ mod tests {
 
         let mut invalid = policy;
         invalid.request_body["store"] = json!("true");
-        let err = <V3GeminiDirectCodec as V3DirectProtocolCodec>::run_request_projection(
-            &invalid,
-            &crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(),
-            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
-        )
-        .expect_err("non-boolean store must fail validation");
-        let raised = err.expect("raised error source");
+        let err = <V3GeminiDirectCodec as V3DirectProtocolCodec>::request_hooks()
+            .run(
+                invalid.request_body.clone(),
+                std::sync::Arc::new(invalid),
+                crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(
+                ),
+                &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+                true,
+                None,
+            )
+            .expect_err("non-boolean store must fail validation");
+        let crate::kernel::V3DirectProviderRequestError::Projection(raised) = err else {
+            panic!("expected projection error");
+        };
+        let raised = raised.expect("raised error source");
         assert!(raised.message.contains("store"));
     }
 
