@@ -147,6 +147,7 @@ struct PlanExecutionOperator {
     deterministic_sample: u64,
     preferred_selected: Option<V3PreferredSelection>,
     mode_policy: V3PlanExecutionModePolicy,
+    transport_is_offline: bool,
 }
 
 impl PlanExecutionOperator {
@@ -162,6 +163,7 @@ impl PlanExecutionOperator {
         deterministic_sample: u64,
         preferred_selected: Option<V3PreferredSelection>,
         mode_policy: V3PlanExecutionModePolicy,
+        transport_is_offline: bool,
     ) -> Self {
         Self {
             phase,
@@ -175,6 +177,7 @@ impl PlanExecutionOperator {
             deterministic_sample,
             preferred_selected,
             mode_policy,
+            transport_is_offline,
         }
     }
 
@@ -343,13 +346,20 @@ impl PlanExecutionOperator {
                 &self.provider_health,
                 &self.failure_session_scope,
                 self.now_ms,
+                self.transport_is_offline,
             );
             let Some(reason) = invalidation else {
                 break choice;
             };
-            if failed_retry || reason == crate::provider_failure_runtime_policy::V3SelectionInvalidation::HealthUnavailable {
-            exclusions.insert(key, routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST);
-        }
+            if failed_retry
+                || reason
+                    == crate::provider_failure_runtime_policy::V3SelectionInvalidation::Unavailable
+            {
+                exclusions.insert(
+                    key,
+                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+                );
+            }
         };
         let decision = match self.decide_execution_mode(selected) {
             Ok(decision) => decision,
@@ -398,6 +408,7 @@ pub(crate) fn run_v3_plan_execution_operator(
         deterministic_sample,
         preferred_selected.map(V3PreferredSelection::Fresh),
         mode_policy,
+        false,
     )
 }
 
@@ -413,6 +424,7 @@ fn run_v3_plan_execution_operator_with_selection_state(
     deterministic_sample: u64,
     preferred_selected: Option<V3PreferredSelection>,
     mode_policy: V3PlanExecutionModePolicy,
+    transport_is_offline: bool,
 ) -> Result<V3PlanExecutionOutcome, OperationRunnerError> {
     let operator = PlanExecutionOperator::new(
         V3PlanExecutionPhase::AdmitAtExecution,
@@ -426,6 +438,7 @@ fn run_v3_plan_execution_operator_with_selection_state(
         deterministic_sample,
         preferred_selected,
         mode_policy,
+        transport_is_offline,
     );
     let output = operator.execute_plan();
     match output {
@@ -531,6 +544,7 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
         deterministic_sample,
         None,
         mode_policy,
+        false,
     );
     super::provider_request::RequestStage::Plan
         .run(
@@ -646,6 +660,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
         _allow_exhaustion_rescue_probe,
         preferred_selected.map(V3PreferredSelection::Fresh),
         mode_policy,
+        false,
     )
 }
 
@@ -664,6 +679,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
     _allow_exhaustion_rescue_probe: bool,
     preferred_selected: Option<V3PreferredSelection>,
     mode_policy: V3PlanExecutionModePolicy,
+    transport_is_offline: bool,
 ) -> std::pin::Pin<
     Box<
         impl std::future::Future<
@@ -688,6 +704,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
                 deterministic_sample,
                 preferred_selected,
                 mode_policy,
+                transport_is_offline,
             ),
             plan_execution_operator_error,
         )
@@ -706,6 +723,7 @@ pub(crate) fn prepare_attempt_planning(
     deterministic_sample: u64,
     preferred_selected: Option<V3PreferredSelection>,
     mode_policy: V3PlanExecutionModePolicy,
+    transport_is_offline: bool,
 ) -> impl FnOnce(Value) -> Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop> + Send + 'static
 {
     let manifest = manifest.clone();
@@ -725,6 +743,7 @@ pub(crate) fn prepare_attempt_planning(
             deterministic_sample,
             preferred_selected,
             mode_policy,
+            transport_is_offline,
         )
         .map_err(|error| plan_execution_operator_error(error.message))?;
         match outcome {

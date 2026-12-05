@@ -1298,6 +1298,7 @@ where
         V3PlanExecutionModePolicy::RelayOnly {
             entry_protocol: C::ENTRY_PROTOCOL,
         },
+        transport.is_offline(),
     );
     let (initial_plan, request_outcome) =
         match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
@@ -1399,6 +1400,7 @@ where
                         V3PlanExecutionModePolicy::RelayOnly {
                             entry_protocol: C::ENTRY_PROTOCOL,
                         },
+                        transport.is_offline(),
                     ),
                 )
                 .await;
@@ -1629,6 +1631,7 @@ where
             &failure_session_scope,
             &mut failed_candidates,
             v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
+            transport.is_offline(),
         )
         .map_err(V3RelayCoreError::Target)?
         {

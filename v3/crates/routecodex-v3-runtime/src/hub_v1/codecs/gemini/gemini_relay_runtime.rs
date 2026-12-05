@@ -2,6 +2,7 @@ use super::V3ProviderCompatErrorClassification;
 use super::*;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
+use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{
@@ -12,7 +13,6 @@ use routecodex_v3_provider_responses::{
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::Duration;
-use futures_util::StreamExt;
 
 pub type V3GeminiRelayClientStream = V3RelayProjectedSseStream;
 pub type V3GeminiRelayCommittedStream = V3RelayCommittedSseStream;
@@ -636,15 +636,12 @@ fn project_v3_gemini_client_sse_stream(
     crate::hub_v1::execute_v3_operation_runner_response_frame_committed_client_sse(
         client_response,
         move |client_response| {
-            let frame =
-                FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_response);
+            let frame = FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_response);
             let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(
                 crate::nodes::V3AttemptBudget::process_default(),
             )
             .map_err(|error| error.to_string())?;
-            committed
-                .push(frame)
-                .map_err(|error| error.to_string())?;
+            committed.push(frame).map_err(|error| error.to_string())?;
             committed
                 .mark_last_frame_as_terminal()
                 .map_err(|error| error.to_string())?;
