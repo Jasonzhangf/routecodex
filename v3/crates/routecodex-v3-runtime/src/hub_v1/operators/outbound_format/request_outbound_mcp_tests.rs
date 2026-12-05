@@ -578,9 +578,9 @@ fn openai_chat_aliases_distinct_custom_tools_with_same_provider_name() {
         {"type":"custom_tool_call", "call_id":"nested", "name":alias, "input":"pwd"},
         {"type":"custom_tool_call", "call_id":"plain", "name":"functions__exec", "input":"ls"}
     ]});
-    super::super::request_outbound_mcp_names::restore_responses_mcp_tool_identities(
+    super::super::request_outbound_mcp_names::restore_v3_responses_namespace_in_value(
         &mut response,
-        &registry.restore_identities(),
+        &registry.restore_aliases(),
     );
     assert_eq!(
         response["output"],

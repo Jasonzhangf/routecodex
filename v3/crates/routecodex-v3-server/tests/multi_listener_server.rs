@@ -16131,6 +16131,29 @@ async fn namespace_public_upstream(
         .unwrap();
     let tools = namespace_public_provider_tools(&body);
     let collision = check_collision_namespace_attempt(&body, &tools);
+    if let Some(dotted) = tools.iter().find(|tool| tool["description"] == "NS_DECL:call_ns_dotted_flat") {
+        let name = namespace_public_tool_wire_name(dotted);
+        let history = body["input"].as_array().unwrap();
+        let binding_ok = name == Some("probe_lookup_1")
+            && match body["tool_choice"].as_str() {
+                Some("none") => {
+                    history.iter().any(|item| item["type"] == "function_call"
+                        && item["call_id"] == "call_ns_dotted_flat"
+                        && item["name"] == "probe_lookup_1"
+                        && item["arguments"] == "{\"probe\":1}")
+                        && history.iter().any(|item| item["type"] == "function_call_output"
+                            && item["call_id"] == "call_ns_dotted_flat"
+                            && item["output"] == "{\"handled\":\"probe.lookup\",\"read_only\":true}")
+                }
+                _ => body["tool_choice"]["name"] == "probe_lookup_1",
+            };
+        if !binding_ok {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Body::from("invalid flat function binding or paired history"))
+                .unwrap();
+        }
+    }
     if collision == Some(false) {
         return Response::builder()
             .status(StatusCode::UNPROCESSABLE_ENTITY)
@@ -16644,8 +16667,10 @@ async fn run_namespace_public_case(
             rejected.push(untouched);
         }
     }
+    let expected_namespace =
+        (!case.expected_namespace.is_empty()).then_some(case.expected_namespace);
     assert_eq!(
-        call["namespace"], case.expected_namespace,
+        call.get("namespace").and_then(Value::as_str), expected_namespace,
         "[{}] client identity namespace: {call}; client_wire={wire}",
         case.label
     );
@@ -16671,23 +16696,12 @@ async fn run_namespace_public_case(
     }
     assert_eq!(call["call_id"], case.call_id);
 
-    let output = match (call["namespace"].as_str(), call["name"].as_str()) {
-        (Some(namespace), Some(name))
-            if namespace == case.expected_namespace && name == case.expected_name =>
-        {
-            let mut result = json!({"handled": name, "read_only": true});
-            if case.call_id == COLLISION_CALL {
-                let arguments: Value =
-                    serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
-                result["result"] = json!(arguments["probe"].as_i64().unwrap() + 41);
-            }
-            result
-        }
-        other => panic!(
-            "[{}] consumer cannot dispatch namespace identity {other:?}: {call}",
-            case.label
-        ),
-    };
+    let mut output = json!({"handled": call["name"], "read_only": true});
+    if case.call_id == COLLISION_CALL {
+        let arguments: Value =
+            serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        output["result"] = json!(arguments["probe"].as_i64().unwrap() + 41);
+    }
     let output_text = output.to_string();
 
     let mut followup = request.clone();
@@ -16907,6 +16921,31 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
     )
     .await;
 
+    for stream in [false, true] {
+        let dotted = NamespacePublicCase {
+            native_additional: false,
+            label: "dotted-flat-function",
+            call_id: "call_ns_dotted_flat",
+            expected_provider_name: Some("probe_lookup_1"),
+            expected_namespace: "",
+            expected_name: "probe.lookup",
+            stream,
+            expect_provider_choice: true,
+            distinct_from_description: Some("already legal flat name"),
+        };
+        let dotted_request = json!({
+            "model":"client-test",
+            "stream":stream,
+            "input":[user_message("NS_CASE_DOTTED_FLAT")],
+            "tools":[
+                {"type":"function","name":"probe.lookup","description":"NS_DECL:call_ns_dotted_flat","parameters":{"type":"object"}},
+                {"type":"function","name":"probe_lookup","description":"already legal flat name","parameters":{"type":"object"}}
+            ],
+            "tool_choice":{"type":"function","name":"probe.lookup"}
+        });
+        run_namespace_public_case(&client, &endpoint, &mut captures, &dotted, dotted_request).await;
+    }
+
     for (stream, discover) in [(false, false), (true, false), (false, true), (true, true)] {
         let nested = NamespacePublicCase {
             native_additional: true,
@@ -16926,6 +16965,11 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
         let mut nested_request = json!({
             "model": "client-test",
             "stream": stream,
+            "tools": [{
+                "type": "function",
+                "name": "outer..inner..leaf",
+                "parameters": {"type": "object"}
+            }],
             "input": [
                 {
                     "type": "additional_tools",
@@ -16949,7 +16993,9 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
         });
         if discover {
             let discovered = nested_request["input"][0]["tools"].clone();
-            nested_request["tools"] = json!([{"type":"tool_search","execution":"client"}]);
+            nested_request["tools"].as_array_mut().unwrap().push(
+                json!({"type":"tool_search","execution":"client"}),
+            );
             nested_request["input"].as_array_mut().unwrap().splice(0..0, [
                 json!({"type":"tool_search_call","call_id":"search_nested","execution":"client","status":"completed","arguments":{"query":"fixture leaf"}}),
                 json!({"type":"tool_search_output","call_id":"search_nested","execution":"client","status":"completed","tools":discovered})

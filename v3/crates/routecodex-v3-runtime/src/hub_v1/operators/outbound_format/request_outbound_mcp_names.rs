@@ -121,34 +121,6 @@ fn restore_responses_namespace<'a>(
     true
 }
 
-pub(super) fn restore_responses_mcp_tool_identities(
-    response: &mut Value,
-    identities: &HashMap<String, (String, String)>,
-) {
-    for item in response
-        .get_mut("output")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        restore_responses_mcp_tool_identity_item(item, identities);
-    }
-}
-
-pub(super) fn restore_responses_mcp_tool_identity_item(
-    item: &mut Value,
-    identities: &HashMap<String, (String, String)>,
-) {
-    if matches!(
-        item.get("type").and_then(Value::as_str),
-        Some("function_call" | "custom_tool_call")
-    ) {
-        if let Some(object) = item.as_object_mut() {
-            restore_responses_mcp_namespace(object, identities);
-        }
-    }
-}
-
 pub(crate) fn restore_v3_responses_namespace_in_value(
     value: &mut Value,
     identities: &provider_compat_core::namespace_identity::NamespaceToolAliases,
