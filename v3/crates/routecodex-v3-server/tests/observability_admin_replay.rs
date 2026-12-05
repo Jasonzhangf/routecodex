@@ -426,11 +426,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     // snapshot: the attempt row's own chain is empty. This is the negative
     // control for the assertion above — a constant chain could not differ.
     let attempts = detail["attempts"].as_array().expect("attempts is an array");
-    assert_eq!(
-        attempts.len(),
-        2,
-        "both eligible Providers failed once"
-    );
+    assert_eq!(attempts.len(), 2, "both eligible Providers failed once");
     assert_eq!(attempts[0]["meta"]["provider_status"], 503);
     assert_eq!(attempts[1]["meta"]["provider_status"], 503);
     assert_eq!(

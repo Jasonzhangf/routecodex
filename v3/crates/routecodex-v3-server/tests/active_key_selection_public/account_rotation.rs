@@ -965,8 +965,7 @@ async fn a_failed_provider_skips_its_websocket_interface_and_preserves_the_http_
         "the failed Provider must not be retried over WebSocket"
     );
     assert_eq!(after_failure, ["A"]);
-    let (status, body) = terminal
-        .expect("the actual HTTP failure remains projectable");
+    let (status, body) = terminal.expect("the actual HTTP failure remains projectable");
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("alias=A status=503"), "{body}");
     assert_eq!(text(&independent), "B");

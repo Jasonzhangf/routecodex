@@ -2674,7 +2674,11 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     );
     {
         let first_captures = transport.captures.lock().unwrap();
-        assert_eq!(first_captures.len(), 1, "the primary trial is still pending");
+        assert_eq!(
+            first_captures.len(),
+            1,
+            "the primary trial is still pending"
+        );
         assert_eq!(first_captures[0].0, secondary);
         assert_eq!(
             first_captures[0].1,

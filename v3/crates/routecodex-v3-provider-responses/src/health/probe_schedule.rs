@@ -44,8 +44,12 @@ impl V3ProviderHealthStore {
             return Ok(V3ProviderBusinessRecoveryAcquisition::NotRequired);
         }
         if probe_state.active_probe.is_some()
-            || probe_state.blocked_until_ms.is_some_and(|deadline| deadline > now_ms)
-            || probe_state.next_probe_at_ms.is_some_and(|deadline| deadline > now_ms)
+            || probe_state
+                .blocked_until_ms
+                .is_some_and(|deadline| deadline > now_ms)
+            || probe_state
+                .next_probe_at_ms
+                .is_some_and(|deadline| deadline > now_ms)
             || precool_observation_conflicts(&state, &key, model_id)
         {
             return Ok(V3ProviderBusinessRecoveryAcquisition::Contended);

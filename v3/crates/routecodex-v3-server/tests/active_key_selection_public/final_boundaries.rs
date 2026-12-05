@@ -724,9 +724,8 @@ targets=[{kind="provider_model",provider="controlled",model="wire",key="A",prior
     // Both declarations belong to controlled. The failed A business attempt
     // excludes that Provider for this request, including its unsent B account.
     assert_eq!(calls, ["A"]);
-    let Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
-        witness,
-    )) = result.terminal_disposition
+    let Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) =
+        result.terminal_disposition
     else {
         panic!("the exhausted request must retain its actual A HTTP witness");
     };
@@ -992,7 +991,10 @@ async fn handoff(relay_first: bool, successor: Successor) {
     entry.stop().await;
     match successor {
         Successor::Held => {
-            assert!(held, "the different Provider must be selected before its hold");
+            assert!(
+                held,
+                "the different Provider must be selected before its hold"
+            );
             assert_eq!(calls, ["A"]);
             let Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) = terminal else {
                 panic!("unqualified actual A after handoff: {terminal:?}, {source:?}");

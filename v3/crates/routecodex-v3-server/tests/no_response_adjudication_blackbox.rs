@@ -12575,7 +12575,10 @@ async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
             serde_json::from_str(&independent).unwrap()
         };
         assert_eq!(terminal["status"], "completed");
-        assert_eq!(terminal["output"], text_response("independent ok")["output"]);
+        assert_eq!(
+            terminal["output"],
+            text_response("independent ok")["output"]
+        );
     }
     std::env::remove_var(KEY_ENV);
 }

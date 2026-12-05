@@ -1366,12 +1366,17 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
             self.observation_now_ms(now_ms),
         );
         if projection.blocked_scopes.iter().any(|scope| {
-            matches!(scope.as_str(), "provider_cooldown_probe_pending" | "provider_key_health_cooldown")
+            matches!(
+                scope.as_str(),
+                "provider_cooldown_probe_pending" | "provider_key_health_cooldown"
+            )
         }) {
             // The health store already admits trial-ready identities. A
             // pending minimum, cadence, or owner must also exclude this
             // identity from Target's legacy automatic-cooldown fallback.
-            projection.blocked_scopes.push("provider_business_recovery_unavailable".into());
+            projection
+                .blocked_scopes
+                .push("provider_business_recovery_unavailable".into());
         }
         projection
     }

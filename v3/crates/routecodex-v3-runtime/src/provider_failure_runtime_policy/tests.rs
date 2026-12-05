@@ -1055,7 +1055,10 @@ fn target_resolution_exhausts_until_a_provider_is_trial_ready() {
         &session,
         now + 10,
     );
-    assert!(matches!(pending, V3RelayProviderTargetResolution::Exhausted { .. }));
+    assert!(matches!(
+        pending,
+        V3RelayProviderTargetResolution::Exhausted { .. }
+    ));
     let ready = resolve_target_for_scope(
         &manifest,
         scope,

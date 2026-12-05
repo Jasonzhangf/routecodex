@@ -6,8 +6,7 @@ use routecodex_v3_config::{
 use routecodex_v3_error::{V3ProviderFailureSessionScope, V3ProviderTerminalDisposition};
 use routecodex_v3_runtime::*;
 use routecodex_v3_target::{
-    V3ActiveKeyEpisode, V3ActiveKeyIdentity, V3ActiveKeyScope,
-    V3ActiveKeySelectionState,
+    V3ActiveKeyEpisode, V3ActiveKeyIdentity, V3ActiveKeyScope, V3ActiveKeySelectionState,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -15,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FIRST: &[u8] = b"{\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"actual A first\"}}";
-const SECOND: &[u8] = b"{\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"actual B\"}}";
+const SECOND: &[u8] =
+    b"{\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"actual B\"}}";
 
 #[derive(Debug, Clone, Copy)]
 enum Entry {
@@ -66,9 +66,16 @@ fn episode(keys: &V3ActiveKeySelectionState) -> V3ActiveKeyEpisode {
     episode
 }
 
-fn manifest(port: u16, action: &str, mode: &str, protocol: &str, fallback: bool) -> V3Config05ManifestPublished {
+fn manifest(
+    port: u16,
+    action: &str,
+    mode: &str,
+    protocol: &str,
+    fallback: bool,
+) -> V3Config05ManifestPublished {
     let successor = if fallback {
-        format!(r#"
+        format!(
+            r#"
 [providers.successor]
 type = "{protocol}"
 base_url = "http://127.0.0.1:{port}/v1"
@@ -77,13 +84,16 @@ auth = {{type="api_key",entries=[{{alias="B",api_key="witness-test-B"}}]}}
 [providers.successor.models.wire]
 wire_name = "wire"
 capabilities = ["text", "tools"]
-"#)
+"#
+        )
     } else {
         String::new()
     };
     let (member, target) = if fallback {
-        (r#", {provider="successor",alias="B"}"#,
-         r#", {kind="provider_model",provider="successor",model="wire",key="B",priority=1}"#)
+        (
+            r#", {provider="successor",alias="B"}"#,
+            r#", {kind="provider_model",provider="successor",model="wire",key="B",priority=1}"#,
+        )
     } else {
         ("", "")
     };

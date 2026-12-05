@@ -960,9 +960,7 @@ async fn sticky_failed_attempt_does_not_create_a_successful_preference() {
     for chat in paths() {
         let entry = Entry::start("sticky", 0, "tail", chat).await;
         entry.script("A", &[Outcome::Http(500)]);
-        let first = entry
-            .send("failed-before-binding", json!("failure"))
-            .await;
+        let first = entry.send("failed-before-binding", json!("failure")).await;
         let followup = text(&entry.request("failed-before-binding").await);
         let calls = entry.calls();
         entry.stop().await;
@@ -1052,7 +1050,10 @@ targets = [{kind="provider_model",provider="fallback",model="wire",key="C",prior
         let initial = request(&entry, "S1", "initial").await;
         entry.script("A", &[Outcome::Http(500); 4]);
         for index in 0..4 {
-            assert_eq!(request(&entry, "S1", &format!("replace-{index}")).await, "C");
+            assert_eq!(
+                request(&entry, "S1", &format!("replace-{index}")).await,
+                "C"
+            );
         }
         let retained = request(&entry, "S1", "retained").await;
         // Fresh sessions use queue/cursor assignment, so A must remain eligible
@@ -1093,7 +1094,10 @@ targets = [{kind="provider_model",provider="fallback",model="wire",key="C",prior
         assert_eq!(initial, "A");
         assert_eq!(retained, "B");
         assert!([fresh1.as_str(), fresh2.as_str()].contains(&"A"));
-        assert_eq!(&calls[..10], ["A", "A", "C", "A", "C", "A", "C", "A", "C", "B"]);
+        assert_eq!(
+            &calls[..10],
+            ["A", "A", "C", "A", "C", "A", "C", "A", "C", "B"]
+        );
         let expected: Vec<_> = [identity("S1", "initial")]
             .into_iter()
             .chain((0..4).flat_map(|index| {
@@ -1389,7 +1393,10 @@ async fn same_protocol_generic_direct_retries_then_holds_and_releases_the_key() 
             let status = response.status();
             let text = response.text().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{protocol}: {text}");
-            assert!(text.contains(if turn < 4 { 'C' } else { 'B' }), "{protocol}: {text}");
+            assert!(
+                text.contains(if turn < 4 { 'C' } else { 'B' }),
+                "{protocol}: {text}"
+            );
         }
         let held = entry.queue().await;
         assert_eq!(held["pools"][0]["held"][0]["auth_alias"], "A");
@@ -1515,7 +1522,10 @@ async fn accepted_refusal_and_content_filter_reset_the_failure_streak() {
                 "{body}"
             );
             entry.script("A", &[Outcome::Http(500), Outcome::Ok]);
-            let (status, _) = entry.send("after-terminal-failure", json!("failure")).await.unwrap();
+            let (status, _) = entry
+                .send("after-terminal-failure", json!("failure"))
+                .await
+                .unwrap();
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(text(&entry.request("terminal-success").await), "A");
             assert_eq!(entry.queue().await["pools"][0]["held"], json!([]));

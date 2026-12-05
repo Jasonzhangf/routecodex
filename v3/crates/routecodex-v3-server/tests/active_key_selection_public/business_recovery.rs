@@ -75,41 +75,71 @@ targets = [
         &["A", "B"],
         Some(pools),
         false,
-        FixtureOptions { fallback_provider: true, ..FixtureOptions::default() },
-    ).await;
+        FixtureOptions {
+            fallback_provider: true,
+            ..FixtureOptions::default()
+        },
+    )
+    .await;
     entry.handle.take().unwrap().shutdown().await;
     wait_for_listener_close(entry.ports[0]).await;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .unwrap().as_millis() as u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     let clock = Arc::new(Clock(AtomicU64::new(now)));
-    entry.handle = Some(routecodex_v3_server::spawn_v3_server_aggregate_with_health_observation_clock(
-        entry.manifest.clone(), clock.clone(),
-    ).await.unwrap());
+    entry.handle = Some(
+        routecodex_v3_server::spawn_v3_server_aggregate_with_health_observation_clock(
+            entry.manifest.clone(),
+            clock.clone(),
+        )
+        .await
+        .unwrap(),
+    );
     let cooldown = reqwest::Client::new()
-        .post(format!("{}/_routecodex/health/cooldown-pool/add", entry.base))
-        .json(&json!({"provider_id":"fallback","interface_id":"default","auth_alias":"C",
-            "model_id":"wire","kind":"probe","duration_ms":3600000}))
-        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+        .post(format!(
+            "{}/_routecodex/health/cooldown-pool/add",
+            entry.base
+        ))
+        .json(
+            &json!({"provider_id":"fallback","interface_id":"default","auth_alias":"C",
+            "model_id":"wire","kind":"probe","duration_ms":3600000}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
     entry.script("A", &[Outcome::Http(500); 12]);
     let mut responses = Vec::new();
     for index in 0..10 {
-        responses.push(entry.send(&format!("pre-expiry-{index}"), json!("probe")).await);
+        responses.push(
+            entry
+                .send(&format!("pre-expiry-{index}"), json!("probe"))
+                .await,
+        );
     }
     let early_calls = entry.calls();
     let pool = reqwest::get(format!("{}/_routecodex/health/cooldown-pool", entry.base))
-        .await.unwrap().json::<Value>().await.unwrap();
-    clock.0.store(cooldown["until_ms"].as_u64().unwrap(), Ordering::SeqCst);
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    clock
+        .0
+        .store(cooldown["until_ms"].as_u64().unwrap(), Ordering::SeqCst);
     let gate = GateOwner::new();
     entry.script("C", &[Outcome::GatedOk]);
-    let (owner, contended) = tokio::join!(
-        entry.send("ready-owner", json!("probe")),
-        async {
-            gate.entered().await;
-            let response = entry.send("contended-trial", json!("probe")).await;
-            gate.release();
-            response
-        },
-    );
+    let (owner, contended) = tokio::join!(entry.send("ready-owner", json!("probe")), async {
+        gate.entered().await;
+        let response = entry.send("contended-trial", json!("probe")).await;
+        gate.release();
+        response
+    },);
     let calls = entry.calls();
     entry.stop().await;
     assert_eq!(early_calls, ["A"; 10]);
@@ -346,10 +376,7 @@ async fn held_active_member_cannot_acquire_trial_and_release_keeps_health() {
         entry.stop().await;
         for failed in failures {
             let error = failed.expect_err("failed Provider must not send its sibling B");
-            assert!(
-                error.contains("alias=A status=500"),
-                "{path:?}: {error}"
-            );
+            assert!(error.contains("alias=A status=500"), "{path:?}: {error}");
         }
         assert_eq!(path.alias(&held.unwrap()), "B", "{path:?}");
         assert_eq!(queue["pools"][0]["held"][0]["auth_alias"], "A");
@@ -368,7 +395,11 @@ async fn held_active_member_cannot_acquire_trial_and_release_keeps_health() {
         assert_eq!(path.alias(&one.unwrap()), "B");
         assert_eq!(path.alias(&two.unwrap()), "A");
         assert!(after.is_none(), "{path:?}: {after:?}");
-        assert_eq!(calls, ["A", "B", "A", "B", "A", "B", "A", "B", "B", "A"], "{path:?}");
+        assert_eq!(
+            calls,
+            ["A", "B", "A", "B", "A", "B", "A", "B", "B", "A"],
+            "{path:?}"
+        );
     }
 }
 
