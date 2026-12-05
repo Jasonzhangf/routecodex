@@ -477,7 +477,7 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         );
     }
     output.insert("messages".to_string(), Value::Array(messages));
-    let tools = responses_tools_for_anthropic_wire_with_drops(object, &mut drops)?;
+    let tools = responses_tools_for_anthropic_wire_with_drops(object, &registry, &mut drops)?;
     if !tools.is_empty() {
         output.insert("tools".to_string(), Value::Array(tools));
     }

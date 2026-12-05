@@ -2537,6 +2537,7 @@ features:
   - Forced choice, native Chat history and explicit namespace references project only through exact declared identities. Responses history may associate a namespace-less call only when the current declarations contain one unique same-kind identity with the exact full leaf and no same-kind plain declaration owns that name. Function and custom never cross-bind; prefixes, separators, call IDs, source item IDs and arguments grant no authority; undeclared or ambiguous references remain unchanged.
   - Responses Direct passthrough preserves the native namespace and leaf name of references to native additional_tools declarations. A declaration whose implicit wire name collides uses the assigned alias and its own schema in the same carrier. History, forced choice, and allowed_tools use the same binding. The response inverse accepts only an emitted alias of the matching tool kind.
   - Responses provider flat tool names use the request-local identity binding to replace characters outside ASCII letters, digits, underscore and hyphen. Already legal plain names reserve their addresses before aliases. Declaration, forced selection and paired history use the same unique wire name; JSON and SSE restore the exact client name without inferring a namespace from dots. Native additional_tools namespaces keep their existing representation when their implicit name needs no alias.
+  - Responses Relay to Anthropic uses the existing wire-name binding for dotted ordinary functions. The binding reserves legal flat names before generated aliases and preserves the declaration, forced choice, tool history, and original client name through paired follow-up.
   - Direct parity test is a verification binding over existing Direct mainline edges `v3-rd-09-direct-policy` and `v3-rd-10`; it must not create a second protocol-parity owner edge for those production
     nodes.
   required_blackbox:
@@ -2554,6 +2555,7 @@ features:
   - anthropic_custom_invalid_input_preserves_declared_identity_and_paired_correction
   - anthropic_custom_unrecognized_reason_wrapper_preserves_complete_roundtrip
   - responses_client_reaches_gemini_and_anthropic_namespace_targets
+  - responses_anthropic_dotted_function_round_trips_on_the_first_attempt
   - responses_client_anthropic_null_or_empty_encrypted_content_preserves_representable_reasoning_extensions
   - responses_client_anthropic_redacted_reasoning_association_survives_two_turn_tool_roundtrip
   - responses_client_anthropic_mixed_reasoning_blocks_keep_both_orders_and_paired_tool_result
