@@ -518,6 +518,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     crate::operation_runner::plan_execution::V3PlanExecutionModePolicy::responses_entry(
                         allowed_modes.clone(), standardized.request_purpose,
                     ),
+                    transport.is_offline(),
                 ))
                 .await
                 {
@@ -1015,6 +1016,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             &direct_failure_session_scope,
             &mut failed_candidates,
             now_epoch_ms.saturating_add(active_dispatch_clock.elapsed().as_millis() as u64),
+            transport.is_offline(),
         ) {
             Ok(true) => {}
             Ok(false) => continue,
