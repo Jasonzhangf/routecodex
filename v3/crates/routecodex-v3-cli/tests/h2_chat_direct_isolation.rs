@@ -191,7 +191,7 @@ async fn chat_direct_real_upstream_http_429_never_reaches_client() {
             stream,
         )
         .await;
-        assert_two_captures_each(&mut rate_a.captures, &mut rate_b.captures, "direct 429").await;
+        assert_one_capture_each(&mut rate_a.captures, &mut rate_b.captures, "direct 429").await;
         drop(cli);
         wait_ports_closed(&client, &ports.all()).await;
     }
@@ -220,7 +220,7 @@ async fn chat_direct_real_upstream_http_503_never_reaches_client() {
         false,
     )
     .await;
-    assert_two_captures_each(
+    assert_one_capture_each(
         &mut unavailable_a.captures,
         &mut unavailable_b.captures,
         "direct 503",
@@ -268,7 +268,7 @@ async fn chat_direct_upstream_http_502_is_not_forwarded_to_client() {
         false,
     )
     .await;
-    assert_two_captures_each(
+    assert_one_capture_each(
         &mut bad_gateway_a.captures,
         &mut bad_gateway_b.captures,
         "direct 502",
@@ -513,7 +513,7 @@ async fn chat_relay_cross_protocol_upstream_http_502_is_not_forwarded_to_client(
         false,
     )
     .await;
-    assert_two_captures_each(
+    assert_one_capture_each(
         &mut bad_gateway_a.captures,
         &mut bad_gateway_b.captures,
         "relay 502",
@@ -592,7 +592,7 @@ async fn chat_relay_cross_protocol_real_upstream_http_503_never_reaches_client()
         false,
     )
     .await;
-    assert_two_captures_each(
+    assert_one_capture_each(
         &mut unavailable_a.captures,
         &mut unavailable_b.captures,
         "relay 503",
@@ -738,19 +738,13 @@ async fn assert_chat_final_provider_http_error(
     }
 }
 
-async fn assert_two_captures_each(
+async fn assert_one_capture_each(
     first: &mut mpsc::UnboundedReceiver<ProviderCapture>,
     second: &mut mpsc::UnboundedReceiver<ProviderCapture>,
     label: &str,
 ) {
-    for attempt in 1..=3 {
-        next_capture(first, &format!("{label} first candidate attempt {attempt}")).await;
-        next_capture(
-            second,
-            &format!("{label} final candidate attempt {attempt}"),
-        )
-        .await;
-    }
+    next_capture(first, &format!("{label} first Provider attempt")).await;
+    next_capture(second, &format!("{label} final Provider attempt")).await;
     assert_no_extra_capture(first, &format!("{label} first candidate"));
     assert_no_extra_capture(second, &format!("{label} final candidate"));
 }
@@ -758,7 +752,7 @@ async fn assert_two_captures_each(
 fn assert_no_extra_capture(captures: &mut mpsc::UnboundedReceiver<ProviderCapture>, lane: &str) {
     assert!(
         matches!(captures.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
-        "{lane} must stop after the three-failure retry floor"
+        "{lane} must receive exactly one attempt for this request"
     );
 }
 

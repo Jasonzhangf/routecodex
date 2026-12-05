@@ -366,6 +366,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 entry_protocol: V3HubEntryProtocol::Responses,
                 allowed_modes: allowed_execution_modes.clone(),
             },
+            transport.is_offline(),
         );
         let image_history = request_execution_control.image_history.clone();
         let (initial_plan, request_outcome) =
@@ -462,6 +463,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         entry_protocol: V3HubEntryProtocol::Responses,
                         allowed_modes: allowed_execution_modes.clone(),
                     },
+                    transport.is_offline(),
                 ))
                 .await
                 {
@@ -766,6 +768,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 &mut failed_candidates,
                 v3_relay_provider_policy_now_epoch_ms()
                     .map_err(V3ResponsesRelayRuntimeError::Target)?,
+                transport.is_offline(),
             )
             .map_err(V3ResponsesRelayRuntimeError::Target)?
             {

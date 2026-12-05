@@ -1530,6 +1530,8 @@ features:
     test_ids:
     - account_rotation::failed_provider_does_not_use_another_account_in_the_same_request
     - account_rotation::failed_provider_switches_to_a_different_provider
+    - account_rotation::responses_dry_run_previews_a_rotated_provider_without_sending
+    - account_rotation::responses_direct_business_without_rotation_state_does_not_send
     - account_rotation::first_account_failure_advances_fresh_routed_and_explicit_requests
     - account_rotation::periodic_rotation_keeps_order_and_wraps_after_idle_windows
     - account_rotation::request_failure_keeps_the_current_account

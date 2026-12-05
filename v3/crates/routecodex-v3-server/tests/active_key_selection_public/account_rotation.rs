@@ -94,6 +94,62 @@ async fn failed_provider_does_not_use_another_account_in_the_same_request() {
 }
 
 #[tokio::test]
+async fn responses_dry_run_previews_a_rotated_provider_without_sending() {
+    let _home = LOCK.lock().await;
+    for relay in paths() {
+        let entry = Entry::start_with_protocol_and_pools_mode(
+            "priority",
+            0,
+            "tail",
+            "responses",
+            &[],
+            Some(ROUTES),
+            relay,
+            FixtureOptions {
+                provider: r#"account_rotation = { members = ["B", "A"] }"#,
+                dry_run: true,
+                ..FixtureOptions::default()
+            },
+        )
+        .await;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let preview: Value = client
+            .post(format!("{}/v1/responses", entry.base))
+            .header("x-routecodex-dry-run", "provider-request")
+            .json(&json!({"model":"controlled.wire","input":"preview a configured rotation"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preview["object"], "routecodex.pipeline_dry_run");
+        assert_eq!(preview["evidence"]["providerNetworkSend"], false);
+        assert_eq!(preview["providerRequest"]["body"]["model"], "wire");
+        assert!(entry.calls().is_empty());
+        assert_eq!(
+            client
+                .get(format!("{}/health", entry.base))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        let reply = entry.request("after-account-preview").await;
+        let calls = entry.calls();
+        entry.stop().await;
+        assert_eq!(text(&reply), "B");
+        assert_eq!(calls, ["B"]);
+    }
+}
+
+#[tokio::test]
 async fn failed_provider_switches_to_a_different_provider() {
     let _home = LOCK.lock().await;
     let routes = r#"
@@ -129,6 +185,61 @@ targets = [
             assert_eq!(calls, ["A", "C"], "relay={relay} status={status}");
         }
     }
+}
+
+#[tokio::test]
+async fn responses_direct_business_without_rotation_state_does_not_send() {
+    use routecodex_v3_runtime::{
+        build_v3_server_03_http_request_raw,
+        execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug,
+        register_responses_direct_hooks, V3ResponsesDirectRuntimeSharedState,
+        V3ResponsesRelayProviderHealthHandle,
+    };
+    let _home = LOCK.lock().await;
+    let entry = start_rotation(
+        "responses",
+        r#"account_rotation = { members = ["B", "A"] }"#,
+    )
+    .await;
+    let port = entry.ports[0];
+    let scope = routecodex_v3_error::V3ProviderFailureSessionScope::new(
+        "active_public",
+        "active_public",
+        "missing-rotation",
+    )
+    .unwrap()
+    .with_transport_handoff_scope("missing-rotation", port, 1)
+    .unwrap();
+    let mut request = build_v3_server_03_http_request_raw(
+        "active_public".into(),
+        scope,
+        "missing-rotation".into(),
+        "missing-rotation-exec".into(),
+        "POST".into(),
+        "/v1/responses".into(),
+        json!({"model":"controlled.wire","input":"business requires rotation state"}),
+    );
+    request.port = Some(port);
+    request.pipeline_id = Some("missing-rotation".into());
+    let health =
+        V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&entry.manifest);
+    let result =
+        execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug(
+            V3ResponsesDirectRuntimeSharedState::new(health.runtime_health()),
+            &entry.manifest,
+            request,
+            register_responses_direct_hooks(),
+            &routecodex_v3_debug::V3DebugRuntime::new(Default::default()).unwrap(),
+            1_800_000_000_000,
+        )
+        .await;
+    let calls = entry.calls();
+    entry.stop().await;
+    assert!(
+        calls.is_empty(),
+        "unexpected business provider sends: {calls:?}"
+    );
+    assert_ne!(result.client_payload.status, 200);
 }
 
 #[tokio::test]
