@@ -185,6 +185,44 @@ independent overall review; review and applicable CI must pass before integratio
 Fix blocking findings in their owner and revalidate the affected behavior.
 Required repository checks and Git protection remain enforced.
 
+## Unified PR Review and Merge Path
+
+Every candidate change follows one review-then-merge carrier. Do not merge a
+candidate into a protected `main`/`master` directly, and do not run a private
+merge path beside the PR.
+
+- After the owner finishes the scoped fix, author tests, and any applicable
+  runtime acceptance, an independent overall review covers the actual diff under
+  the global host contract. The independent review must pass before the
+  candidate enters the merge carrier.
+- Once independent review passes, push the issue-owned branch and open one pull
+  request against the latest `origin/main`. The PR is the single review and
+  merge carrier: it carries the diff, the independent-review receipt, and the
+  applicable CI checks together.
+- The PR merge gate is: applicable CI PASS (including the repository's required
+  checks), independent review PASS, and a recheck that `origin/main` has not
+  invalidated the reviewed inputs. Only then merge the validated candidate into
+  a clean `main` and push, or let the repository's merge automation do so.
+- A red required check, a review finding, or a newer `origin/main` that changes
+  the reviewed behavior sends the candidate back to its owner for a scoped fix
+  and a fresh review of the affected behavior; it never merges as-is.
+- `git push` to a protected ref and direct commits on `main`/`master` stay
+  blocked by `.githooks`. Master owns consolidating such contract/metadata edits
+  on the main workline into a future commit and PR; they remain unstaged until
+  then and never bypass the PR carrier.
+
+Self-authored variant: GitHub rejects a self-approval on the author's own pull
+request with HTTP 422, while branch protection still requires at least one
+approving review that cannot be auto-satisfied. Record a structured
+COMMENTED review on the PR (per-item findings, CI check verdicts, local test
+results) so the independent-review receipt stays auditable, state the
+self-authored path in the PR description or the merge commit message, then
+merge with `gh pr merge --admin` under owner admin permission. Do not use this
+path to skip the review itself: when required checks are red, review evidence is
+missing, or a newer `origin/main` invalidates the reviewed inputs, return the
+candidate to its owner for a scoped fix and a fresh review instead of an admin
+merge.
+
 Before merge, a newer `origin/main` or any candidate change invalidates only
 evidence whose bound inputs changed. Record the new candidate under the same
 bug ID and rerun affected gates and E2E. The independent review covers the
