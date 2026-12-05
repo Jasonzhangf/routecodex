@@ -43,7 +43,7 @@ const NEW_CALL_ID: &str = "call_955d28d_add";
 const REQUEST_MARKER: &str = "issue955d28d current request";
 const HISTORY_ARGUMENTS: &str = "{\"a\":7,\"b\":8}";
 const NEW_ARGUMENTS: &str = "{\"a\":2,\"b\":3}";
-const B_KEY: &str = "multi:responses:key1:issue955d28d-responses";
+const B_KEY: &str = "recovery:responses:key1:issue955d28d-responses";
 const FAILED_ATTEMPT_FILE: &str = "provider-failed-attempts.json";
 
 #[derive(Clone, Debug)]
@@ -392,11 +392,11 @@ fn manifest(
     let execution = hub_v1_fixture::hub_v1_server_execution("owned");
     let targets = if b_only {
         format!(
-            r#"[{{ kind = "provider_model", provider = "multi", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}]"#
+            r#"[{{ kind = "provider_model", provider = "recovery", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}]"#
         )
     } else {
         format!(
-            r#"[{{ kind = "provider_model", provider = "multi", model = "{CHAT_MODEL}", key = "key1", interface = "chat", priority = 3 }}, {{ kind = "provider_model", provider = "multi", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}, {{ kind = "provider_model", provider = "other", model = "{DECOY_MODEL}", key = "key2", interface = "responses", priority = 1 }}]"#
+            r#"[{{ kind = "provider_model", provider = "multi", model = "{CHAT_MODEL}", key = "key1", interface = "chat", priority = 3 }}, {{ kind = "provider_model", provider = "recovery", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}, {{ kind = "provider_model", provider = "other", model = "{DECOY_MODEL}", key = "key2", interface = "responses", priority = 1 }}]"#
         )
     };
     let source = format!(
@@ -410,21 +410,25 @@ routing_group = "owned"
 endpoints = ["responses"]
 {execution}
 [providers.multi]
-default_model = "{RESPONSES_MODEL}"
+default_model = "{CHAT_MODEL}"
 auth = {{ type = "api_key", entries = [{{ alias = "key1", env = "{KEY_ENV}" }}] }}
 health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
 [providers.multi.models.{CHAT_MODEL}]
 wire_name = "{CHAT_MODEL}"
 capabilities = ["text", "tools"]
 supports_streaming = true
-[providers.multi.models.{RESPONSES_MODEL}]
-wire_name = "{RESPONSES_MODEL}"
-capabilities = ["text", "tools"]
-supports_streaming = true
 [providers.multi.interfaces.chat]
 type = "openai_chat"
 base_url = "http://127.0.0.1:{chat_port}/v1"
-[providers.multi.interfaces.responses]
+[providers.recovery]
+default_model = "{RESPONSES_MODEL}"
+auth = {{ type = "api_key", entries = [{{ alias = "key1", env = "{KEY_ENV}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+[providers.recovery.models.{RESPONSES_MODEL}]
+wire_name = "{RESPONSES_MODEL}"
+capabilities = ["text", "tools"]
+supports_streaming = true
+[providers.recovery.interfaces.responses]
 type = "responses"
 base_url = "http://127.0.0.1:{responses_port}/v1"
 [providers.other]
