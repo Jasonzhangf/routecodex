@@ -358,6 +358,7 @@ where
                 entry_protocol: C::HUB_ENTRY_PROTOCOL,
                 allowed_modes: allowed_modes.clone(),
             },
+            transport.is_offline(),
         ))
         .await
         {
@@ -783,6 +784,7 @@ where
             &direct_failure_session_scope,
             &mut failed_candidates,
             now_epoch_ms.saturating_add(active_dispatch_clock.elapsed().as_millis() as u64),
+            transport.is_offline(),
         ) {
             Ok(true) => {}
             Ok(false) => continue,

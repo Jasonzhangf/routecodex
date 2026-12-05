@@ -676,7 +676,7 @@ pub(crate) fn observe_v3_target_successors(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V3SelectionInvalidation {
     OccurrenceChanged,
-    HealthUnavailable,
+    Unavailable,
 }
 
 pub(crate) fn selection_invalidation(
@@ -686,6 +686,7 @@ pub(crate) fn selection_invalidation(
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
     now_ms: u64,
+    transport_is_offline: bool,
 ) -> Option<V3SelectionInvalidation> {
     let captured = expanded.candidates.iter().any(|candidate| {
         candidate.active_key_identity() == selected.candidate.active_key_identity()
@@ -698,16 +699,24 @@ pub(crate) fn selection_invalidation(
     {
         return Some(V3SelectionInvalidation::OccurrenceChanged);
     }
-    if expanded
+    if let Some(initial_alias) = expanded
         .account_rotation_initial_aliases
-        .contains_key(&selected.candidate.provider_id)
-        && !selected.account_rotation.as_ref().is_some_and(|selection| {
-            keys.is_some_and(|keys| {
-                keys.provider_account_selection_current(selection, std::time::Instant::now())
-            })
-        })
+        .get(&selected.candidate.provider_id)
     {
-        return Some(V3SelectionInvalidation::OccurrenceChanged);
+        let current = match (keys, selected.account_rotation.as_ref()) {
+            (Some(keys), Some(selection)) => {
+                keys.provider_account_selection_current(selection, std::time::Instant::now())
+            }
+            (None, _) if !transport_is_offline => {
+                return Some(V3SelectionInvalidation::Unavailable);
+            }
+            // Target uses the declared first account for a stateless preview.
+            (None, None) => &selected.candidate.auth_alias == initial_alias,
+            _ => false,
+        };
+        if !current {
+            return Some(V3SelectionInvalidation::OccurrenceChanged);
+        }
     }
     if expanded
         .active_pools
@@ -752,6 +761,7 @@ pub(crate) fn prepare_selected_dispatch(
     session: &V3ProviderFailureSessionScope,
     exclusions: &mut BTreeMap<String, u8>,
     now_ms: u64,
+    transport_is_offline: bool,
 ) -> Result<bool, String> {
     let started = std::time::Instant::now();
     let candidate = &selected.candidate;
@@ -759,9 +769,17 @@ pub(crate) fn prepare_selected_dispatch(
         .as_ref()
         .is_some_and(|episode| episode.can_retry(true));
     if let Some(reason) = expanded.and_then(|expanded| {
-        selection_invalidation(selected, expanded, keys, health, session, now_ms)
+        selection_invalidation(
+            selected,
+            expanded,
+            keys,
+            health,
+            session,
+            now_ms,
+            transport_is_offline,
+        )
     }) {
-        if failed_retry || reason == V3SelectionInvalidation::HealthUnavailable {
+        if failed_retry || reason == V3SelectionInvalidation::Unavailable {
             exclusions.insert(
                 v3_relay_provider_candidate_key(candidate),
                 routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
@@ -1004,7 +1022,7 @@ fn active_selection_invalidation(
             admitted_count == 1 || !has_available_alternative
         });
     if !projection.available && !cooled_fallback_allowed {
-        Some(V3SelectionInvalidation::HealthUnavailable)
+        Some(V3SelectionInvalidation::Unavailable)
     } else if !keys.selection_current(selection) {
         Some(V3SelectionInvalidation::OccurrenceChanged)
     } else {

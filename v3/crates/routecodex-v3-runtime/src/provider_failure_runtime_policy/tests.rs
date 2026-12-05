@@ -365,13 +365,21 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
     )
     .unwrap();
     assert_eq!(successor.occurrence.pool_id, "default");
-    assert!(
-        selection_invalidation(&successor, &expanded, Some(&keys), &health, &scope, 1).is_none()
-    );
+    assert!(selection_invalidation(
+        &successor,
+        &expanded,
+        Some(&keys),
+        &health,
+        &scope,
+        1,
+        false
+    )
+    .is_none());
     let mut untagged = successor.clone();
     untagged.active_selection = None;
     assert!(
-        selection_invalidation(&untagged, &expanded, Some(&keys), &health, &scope, 1).is_some(),
+        selection_invalidation(&untagged, &expanded, Some(&keys), &health, &scope, 1, false)
+            .is_some(),
         "None must not bypass an active occurrence's dispatch guard"
     );
     let mut episode =
