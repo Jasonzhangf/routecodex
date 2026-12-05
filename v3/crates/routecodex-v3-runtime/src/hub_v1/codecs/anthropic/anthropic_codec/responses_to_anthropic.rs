@@ -63,12 +63,17 @@ pub(super) fn responses_input_as_anthropic_messages(
 pub(super) fn chat_messages_as_anthropic_messages(
     value: &Value,
     system_parts: &mut Vec<String>,
+    restore_responses_native_search: bool,
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let messages = value
         .as_array()
         .ok_or(V3AnthropicCodecError::MessagesNotArray)?;
     let mut output = Vec::new();
-    for message in messages {
+    let mut consumed_search_results = HashSet::new();
+    for (index, message) in messages.iter().enumerate() {
+        if consumed_search_results.remove(&index) {
+            continue;
+        }
         let object = message
             .as_object()
             .ok_or(V3AnthropicCodecError::MalformedField { field: "message" })?;
@@ -106,7 +111,17 @@ pub(super) fn chat_messages_as_anthropic_messages(
         )?);
         if let Some(tool_calls) = object.get("tool_calls").and_then(Value::as_array) {
             for tool_call in tool_calls {
-                content.push(openai_chat_tool_call_as_anthropic_tool_use(tool_call)?);
+                let native_history = if restore_responses_native_search {
+                    native_web_search_as_anthropic_history(tool_call, &messages[index + 1..])
+                } else {
+                    None
+                };
+                if let Some((offset, blocks)) = native_history {
+                    consumed_search_results.insert(index + 1 + offset);
+                    content.extend(blocks);
+                } else {
+                    content.push(openai_chat_tool_call_as_anthropic_tool_use(tool_call)?);
+                }
             }
         }
         if content.is_empty() {
@@ -118,6 +133,59 @@ pub(super) fn chat_messages_as_anthropic_messages(
         }));
     }
     Ok(output)
+}
+
+pub(crate) fn read_native_anthropic_web_search_results(output: &Value) -> Option<Vec<Value>> {
+    let parsed;
+    let output = if let Some(raw) = output.as_str() {
+        parsed = serde_json::from_str::<Value>(raw).ok()?;
+        &parsed
+    } else {
+        output
+    };
+    if output["type"] != "web_search_tool_result" {
+        return None;
+    }
+    output["results"].as_array().cloned()
+}
+
+fn native_web_search_as_anthropic_history(
+    call: &Value,
+    following_messages: &[Value],
+) -> Option<(usize, [Value; 2])> {
+    if call
+        .pointer("/routecodex_chat_extension/responses_tool_call_type")?
+        .as_str()
+        != Some("web_search_call")
+    {
+        return None;
+    }
+    let call_id = call["id"].as_str()?;
+    let arguments = serde_json::from_str::<Value>(call["function"]["arguments"].as_str()?).ok()?;
+    let query = arguments["query"]
+        .as_str()
+        .filter(|query| !query.is_empty())?;
+    if arguments["type"] != "search" {
+        return None;
+    }
+    let (offset, results) = following_messages
+        .iter()
+        .take_while(|message| message["role"] == "tool")
+        .enumerate()
+        .find_map(|(offset, message)| {
+            if message["tool_call_id"] != call_id
+                || message["routecodex_chat_extension"]["anthropic_tool_result_type"]
+                    != "web_search_tool_result"
+            {
+                return None;
+            }
+            let results = read_native_anthropic_web_search_results(message.get("content")?)?;
+            Some((offset, results))
+        })?;
+    Some((
+        offset,
+        anthropic_web_search_history(call_id, json!({"query":query}), Value::Array(results)),
+    ))
 }
 
 pub(super) fn openai_chat_tool_call_as_anthropic_tool_use(
@@ -491,19 +559,27 @@ pub(super) fn responses_web_search_call_as_anthropic_server_tool_history(
     let action = validate_responses_web_search_action(action)?;
     let call_id = responses_web_search_call_history_id(object, input_index)?;
     let result_content = responses_web_search_call_result_content(object)?;
-    Ok(vec![
+    Ok(Vec::from(anthropic_web_search_history(
+        &call_id,
+        Value::Object(action),
+        result_content,
+    )))
+}
+
+fn anthropic_web_search_history(call_id: &str, input: Value, result_content: Value) -> [Value; 2] {
+    [
         json!({
             "type":"server_tool_use",
             "id":call_id,
             "name":"web_search",
-            "input":Value::Object(action)
+            "input":input
         }),
         json!({
             "type":"web_search_tool_result",
             "tool_use_id":call_id,
             "content":result_content
         }),
-    ])
+    ]
 }
 
 pub(super) fn responses_web_search_call_history_id(

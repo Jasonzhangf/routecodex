@@ -161,8 +161,11 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
                     entry_protocol,
                 )?;
             let (payload, semantic_drops) =
-                encode_v3_responses_semantic_as_anthropic_request_with_drops(source)
-                    .map_err(|error| error.to_string())?;
+                encode_v3_responses_semantic_as_anthropic_request_with_drops(
+                    source,
+                    Some(entry_protocol),
+                )
+                .map_err(|error| error.to_string())?;
             anthropic_drops.extend(semantic_drops);
             drops.extend(anthropic_drops);
             payload

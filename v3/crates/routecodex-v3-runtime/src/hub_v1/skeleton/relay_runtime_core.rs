@@ -2979,6 +2979,7 @@ where
                     C::ENTRY_PROTOCOL,
                     &payload,
                     &round.finalized_response,
+                    carrier.request_origin_kind,
                 )
             {
                 // 请求作用域的取消见证只有驻留截止时间；已过期就交付当前真实结果，

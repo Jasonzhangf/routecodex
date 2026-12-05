@@ -1,3 +1,4 @@
+use super::anthropic_codec::read_native_anthropic_web_search_results;
 use super::V3HubEntryProtocol;
 use crate::protocol_tables::{map_field as table_map_field, V3TableDirection};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
@@ -62,7 +63,8 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     // here would place two different schemas for one identity into that single
     // source and turn a representable request into a local conflict.
     let mut tools = resolve_responses_tool_declarations(payload)?;
-    for (input_index, item) in input.iter().enumerate() {
+    let mut input_items = input.iter().enumerate().peekable();
+    while let Some((input_index, item)) = input_items.next() {
         let item = item.as_object().ok_or_else(|| {
             "Responses input item must be an object before OpenAI Chat encoding".to_string()
         })?;
@@ -192,6 +194,18 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 turn_assistant_tail_index = None;
             }
             "web_search_call" => {
+                // Responses may echo the adjacent native tool output emitted
+                // with this hosted call. One Chat pair carries both items.
+                let paired_output = if native_responses {
+                    input_items
+                        .peek()
+                        .and_then(|(_, output)| native_anthropic_web_search_output(item, output))
+                } else {
+                    None
+                };
+                if paired_output.is_some() {
+                    input_items.next();
+                }
                 append_v3_openai_chat_hosted_tool_call_history_pair(
                     &mut messages,
                     &mut pending_tool_message_index,
@@ -199,7 +213,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     &mut pending_tool_adjacent_deferred_messages,
                     item,
                     input_index,
-                    V3OpenAiChatHostedToolHistoryKind::WebSearch,
+                    paired_output,
                 )?;
                 turn_assistant_tail_index = None;
             }
@@ -1131,13 +1145,17 @@ pub(crate) fn project_v3_responses_tool_call_to_openai_chat(
     tool_call
 }
 
+fn responses_tool_output_call_id(item: &Map<String, Value>) -> Option<&str> {
+    read_v3_non_empty_str(item.get("tool_call_id"))
+        .or_else(|| read_v3_non_empty_str(item.get("call_id")))
+        .or_else(|| read_v3_non_empty_str(item.get("tool_use_id")))
+}
+
 fn build_v3_openai_chat_tool_result_message(
     item: &Map<String, Value>,
     native_responses: bool,
 ) -> Result<Value, String> {
-    let call_id = read_v3_non_empty_str(item.get("tool_call_id"))
-        .or_else(|| read_v3_non_empty_str(item.get("call_id")))
-        .or_else(|| read_v3_non_empty_str(item.get("tool_use_id")));
+    let call_id = responses_tool_output_call_id(item);
     let output = item
         .get("output")
         .or_else(|| item.get("content"))
@@ -1255,6 +1273,31 @@ fn copy_v3_anthropic_tool_result_is_error(
 
 const TOOL_RESULT_STATUS_ERROR: &str = "Responses function_call_output.status must be completed or incomplete before OpenAI Chat encoding";
 
+fn native_anthropic_web_search_output<'a>(
+    call: &Map<String, Value>,
+    output: &'a Value,
+) -> Option<&'a Map<String, Value>> {
+    let output = output.as_object()?;
+    let call_id = responses_tool_output_call_id(output)?;
+    let explicit_id = read_v3_non_empty_str(call.get("call_id"))
+        .or_else(|| read_v3_non_empty_str(call.get("tool_call_id")));
+    let ids_match = explicit_id.map_or_else(
+        || {
+            read_v3_non_empty_str(call.get("id"))
+                .is_some_and(|id| id == call_id || id.strip_prefix("web_search_") == Some(call_id))
+        },
+        |id| id == call_id,
+    );
+    if output.get("type").and_then(Value::as_str) != Some("function_call_output")
+        || call.contains_key("output")
+        || !ids_match
+    {
+        return None;
+    }
+    read_native_anthropic_web_search_results(output.get("output")?)?;
+    Some(output)
+}
+
 #[derive(Clone, Copy)]
 enum V3OpenAiChatHostedToolHistoryKind {
     WebSearch,
@@ -1291,13 +1334,35 @@ fn append_v3_openai_chat_hosted_tool_call_history_pair(
     pending_tool_adjacent_deferred_messages: &mut Vec<Value>,
     item: &Map<String, Value>,
     input_index: usize,
-    kind: V3OpenAiChatHostedToolHistoryKind,
+    explicit_output: Option<&Map<String, Value>>,
 ) -> Result<(), String> {
-    let call_id = build_v3_openai_chat_hosted_tool_history_call_id(item, input_index, kind);
-    let assistant =
+    let kind = V3OpenAiChatHostedToolHistoryKind::WebSearch;
+    let call_id = explicit_output
+        .and_then(responses_tool_output_call_id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            build_v3_openai_chat_hosted_tool_history_call_id(item, input_index, kind)
+        });
+    let mut assistant =
         build_v3_openai_chat_hosted_tool_assistant_tool_call_message(item, call_id.as_str(), kind)?;
-    let tool_result =
-        build_v3_openai_chat_hosted_tool_result_message(item, call_id.as_str(), kind)?;
+    let tool_result = match explicit_output {
+        Some(output) => {
+            assistant["content"] = Value::Null;
+            let mut result = build_v3_openai_chat_tool_result_message(output, true)?;
+            let extension = &result["routecodex_chat_extension"];
+            if item.get("status").and_then(Value::as_str) == Some("completed")
+                && extension["responses_tool_output_status"] != "incomplete"
+                && extension
+                    .get("anthropic_tool_result_is_error")
+                    .is_none_or(|is_error| is_error == false)
+            {
+                result["routecodex_chat_extension"]["anthropic_tool_result_type"] =
+                    json!("web_search_tool_result");
+            }
+            result
+        }
+        None => build_v3_openai_chat_hosted_tool_result_message(item, call_id.as_str(), kind)?,
+    };
     append_v3_openai_chat_tool_call_message(
         messages,
         pending_tool_message_index,

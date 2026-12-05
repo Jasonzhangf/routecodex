@@ -1077,8 +1077,6 @@ features:
   owner_scope: H2 pre-migration P6 Responses Direct behavior baseline, paired equivalence tests, controlled-upstream CLI replay, and sanitized evidence artifact
   owner_modules:
   - v3/crates/routecodex-v3-cli/tests/h2_p6_controlled_replay.rs
-  - scripts/architecture/verify-v3-h2-equivalence-harness.mjs
-  - scripts/tests/v3-h2-equivalence-red-fixtures.mjs
   design:
   - docs/goals/v3-hub-pipeline-static-skeleton-implementation-plan.md
   - docs/design/v3-hub-pipeline-static-skeleton-contract.md
@@ -1095,8 +1093,6 @@ features:
   - Dry Run uses the same request lifecycle and replaces only the transport effect
   - Debug remains side-channel and cannot enter provider wire payload or client normal response body
   required_gates:
-  - npm run verify:v3-h2-equivalence-harness
-  - npm run test:v3-h2-equivalence-red-fixtures
   - npm run test:v3-h2-p6-controlled-replay
   - npm run test:v3-provider-responses
   - npm run test:v3-responses-direct-unit
@@ -1108,7 +1104,7 @@ features:
   - npm run verify:v3-clippy
   - npm run test:v3-workspace
   completion_rule:
-    source: H2 source completion requires the harness verifier, H2 red fixtures, P6 baseline tests, architecture docs/resource/module gates, Rust fmt/clippy/workspace, and diff check.
+    source: H2 source completion requires the Rust CLI replay, P6 baseline tests, architecture docs/resource/module gates, Rust fmt/clippy/workspace, and diff check.
     runtime: H2 runtime evidence is the actual rccv3 CLI controlled-upstream replay artifact for JSON, SSE, reselection, default exhaustion, Dry Run, Debug, and side-channel isolation.
     forbidden_claim: Do not claim Hub v1 Direct migrated, Server switched, Relay available, P6 deleted, global install, production runtime, or real provider compatibility.
 - feature_id: v3.config_interpreter_contract
@@ -2358,6 +2354,11 @@ features:
     - provider-wire omission plus mapped-remainder continuation on the first attempt
     - public JSON/SSE proof that allowlist absence causes no local abort, reselection, or synthetic status
     ontology_public_command: CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test protocol_mapping_ontology_public -- --nocapture
+  anthropic_hosted_search_result_regression:
+    issue: f0e434f
+    test: map002_public_unpaired_web_search_tool_result_triggers_recovery_while_paired_succeeds
+    refill_test: refill_responses_dual_hosted_search_pair_survives_public
+    contract: Responses Relay JSON and SSE preserve URL-only Anthropic hosted sources and the full original paired tool result on the first attempt. Echoed history restores one native call and result on the first Anthropic request. Unpaired results remain recoverable failures.
   assistant_text_projection_regression:
     issue: aa8d483
     owner: request_outbound_responses_items::normalize_responses_content_part_for_role

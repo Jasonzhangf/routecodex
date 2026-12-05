@@ -2109,6 +2109,113 @@ async fn refill_responses_dual_tool_result_history_survives_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+#[tokio::test]
+async fn refill_responses_dual_hosted_search_pair_survives_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let results = json!([{
+        "type":"web_search_result","url":"https://example.test/native",
+        "title":"Native document","encrypted_content":"search-opaque"
+    }]);
+    let native_output = json!({"type":"web_search_tool_result","results":results});
+    let action = json!({"type":"search","query":"hosted refill"});
+    for kind in ["anthropic", "responses"] {
+        let reply = |text: &str| {
+            if kind == "anthropic" {
+                json!({
+                    "id":"msg_refill","type":"message","model":"wire-test","role":"assistant",
+                    "content":[{"type":"text","text":text}],"stop_reason":"end_turn",
+                    "usage":{"input_tokens":4,"output_tokens":2}
+                })
+                .to_string()
+            } else {
+                refill_round_wire(false, text)
+            }
+        };
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            kind,
+            "chat",
+            StatusCode::OK,
+            "application/json",
+            reply("HOSTED_ROUND_TWO"),
+            EntryOptions {
+                attempt_bodies: vec![reply("HOSTED_ROUND_ONE")],
+                refill_max: Some(1),
+                execution_mode: Some("relay".into()),
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let consumed = consume_response(
+            client().post(endpoint).json(&json!({
+                "model":"test.test","stream":false,
+                "input":[
+                    {"type":"message","role":"user","content":"start hosted search"},
+                    {"type":"web_search_call","id":"web_search_srvtoolu_refill","status":"completed","action":action},
+                    {"type":"function_call_output","call_id":"srvtoolu_refill","output":native_output},
+                    {"type":"message","role":"user","content":"continue the task"}
+                ],
+                "messages":[
+                    {"role":"user","content":"start hosted search"},
+                    {"role":"assistant","content":null,"tool_calls":[{"id":"srvtoolu_refill","type":"function",
+                        "function":{"name":"web_search","arguments":action.to_string()}}]},
+                    {"role":"tool","tool_call_id":"srvtoolu_refill","content":native_output.to_string()},
+                    {"role":"user","content":"continue the task"}
+                ]
+            })).send().await,
+        )
+        .await;
+        let captured = std::iter::from_fn(|| captures.try_recv().ok()).collect::<Vec<_>>();
+        stop_entry(handle, shutdown).await;
+        assert_eq!(captured.len(), 2, "{kind}: {consumed:?}");
+        assert!(
+            consumed.transport_error.is_none()
+                && consumed.body.contains("HOSTED_ROUND_ONE")
+                && consumed.body.contains("HOSTED_ROUND_TWO"),
+            "{kind}: {consumed:?}"
+        );
+        assert!(captured[1].to_string().contains(REFILL_INSTRUCTION));
+        for attempt in captured {
+            if kind == "anthropic" {
+                let expected = [
+                    json!({"type":"server_tool_use","id":"srvtoolu_refill","name":"web_search",
+                        "input":{"query":"hosted refill"}}),
+                    json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_refill","content":results}),
+                ];
+                assert!(
+                    attempt["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|message| {
+                            message["role"] == "assistant"
+                                && message["content"].as_array().is_some_and(|parts| {
+                                    parts.windows(2).any(|pair| pair == expected)
+                                })
+                        }),
+                    "{attempt}"
+                );
+            } else {
+                let output = attempt["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| {
+                        item["type"] == "function_call_output"
+                            && item["call_id"] == "srvtoolu_refill"
+                    })
+                    .unwrap_or_else(|| panic!("{attempt}"));
+                let output_value = output["output"]
+                    .as_str()
+                    .map(|raw| serde_json::from_str::<Value>(raw).unwrap())
+                    .unwrap_or_else(|| output["output"].clone());
+                assert_eq!(output_value, native_output);
+            }
+        }
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
 /// Stable public ID: a dual Responses request can declare tools that only its
 /// `input` items carry (for example `additional_tools`). Collapsing the dual
 /// representation must keep those declarations reachable on the provider wire

@@ -1,5 +1,5 @@
 use super::{
-    encode_v3_anthropic_request_as_responses_semantic, V3HubEntryProtocol,
+    encode_v3_anthropic_request_as_responses_semantic, V3HubEntryProtocol, V3HubInvocationSource,
     V3HubReqInbound01ClientRaw, V3HubRequestSemanticProtocol,
 };
 use serde_json::Value;
@@ -63,8 +63,15 @@ pub fn build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(
     // Reserved Responses projection carriers are runtime-owned. Remove any
     // caller-authored copy at every client ingress before a decoder can add a
     // trusted native association from the source protocol.
-    if v3_caller_agent_projection_keys_present(&input.payload.0) {
-        strip_caller_agent_projection_keys(Arc::make_mut(&mut input.payload.0));
+    let projection_keys = if input.invocation_source == V3HubInvocationSource::Refill {
+        // The refill producer already removed caller fields before combining
+        // its history. The recognized native search result survives that hop.
+        &RUNTIME_OWNED_PROJECTION_KEYS[..2]
+    } else {
+        &RUNTIME_OWNED_PROJECTION_KEYS[..]
+    };
+    if caller_projection_keys_present(&input.payload.0, projection_keys) {
+        strip_projection_keys(Arc::make_mut(&mut input.payload.0), projection_keys);
     }
     normalize_v3_hub_req_inbound_02_payload(input)
 }
@@ -310,7 +317,7 @@ fn comparable_chat_content(content: &Value) -> &Value {
 }
 
 fn responses_merged_chat_canonical(mut raw: Value) -> Result<Value, String> {
-    strip_caller_agent_projection_keys(&mut raw);
+    strip_caller_projection_keys(&mut raw);
     let raw = &raw;
     let mut canonical =
         super::responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound_compat(raw)
@@ -327,58 +334,67 @@ fn responses_merged_chat_canonical(mut raw: Value) -> Result<Value, String> {
     Ok(canonical)
 }
 
+const RUNTIME_OWNED_PROJECTION_KEYS: [&str; 3] = [
+    "responses_agent_message",
+    "responses_tool_input_order",
+    "anthropic_tool_result_type",
+];
+
+pub(super) fn strip_caller_projection_keys(payload: &mut Value) {
+    strip_projection_keys(payload, &RUNTIME_OWNED_PROJECTION_KEYS);
+}
+
 /// Inspect protocol extension positions only. Native agent business data,
 /// tool arguments/results and arbitrary similarly named nested keys are opaque.
-fn strip_caller_agent_projection_keys(payload: &mut Value) {
-    fn strip(row: &mut Value) {
+fn strip_projection_keys(payload: &mut Value, projection_keys: &[&str]) {
+    fn strip_extension(row: &mut Value, projection_keys: &[&str]) {
         if let Some(extension) = row
             .get_mut("routecodex_chat_extension")
             .and_then(Value::as_object_mut)
         {
-            extension.remove("responses_agent_message");
-            extension.remove("responses_tool_input_order");
-        }
-        if let Some(calls) = row.get_mut("tool_calls").and_then(Value::as_array_mut) {
-            for call in calls {
-                if let Some(extension) = call
-                    .get_mut("routecodex_chat_extension")
-                    .and_then(Value::as_object_mut)
-                {
-                    extension.remove("responses_agent_message");
-                    extension.remove("responses_tool_input_order");
-                }
+            for key in projection_keys {
+                extension.remove(*key);
             }
         }
     }
-    strip(payload);
+    fn strip(row: &mut Value, projection_keys: &[&str]) {
+        strip_extension(row, projection_keys);
+        if let Some(calls) = row.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for call in calls {
+                strip_extension(call, projection_keys);
+            }
+        }
+    }
+    strip(payload, projection_keys);
     for key in ["input", "messages"] {
         if let Some(rows) = payload.get_mut(key).and_then(Value::as_array_mut) {
             for row in rows {
-                if row["type"] != "agent_message" {
-                    strip(row);
+                if key != "input" || row["type"] != "agent_message" {
+                    strip(row, projection_keys);
                 }
             }
         }
     }
 }
 
-fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
-    fn present(row: &Value) -> bool {
+fn caller_projection_keys_present(payload: &Value, projection_keys: &[&str]) -> bool {
+    fn present(row: &Value, projection_keys: &[&str]) -> bool {
         if row
             .get("routecodex_chat_extension")
             .and_then(Value::as_object)
             .is_some_and(|extension| {
-                extension.contains_key("responses_agent_message")
-                    || extension.contains_key("responses_tool_input_order")
+                projection_keys
+                    .iter()
+                    .any(|key| extension.contains_key(*key))
             })
         {
             return true;
         }
         row.get("tool_calls")
             .and_then(Value::as_array)
-            .is_some_and(|calls| calls.iter().any(present))
+            .is_some_and(|calls| calls.iter().any(|call| present(call, projection_keys)))
     }
-    if present(payload) {
+    if present(payload, projection_keys) {
         return true;
     }
     ["input", "messages"].into_iter().any(|key| {
@@ -386,8 +402,10 @@ fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
             .get(key)
             .and_then(Value::as_array)
             .is_some_and(|rows| {
-                rows.iter()
-                    .any(|row| row["type"] != "agent_message" && present(row))
+                rows.iter().any(|row| {
+                    (key != "input" || row["type"] != "agent_message")
+                        && present(row, projection_keys)
+                })
             })
     })
 }

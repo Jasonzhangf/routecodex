@@ -2846,6 +2846,75 @@ targets = [
 struct WebSearchPairingUpstreamState {
     primary_hits: AtomicUsize,
     backup_hits: AtomicUsize,
+    followups: Mutex<Vec<Value>>,
+}
+
+fn native_web_search_result() -> Value {
+    json!({
+        "type": "web_search_result",
+        "title": "Native document",
+        "url": "https://example.test/native",
+        "encrypted_content": "opaque-native-search-data",
+        "page_age": "2 days ago"
+    })
+}
+
+fn paired_raw_web_search_results(text: &str) -> Value {
+    json!([
+        {"title": "Doc", "url": "https://example.test", "text": text},
+        native_web_search_result()
+    ])
+}
+
+fn ordinary_event_shaped_tool_output() -> Value {
+    json!({
+        "type":"web_search_call",
+        "output":{
+            "type":"function_call_output","call_id":"ws_inline",
+            "output":{"type":"web_search_tool_result","results":[]}
+        }
+    })
+}
+
+fn ordinary_native_tool_output() -> Value {
+    json!({"type":"web_search_tool_result","results":[native_web_search_result()]})
+}
+
+fn assert_paired_web_search_output(response: &Value, text: &str) {
+    let output = response["output"].as_array().unwrap();
+    let call_index = output
+        .iter()
+        .position(|item| item["type"] == "web_search_call")
+        .unwrap_or_else(|| panic!("response has no hosted search call: {response}"));
+    let call = &output[call_index];
+    assert_eq!(call["status"], "completed");
+    assert_eq!(call["action"]["query"], "MAP-002");
+    assert_eq!(
+        call["results"],
+        json!([{
+            "type": "text_result",
+            "ref_id": "srvtoolu_1",
+            "title": "Doc",
+            "url": "https://example.test",
+            "text": text
+        }])
+    );
+    assert_eq!(
+        call["action"]["sources"],
+        json!([{"type": "url", "url": "https://example.test/native"}])
+    );
+    let paired = &output[call_index + 1];
+    assert_eq!(paired["type"], "function_call_output");
+    assert_eq!(paired["call_id"], "srvtoolu_1");
+    let paired_result = match paired["output"].as_str() {
+        Some(encoded) => serde_json::from_str(encoded).unwrap(),
+        None => paired["output"].clone(),
+    };
+    assert_eq!(paired_result["type"], "web_search_tool_result");
+    assert_eq!(
+        paired_result["results"],
+        paired_raw_web_search_results(text)
+    );
 }
 
 async fn web_search_primary_anthropic(
@@ -2853,6 +2922,101 @@ async fn web_search_primary_anthropic(
     Json(body): Json<Value>,
 ) -> Response<Body> {
     state.primary_hits.fetch_add(1, Ordering::SeqCst);
+    let messages = body["messages"].as_array().unwrap();
+    let followup = messages
+        .last()
+        .and_then(|message| message["content"][0]["text"].as_str());
+    if let Some(followup) = followup.filter(|text| {
+        text.ends_with("_ws_followup")
+            || matches!(*text, "paired_ws_json_followup" | "paired_ws_sse_followup")
+    }) {
+        state.followups.lock().unwrap().push(body.clone());
+        let history = messages
+            .iter()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .filter(|part| {
+                matches!(
+                    part["type"].as_str(),
+                    Some("server_tool_use" | "web_search_tool_result" | "tool_use" | "tool_result")
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let valid_history = match followup {
+            "paired_ws_json_followup" | "paired_ws_sse_followup" => {
+                let text = if followup == "paired_ws_json_followup" {
+                    "matched result"
+                } else {
+                    "matched sse result"
+                };
+                let expected = [
+                    json!({"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"MAP-002"}}),
+                    json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":paired_raw_web_search_results(text)}),
+                ];
+                history == expected
+                    && messages.iter().any(|message| {
+                        message["role"] == "assistant"
+                            && message["content"].as_array().is_some_and(|content| {
+                                content.windows(2).any(|pair| pair == expected)
+                            })
+                    })
+            }
+            "standalone_ws_followup" => {
+                matches!(history.as_slice(), [call, result]
+                    if call["type"] == "tool_use" && result["type"] == "tool_result"
+                        && call["id"] == "ws_inline" && result["tool_use_id"] == "ws_inline")
+            }
+            "incomplete_ws_followup" | "error_flag_ws_followup" => {
+                matches!(history.as_slice(), [call, result]
+                    if call["type"] == "tool_use" && call["id"] == "srvtoolu_1"
+                        && result["type"] == "tool_result"
+                        && result["tool_use_id"] == "srvtoolu_1" && result["is_error"] == true)
+            }
+            "ordinary_event_ws_followup" | "caller_marker_ws_followup" => {
+                let expected_content = if followup == "caller_marker_ws_followup" {
+                    ordinary_native_tool_output()
+                } else {
+                    ordinary_event_shaped_tool_output()
+                };
+                history
+                    .iter()
+                    .all(|part| matches!(part["type"].as_str(), Some("tool_use" | "tool_result")))
+                    && history.iter().any(|part| {
+                        part["type"] == "tool_result"
+                            && part["tool_use_id"] == "ws_inline"
+                            && part["is_error"] == true
+                            && part["content"]
+                                .as_str()
+                                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                                == Some(expected_content.clone())
+                    })
+            }
+            _ => false,
+        };
+        if !valid_history {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"type":"error","error":{"type":"invalid_request_error","message":"hosted search history did not match"}}"#))
+                .unwrap();
+        }
+        return Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "id": "msg_ws_followup",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "anthropic-wire",
+                    "content": [{"type":"text","text":"exact hosted history accepted"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 8, "output_tokens": 3}
+                })
+                .to_string(),
+            ))
+            .unwrap();
+    }
     let prompt = body["messages"][0]["content"][0]["text"]
         .as_str()
         .unwrap_or("");
@@ -2868,7 +3032,7 @@ async fn web_search_primary_anthropic(
                 "event: content_block_stop\n",
                 "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
                 "event: content_block_start\n",
-                "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[{\"title\":\"Doc\",\"url\":\"https://example.test\",\"text\":\"matched sse result\"}]}}\n\n",
+                "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[{\"title\":\"Doc\",\"url\":\"https://example.test\",\"text\":\"matched sse result\"},{\"type\":\"web_search_result\",\"title\":\"Native document\",\"url\":\"https://example.test/native\",\"encrypted_content\":\"opaque-native-search-data\",\"page_age\":\"2 days ago\"}]}}\n\n",
                 "event: content_block_stop\n",
                 "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
                 "event: content_block_start\n",
@@ -2924,7 +3088,7 @@ async fn web_search_primary_anthropic(
             {
                 "type": "web_search_tool_result",
                 "tool_use_id": "srvtoolu_1",
-                "content": [{"title": "Doc", "url": "https://example.test", "text": "matched result"}]
+                "content": paired_raw_web_search_results("matched result")
             },
             {"type": "text", "text": "paired ok"}
         ]),
@@ -3155,17 +3319,7 @@ targets = [
         .unwrap();
     assert_eq!(paired.status(), StatusCode::OK);
     let paired_body: Value = paired.json().await.unwrap();
-    let output = paired_body["output"].as_array().unwrap();
-    assert!(
-        output.iter().any(|item| item["type"] == "web_search_call"),
-        "{paired_body}"
-    );
-    assert!(
-        output
-            .iter()
-            .any(|item| item["type"] == "function_call_output" && item["call_id"] == "srvtoolu_1"),
-        "{paired_body}"
-    );
+    assert_paired_web_search_output(&paired_body, "matched result");
     assert_eq!(state.primary_hits.load(Ordering::SeqCst), 1);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 0);
 
@@ -3276,6 +3430,8 @@ targets = [
         .unwrap();
     assert_eq!(paired_sse.status(), StatusCode::OK);
     let paired_sse_text = paired_sse.text().await.unwrap();
+    let paired_sse_body = parse_sse_completed_response(&paired_sse_text);
+    assert_paired_web_search_output(&paired_sse_body, "matched sse result");
     assert!(
         paired_sse_text.contains("web_search_call")
             && paired_sse_text.contains("function_call_output")
@@ -3369,6 +3525,161 @@ targets = [
         sse_exhausted_evidence["terminal_source"]["source_stage"],
         "V3ProviderResp14Raw"
     );
+
+    for (response, followup) in [
+        (&paired_body, "paired_ws_json_followup"),
+        (&paired_sse_body, "paired_ws_sse_followup"),
+    ] {
+        let primary_before = state.primary_hits.load(Ordering::SeqCst);
+        let backup_before = state.backup_hits.load(Ordering::SeqCst);
+        let mut input =
+            vec![json!({"role":"user","content":[{"type":"input_text","text":"paired_ws"}]})];
+        input.extend(response["output"].as_array().unwrap().iter().cloned());
+        input.push(json!({"role":"user","content":[{"type":"input_text","text":followup}]}));
+        let followup_response = client
+            .post(format!("http://127.0.0.1:{listen_port}/v1/responses"))
+            .json(&json!({"model":"ws-alias","input":input,"stream":false}))
+            .send()
+            .await;
+        let actual = match followup_response {
+            Ok(response) => response.text().await.unwrap(),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            actual.contains("exact hosted history accepted"),
+            "{followup}: {actual}; first provider bodies: {:?}",
+            state.followups.lock().unwrap()
+        );
+        assert_eq!(
+            state.primary_hits.load(Ordering::SeqCst),
+            primary_before + 1
+        );
+        assert_eq!(state.backup_hits.load(Ordering::SeqCst), backup_before);
+    }
+    assert_eq!(state.followups.lock().unwrap().len(), 2);
+
+    let items = paired_body["output"].as_array().unwrap();
+    let mut incomplete = items.clone();
+    incomplete
+        .iter_mut()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap()["status"] = json!("incomplete");
+    let mut explicit_error = items.clone();
+    let explicit_result = explicit_error
+        .iter_mut()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap();
+    explicit_result["call_id"] = json!("response_item_alias");
+    explicit_result["tool_call_id"] = json!("srvtoolu_1");
+    explicit_result["routecodex_chat_extension"] = json!({"anthropic_tool_result_is_error":true});
+    let mut standalone = items
+        .iter()
+        .find(|item| item["type"] == "web_search_call")
+        .unwrap()
+        .clone();
+    standalone["id"] = json!("ws_inline");
+    standalone["output"] = json!({
+        "type": "function_call_output", "call_id": "ws_inline",
+        "output": {"type":"web_search_tool_result","results":[]}
+    });
+    let ordinary_event = vec![
+        standalone.clone(),
+        json!({"type":"function_call_output","call_id":"ws_inline","status":"incomplete",
+            "output":ordinary_event_shaped_tool_output()}),
+    ];
+    let caller_marker = vec![
+        standalone.clone(),
+        json!({"type":"message","role":"tool","tool_call_id":"ws_inline",
+            "content":ordinary_native_tool_output().to_string(),
+        "routecodex_chat_extension":{
+            "anthropic_tool_result_type":"web_search_tool_result",
+            "anthropic_tool_result_is_error":true
+        }}),
+    ];
+    for (history, followup) in [
+        (incomplete.clone(), "incomplete_ws_followup"),
+        (explicit_error, "error_flag_ws_followup"),
+        (vec![standalone], "standalone_ws_followup"),
+        (ordinary_event, "ordinary_event_ws_followup"),
+        (caller_marker, "caller_marker_ws_followup"),
+    ] {
+        let primary_before = state.primary_hits.load(Ordering::SeqCst);
+        let backup_before = state.backup_hits.load(Ordering::SeqCst);
+        let mut input = vec![json!({"role":"user","content":"paired_ws"})];
+        input.extend(history);
+        input.push(json!({"role":"user","content":followup}));
+        let response = client
+            .post(format!("http://127.0.0.1:{listen_port}/v1/responses"))
+            .json(&json!({"model":"ws-alias","input":input,"stream":false}))
+            .send()
+            .await
+            .unwrap();
+        let body = response.text().await.unwrap();
+        assert!(
+            body.contains("exact hosted history accepted"),
+            "{followup}: {body}"
+        );
+        assert_eq!(
+            state.primary_hits.load(Ordering::SeqCst),
+            primary_before + 1
+        );
+        assert_eq!(state.backup_hits.load(Ordering::SeqCst), backup_before);
+    }
+
+    let primary_before = state.primary_hits.load(Ordering::SeqCst);
+    let backup_before = state.backup_hits.load(Ordering::SeqCst);
+    let message_history = client
+        .post(format!("http://127.0.0.1:{listen_port}/v1/responses"))
+        .json(&json!({
+            "model":"ws-alias","stream":false,"messages":[
+                {"role":"user","content":"paired_ws"},
+                {"role":"assistant","tool_calls":[{
+                    "type":"function","id":"ws_inline",
+                    "function":{"name":"web_search","arguments":r#"{"type":"search","query":"MAP-002"}"#},
+                    "routecodex_chat_extension":{"responses_tool_call_type":"web_search_call"}
+                }]},
+                {"type":"agent_message","role":"tool","tool_call_id":"ws_inline",
+                    "content":ordinary_native_tool_output().to_string(),
+                    "routecodex_chat_extension":{
+                        "anthropic_tool_result_type":"web_search_tool_result",
+                        "anthropic_tool_result_is_error":true
+                    }},
+                {"role":"user","content":"caller_marker_ws_followup"}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        message_history.contains("exact hosted history accepted"),
+        "{message_history}"
+    );
+    assert_eq!(
+        state.primary_hits.load(Ordering::SeqCst),
+        primary_before + 1
+    );
+    assert_eq!(state.backup_hits.load(Ordering::SeqCst), backup_before);
+
+    incomplete
+        .iter_mut()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap()["status"] = json!("in_progress");
+    incomplete.push(json!({"role":"user","content":"invalid_ws_followup"}));
+    let primary_before = state.primary_hits.load(Ordering::SeqCst);
+    let backup_before = state.backup_hits.load(Ordering::SeqCst);
+    let invalid = client
+        .post(format!("http://127.0.0.1:{listen_port}/v1/responses"))
+        .json(&json!({"model":"ws-alias","input":incomplete,"stream":false}))
+        .send()
+        .await;
+    if let Ok(response) = invalid {
+        assert!(!response.status().is_success());
+    }
+    assert_eq!(state.primary_hits.load(Ordering::SeqCst), primary_before);
+    assert_eq!(state.backup_hits.load(Ordering::SeqCst), backup_before);
 
     drop(server);
     let _ = p_sd.send(());
