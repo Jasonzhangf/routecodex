@@ -291,8 +291,27 @@ async fn start(
         scenario,
         Scenario::FailedPrefix | Scenario::FrameFault { backup: true }
     );
-    let alternate_auth = if has_backup {
-        format!(r#", {{ alias = "b", env = "{KEY_B_ENV}" }}"#)
+    let provider_source = |id: &str, key: &str, key_env: &str| {
+        format!(
+            r#"
+[providers.{id}]
+type = "{provider_type}"
+base_url = "http://{upstream_addr}/v1"
+default_model = "test"
+auth = {{ type = "api_key", entries = [{{ alias = "{key}", env = "{key_env}" }}] }}
+responses = {{ process = "{process}", streaming = "always" }}
+request_timeout_ms = 5000
+sse_first_frame_timeout_ms = 5000
+[providers.{id}.models.test]
+wire_name = "wire-strict"
+capabilities = ["text"]
+supports_streaming = true
+"#
+        )
+    };
+    let primary_provider = provider_source(provider_id, "a", KEY_A_ENV);
+    let backup_provider = if has_backup {
+        provider_source("backup", "b", KEY_B_ENV)
     } else {
         String::new()
     };
@@ -300,7 +319,7 @@ async fn start(
         format!(
             r#"targets = [
   {{ kind = "provider_model", provider = "{provider_id}", interface = "default", model = "test", key = "a", priority = 2 }},
-  {{ kind = "provider_model", provider = "{provider_id}", interface = "default", model = "test", key = "b", priority = 1 }}
+  {{ kind = "provider_model", provider = "backup", interface = "default", model = "test", key = "b", priority = 1 }}
 ]"#
         )
     } else {
@@ -318,18 +337,8 @@ port = {port}
 routing_group = "default"
 endpoints = ["responses"]
 {execution}
-[providers.{provider_id}]
-type = "{provider_type}"
-base_url = "http://{upstream_addr}/v1"
-default_model = "test"
-auth = {{ type = "api_key", entries = [{{ alias = "a", env = "{KEY_A_ENV}" }}{alternate_auth}] }}
-responses = {{ process = "{process}", streaming = "always" }}
-request_timeout_ms = 5000
-sse_first_frame_timeout_ms = 5000
-[providers.{provider_id}.models.test]
-wire_name = "wire-strict"
-capabilities = ["text"]
-supports_streaming = true
+{primary_provider}
+{backup_provider}
 [route_groups.default.pools.default]
 selection = {{ strategy = "priority" }}
 {targets}
@@ -479,7 +488,7 @@ async fn assert_failed_prefix_reselects_once(relay: bool) {
             model: "wire-strict".to_string(),
             auth_alias,
         }),
-        "each key of the same provider, interface and model must be dispatched exactly once"
+        "each distinct Provider must receive exactly one wire attempt"
     );
     let records = std::fs::read_to_string(records_path).unwrap();
     let terminal_rows = records
@@ -497,13 +506,13 @@ async fn assert_failed_prefix_reselects_once(relay: bool) {
         2,
         "one failed attempt and one completion"
     );
-    let provider_id = if relay { "relay" } else { "primary" };
+    let primary_id = if relay { "relay" } else { "primary" };
     let failed = &terminal_rows[0]["row"];
     let completed = &terminal_rows[1]["row"];
     assert_eq!(failed["request_key"], completed["request_key"]);
-    for (row, event, key) in [
-        (failed, "request.provider_attempt_failed", "a"),
-        (completed, "request.completed", "b"),
+    for (row, event, provider_id, key) in [
+        (failed, "request.provider_attempt_failed", primary_id, "a"),
+        (completed, "request.completed", "backup", "b"),
     ] {
         assert_eq!(row["event_type"], event);
         assert_eq!(row["scope"]["port"], port);
@@ -581,19 +590,22 @@ async fn direct_frame_fault_preserves_upstream_status_and_recovers_or_breaks_tra
             assert!(text.contains("backup-success"), "{text}");
             assert!(text.contains("event: response.completed"), "{text}");
         } else {
-            assert!(!attempts.is_empty());
-            assert!(attempts.iter().all(|alias| *alias == "a"));
+            assert_eq!(attempts, ["a"]);
             assert!(!text.contains("event: response.completed"), "{text}");
             assert!(!text.ends_with("0\r\n\r\n"), "{text}");
         }
-        let rows = std::fs::read_to_string(records_path).unwrap();
-        let failed = rows
+        let records = std::fs::read_to_string(records_path).unwrap();
+        let rows: Vec<_> = records
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .map(|row| row["row"].clone())
+            .collect();
+        let failed = rows
+            .iter()
             .find(|row| row["event_type"] == "request.provider_attempt_failed")
-            .unwrap_or_else(|| panic!("missing Frame failure: {rows}"));
+            .unwrap_or_else(|| panic!("missing Frame failure: {records}"));
         let error = &failed["meta"]["observed_error"];
+        assert_eq!(failed["meta"]["provider_id"], "primary");
         assert_eq!(failed["meta"]["provider_status"], 200);
         assert_eq!(error["external_error_status"], 200);
         assert_eq!(error["internal_code"], "500-220");
@@ -602,13 +614,18 @@ async fn direct_frame_fault_preserves_upstream_status_and_recovers_or_breaks_tra
             "direct_sse_frame_operator_failed"
         );
         assert!(error["cooldown_until_ms"].is_null());
-        if !backup {
+        if backup {
+            let completed = rows
+                .iter()
+                .find(|row| row["event_type"] == "request.completed")
+                .unwrap_or_else(|| panic!("missing backup completion: {records}"));
+            assert_eq!(completed["request_key"], failed["request_key"]);
+            assert_eq!(completed["meta"]["provider_id"], "backup");
+        } else {
             let terminal = rows
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .map(|row| row["row"].clone())
+                .iter()
                 .find(|row| row["event_type"] == "request.failed")
-                .unwrap_or_else(|| panic!("missing terminal failure: {rows}"));
+                .unwrap_or_else(|| panic!("missing terminal failure: {records}"));
             let chain = terminal["meta"]["observed_error"]["chain"]
                 .as_array()
                 .unwrap();

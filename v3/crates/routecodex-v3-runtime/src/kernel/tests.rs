@@ -291,7 +291,13 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
     let V3Error05ExecutionAction::Reselect = result.decision.action else {
         panic!("expected reselection")
     };
-    assert_eq!(failed, std::collections::BTreeMap::from([(key, 1)]));
+    assert_eq!(
+        failed,
+        std::collections::BTreeMap::from([(
+            key,
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        )])
+    );
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     assert_eq!(
         result.event.diagnostic_source.source_kind,
@@ -400,7 +406,10 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     };
     assert_eq!(
         failed_candidates,
-        std::collections::BTreeMap::from([(candidate_key(&selected.candidate), 1)])
+        std::collections::BTreeMap::from([(
+            candidate_key(&selected.candidate),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        )])
     );
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));

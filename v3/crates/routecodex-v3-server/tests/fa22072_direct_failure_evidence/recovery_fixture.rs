@@ -20,8 +20,6 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
 #[path = "recovery_peer.rs"]
@@ -230,38 +228,6 @@ pub(super) async fn post_chat(
     (status, wire, completed)
 }
 
-/// Raw Chat POST for an exhausted transport: it must close without a future
-/// recovery wait.
-pub(super) async fn raw_post_chat(port: u16, body: &Value) -> Vec<u8> {
-    let body = body.to_string();
-    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    socket
-        .write_all(
-            format!(
-                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    socket.flush().await.unwrap();
-    let mut bytes = Vec::new();
-    let result = tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut bytes))
-        .await
-        .expect("exhausted request transport must close without waiting for recovery");
-    if let Err(error) = result {
-        assert!(
-            matches!(
-                error.kind(),
-                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof
-            ),
-            "unexpected read error: {error}"
-        );
-    }
-    bytes
-}
-
 pub(super) fn samples_port_dir(port: u16) -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap())
         .join(".rcc/codex-samples/openai-chat-completions/ports")
@@ -344,6 +310,14 @@ impl HttpCase {
 }
 
 pub(super) async fn start_http_case(server_id: &'static str, entries: &[CasePeer]) -> HttpCase {
+    start_http_case_with_held_peer(server_id, entries, None).await
+}
+
+pub(super) async fn start_http_case_with_held_peer(
+    server_id: &'static str,
+    entries: &[CasePeer],
+    held_peer: Option<&str>,
+) -> HttpCase {
     let order: OrderLog = Arc::new(Mutex::new(Vec::new()));
     let mut peers = Vec::new();
     let mut specs = Vec::new();
@@ -353,7 +327,7 @@ pub(super) async fn start_http_case(server_id: &'static str, entries: &[CasePeer
             listener,
             entry.id,
             entry.reply.clone(),
-            false,
+            held_peer == Some(entry.id),
             order.clone(),
         ));
         specs.push(ProviderSpec {
@@ -364,13 +338,15 @@ pub(super) async fn start_http_case(server_id: &'static str, entries: &[CasePeer
             priority: entry.priority,
         });
     }
-    let handle = spawn_v3_server_aggregate(recovery_manifest(
-        server_id,
-        test_ports::free_port(),
-        &specs,
-    ))
-    .await
-    .unwrap();
+    let mut manifest = recovery_manifest(server_id, test_ports::free_port(), &specs);
+    if held_peer.is_some() {
+        manifest
+            .servers
+            .get_mut(server_id)
+            .unwrap()
+            .http_sse_keepalive_ms = 100;
+    }
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
     let port = handle.listeners[0].addr.port();
     HttpCase {
         port,

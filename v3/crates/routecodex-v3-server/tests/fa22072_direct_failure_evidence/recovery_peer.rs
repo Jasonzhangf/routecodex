@@ -5,7 +5,8 @@
 //! HTTP-client helpers stay in the parent. No live provider, production config
 //! or production API is touched.
 use super::*;
-use tokio::net::TcpListener;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 #[derive(Clone)]
@@ -70,7 +71,7 @@ pub(crate) fn spawn_peer(
             }
             match &reply {
                 PeerReply::HttpError { status, body } => {
-                    write_http_error(&mut socket, *status, body).await
+                    write_http_error(&mut socket, label, *status, body).await
                 }
                 PeerReply::Business { text, wire } => {
                     write_business(&mut socket, &capture, text, wire).await
@@ -101,10 +102,10 @@ fn status_reason(status: u16) -> &'static str {
     }
 }
 
-async fn write_http_error(socket: &mut TcpStream, status: u16, body: &Value) {
+async fn write_http_error(socket: &mut TcpStream, label: &str, status: u16, body: &Value) {
     let body = body.to_string();
     let head = format!(
-        "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\nx-owned-provider: {label}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         status_reason(status),
         body.len()
     );

@@ -899,7 +899,7 @@ targets = [
     }
 
     #[test]
-    fn send_gate_admits_cooled_fallback_when_all_multi_pool_candidates_are_cooled() {
+    fn send_gate_respects_cooldown_when_all_multi_pool_candidates_are_cooled() {
         let source = r#"
 version = 3
 [servers.s]
@@ -1023,7 +1023,7 @@ targets = [
         }
 
         assert!(
-            v3_direct_selected_available_for_send(
+            !v3_direct_selected_available_for_send(
                 &selected,
                 Some(&expanded),
                 &AllCooled,
@@ -1031,7 +1031,7 @@ targets = [
                 &BTreeMap::new(),
                 now_ms,
             ),
-            "when every candidate in a multi-candidate pool is only in automatic cooldown, untried cooled candidate must be admitted"
+            "an all-cooled pool must still honor the selected provider's cooldown"
         );
 
         let mut failed = BTreeMap::new();

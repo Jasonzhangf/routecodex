@@ -1034,8 +1034,8 @@ codex_samples = true
         let text = String::from_utf8_lossy(&raw);
         assert_eq!(
             alpha_after - before_alpha,
-            3,
-            "the exact pin must reach the three-failure floor"
+            1,
+            "the exact pin can dispatch only once"
         );
         assert_eq!(
             beta_after - before_beta,

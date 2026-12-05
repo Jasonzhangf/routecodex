@@ -1839,8 +1839,10 @@ async fn responses_relay_provider_context_error_reselects_next_candidate_before_
         timing.internal.checked_add(timing.external),
         Some(timing.runtime_total)
     );
-    // Request-local exclusion does not put the failed identity in cooldown.
-    assert!(observability.unavailable_candidates.is_empty());
+    assert_eq!(
+        observability.unavailable_candidates,
+        ["limited:default:key1:gpt-5.5:active_key_excluded"]
+    );
     assert_eq!(
         observability
             .usage
@@ -1910,7 +1912,10 @@ async fn responses_relay_provider_response_decode_error_reselects_next_candidate
     assert_eq!(observability.provider_id.as_deref(), Some("minimax"));
     assert_eq!(observability.provider_status, Some(200));
     assert_eq!(observability.attempts, Some(3));
-    assert!(observability.unavailable_candidates.is_empty());
+    assert_eq!(
+        observability.unavailable_candidates,
+        ["limited:default:key1:gpt-5.5:active_key_excluded"]
+    );
     assert_eq!(observability.provider_failure_events.len(), 1);
     let provider_event = &observability.provider_failure_events[0];
     assert_eq!(provider_event.provider_key, "limited:default:key1:gpt-5.5");

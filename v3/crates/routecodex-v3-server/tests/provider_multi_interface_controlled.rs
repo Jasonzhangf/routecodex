@@ -446,7 +446,7 @@ async fn responses_entry_routes_pinned_interfaces_to_independent_endpoints() {
 }
 
 #[tokio::test]
-async fn responses_entry_reselects_sibling_interface_and_preserves_sibling_health() {
+async fn responses_entry_excludes_sibling_interfaces_only_for_the_failed_request() {
     let _guard = TEST_LOCK.lock().await;
     let _home = TestHomeGuard::new();
     let _key = EnvGuard::set(
@@ -503,55 +503,14 @@ async fn responses_entry_reselects_sibling_interface_and_preserves_sibling_healt
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
     let client = reqwest::Client::new();
 
-    let first_response = client
-        .post(&endpoint)
-        .json(&json!({
-            "model": "direct-client",
-            "input": "reselect sibling"
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(first_response.status(), StatusCode::OK);
-    let first_body: Value = first_response.json().await.unwrap();
-    assert_eq!(first_body["output_text"], "direct-interface");
-
-    let failure_capture = tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
-        .await
-        .expect("the failed interface must be attempted")
-        .unwrap();
-    assert_eq!(failure_capture.path, "/v1/responses");
-    let success_capture = tokio::time::timeout(Duration::from_secs(2), success_rx.recv())
-        .await
-        .expect("the sibling interface must receive the reselected request")
-        .unwrap();
-    assert_eq!(success_capture.path, "/v1/responses");
-
-    let pool: Value = client
-        .get(format!(
-            "http://{}/_routecodex/health/cooldown-pool",
-            handle.listeners[0].addr
-        ))
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let entries = pool["entries"].as_array().expect("cooldown entries");
-    assert!(
-        entries.is_empty(),
-        "one recoverable failure stays below the ten-failure threshold: {entries:?}"
-    );
-
-    for index in 1..10 {
+    for index in 0..10 {
         let stream = index == 1;
+        let input = format!("controlled failure {index}");
         let response = client
             .post(&endpoint)
             .json(&json!({
                 "model": "direct-client",
-                "input": format!("controlled failure {index}"),
+                "input": input,
                 "stream": stream
             }))
             .send()
@@ -571,23 +530,26 @@ async fn responses_entry_reselects_sibling_interface_and_preserves_sibling_healt
         let body = response.text().await.unwrap();
         assert!(
             body.contains("direct-interface"),
-            "the sibling interface must preserve business output: {body}"
+            "the distinct fallback must preserve business output: {body}"
         );
 
-        let failure_capture = tokio::time::timeout(Duration::from_secs(2), failure_rx.recv())
-            .await
-            .expect("a separate request may retry a still-eligible interface")
-            .unwrap();
+        let failure_capture = next_provider_capture(&mut failure_rx, "failed interface").await;
         assert_eq!(failure_capture.path, "/v1/responses");
         assert_eq!(
             failure_capture.body["input"][0]["content"][0]["text"],
-            format!("controlled failure {index}")
+            input
         );
-        let success_capture = tokio::time::timeout(Duration::from_secs(2), success_rx.recv())
-            .await
-            .expect("the healthy sibling must serve each request")
-            .unwrap();
-        assert_eq!(success_capture.path, "/v1/responses");
+        let fallback_capture = next_provider_capture(&mut success_rx, "distinct fallback").await;
+        assert_eq!(fallback_capture.path, "/v1/responses");
+        assert_eq!(fallback_capture.body["model"], "wire-fallback");
+        assert_eq!(
+            fallback_capture.body["input"][0]["content"][0]["text"],
+            input
+        );
+        assert!(
+            success_rx.try_recv().is_err(),
+            "the failed request must reach only the distinct fallback"
+        );
         assert!(
             failure_rx.try_recv().is_err(),
             "each request sends to the failed interface only once"
@@ -618,10 +580,29 @@ async fn responses_entry_reselects_sibling_interface_and_preserves_sibling_healt
             }),
             "the successful sibling interface must not inherit failure health: {pool}"
         );
-    }
-    while let Ok(capture) = failure_rx.try_recv() {
-        let is_probe = capture.body["input"][0]["content"][0]["text"] == "ping; reply pong";
-        assert!(is_probe, "unexpected business resend: {capture:?}");
+
+        if index == 0 || index == 9 {
+            let input = format!("search the web for the independent sibling request {index}");
+            let response = client
+                .post(&endpoint)
+                .json(&json!({
+                    "model": "direct-client",
+                    "input": input,
+                    "tools": [{"type": "web_search"}]
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["output_text"], "direct-interface");
+            let sibling = next_provider_capture(&mut success_rx, "independent sibling").await;
+            assert_eq!(sibling.path, "/v1/responses");
+            assert_eq!(sibling.body["model"], "wire-model");
+            assert_eq!(sibling.body["input"][0]["content"][0]["text"], input);
+            assert!(success_rx.try_recv().is_err());
+            assert!(failure_rx.try_recv().is_err());
+        }
     }
 
     handle.shutdown().await;
@@ -1178,19 +1159,41 @@ type = "responses"
 base_url = "http://127.0.0.1:{success_port}/v1"
 responses = {{ process = "chat", streaming = "never" }}
 
+[providers.fallback]
+default_model = "wire-model"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_MULTI_INTERFACE_FAILURE_KEY" }}] }}
+
+[providers.fallback.models.wire-model]
+wire_name = "wire-fallback"
+aliases = ["direct-client"]
+capabilities = ["text", "tools"]
+supports_streaming = true
+
+[providers.fallback.interfaces.default]
+type = "responses"
+base_url = "http://127.0.0.1:{success_port}/v1"
+responses = {{ process = "chat", streaming = "never" }}
+
+[route_groups.controlled.pools.sibling]
+selection = {{ strategy = "priority" }}
+match = {{ precedence = 20, entry_protocol = "responses", required_capabilities = ["web_search"] }}
+targets = [{{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "success", priority = 1 }}]
+
 [route_groups.controlled.pools.direct_client]
 selection = {{ strategy = "priority" }}
 match = {{ precedence = 10, entry_protocol = "responses", required_capabilities = ["thinking"] }}
 targets = [
-  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "failure", priority = 2 }},
-  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "success", priority = 1 }}
+  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "failure", priority = 3 }},
+  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "success", priority = 2 }},
+  {{ kind = "provider_model", provider = "fallback", model = "wire-model", key = "key", interface = "default", priority = 1 }}
 ]
 
 [route_groups.controlled.pools.default]
 selection = {{ strategy = "priority" }}
 targets = [
-  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "failure", priority = 2 }},
-  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "success", priority = 1 }}
+  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "failure", priority = 3 }},
+  {{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "success", priority = 2 }},
+  {{ kind = "provider_model", provider = "fallback", model = "wire-model", key = "key", interface = "default", priority = 1 }}
 ]
 "#,
         hub_v1_declaration = hub_v1_declaration,
