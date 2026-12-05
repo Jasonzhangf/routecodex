@@ -16131,26 +16131,34 @@ async fn namespace_public_upstream(
         .unwrap();
     let tools = namespace_public_provider_tools(&body);
     let collision = check_collision_namespace_attempt(&body, &tools);
-    if let Some(dotted) = tools.iter().find(|tool| tool["description"] == "NS_DECL:call_ns_dotted_flat") {
+    if let Some(dotted) = tools
+        .iter()
+        .find(|tool| tool["description"] == "NS_DECL:call_ns_dotted_flat")
+    {
         let name = namespace_public_tool_wire_name(dotted);
         let history = body["input"].as_array().unwrap();
         let binding_ok = name == Some("probe_lookup_1")
             && match body["tool_choice"].as_str() {
                 Some("none") => {
-                    history.iter().any(|item| item["type"] == "function_call"
-                        && item["call_id"] == "call_ns_dotted_flat"
-                        && item["name"] == "probe_lookup_1"
-                        && item["arguments"] == "{\"probe\":1}")
-                        && history.iter().any(|item| item["type"] == "function_call_output"
+                    history.iter().any(|item| {
+                        item["type"] == "function_call"
                             && item["call_id"] == "call_ns_dotted_flat"
-                            && item["output"] == "{\"handled\":\"probe.lookup\",\"read_only\":true}")
+                            && item["name"] == "probe_lookup_1"
+                            && item["arguments"] == "{\"probe\":1}"
+                    }) && history.iter().any(|item| {
+                        item["type"] == "function_call_output"
+                            && item["call_id"] == "call_ns_dotted_flat"
+                            && item["output"] == "{\"handled\":\"probe.lookup\",\"read_only\":true}"
+                    })
                 }
                 _ => body["tool_choice"]["name"] == "probe_lookup_1",
             };
         if !binding_ok {
             return Response::builder()
                 .status(StatusCode::BAD_REQUEST)
-                .body(Body::from("invalid flat function binding or paired history"))
+                .body(Body::from(
+                    "invalid flat function binding or paired history",
+                ))
                 .unwrap();
         }
     }
@@ -16670,7 +16678,8 @@ async fn run_namespace_public_case(
     let expected_namespace =
         (!case.expected_namespace.is_empty()).then_some(case.expected_namespace);
     assert_eq!(
-        call.get("namespace").and_then(Value::as_str), expected_namespace,
+        call.get("namespace").and_then(Value::as_str),
+        expected_namespace,
         "[{}] client identity namespace: {call}; client_wire={wire}",
         case.label
     );
@@ -16698,8 +16707,7 @@ async fn run_namespace_public_case(
 
     let mut output = json!({"handled": call["name"], "read_only": true});
     if case.call_id == COLLISION_CALL {
-        let arguments: Value =
-            serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
         output["result"] = json!(arguments["probe"].as_i64().unwrap() + 41);
     }
     let output_text = output.to_string();
@@ -16993,9 +17001,10 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
         });
         if discover {
             let discovered = nested_request["input"][0]["tools"].clone();
-            nested_request["tools"].as_array_mut().unwrap().push(
-                json!({"type":"tool_search","execution":"client"}),
-            );
+            nested_request["tools"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"tool_search","execution":"client"}));
             nested_request["input"].as_array_mut().unwrap().splice(0..0, [
                 json!({"type":"tool_search_call","call_id":"search_nested","execution":"client","status":"completed","arguments":{"query":"fixture leaf"}}),
                 json!({"type":"tool_search_output","call_id":"search_nested","execution":"client","status":"completed","tools":discovered})
