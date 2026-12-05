@@ -716,6 +716,9 @@ fn project_responses_direct_standard_request(
     let namespace_registry =
         NamespaceToolIdentityRegistry::from_request(&request_body, &protocol_id)
             .and_then(|mut registry| {
+                if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses {
+                    registry.bind_responses_flat_function_names(&request_body);
+                }
                 if provider_protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
                     && (matches!(
                         profile,

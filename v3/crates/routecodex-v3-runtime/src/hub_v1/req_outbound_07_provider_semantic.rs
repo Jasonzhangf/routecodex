@@ -115,7 +115,7 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
     selected: &routecodex_v3_target::V3TargetCandidate,
 ) -> Result<V3HubReqOutbound07StandardProjection, String> {
     let mut drops = Vec::new();
-    let namespace_registry = NamespaceToolIdentityRegistry::from_request(
+    let mut namespace_registry = NamespaceToolIdentityRegistry::from_request(
         governed_payload,
         &provider_protocol_compat_id(provider_protocol),
     )?;
@@ -185,6 +185,9 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
         transport_intent,
     );
     if provider_protocol == V3HubProviderWireProtocol::Responses {
+        if entry_protocol == V3HubEntryProtocol::Responses {
+            namespace_registry.bind_responses_flat_function_names(governed_payload);
+        }
         namespace_registry.project_request(&mut provider_protocol_payload, "openai-responses")?;
     }
     if entry_protocol == V3HubEntryProtocol::Responses {
