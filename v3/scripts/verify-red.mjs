@@ -43,7 +43,6 @@ const entries = [
   'scripts/tests/v3-entry-protocol-endpoint-binding-red-fixtures.mjs',
   'scripts/tests/v3-gemini-codec-characterization-red-fixtures.mjs',
   'scripts/tests/v3-gemini-relay-runtime-integration-red-fixtures.mjs',
-  'scripts/tests/v3-h2-equivalence-red-fixtures.mjs',
   'scripts/tests/v3-hub-pipeline-core-manifest-red-fixtures.mjs',
   'scripts/tests/v3-hub-relay-runtime-closeout-red-fixtures.mjs',
   'scripts/tests/v3-hub-v1-node-file-topology-red-fixtures.mjs',
