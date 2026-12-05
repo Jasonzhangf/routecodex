@@ -152,7 +152,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
                         // provider-health 失败。
                         if !done_seen {
                             done_seen = true;
-                            pending.push_back((b"data: [DONE]\n\n".to_vec(), false));
+                            pending.push_back((crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(), false));
                         }
                         return match pending.pop_front() {
                             Some((frame, _terminal)) => Some((
@@ -240,7 +240,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
                                 if data == "[DONE]" {
                                     transducer.finish()?;
                                     done_seen = true;
-                                    pending.push_back((b"data: [DONE]\n\n".to_vec(), false));
+                                    pending.push_back((crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(), false));
                                     continue;
                                 }
                                 if done_seen {
@@ -445,7 +445,7 @@ fn project_gemini_sse_as_openai_chat_stream(
                 append_chunk(chunk);
             }
 
-            frames.push(b"data: [DONE]\n\n".to_vec());
+            frames.push(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel());
             Ok(frames)
         })
         .flat_map(|result: Result<Vec<Vec<u8>>, String>| {

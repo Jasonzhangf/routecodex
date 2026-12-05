@@ -695,7 +695,7 @@ fn project_sse_stream(
                     // provider 可在 [DONE] 前关闭流；客户端协议仍必须收到终止帧。
                     if !state.seen_done {
                         state.seen_done = true;
-                        state.pending.push_back(Ok(b"data: [DONE]\n\n".to_vec()));
+                        state.pending.push_back(Ok(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel()));
                     }
                     // Provider success is committed by Runtime only after complete
                     // governance and sealing; the codec reports protocol facts.
@@ -808,7 +808,9 @@ fn enqueue_sse_client_chunks(
                 return Err("OpenAI Chat SSE emitted [DONE] before terminal finish_reason".into());
             }
             state.seen_done = true;
-            state.pending.push_back(Ok(b"data: [DONE]\n\n".to_vec()));
+            state.pending.push_back(Ok(
+                crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+            ));
             continue;
         }
         if object.has_data() && !object.is_json_valid() {
@@ -1092,7 +1094,7 @@ fn project_responses_sse_as_openai_chat_stream(
                             if event_type == "response.completed"
                                 || event_type == "response.incomplete"
                             {
-                                pending.push_back(b"data: [DONE]\n\n".to_vec());
+                                pending.push_back(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel());
                                 done_seen = true;
                             }
                         }
