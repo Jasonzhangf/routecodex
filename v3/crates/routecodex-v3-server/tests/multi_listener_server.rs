@@ -608,10 +608,6 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
                 );
             } else {
                 assert_eq!(compact.unwrap().status(), StatusCode::BAD_REQUEST);
-                // Compact failures retry to the floor before projecting.
-                for _ in 1..3 {
-                    compact_upstream.try_recv().expect("compact retry capture");
-                }
             }
             let compact_capture = compact_upstream
                 .try_recv()
@@ -972,14 +968,13 @@ async fn responses_active_key_turn_limit_preserves_failure_and_compact_boundarie
                 assert_eq!(pool["held"][0]["auth_alias"], "key");
             }
         }
-        // One exhausted request contributes three failures. Compact success
-        // must reset that streak before the fourth failure holds the key.
-        let response = compact("compact-failure").send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // Prime three independent failures, then let success reset the streak.
         for _ in 0..3 {
+            let response = compact("compact-failure").send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert!(compact_upstream.try_recv().is_ok());
+            assert!(compact_upstream.try_recv().is_err());
         }
-        assert!(compact_upstream.try_recv().is_err());
         let completed: Value = compact("compact-success")
             .send()
             .await
@@ -1033,9 +1028,7 @@ async fn responses_active_key_turn_limit_preserves_failure_and_compact_boundarie
         assert!(fallback.try_recv().is_ok());
         let response = compact("compact-failure").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        for _ in 0..3 {
-            assert!(compact_upstream.try_recv().is_ok());
-        }
+        assert!(compact_upstream.try_recv().is_ok());
         assert!(compact_upstream.try_recv().is_err());
         let status: Value = client
             .get(format!("{base}/_routecodex/selection/active-keys"))

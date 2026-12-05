@@ -2617,7 +2617,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         ),
     )
     .await
-    .expect("three failures per candidate and retry backoff must remain bounded")
+    .expect("one attempt per Provider must remain bounded")
     .expect("the exhausted request must still return its internal typed exhaustion projection");
     assert_ne!(
         first.status, 200,
@@ -2654,7 +2654,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         Some("HTTP_503"),
         "the real upstream HTTP status owns the external link code; the body remains diagnostic evidence",
     );
-    assert_eq!(external.provider_id.as_deref(), Some(primary.as_str()));
+    assert_eq!(external.provider_id.as_deref(), Some(secondary.as_str()));
     assert!(
         external
             .message
@@ -2670,35 +2670,17 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     );
     assert!(
         secondary_availability.available && secondary_availability.blocked_scopes.is_empty(),
-        "non-final single failure must not cool sibling health: {secondary_availability:?}"
+        "the only eligible Provider stays health-neutral: {secondary_availability:?}"
     );
     {
         let first_captures = transport.captures.lock().unwrap();
-        assert_eq!(first_captures.len(), 6);
+        assert_eq!(first_captures.len(), 1, "the primary trial is still pending");
         assert_eq!(first_captures[0].0, secondary);
         assert_eq!(
             first_captures[0].1,
             "http://secondary.invalid/v1/chat/completions"
         );
         assert_eq!(first_captures[0].2["model"], "chat-wire-model");
-        assert_eq!(
-            first_captures
-                .iter()
-                .map(|capture| capture.0.as_str())
-                .collect::<Vec<_>>(),
-            [
-                secondary.as_str(),
-                secondary.as_str(),
-                secondary.as_str(),
-                primary.as_str(),
-                primary.as_str(),
-                primary.as_str()
-            ]
-        );
-        for capture in &first_captures[3..] {
-            assert_eq!(capture.1, format!("{base_url}/chat/completions"));
-            assert_eq!(capture.2["model"], "chat-wire-model");
-        }
     }
 
     let deadline = provider_health
@@ -2707,8 +2689,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         .expect("probe deadline readable")
         .expect("failed probe retains its recovery deadline");
     let now = probe_now_ms();
-    // Candidate retries can outlast the independent probe cadence. A deadline
-    // that is already due does not require another wait.
+    // A deadline already due does not require another wait.
     tokio::time::sleep(Duration::from_millis(deadline.saturating_sub(now) + 50)).await;
     let due_probe_listener = listener.clone();
     let due_probe_server = tokio::spawn(async move {
@@ -2796,10 +2777,10 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     .expect("a restored provider must not hang a fresh request")
     .expect("a restored provider must serve the fresh request");
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 7);
-    assert_eq!(captures[6].0, primary);
-    assert_eq!(captures[6].1, format!("{base_url}/chat/completions"));
-    assert_eq!(captures[6].2["model"], "chat-wire-model");
+    assert_eq!(captures.len(), 2);
+    assert_eq!(captures[1].0, primary);
+    assert_eq!(captures[1].1, format!("{base_url}/chat/completions"));
+    assert_eq!(captures[1].2["model"], "chat-wire-model");
     drop(captures);
     assert_eq!(recovered.status, 200);
     assert!(recovered.error_chain.is_none());

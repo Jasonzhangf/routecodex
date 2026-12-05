@@ -618,7 +618,7 @@ async fn unsent_reselection_uses_current_window() {
 }
 
 #[tokio::test]
-async fn stale_failed_tail_retry_excludes_a_across_declarations_and_sends_b() {
+async fn failed_tail_excludes_the_provider_across_declarations() {
     use routecodex_v3_runtime::*;
     let _home = LOCK.lock().await;
     let pools = r#"
@@ -721,8 +721,20 @@ targets=[{kind="provider_model",provider="controlled",model="wire",key="A",prior
     let calls = entry.calls();
     entry.stop().await;
     assert!(transitioned.load(Ordering::SeqCst));
-    assert_eq!(calls, ["A", "B"]);
-    assert_eq!(result.client_payload.status, 200);
+    // Both declarations belong to controlled. The failed A business attempt
+    // excludes that Provider for this request, including its unsent B account.
+    assert_eq!(calls, ["A"]);
+    let Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+        witness,
+    )) = result.terminal_disposition
+    else {
+        panic!("the exhausted request must retain its actual A HTTP witness");
+    };
+    assert_eq!(witness.status(), 503);
+    assert_eq!(
+        witness.body(),
+        json!({"error":{"message":"ordinary controlled upstream failure alias=A status=503","type":"server_error"}}).to_string().as_bytes()
+    );
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -901,8 +913,8 @@ async fn handoff(relay_first: bool, successor: Successor) {
         request_id: raw.request_id.clone(),
         payload: raw.body.clone(),
     };
-    entry.script("A", &[Outcome::Http(503); 3]);
-    entry.script("B", &[Outcome::Truncated; 3]);
+    entry.script("A", &[Outcome::Http(503)]);
+    entry.script("B", &[Outcome::Truncated]);
     enum Output {
         Direct(V3ResponsesDirectRuntimeOutput),
         Relay(V3ResponsesRelayRuntimeOutput),
@@ -922,8 +934,8 @@ async fn handoff(relay_first: bool, successor: Successor) {
             shared(),&manifest,raw.clone(),register_responses_direct_hooks(),&debug,NOW).await;
         Output::Direct(first)
     };
-    // The three-failure floor can cross protocol boundaries more than once.
-    // Drive every handoff with the same accumulated request control.
+    // A failed business attempt excludes its Provider across protocol handoffs.
+    // Carry actual-attempt evidence into the different Provider's dispatch.
     let mut held = false;
     let (terminal, source) = loop {
         output = match output {
@@ -980,7 +992,8 @@ async fn handoff(relay_first: bool, successor: Successor) {
     entry.stop().await;
     match successor {
         Successor::Held => {
-            assert_eq!(calls, ["A", "A", "A"]);
+            assert!(held, "the different Provider must be selected before its hold");
+            assert_eq!(calls, ["A"]);
             let Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) = terminal else {
                 panic!("unqualified actual A after handoff: {terminal:?}, {source:?}");
             };
@@ -992,7 +1005,7 @@ async fn handoff(relay_first: bool, successor: Successor) {
             assert_eq!(witness.body(),json!({"error":{"message":"ordinary controlled upstream failure alias=A status=503","type":"server_error"}}).to_string().as_bytes());
         }
         Successor::Truncated => {
-            assert_eq!(calls, ["A", "B", "A", "B", "A", "B"]);
+            assert_eq!(calls, ["A", "B"]);
             assert!(
                 matches!(
                     terminal,
@@ -1005,7 +1018,7 @@ async fn handoff(relay_first: bool, successor: Successor) {
             );
         }
         Successor::MissingAuth => {
-            assert_eq!(calls, ["A", "A", "A"]);
+            assert_eq!(calls, ["A"]);
             assert!(!matches!(
                 terminal,
                 Some(V3ProviderTerminalDisposition::ExternalHttp(_))
@@ -1052,12 +1065,12 @@ async fn later_actual_handoff_truncation_breaks_the_client_transport() {
                 .await
                 .unwrap(),
         );
-        entry.script("A", &[Outcome::Http(503); 3]);
-        entry.script("B", &[Outcome::Truncated; 3]);
+        entry.script("A", &[Outcome::Http(503)]);
+        entry.script("B", &[Outcome::Truncated]);
         let client = entry.send("actual-truncation", json!("handoff")).await;
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(calls, ["A", "B", "A", "B", "A", "B"]);
+        assert_eq!(calls, ["A", "B"]);
         let error = client.expect_err("actual B truncation must break the client transport");
         assert!(
             !error.is_timeout() && (error.is_request() || error.is_body() || error.is_decode()),
@@ -1173,13 +1186,9 @@ async fn final_trial(provider: &'static str, endpoint: &str, payload: Value) {
     assert_eq!(all_calls, ["A"; 4]);
     assert_eq!(held, [0; 3]);
     assert_eq!(final_queue["pools"][0]["held"][0]["auth_alias"], "A");
-    for field in ["until_ms", "kind", "reason"] {
+    for field in ["until_ms", "kind", "reason", "failure_count"] {
         assert_eq!(after[field], before[field], "{field}");
     }
-    assert_eq!(
-        after["failure_count"].as_u64(),
-        Some(before["failure_count"].as_u64().unwrap() + 1)
-    );
     let response = response.expect("complete failed trial projects HTTP");
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(response
@@ -1280,8 +1289,8 @@ async fn server_skipped_retry(protocol: &'static str) {
         .get_mut("wire")
         .unwrap()
         .availability = Some(availability);
-    // The first six post-response observations cover failure settlement and the
-    // active retry decision. The next selection observes the closed model window.
+    // Provider-wide exclusion skips another business attempt independently of
+    // whether later scheduling observations close the model window.
     select_direct_entry(&mut entry, protocol);
     let clock = Arc::new(WindowClock {
         upstream: entry.state.clone(),
@@ -1308,7 +1317,6 @@ async fn server_skipped_retry(protocol: &'static str) {
     let calls = entry.calls();
     entry.stop().await;
     assert_eq!(calls, ["A"], "{protocol}");
-    assert!(clock.observations.load(Ordering::SeqCst) >= clock.close_at);
     let response = response.expect("skipped retry projects the complete final HTTP witness");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(response

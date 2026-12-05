@@ -1431,8 +1431,8 @@ async fn complete_final_provider_http_502_preserves_status_and_body() {
         }
     }
     assert_eq!(
-        attempts, 3,
-        "a complete upstream HTTP error retries up to 3 attempts on the last candidate before projecting"
+        attempts, 1,
+        "the only Provider's complete HTTP error projects after one attempt"
     );
     std::env::remove_var(KEY_ENV);
 }
@@ -10934,8 +10934,8 @@ fn attempt_wire(content_type: &str, text: &str, closeout: bool) -> String {
     }
 }
 
-fn assert_provider_declares_exec_command(request: &Value) {
-    assert_eq!(request["model"], "wire-test", "{request}");
+fn assert_provider_declares_exec_command(request: &Value, model: &str) {
+    assert_eq!(request["model"], model, "{request}");
     let tools = request["tools"]
         .as_array()
         .expect("provider-bound Responses request must carry tools");
@@ -11032,21 +11032,16 @@ async fn assert_markup_recovery(
     forbidden: &[&str],
     red_id: &str,
 ) {
-    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret-b");
     for (content_type, closeout) in [("application/json", false), ("text/event-stream", true)] {
         let options = EntryOptions {
             attempt_bodies: vec![
                 attempt_wire(content_type, first_text, closeout),
                 attempt_wire(content_type, recovered_text, closeout),
             ],
-            auth_entries: vec![
-                ("first-key".to_string(), KEY_ENV.to_string()),
-                ("second-key".to_string(), RECOVERY_KEY_ENV.to_string()),
-            ],
-            capture_headers: true,
+            two_provider_route: true,
             ..EntryOptions::default()
         };
-        let (endpoint, handle, mut captures, headers, shutdown) = start_entry_configured(
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
             "responses",
             mode,
             StatusCode::OK,
@@ -11055,26 +11050,19 @@ async fn assert_markup_recovery(
             options,
         )
         .await;
-        let mut headers = headers.expect("recovery fixture must capture provider auth headers");
         let consumed =
-            consume_response(post_exec_command_request(&client(), &endpoint, "test.test").await)
+            consume_response(post_exec_command_request(&client(), &endpoint, "router-test").await)
                 .await;
         let first = recv_attempt(&mut captures).await;
         let second = recv_attempt(&mut captures).await;
         let third = captures.try_recv().ok();
-        let first_auth = headers.try_recv().expect("first candidate auth captured");
-        let second_auth = headers.try_recv().expect("second candidate auth captured");
         stop_entry(handle, shutdown).await;
 
-        assert_provider_declares_exec_command(&first);
-        assert_provider_declares_exec_command(&second);
+        assert_provider_declares_exec_command(&first, "wire-test");
+        assert_provider_declares_exec_command(&second, "wire-independent");
         assert!(
             third.is_none(),
             "{red_id} {content_type}: exactly two eligible attempts: {third:?}"
-        );
-        assert_ne!(
-            first_auth, second_auth,
-            "{red_id} {content_type}: the second attempt must use the next eligible key"
         );
         assert!(
             consumed.transport_error.is_none(),
@@ -11093,7 +11081,6 @@ async fn assert_markup_recovery(
         assert_no_native_or_attempted_tool(&consumed.body);
         assert_no_error_payload(&consumed.body);
     }
-    std::env::remove_var(RECOVERY_KEY_ENV);
 }
 
 /// Stable RED public ID (JSON + SSE upstream): recognized unharvestable tool
@@ -12520,47 +12507,34 @@ async fn responses_direct_sole_dsml_label_recovers_empty_attempt_json_and_sse() 
 async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
     let _guard = TEST_LOCK.lock().await;
     std::env::set_var(KEY_ENV, "controlled-secret");
-    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret-b");
     const MARKUP: &str = "must-never-be-delivered\n<|DSML|tool_calls>\n<|exec_command\">";
     for (content_type, closeout) in [("application/json", false), ("text/event-stream", false)] {
+        let failed_wire = attempt_wire(content_type, MARKUP, closeout);
         let options = EntryOptions {
-            auth_entries: vec![
-                ("first-key".to_string(), KEY_ENV.to_string()),
-                ("second-key".to_string(), RECOVERY_KEY_ENV.to_string()),
-            ],
-            capture_headers: true,
+            two_provider_route: true,
+            attempt_bodies: vec![failed_wire.clone(), failed_wire],
             ..EntryOptions::default()
         };
-        let (endpoint, handle, mut captures, headers, shutdown) = start_entry_configured(
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
             "responses",
             "direct",
             StatusCode::OK,
             content_type,
-            attempt_wire(content_type, MARKUP, closeout),
+            attempt_wire(content_type, "independent ok", true),
             options,
         )
         .await;
-        let mut headers = headers.expect("exhaustion fixture must capture provider auth headers");
         let consumed =
-            consume_response(post_exec_command_request(&client(), &endpoint, "test.test").await)
+            consume_response(post_exec_command_request(&client(), &endpoint, "router-test").await)
                 .await;
         let first = recv_attempt(&mut captures).await;
         let second = recv_attempt(&mut captures).await;
-        for _ in 0..4 {
-            assert_provider_declares_exec_command(&recv_attempt(&mut captures).await);
-        }
         let extra = captures.try_recv().ok();
-        let first_auth = headers.try_recv().expect("first candidate auth captured");
-        let second_auth = headers.try_recv().expect("second candidate auth captured");
-        assert_provider_declares_exec_command(&first);
-        assert_provider_declares_exec_command(&second);
+        assert_provider_declares_exec_command(&first, "wire-test");
+        assert_provider_declares_exec_command(&second, "wire-independent");
         assert!(
             extra.is_none(),
-            "{content_type}: exactly three failures per candidate: {extra:?}"
-        );
-        assert_ne!(
-            first_auth, second_auth,
-            "{content_type}: the first two attempts use distinct candidate identities"
+            "{content_type}: exactly one failure per Provider: {extra:?}"
         );
         assert!(
             consumed.transport_error.is_some(),
@@ -12587,21 +12561,22 @@ async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
 
         // The listener and an unrelated pinned identity remain healthy after
         // the exhausted request.
-        let independent =
-            successful_body(post_request(&client(), &endpoint, "independent.test").await).await;
+        let (independent_type, independent) =
+            successful_transfer(post_request(&client(), &endpoint, "independent.test").await).await;
         assert_one_attempt(&mut captures, "wire-independent").await;
-        let payloads = events(&independent);
-        let terminal = payloads
-            .iter()
-            .find(|event| event["type"] == "response.completed")
-            .expect("independent request completes after exhaustion");
-        assert_eq!(
-            terminal["response"]["output"],
-            text_response("independent ok")["output"]
-        );
         stop_entry(handle, shutdown).await;
+        let terminal = if independent_type.starts_with("text/event-stream") {
+            events(&independent)
+                .into_iter()
+                .find(|event| event["type"] == "response.completed")
+                .expect("independent request completes after exhaustion")["response"]
+                .clone()
+        } else {
+            serde_json::from_str(&independent).unwrap()
+        };
+        assert_eq!(terminal["status"], "completed");
+        assert_eq!(terminal["output"], text_response("independent ok")["output"]);
     }
-    std::env::remove_var(RECOVERY_KEY_ENV);
     std::env::remove_var(KEY_ENV);
 }
 

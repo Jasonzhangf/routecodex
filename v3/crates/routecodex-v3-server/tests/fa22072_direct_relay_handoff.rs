@@ -1112,22 +1112,20 @@ codex_samples = true
             let marker = format!("OWNED_DIRECT_RELAY_EXHAUSTION_STREAM_{stream}");
             let raw = raw_post_chat(port, &chat_request(&marker, stream, "auto")).await;
             let alpha_ready =
-                wait_for_capture_count(&alpha_captures, 3, Duration::from_secs(2)).await;
+                wait_for_capture_count(&alpha_captures, 1, Duration::from_secs(2)).await;
             let beta_ready =
-                wait_for_capture_count(&beta_captures, 3, Duration::from_secs(2)).await;
+                wait_for_capture_count(&beta_captures, 1, Duration::from_secs(2)).await;
             if !alpha_ready || !beta_ready {
                 controls.push(format!(
-                    "stream={stream}: expected A3/B3 exhaustion attempts, got A={} B={}",
+                    "stream={stream}: expected one exhaustion attempt per Provider, got A={} B={}",
                     alpha_captures.lock().await.len(),
                     beta_captures.lock().await.len()
                 ));
             }
             let observed_order = order.lock().await.clone();
-            if observed_order.as_slice()
-                != ["alpha", "beta", "alpha", "beta", "alpha", "beta"].as_slice()
-            {
+            if observed_order.as_slice() != ["alpha", "beta"].as_slice() {
                 controls.push(format!(
-                "stream={stream}: exhaustion must rotate each identity to three failures, got {observed_order:?}"
+                    "stream={stream}: exhaustion must try each eligible Provider once, got {observed_order:?}"
             ));
             }
             let text = String::from_utf8_lossy(&raw);

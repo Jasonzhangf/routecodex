@@ -497,9 +497,9 @@ async fn final_provider_error_stays_health_neutral_and_terminal() {
     )
     .await
     .expect(
-        "a final eligible Gemini provider failure must terminate after the three-failure floor",
+        "a final eligible Gemini Provider failure must terminate after one failed attempt",
     );
-    assert_eq!(output.provider_failure_attempts.len(), 3);
+    assert_eq!(output.provider_failure_attempts.len(), 1);
     assert!(output
         .provider_failure_attempts
         .iter()

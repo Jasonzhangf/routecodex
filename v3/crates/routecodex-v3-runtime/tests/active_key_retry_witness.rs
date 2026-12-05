@@ -6,19 +6,16 @@ use routecodex_v3_config::{
 use routecodex_v3_error::{V3ProviderFailureSessionScope, V3ProviderTerminalDisposition};
 use routecodex_v3_runtime::*;
 use routecodex_v3_target::{
-    V3ActiveKeyEpisode, V3ActiveKeyFailureFeedback, V3ActiveKeyIdentity, V3ActiveKeyScope,
+    V3ActiveKeyEpisode, V3ActiveKeyIdentity, V3ActiveKeyScope,
     V3ActiveKeySelectionState,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
-use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FIRST: &[u8] = b"{\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"actual A first\"}}";
-const SECOND: &[u8] = b"{\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"actual A second\"}}";
+const SECOND: &[u8] = b"{\"error\":{\"type\":\"server_error\",\"code\":\"server_error\",\"message\":\"actual B\"}}";
 
 #[derive(Debug, Clone, Copy)]
 enum Entry {
@@ -69,36 +66,27 @@ fn episode(keys: &V3ActiveKeySelectionState) -> V3ActiveKeyEpisode {
     episode
 }
 
-#[derive(Debug)]
-struct FourthFailureClock {
-    transition_read: Option<usize>,
-    keys: Arc<V3ActiveKeySelectionState>,
-    armed: AtomicBool,
-    reads: AtomicUsize,
-    pending: Mutex<Option<V3ActiveKeyEpisode>>,
-    transition: Mutex<Option<(Option<usize>, V3ActiveKeyFailureFeedback)>>,
-}
-impl FourthFailureClock {
-    fn finish_sibling(&self, read: Option<usize>) {
-        if let Some(mut sibling) = self.pending.lock().unwrap().take() {
-            let feedback = self.keys.record_delivery_failure(&mut sibling).unwrap();
-            *self.transition.lock().unwrap() = Some((read, feedback));
-        }
-    }
-}
-impl V3ProviderHealthObservationClock for FourthFailureClock {
-    fn now_epoch_ms(&self) -> u64 {
-        if self.armed.load(Ordering::SeqCst) {
-            let read = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
-            if Some(read) == self.transition_read {
-                self.finish_sibling(Some(read));
-            }
-        }
-        1_800_000_000_000
-    }
-}
-
-fn manifest(port: u16, action: &str, mode: &str, protocol: &str) -> V3Config05ManifestPublished {
+fn manifest(port: u16, action: &str, mode: &str, protocol: &str, fallback: bool) -> V3Config05ManifestPublished {
+    let successor = if fallback {
+        format!(r#"
+[providers.successor]
+type = "{protocol}"
+base_url = "http://127.0.0.1:{port}/v1"
+default_model = "wire"
+auth = {{type="api_key",entries=[{{alias="B",api_key="witness-test-B"}}]}}
+[providers.successor.models.wire]
+wire_name = "wire"
+capabilities = ["text", "tools"]
+"#)
+    } else {
+        String::new()
+    };
+    let (member, target) = if fallback {
+        (r#", {provider="successor",alias="B"}"#,
+         r#", {kind="provider_model",provider="successor",model="wire",key="B",priority=1}"#)
+    } else {
+        ("", "")
+    };
     let source = format!(
         r#"
 version = 3
@@ -120,10 +108,11 @@ auth = {{type="api_key",entries=[{{alias="A",api_key="witness-test-A"}}]}}
 [providers.witness.models.wire]
 wire_name = "wire"
 capabilities = ["text", "tools"]
+{successor}
 [route_groups.witness.pools.default]
 selection = {{strategy="active_queue"}}
-active_keys = {{members=[{{provider="witness",alias="A"}}],retries=1,on_failure="{action}"}}
-targets = [{{kind="provider_model",provider="witness",model="wire",key="A",priority=1}}]
+active_keys = {{members=[{{provider="witness",alias="A"}}{member}],retries=1,on_failure="{action}"}}
+targets = [{{kind="provider_model",provider="witness",model="wire",key="A",priority=1}}{target}]
 "#
     );
     compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
@@ -134,7 +123,6 @@ async fn execute(
     manifest: &V3Config05ManifestPublished,
     health: &V3ResponsesRelayProviderHealthHandle,
     keys: Arc<V3ActiveKeySelectionState>,
-    clock: Arc<FourthFailureClock>,
 ) -> Option<V3ProviderTerminalDisposition> {
     let session = V3ProviderFailureSessionScope::new("witness", "witness", "subject").unwrap();
     match entry {
@@ -143,9 +131,8 @@ async fn execute(
                 "subject".into(),"exec".into(),"POST".into(),"/v1/chat/completions".into(),json!({"model":"client","messages":[{"role":"user","content":"hello"}]}));
             raw.port=Some(5555);
             raw.pipeline_id=Some("subject".into());
-            let sink: V3RuntimeProviderFailureEventSink=Arc::new(move |_,_|clock.finish_sibling(None));
             execute_v3_direct_runtime_kernel_core_with_active_keys::<V3ChatDirectCodec,_>((),manifest,raw,default_responses_transport(),
-                health.runtime_health(),1_800_000_000_000,false,Some(&sink),None,Some(keys)).await.terminal_disposition
+                health.runtime_health(),1_800_000_000_000,false,None,None,Some(keys)).await.terminal_disposition
         }
         Entry::Direct => {
             let mut raw = build_v3_server_03_http_request_raw(
@@ -155,9 +142,7 @@ async fn execute(
             raw.port = Some(5555);
             raw.pipeline_id = Some("subject".into());
             let shared = V3ResponsesDirectRuntimeSharedState::new(health.runtime_health())
-                .with_active_keys(Some(keys)).with_provider_failure_event_sink(Some(Arc::new(move |_, _| {
-                    clock.finish_sibling(None);
-                })));
+                .with_active_keys(Some(keys));
             let result = execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug(
                 shared, manifest, raw, register_responses_direct_hooks(),
                 &routecodex_v3_debug::V3DebugRuntime::new(Default::default()).unwrap(), 1_800_000_000_000
@@ -180,14 +165,28 @@ async fn execute(
 }
 
 async fn verify(entry: Entry, scenario: Scenario) {
+    let singleton = matches!(scenario, Scenario::SkipRetry | Scenario::TailRetry);
     let keys = Arc::new(V3ActiveKeySelectionState::default());
+    let mut members = vec![V3ActiveKeyMember {
+        provider: "witness".into(),
+        alias: "A".into(),
+    }];
+    let mut identities = vec![identity()];
+    if !singleton {
+        members.push(V3ActiveKeyMember {
+            provider: "successor".into(),
+            alias: "B".into(),
+        });
+        identities.push(V3ActiveKeyIdentity {
+            provider_id: "successor".into(),
+            auth_alias: "B".into(),
+            ..identity()
+        });
+    }
     keys.configure(
         scope(),
         V3ActiveKeyPolicy {
-            members: vec![V3ActiveKeyMember {
-                provider: "witness".into(),
-                alias: "A".into(),
-            }],
+            members,
             retries: 1,
             on_failure: if scenario == Scenario::TailRetry {
                 V3ActiveKeyFailureAction::Tail
@@ -196,47 +195,21 @@ async fn verify(entry: Entry, scenario: Scenario) {
             },
         },
         V3SelectionStrategy::ActiveQueue,
-        &[identity()],
+        &identities,
     )
     .unwrap();
-    let skipped = matches!(scenario, Scenario::SkipRetry | Scenario::TailRetry);
-    let pending = if skipped {
-        // Direct's sink and relay tail dispatch run after failure accounting.
-        // The relay hold scenario runs before accounting instead.
-        let prior_failures = if matches!(entry, Entry::Direct | Entry::ChatDirect)
-            || scenario == Scenario::TailRetry
-        {
-            2
-        } else {
-            3
-        };
-        for _ in 0..prior_failures {
+    if singleton {
+        // Three previous independent request failures seed the fourth
+        // transition without requiring a same-request provider retry.
+        for _ in 0..3 {
             keys.record_delivery_failure(&mut episode(&keys)).unwrap();
         }
-        Some(episode(&keys))
-    } else {
-        None
-    };
-    let clock = Arc::new(FourthFailureClock {
-        transition_read: match (entry, scenario) {
-            (Entry::Direct | Entry::ChatDirect, _) => None,
-            // Revalidation of the pending failed retry, after its episode has
-            // counted the third failure. Earlier reads precede accounting.
-            (_, Scenario::TailRetry) => Some(7),
-            _ => Some(2),
-        },
-        keys: keys.clone(),
-        armed: AtomicBool::new(false),
-        reads: AtomicUsize::new(0),
-        pending: Mutex::new(pending),
-        transition: Mutex::new(None),
-    });
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     assert!(![4444, 7777].contains(&addr.port()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let server_calls = calls.clone();
-    let server_clock = clock.clone();
     let task = tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -268,9 +241,6 @@ async fn verify(entry: Entry, scenario: Scenario) {
                 calls.push(request);
                 calls.len()
             };
-            if count == 1 {
-                server_clock.armed.store(true, Ordering::SeqCst);
-            }
             if count >= 2 && scenario == Scenario::SecondTransport {
                 continue;
             }
@@ -278,7 +248,8 @@ async fn verify(entry: Entry, scenario: Scenario) {
             let status = if count == 1 { 503 } else { 502 };
             let length =
                 body.len() + usize::from(count >= 2 && scenario == Scenario::SecondTruncated) * 100;
-            let head = format!("HTTP/1.1 {status} Server Error\r\ncontent-type: application/json\r\nx-f4-witness: actual-A-{count}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+            let alias = if count == 1 { "A" } else { "B" };
+            let head = format!("HTTP/1.1 {status} Server Error\r\ncontent-type: application/json\r\nx-f4-witness: actual-{alias}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
             socket.write_all(head.as_bytes()).await.unwrap();
             socket.write_all(body).await.unwrap();
             socket.shutdown().await.unwrap();
@@ -303,13 +274,13 @@ async fn verify(entry: Entry, scenario: Scenario) {
         },
         mode,
         protocol,
+        !singleton,
     );
     let health = V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest)
-        .with_observation_clock(clock.clone())
         .with_active_keys(Some(keys.clone()));
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        execute(entry, &manifest, &health, keys.clone(), clock.clone()),
+        execute(entry, &manifest, &health, keys.clone()),
     )
     .await;
     task.abort();
@@ -319,17 +290,17 @@ async fn verify(entry: Entry, scenario: Scenario) {
         .expect("owned upstream socket released");
     drop(closed);
     eprintln!("fixture upstream closed: {addr}; entry={entry:?}; scenario={scenario:?}");
-    let output = output.unwrap_or_else(|error| panic!("bounded Runtime consumer completes: {error}; {entry:?} {scenario:?}; calls={}; reads={}; transition={:?}", calls.lock().unwrap().len(), clock.reads.load(Ordering::SeqCst), clock.transition.lock().unwrap()));
+    let output = output.expect("bounded Runtime consumer must complete");
     let calls = calls.lock().unwrap();
     assert_eq!(
         calls.len(),
-        if skipped { 1 } else { 4 },
+        if singleton { 1 } else { 2 },
         "{entry:?} {scenario:?}"
     );
-    for request in calls.iter() {
+    for (request, alias) in calls.iter().zip(["a", "b"]) {
         assert!(request
             .to_ascii_lowercase()
-            .contains("authorization: bearer witness-test-a"));
+            .contains(&format!("authorization: bearer witness-test-{alias}")));
         let prefix = if matches!(entry, Entry::ChatDirect) {
             "POST /v1/chat/completions "
         } else {
@@ -338,36 +309,17 @@ async fn verify(entry: Entry, scenario: Scenario) {
         assert!(request.starts_with(prefix), "{request}");
         assert!(request.contains("\"model\":\"wire\""));
     }
-    if skipped {
-        let feedback = clock
-            .transition
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("sibling fourth failure ran");
-        assert_eq!(feedback.0, clock.transition_read);
-        assert!(
-            feedback.1.applied && feedback.1.transitioned,
-            "{entry:?} {scenario:?}: {feedback:?}"
-        );
-        assert_eq!(feedback.1.consecutive_failures, 4);
-        assert_eq!(
-            keys.snapshot(&scope()).unwrap().held.contains(&identity()),
-            scenario == Scenario::SkipRetry
-        );
-    } else {
-        assert!(clock.transition.lock().unwrap().is_none());
-        assert!(
-            keys.snapshot(&scope()).unwrap().held.contains(&identity()),
-            "four dispatched failures must hold the active key"
-        );
-    }
+    assert_eq!(
+        keys.snapshot(&scope()).unwrap().held.contains(&identity()),
+        scenario == Scenario::SkipRetry,
+        "{entry:?} {scenario:?}"
+    );
     match scenario {
         Scenario::SkipRetry | Scenario::TailRetry | Scenario::SecondHttp => {
             let Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) = output else {
                 panic!("{entry:?} {scenario:?}: complete final HTTP error must qualify for projection: {output:?}");
             };
-            let first = skipped;
+            let first = singleton;
             assert_eq!(witness.status(), if first { 503 } else { 502 });
             assert_eq!(witness.body(), if first { FIRST } else { SECOND });
             assert_eq!(witness.body_read_failure(), None);
@@ -375,7 +327,7 @@ async fn verify(entry: Entry, scenario: Scenario) {
                 .headers()
                 .iter()
                 .any(|(name, value)| name == "x-f4-witness"
-                    && value == if first { b"actual-A-1" } else { b"actual-A-4" }));
+                    && value == if first { b"actual-A" } else { b"actual-B" }));
         }
         _ => assert!(
             !matches!(

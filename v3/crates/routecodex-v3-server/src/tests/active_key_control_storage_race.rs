@@ -65,7 +65,7 @@ fn prepared_publication_survives_another_owners_prefix_prune() {
         ));
         crate::active_key_control::set_storage_boundary_observer(None);
         let companion = shorter.control;
-        let business = runtime.block_on(shorter.business());
+        let business = runtime.block_on(shorter.hold_a_and_request());
         let status = runtime.block_on(shorter.status());
         let release = runtime.block_on(shorter.release("default"));
         let after = runtime.block_on(shorter.status());

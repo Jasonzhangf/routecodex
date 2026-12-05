@@ -94,7 +94,6 @@ fn v3_direct_selected_available_for_send(
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyResult {
-    business_trial_failed: bool,
     decision: V3Error05ExecutionDecision,
     retry_selected: Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
     event: Option<V3RuntimeProviderFailureObservation>,
@@ -401,7 +400,6 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
             V3Error05ExecutionAction::Reselect
         ));
         V3DirectProviderFailurePolicyResult {
-            business_trial_failed: false,
             decision,
             retry_selected: None,
             event: Some(V3RuntimeProviderFailureObservation {
@@ -1208,10 +1206,7 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_d
     let (Some(active_keys), Some(episode)) = (active_keys, episode) else {
         return Ok(result);
     };
-    use routecodex_v3_error::{
-        classify_v3_active_key_failure, plan_v3_active_key_recovery, V3ActiveKeyFailureClass,
-        V3ActiveKeyRecoveryAction,
-    };
+    use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
     let class = classify_v3_active_key_failure(&original_source, dispatched);
     if class == V3ActiveKeyFailureClass::Neutral {
         episode.cancel();
@@ -1227,50 +1222,9 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_d
             selected,
             feedback.durability_error,
         );
-    let failed_key = candidate_key(&selected.candidate);
-    let prior_count = state.failed_candidates.remove(&failed_key);
-    let now_epoch_ms = v3_direct_selection_now_ms(context.provider_health).map_err(|error| {
-        direct_policy_failure(
-            &original_source,
-            "V3Target10ConcreteProviderSelected",
-            error,
-        )
-    })?;
-    let eligible = !result.business_trial_failed
-        && !feedback.stale
-        && !feedback.transitioned
-        && !(selected.route.estimated_history_turns.is_some()
-            && context.provider_health.provider_blocked_until_compact(
-                context.failure_session_scope,
-                &selected.candidate.provider_id,
-            ))
-        && active_keys.selection_current(&episode.selection)
-        && V3TargetInterpreter::candidate_admitted(&selected.candidate, now_epoch_ms)
-        && v3_direct_selected_available_for_send(
-            selected,
-            context.expanded,
-            context.availability,
-            context.provider_health,
-            state.failed_candidates,
-            now_epoch_ms,
-        );
-    let action = plan_v3_active_key_recovery(class, episode.can_retry(eligible));
-    if action == V3ActiveKeyRecoveryAction::RetrySelectedActiveKey {
-        result.decision.action = V3Error05ExecutionAction::Reselect;
-        result.retry_selected = Some(Box::new(selected.clone()));
-        return Ok(result);
-    }
     active_keys.close_failure(episode).map_err(|error| {
         direct_policy_failure(&original_source, "V3ActiveKeyEpisodeClosed", error)
     })?;
-    if let Some(count) = prior_count {
-        state.failed_candidates.insert(failed_key, count);
-    } else {
-        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
-            state.failed_candidates,
-            failed_key,
-        );
-    }
     // Target must make the next active selection with its typed context.
     result.retry_selected = None;
     Ok(result)
@@ -1372,7 +1326,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             false,
         )?;
         return Ok(V3DirectProviderFailurePolicyResult {
-            business_trial_failed: false,
             decision,
             retry_selected: None,
             event: None,
@@ -1447,22 +1400,11 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         ));
     };
     let expanded_candidates = Some(&expanded.candidates);
-    crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
+    crate::provider_failure_runtime_policy::exclude_failed_provider(
+        expanded,
+        &selected.candidate.provider_id,
         state.failed_candidates,
-        failed_key.clone(),
     );
-    if session_turn_limit_rejected {
-        for candidate in expanded_candidates
-            .into_iter()
-            .flatten()
-            .filter(|candidate| candidate.provider_id == selected.candidate.provider_id)
-        {
-            state.failed_candidates.insert(
-                candidate_key(candidate),
-                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-            );
-        }
-    }
     let mut failed_with_current = state.failed_candidates.clone();
     if ordinary_request {
         for candidate in expanded_candidates
@@ -1655,7 +1597,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             Some(0),
         ));
         return Ok(V3DirectProviderFailurePolicyResult {
-            business_trial_failed: trial_failed,
             decision,
             retry_selected: retry_alternative.map(Box::new),
             event,
@@ -1697,7 +1638,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         Some(0),
     ));
     Ok(V3DirectProviderFailurePolicyResult {
-        business_trial_failed: trial_failed,
         decision,
         retry_selected: None,
         event,

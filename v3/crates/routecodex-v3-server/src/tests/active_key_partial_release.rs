@@ -35,8 +35,14 @@ fn releasing_one_listener_closes_its_control_and_preserves_its_peer() {
         let business_closed = closed(fixture.business).await;
         let selected_control_closed = closed(selected_control).await;
         let selected_record_removed = read_control_bytes(&selected_paths).is_none();
-        let peer_business = response(client().post(format!("http://{bind}:{peer_port}/v1/responses"))
-            .json(&json!({"model":"client","input":"ordinary text"}))).await;
+        let peer_client = client();
+        let peer_url = format!("http://{bind}:{peer_port}/v1/responses");
+        let peer_request = || response(peer_client.post(&peer_url)
+            .json(&json!({"model":"client","input":"ordinary text"})));
+        for _ in 0..4 {
+            assert_eq!(peer_request().await.unwrap().0, 500);
+        }
+        let peer_business = peer_request().await;
         let peer_status = response(client().get(format!("http://{}/api/routes/active-keys?server_id=peer",fixture.admin))).await;
         let peer_group = peer_status.as_ref().ok().map(|v|v.1["pools"][0]["routing_group_id"].clone()).unwrap_or(Value::Null);
         let peer_release = response(client().post(format!("http://{}/api/routes/active-keys/release",fixture.admin))
