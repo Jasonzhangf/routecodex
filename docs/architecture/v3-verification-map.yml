@@ -1560,7 +1560,7 @@ features:
     requirement: routecodex-active-key-queue v3
     command: npm run test:v3-active-key-selection
     test_design: docs/design/v3-active-key-selection.md
-    failure_mode: Sticky fourth-failure retry and reselection preserve each caller request's identity headers and the selected alias credential for Responses HTTP providers in Direct and Relay. The cross-protocol Chat case retains its header exclusion, queue order, fresh-session assignment and inactive-account boundary.
+    failure_mode: Four failed requests advance the active-key queue for the next request. Reselection preserves each caller request's identity headers and the selected alias credential for Responses HTTP providers in Direct and Relay. The cross-protocol Chat case retains its header exclusion, queue order, fresh-session assignment and inactive-account boundary.
     test_ids:
     - active_queue_success_retains_head_and_excludes_inactive_alias
     - fourth_recoverable_failure_reselects_and_next_request_keeps_b
@@ -2817,7 +2817,8 @@ features:
   - OpenAI Chat provider SSE keeps same-id and id-less deltas attached to the active call for their wire index, while ordinary parallel indices remain distinct
   - OpenAI Chat provider SSE reattaches a previously seen tool_call id to its original materialized call after the same wire index is reused, while preserving cross-index duplicate ids for Resp03 rejection
   - provider-request dry-run uses the shared no-network transport terminal effect for Responses Relay and Anthropic Messages Relay
-  - Responses Relay last default retries exactly twice with fixed 5s delay and projects on the third failure
+  - Responses Relay excludes the failed Provider for the current request. The successor's outbound projection binds the dotted tool declaration and call history to its wire alias and restores the original tool name for execution and paired follow-up.
+  - When the last eligible Provider fails, only the final complete external HTTP witness may be projected under the client commitment rule.
   - provider/client payloads do not leak session metadata_center resource or routecodex control fields
   required_gates:
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling a83b3ce_relay_local_response_decode_failure_tries_next_eligible_candidate_at_public_entry -- --exact
