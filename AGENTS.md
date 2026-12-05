@@ -224,8 +224,6 @@ candidate to its owner for a scoped fix and a fresh review instead of an admin
 merge.
 
 Before merge, a newer `origin/main` or any candidate change invalidates only
-
-Before merge, a newer `origin/main` or any candidate change invalidates only
 evidence whose bound inputs changed. Record the new candidate under the same
 bug ID and rerun affected gates and E2E. The independent review covers the
 tested changes; do not reuse results for changed behavior. Before external
