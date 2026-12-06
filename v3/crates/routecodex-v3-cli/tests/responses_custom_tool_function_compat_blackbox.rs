@@ -1845,6 +1845,7 @@ async fn responses_custom_tool_function_compat_rejects_malformed_provider_sse_pu
             "malformed provider SSE must break the client transport without a readable body; got status={status} body={body}"
         ),
         Err(error) => {
+            assert!(!error.is_timeout(), "listener left the client body open: {error}");
             assert!(
                 error.is_body() || error.is_decode(),
                 "malformed provider SSE must break the client body transport instead of returning success: {error}"
@@ -1853,8 +1854,8 @@ async fn responses_custom_tool_function_compat_rejects_malformed_provider_sse_pu
     }
     assert_eq!(
         responses.lock().await.len(),
-        3,
-        "malformed provider SSE must reach the three-failure floor before exhaustion"
+        1,
+        "a malformed Provider stream must exhaust that Provider in one attempt"
     );
     assert!(rejections.lock().await.is_empty());
     server.shutdown().await;
