@@ -171,7 +171,7 @@ impl ResponsesTransport for DirectTransportFailureWithoutResponse {
 }
 
 #[tokio::test]
-async fn direct_generic_provider_http_400_reselects_untried_sibling_model() {
+async fn direct_generic_provider_http_400_exhausts_provider_family() {
     let routing_group = "direct_provider_compat_sibling";
     let manifest = scoped_test_manifest(provider_compat_sibling_manifest(), routing_group);
     let raw = V3Server03HttpRequestRaw {
@@ -209,19 +209,22 @@ async fn direct_generic_provider_http_400_reselects_untried_sibling_model() {
     .await;
 
     assert!(
-        output.node_trace.contains(&"V3TargetLocalReselected"),
-        "generic provider HTTP 400 must preserve the untried sibling: {output:?}"
+        !output.node_trace.contains(&"V3TargetLocalReselected"),
+        "the sibling model belongs to the same Provider: {output:?}"
     );
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        2,
-        "one failed model and one successful sibling attempt: {output:?}"
+        1,
+        "the request must dispatch only the first model: {output:?}"
     );
     assert!(
-        output.error_chain.is_none(),
-        "successful sibling must complete without a terminal error: {output:?}"
+        output.error_chain.is_some(),
+        "the terminal attempt retains its typed error: {output:?}"
     );
-    assert_eq!(output.client_payload.status, 200);
+    assert!(matches!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) if witness.status() == 400
+    ));
 }
 
 struct DirectSecondProviderSuccessTransport {
@@ -394,21 +397,17 @@ async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_with
         crate::register_responses_direct_hooks(),
         &transport,
     );
-    // The last HTTP400 records exact identity health, ends this request
-    // transport immediately, and stays out of the client.
     let output = execution.await;
-    assert_eq!(transport.sends.load(Ordering::SeqCst), 3);
-    // Capacity admission is removed, so there is no process-shared lease snapshot here.
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        3,
-        "generic provider HTTP 400 must retry up to 3 attempts on the last candidate: {output:?}"
+        1,
+        "generic provider HTTP 400 exhausts the sole Provider: {output:?}"
     );
-    assert_eq!(output.observability.as_ref().and_then(|value| value.attempts), Some(3),
+    assert_eq!(output.observability.as_ref().and_then(|value| value.attempts), Some(1),
         "exhaustion must preserve its completed provider attempts: {output:?}");
     assert!(matches!(output.terminal_disposition, Some(V3ProviderTerminalDisposition::ProjectExternalHttp(ref witness))
         if witness.status() == 400 && String::from_utf8_lossy(witness.body()).contains("prompt is too long")),
-        "the complete final provider400 stays internal for diagnostics: {output:?}");
+        "the complete final provider 400 stays available for client projection: {output:?}");
     assert!(
         output.error_chain.is_some(),
         "generic provider HTTP 400 exhaustion must retain its internal error: {output:?}"
@@ -475,8 +474,8 @@ async fn direct_transport_failure_without_response_records_exact_identity_observ
 
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        3,
-        "a response-less transport failure must retry up to 3 attempts on the last candidate: {output:?}"
+        1,
+        "a response-less transport failure exhausts the sole Provider: {output:?}"
     );
     let observation = output
         .observability

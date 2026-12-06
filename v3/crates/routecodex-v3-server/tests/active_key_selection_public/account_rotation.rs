@@ -37,7 +37,19 @@ const ROUTES: &str = r#"
 targets = [{kind="provider_model",provider="controlled",model="wire",priority=1,weight=1}]
 "#;
 
+const FALLBACK_ROUTES: &str = r#"
+[route_groups.active_public.pools.default]
+targets = [
+  {kind="provider_model",provider="controlled",model="wire",priority=2,weight=1},
+  {kind="provider_model",provider="fallback",model="wire",priority=1,weight=1},
+]
+"#;
+
 async fn start_rotation(protocol: &str, options: &str) -> Entry {
+    start_rotation_with_fallback(protocol, options, false).await
+}
+
+async fn start_rotation_with_fallback(protocol: &str, options: &str, fallback: bool) -> Entry {
     Entry::start_with_protocol_and_pools_mode(
         "priority",
         0,
@@ -48,14 +60,37 @@ async fn start_rotation(protocol: &str, options: &str) -> Entry {
             "responses"
         },
         &[],
-        Some(ROUTES),
+        Some(if fallback { FALLBACK_ROUTES } else { ROUTES }),
         protocol == "responses_relay",
         FixtureOptions {
             provider: options,
+            fallback_provider: fallback,
             ..FixtureOptions::default()
         },
     )
     .await
+}
+
+#[tokio::test]
+async fn failed_provider_does_not_use_another_account_in_the_same_request() {
+    let _home = LOCK.lock().await;
+    for protocol in ["responses", "responses_relay", "openai_chat"] {
+        let entry = start_rotation(
+            protocol,
+            r#"account_rotation = { members = ["A", "B", "C"] }"#,
+        )
+        .await;
+        entry.script("A", &[Outcome::Account(403, "permission_error")]);
+        let failed = entry.send("provider-failure", json!("one request")).await;
+        let after_failure = entry.calls();
+        let next = entry.request("independent-request").await;
+        let calls = entry.calls();
+        entry.stop().await;
+
+        assert_eq!(after_failure, ["A"], "{protocol}: {failed:?}");
+        assert_eq!(text(&next), "B", "{protocol}");
+        assert_eq!(calls, ["A", "B"], "{protocol}");
+    }
 }
 
 #[tokio::test]
@@ -115,6 +150,44 @@ async fn responses_dry_run_previews_a_rotated_provider_without_sending() {
 }
 
 #[tokio::test]
+async fn failed_provider_switches_to_a_different_provider() {
+    let _home = LOCK.lock().await;
+    let routes = r#"
+[route_groups.active_public.pools.default]
+targets = [
+  {kind="provider_model",provider="controlled",model="wire",priority=2,weight=1},
+  {kind="provider_model",provider="fallback",model="wire",priority=1,weight=1},
+]
+"#;
+    for relay in paths() {
+        for status in [400, 403, 502] {
+            let entry = Entry::start_with_protocol_and_pools_mode(
+                "priority",
+                0,
+                "tail",
+                "responses",
+                &[],
+                Some(routes),
+                relay,
+                FixtureOptions {
+                    provider: r#"account_rotation = { members = ["A", "B"] }"#,
+                    fallback_provider: true,
+                    ..FixtureOptions::default()
+                },
+            )
+            .await;
+            entry.script("A", &[Outcome::Http(status)]);
+            let result = entry.request("provider-failover").await;
+            let calls = entry.calls();
+            entry.stop().await;
+
+            assert_eq!(text(&result), "C", "relay={relay} status={status}");
+            assert_eq!(calls, ["A", "C"], "relay={relay} status={status}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn responses_direct_business_without_rotation_state_does_not_send() {
     use routecodex_v3_runtime::{
         build_v3_server_03_http_request_raw,
@@ -170,7 +243,7 @@ async fn responses_direct_business_without_rotation_state_does_not_send() {
 }
 
 #[tokio::test]
-async fn first_account_failure_switches_routed_and_explicit_requests() {
+async fn first_account_failure_advances_fresh_routed_and_explicit_requests() {
     let _home = LOCK.lock().await;
     for protocol in ["responses", "responses_relay", "openai_chat"] {
         let entry =
@@ -178,7 +251,9 @@ async fn first_account_failure_switches_routed_and_explicit_requests() {
 
         let initial = entry.request("rotate-initial").await;
         entry.script("A", &[Outcome::Account(401, "invalid_api_key")]);
-        let recovered = entry.request("rotate-recovery").await;
+        let failed = entry.send("rotate-failure", json!("account failure")).await;
+        let after_failure = entry.calls();
+        let recovered = entry.request("rotate-independent").await;
         let preview: Value = reqwest::Client::new()
             .post(format!(
                 "{}/_routecodex/diagnostics/virtual-router/dry-run",
@@ -200,6 +275,8 @@ async fn first_account_failure_switches_routed_and_explicit_requests() {
         let calls = entry.calls();
         entry.stop().await;
 
+        assert_eq!(failed.unwrap().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(after_failure, ["A", "A"]);
         assert_eq!(text(&initial), "A");
         assert_eq!(text(&recovered), "B");
         assert_eq!(preview["diagnostics"]["decision"]["selectedAuthAlias"], "B");
@@ -247,7 +324,7 @@ async fn request_failure_keeps_the_current_account() {
 }
 
 #[tokio::test]
-async fn upstream_header_timeout_advances_to_the_next_account() {
+async fn upstream_header_timeout_advances_the_next_independent_request() {
     let _home = LOCK.lock().await;
     let entry = start_rotation(
         "responses",
@@ -257,13 +334,17 @@ sse_first_frame_timeout_ms = 100"#,
     )
     .await;
     entry.script("A", &[Outcome::Slow]);
-    let recovered = entry.request("rotation-upstream-unreachable").await;
+    let failed = entry
+        .send("rotation-upstream-unreachable", json!("timeout"))
+        .await;
+    let after_failure = entry.calls();
     let fresh = entry.request("rotation-after-timeout").await;
     let calls = entry.calls();
     entry.stop().await;
-    assert_eq!(text(&recovered), "B");
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(after_failure, ["A"]);
     assert_eq!(text(&fresh), "B");
-    assert_eq!(calls, ["A", "B", "B"]);
+    assert_eq!(calls, ["A", "B"]);
 }
 
 #[tokio::test]
@@ -286,7 +367,11 @@ async fn a_late_success_cannot_return_the_current_account_to_the_previous_one() 
         tokio::spawn(async move { entry.request("rotation-old-inflight").await })
     };
     gate.entered().await;
-    let switched = entry.request("rotation-switch-while-inflight").await;
+    let failed = entry
+        .send("rotation-switch-while-inflight", json!("rotate account"))
+        .await;
+    let after_failure = entry.calls();
+    let switched = entry.request("rotation-independent-while-inflight").await;
     gate.release();
     let old = old.await.unwrap();
     let fresh = entry.request("rotation-after-late-success").await;
@@ -296,6 +381,8 @@ async fn a_late_success_cannot_return_the_current_account_to_the_previous_one() 
         .expect("only the test owns the entry")
         .stop()
         .await;
+    assert_eq!(failed.unwrap().0, StatusCode::UNAUTHORIZED);
+    assert_eq!(after_failure, ["A", "A"]);
     assert_eq!(text(&old), "A");
     assert_eq!(text(&switched), "B");
     assert_eq!(text(&fresh), "B");
@@ -306,8 +393,12 @@ async fn a_late_success_cannot_return_the_current_account_to_the_previous_one() 
 async fn an_upstream_stream_disconnect_reselects_without_committing_the_failed_attempt() {
     let _home = LOCK.lock().await;
     for protocol in ["responses", "responses_relay"] {
-        let entry =
-            start_rotation(protocol, r#"account_rotation = { members = ["A", "B"] }"#).await;
+        let entry = start_rotation_with_fallback(
+            protocol,
+            r#"account_rotation = { members = ["A", "B"] }"#,
+            true,
+        )
+        .await;
         entry.script("A", &[Outcome::SseDisconnect]);
         let response = reqwest::Client::new()
             .post(format!("{}/v1/responses", entry.base))
@@ -327,7 +418,11 @@ async fn an_upstream_stream_disconnect_reselects_without_committing_the_failed_a
             !response.contains("discarded-attempt"),
             "{protocol}: {response}"
         );
-        assert_eq!(calls, ["A", "B"], "{protocol}");
+        assert!(
+            response.contains("\"text\":\"C\""),
+            "{protocol}: {response}"
+        );
+        assert_eq!(calls, ["A", "C"], "{protocol}");
     }
 }
 
@@ -386,7 +481,11 @@ async fn account_rotation_is_shared_across_routes_and_isolated_between_listeners
     entry.manifest.servers.insert(second.id.clone(), second);
     entry.restart_fixture().await;
     entry.script("A", &[Outcome::Account(401, "invalid_api_key")]);
-    let recovered = entry.request("shared-rotation-trigger").await;
+    let failed = entry
+        .send("shared-rotation-trigger", json!("rotate account"))
+        .await;
+    let after_failure = entry.calls();
+    let recovered = entry.request("shared-rotation-independent").await;
     let alternate = entry
         .send(
             "shared-rotation-alternate",
@@ -415,6 +514,8 @@ async fn account_rotation_is_shared_across_routes_and_isolated_between_listeners
     let calls = entry.state.script.lock().unwrap().calls.clone();
     entry.stop().await;
     wait_for_listener_close(second_port).await;
+    assert_eq!(failed.unwrap().0, StatusCode::UNAUTHORIZED);
+    assert_eq!(after_failure, ["A"]);
     assert_eq!(text(&recovered), "B");
     assert_eq!(text(&alternate.1), "B");
     assert_eq!(text(&restricted.1), "B");
@@ -514,13 +615,12 @@ async fn a_stale_websocket_selection_rebuilds_the_request_before_sending_a_frame
         .expect("only the test owns the entry")
         .stop()
         .await;
-    assert_eq!(switched.0, StatusCode::OK);
-    assert_eq!(text(&switched.1), "B");
+    assert_eq!(switched.0, StatusCode::UNAUTHORIZED);
     assert_eq!(fresh.0, StatusCode::OK);
     assert_eq!(text(&fresh.1), "B");
     assert_eq!(
         http_calls,
-        ["A", "B"],
+        ["A"],
         "stale WebSocket attempt does not cross back to HTTP"
     );
 }
@@ -565,12 +665,13 @@ fn add_websocket_route(entry: &mut Entry, addr: std::net::SocketAddr, key: Optio
 }
 
 #[tokio::test]
-async fn websocket_connection_refusal_switches_to_the_next_account() {
+async fn websocket_connection_refusal_switches_provider_and_advances_fresh_requests() {
     let _home = LOCK.lock().await;
     let address = ([127, 0, 0, 1], test_ports::free_port()).into();
-    let mut entry = start_rotation(
+    let mut entry = start_rotation_with_fallback(
         "responses",
         r#"account_rotation = { members = ["A", "B"] }"#,
+        true,
     )
     .await;
     add_websocket_route(&mut entry, address, Some("A"));
@@ -583,9 +684,9 @@ async fn websocket_connection_refusal_switches_to_the_next_account() {
     entry.stop().await;
     let (status, body) = recovered.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(text(&body), "B");
+    assert_eq!(text(&body), "C");
     assert_eq!(text(&next), "B");
-    assert_eq!(calls, ["B", "B"]);
+    assert_eq!(calls, ["C", "B"]);
 }
 
 #[tokio::test]
@@ -730,9 +831,10 @@ async fn websocket_business_io_distinguishes_a_reset_from_an_invalid_frame() {
                 socket.get_mut().write_all(&[0x8b, 0x00]).await.unwrap();
             }
         });
-        let mut entry = start_rotation(
+        let mut entry = start_rotation_with_fallback(
             "responses",
             r#"account_rotation = { members = ["A", "B"] }"#,
+            true,
         )
         .await;
         add_websocket_route(&mut entry, address, Some("A"));
@@ -750,18 +852,20 @@ async fn websocket_business_io_distinguishes_a_reset_from_an_invalid_frame() {
         let next = entry.request("after-websocket-frame").await;
         let calls = entry.calls();
         entry.stop().await;
+        let recovered = recovered.expect("the different Provider completes the request");
         if reset {
-            let recovered = recovered.expect("B completes the accepted stream");
             assert!(recovered.contains("response.completed"), "{recovered}");
+            assert!(recovered.contains("\"text\":\"C\""), "{recovered}");
             assert!(
                 !recovered.contains("discarded-websocket-attempt"),
                 "{recovered}"
             );
             assert_eq!(text(&next), "B");
-            assert_eq!(calls, ["B", "B"]);
+            assert_eq!(calls, ["C", "B"]);
         } else {
+            assert_eq!(text(&recovered), "C");
             assert_eq!(text(&next), "A");
-            assert!(calls.iter().all(|alias| alias == "A"), "{calls:?}");
+            assert_eq!(calls, ["C", "A"]);
         }
     }
 }
@@ -792,9 +896,10 @@ async fn websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiti
                     .await
                     .unwrap();
             });
-            let mut entry = start_rotation(
+            let mut entry = start_rotation_with_fallback(
                 "responses",
                 r#"account_rotation = { members = ["A", "B"] }"#,
+                true,
             )
             .await;
             add_websocket_route(&mut entry, address, Some("A"));
@@ -812,17 +917,18 @@ async fn websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiti
             let next = entry.request("after-websocket-account-event").await;
             let calls = entry.calls();
             entry.stop().await;
+            let body = body.expect("the different Provider completes the original request");
+            if stream {
+                assert!(body.contains("response.completed"), "{body}");
+                assert!(body.contains("\"text\":\"C\""), "{body}");
+            } else {
+                assert_eq!(text(&body), "C");
+            }
             if code == "insufficient_quota" {
-                let body = body.expect("B completes the original request after A's quota failure");
-                if stream {
-                    assert!(body.contains("response.completed"), "{body}");
-                } else {
-                    assert_eq!(text(&body), "B");
-                }
-                assert_eq!(calls, ["B", "B"]);
+                assert_eq!(calls, ["C", "B"]);
                 assert_eq!(text(&next), "B");
             } else {
-                assert!(calls.iter().all(|alias| alias == "A"), "{calls:?}");
+                assert_eq!(calls, ["C", "A"]);
                 assert_eq!(text(&next), "A");
             }
         }
@@ -888,7 +994,13 @@ async fn a_reselected_websocket_account_reconnects_after_a_failed_reused_send() 
     let recovered = entry
         .send("reused-websocket-reset", long_input("hit-reset-socket"))
         .await;
+    let after_failure = entry.calls();
+    let independent = entry.request("independent-after-reused-reset").await;
     entry.script("B", &[Outcome::Account(401, "invalid_api_key")]);
+    let failed_b = entry
+        .send("rotate-back-after-b-failure", json!("rotate back"))
+        .await;
+    let before_reconnect = entry.calls();
     let wrapped = entry
         .send(
             "rotate-back-to-websocket",
@@ -899,7 +1011,11 @@ async fn a_reselected_websocket_account_reconnects_after_a_failed_reused_send() 
     entry.stop().await;
     let observed = tokio::time::timeout(Duration::from_secs(5), upstream).await;
     assert_eq!(text(&first.unwrap().1), "A");
-    assert_eq!(text(&recovered.unwrap().1), "B");
+    assert!(recovered.is_err(), "{recovered:?}");
+    assert!(after_failure.is_empty(), "{after_failure:?}");
+    assert_eq!(text(&independent), "B");
+    assert_eq!(failed_b.unwrap().0, StatusCode::UNAUTHORIZED);
+    assert_eq!(before_reconnect, ["B", "B"]);
     assert_eq!(text(&wrapped.unwrap().1), "A");
     observed
         .expect("A made a fresh WebSocket connection")
@@ -920,27 +1036,10 @@ fn websocket_completed(id: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_stale_websocket_selection_preserves_the_previous_http_failure() {
-    use futures_util::StreamExt;
-    use tokio::sync::oneshot;
+async fn a_failed_provider_skips_its_websocket_interface_and_preserves_the_http_failure() {
     let _home = LOCK.lock().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (connecting, observed) = oneshot::channel();
-    let (release, allow_upgrade) = oneshot::channel();
-    let upstream = tokio::spawn(async move {
-        let (io, _) = listener.accept().await.unwrap();
-        let mut handshake_byte = [0];
-        assert_eq!(io.peek(&mut handshake_byte).await.unwrap(), 1);
-        connecting.send(()).unwrap();
-        allow_upgrade.await.unwrap();
-        let mut socket = accept_hdr_async(io, AccountUpgrade::B).await.unwrap();
-        if let Ok(Some(Ok(frame))) =
-            tokio::time::timeout(Duration::from_millis(200), socket.next()).await
-        {
-            assert!(!frame.is_text() && !frame.is_binary(), "{frame:?}");
-        }
-    });
     let mut entry = start_rotation(
         "responses",
         r#"account_rotation = { members = ["A", "B"] }"#,
@@ -963,36 +1062,23 @@ async fn a_stale_websocket_selection_preserves_the_previous_http_failure() {
         .push(first);
     entry.restart_fixture().await;
     entry.script("A", &[Outcome::Http(503)]);
-    let entry = Arc::new(entry);
-    let pending = {
-        let entry = Arc::clone(&entry);
-        tokio::spawn(async move {
-            entry
-                .send("http-witness-before-stale-websocket", websocket_input())
-                .await
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(5), observed)
-        .await
-        .expect("B starts a handshake after A's HTTP failure")
-        .unwrap();
-    entry.script("B", &[Outcome::Account(401, "invalid_api_key")]);
-    let switched = entry.request("advance-back-to-a").await;
-    release.send(()).unwrap();
-    let terminal = tokio::time::timeout(Duration::from_secs(5), pending)
-        .await
-        .expect("the first request settles after the stale selection")
-        .unwrap()
-        .unwrap();
-    upstream.await.unwrap();
-    let calls = entry.calls();
-    Arc::try_unwrap(entry)
-        .ok()
-        .expect("only the test owns the entry")
-        .stop()
+    let terminal = entry
+        .send("http-failure-before-websocket", websocket_input())
         .await;
-    assert_eq!(text(&switched), "A");
-    assert_eq!(calls, ["A", "B", "A"]);
-    assert_eq!(terminal.0, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(terminal.1.contains("alias=A status=503"), "{}", terminal.1);
+    let sibling_handshake =
+        tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+    let after_failure = entry.calls();
+    let independent = entry.request("independent-after-http-failure").await;
+    let calls = entry.calls();
+    entry.stop().await;
+    assert!(
+        sibling_handshake.is_err(),
+        "the failed Provider must not be retried over WebSocket"
+    );
+    assert_eq!(after_failure, ["A"]);
+    let (status, body) = terminal.expect("the actual HTTP failure remains projectable");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("alias=A status=503"), "{body}");
+    assert_eq!(text(&independent), "B");
+    assert_eq!(calls, ["A", "B"]);
 }

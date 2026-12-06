@@ -1,6 +1,6 @@
 # Active key selection
 
-This design implements the opt-in behavior in `routecodex-active-key-queue` v2.
+This design implements the opt-in behavior in `routecodex-active-key-queue` v3.
 Production activation is separate from source integration and candidate acceptance.
 
 ## Provider account rotation
@@ -18,8 +18,9 @@ For a directory-based Provider, set the same field in `[provider.v3]` in the
 Provider file. Omit `period_ms` to use the active account until an account
 failure or an upstream connectivity failure. With a period, the first actual
 send starts the window. The first eligible send after expiry starts the next
-account's window. A qualifying failure advances the account immediately.
-An already-started attempt can finish on the previous account.
+account's window. A qualifying failure advances the account for independent
+requests. The failing request continues with another eligible Provider. An
+already-started attempt can finish on the previous account.
 
 The current account must match the request's declared route and key
 restrictions. A route without the current account follows its declared
@@ -56,18 +57,14 @@ fallback. The active list does not create routes or promote lower tiers.
 A concrete account can occur in more than one pool or tier. The selected route
 keeps the declaration occurrence that supplies it. Only that occurrence's pool
 policy applies. A hold in one pool does not hold an independently declared
-occurrence in another pool. Once this request closes a failed account episode,
-its complete identity remains excluded across all declarations for that request.
+occurrence in another pool. A failed business attempt excludes the Provider ID
+across all declarations for that request, including every account, interface and model.
 Error observes eligible occurrences without moving queue cursors or assigning
 affinity. A fresh active successor must pass Target selection and carry its
 selection witness before dispatch.
 
-A fresh selection that loses its supplying occurrence returns to Target. It
-does not mark an unsent identity as a failed delivery. An untouched declaration
-of that identity can still serve the request. A pending retry after an actual
-failure has different custody: losing its witness closes that failed episode
-and excludes the full identity for the rest of this request. A tail transition
-cannot grant that request a new episode or retry budget.
+A fresh selection that loses its supplying occurrence returns to Target. An
+untouched declaration of an unsent identity can still serve the request.
 
 Runtime request control retains the last actual failure's identity, canonical
 typed source and complete HTTP witness across Direct/Relay handoffs. Selection,
@@ -89,9 +86,9 @@ back into the same request.
 
 ## Failure counters and binding
 
-The per-request retry budget and the shared failure streak have different scopes.
-The default episode permits an initial dispatch plus at most three retries.
-Known nonretryable failures and health exclusions can end it earlier.
+Each request can dispatch to a Provider once before a failed attempt excludes
+that Provider. Existing `retries` values are accepted for config compatibility.
+The shared failure streak advances across independent requests.
 
 The selection streak belongs to one listener, routing group, pool, Provider,
 interface, model and auth alias. It survives early episode closure and independent
@@ -105,21 +102,20 @@ Three failures followed by accepted business success do not trigger a transition
 Accepted success resets the matching streak. An HTTP 2xx header or successful
 background probe is not accepted business success.
 
-| Typed outcome | Streak | Same-key recovery |
+| Typed outcome | Streak | Request outcome |
 | --- | --- | --- |
-| Ordinary real HTTP 429 or recoverable 5xx | Increment | Retry within episode budget and current health eligibility. |
+| Ordinary real HTTP 429 or recoverable 5xx | Increment | Select another eligible Provider. |
 | Ordinary request in a known conversation receives a complete real HTTP 400 with exact `session_turn_limit_exceeded` | Increment once after actual dispatch | End the episode. Exclude all aliases of that Provider for this conversation. Usable compact clears only the observed restrictions, as described below. Keep Provider health separate. |
-| Confirmed auth/account/quota failure, HTTP 403, HTTP 400/422 | Increment after actual dispatch | End this episode and reselect without repeating the unchanged rejection. Preserve existing health rules, including the separate 403 threshold. |
-| Provider timeout, reset or truncated body before business commit | Increment | Retry only if the typed cause and current eligibility permit it. |
+| Confirmed auth/account/quota failure, HTTP 403, HTTP 400/422 | Increment after actual dispatch | Select another eligible Provider. Apply existing health rules for the actual dispatched identity. |
+| Provider timeout, reset or truncated body before business commit | Increment | Select another eligible Provider. |
 | Response decode, post-filter empty result, unharvestable tool leakage or local response-processing failure after dispatch | Increment | End the episode and follow the existing typed Error recovery path. Synthetic 502/599 is not proof of account health failure. |
 | Local request failure before Provider invocation | Unchanged | Use its existing local Error path. |
 | Client cancellation or cancellation-induced transport abort | Unchanged | Stop only the cancelled request. |
 | Accepted representable invalid model arguments, refusal or content_filter | Reset | Deliver the business result. Preserve paired next-turn tool error results. |
 | Failure after business commit | No new recovery event | Never replay committed business content. |
 
-The fourth failure can close an episode before its configured retry budget is
-used. A later request cannot restart the shared streak merely by creating a new
-episode. Queue counters never substitute for Provider health counters.
+A later request does not reset the shared streak by creating a new episode.
+Queue counters and Provider health counters have separate owners.
 
 Estimated-turn and conversation-restriction filters run before dispatch. They
 consume no retry budget or delivery failure. A usable compact clears only the
@@ -130,18 +126,17 @@ conversation restriction.
 
 Provider cooldown recovery uses an exclusively owned real business attempt when
 its minimum time and cadence are due. Runtime validates active membership, the
-selection generation and retry budget before acquiring that trial. A held key
+selection generation before acquiring that trial. A held key
 cannot acquire it. Other requests immediately use eligible declared successors.
 Only a complete accepted business success settles the health trial. Failed
-trials retain their cooldown and can end an active retry episode early. Queue
+trials retain their cooldown. Queue
 release changes no health restriction or recovery cadence.
 
 ## Concurrency and persistence
 
 Each actual attempt outcome is consumed once. Old member generations cannot
 reset a new streak, rotate twice, recreate affinity or undo release. A tail
-member can be eligible for a new request while an older episode is invalid;
-Runtime checks the captured selection generation before dispatching a retry.
+member can be eligible for an independent request while an older episode is invalid.
 If an active bucket becomes unavailable between observation and choice, selection
 continues to a declared eligible bucket or reports exhaustion. It cannot sample
 the unavailable active bucket through legacy selection.

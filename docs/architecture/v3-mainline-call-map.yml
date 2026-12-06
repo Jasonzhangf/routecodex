@@ -2466,7 +2466,7 @@ chains:
       - Target10 reads the typed requestInputTokens carried by Target09 and compares the scaled estimate with each candidate max_context_tokens only as advisory ordering evidence; an omitted max_context_tokens compiles to the documented 200000-token default. The estimate never removes an eligible candidate from the pool.
       - context_window_exceeded and context_window_near_limit remain ordering evidence inside Target10; an eligible over-estimate candidate stays selectable and outside unavailable_candidates, and no request or response payload is rewritten.
       - Target10 applies the captured server-scoped provider priority schedule only after health availability projection and only within the selected route pool.
-      - Target10 consumes availability by providerId+interfaceId+authAlias+modelId, so one interface cooling or failing request-locally does not remove a sibling interface of the same provider.
+      - Target10 consumes health availability by providerId+interfaceId+authAlias+modelId. Runtime excludes all candidates of a failed Provider for the current request. An independent request uses its own route and complete-identity health.
   - step_id: v3-rd-09
     from_node: V3Target10ConcreteProviderSelected
     to_node: V3Execution11ProtocolDecision

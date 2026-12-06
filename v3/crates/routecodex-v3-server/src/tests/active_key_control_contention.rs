@@ -26,6 +26,7 @@ fn contended_admin_discovery_does_not_block_same_runtime_business() {
             .unwrap();
         runtime.block_on(async move {
             let fixture = Fixture::start(bind, false).await;
+            assert_eq!(fixture.hold_a_and_request().await.unwrap().0, 200);
             ready_tx
                 .send((
                     fixture.admin,
@@ -154,6 +155,7 @@ fn startup_contention_serves_business_before_bounded_control_publication() {
     let _home = clients.block_on(LOCK.lock());
     let bind = assigned_ipv4().unwrap();
     let mut fixture = clients.block_on(Fixture::start(bind, false));
+    fixture.calls.fail_a.store(false, Ordering::Relaxed);
     assert!(clients
         .block_on(fixture.handle.take().unwrap().shutdown())
         .is_empty());
@@ -266,6 +268,7 @@ fn contended_drop_has_no_waiter_and_retains_exact_manual_cleanup() {
         .unwrap();
     let _home = runtime.block_on(LOCK.lock());
     let mut fixture = runtime.block_on(Fixture::start(assigned_ipv4().unwrap(), false));
+    fixture.calls.fail_a.store(false, Ordering::Relaxed);
     let paths = fixture.record_paths();
     let original = paths.read().unwrap();
     let lock_path = fixture

@@ -221,7 +221,8 @@ async fn issue245_witness(stream: bool) {
         .build()
         .unwrap();
 
-    // A's genuine HTTP400 must cool only A and reselect B inside the search target.
+    // A's permission error must reselect B inside the search target. Repeated
+    // independent failures later cool only A.
     let mut request = search_request("ISSUE245_PERMISSION_DENIED_TURN1", stream);
     assert_eq!(route_pool(&client, &base, &request).await, "search");
     let first = successful_response(&client, &base, &request).await;
@@ -338,6 +339,7 @@ async fn issue245_witness(stream: bool) {
     .await;
     capture(&mut receiver, PROVIDER_A).await;
     let pool = cooldown_pool(&client, &base).await;
+    assert!(find_entry(&pool, PROVIDER_A).is_none());
     assert!(find_entry(&pool, PROVIDER_B).is_none());
     assert!(find_entry(&pool, "hosted").is_none());
 
@@ -348,27 +350,32 @@ async fn issue245_witness(stream: bool) {
         .send()
         .await;
     let response = exhausted.expect("complete final HTTP error must project");
-    assert_eq!(
-        response.status(),
-        if stream {
-            StatusCode::OK
-        } else {
-            StatusCode::BAD_REQUEST
-        }
-    );
+    let sse_committed = stream && response.status() == StatusCode::OK;
+    if sse_committed {
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+    } else {
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response.headers()["content-type"], "application/json");
+    }
     let wire = response.text().await.unwrap();
     assert!(
         wire.contains("Illegal API invocation from an unapproved channel"),
         "{wire}"
     );
-    if stream {
+    if sse_committed {
         assert_eq!(wire.matches("event: error").count(), 1, "{wire}");
         assert!(!wire.contains("response.completed"), "{wire}");
+    } else {
+        let error: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(error["error"]["type"], "permission_error");
+        assert_eq!(error["error"]["code"], "11128");
     }
-    for _ in 0..3 {
-        capture(&mut receiver, PROVIDER_A).await;
-        capture(&mut receiver, PROVIDER_B).await;
-    }
+    capture(&mut receiver, PROVIDER_A).await;
+    capture(&mut receiver, PROVIDER_B).await;
+    assert!(
+        receiver.try_recv().is_err(),
+        "each failed Provider must receive exactly one attempt"
+    );
     hosted_success(&client, &base, &mut receiver).await;
     assert!(
         receiver.try_recv().is_err(),

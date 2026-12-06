@@ -345,22 +345,44 @@ attempt_store = {{ residence_timeout_ms = {residence_ms} }}
 "#
     );
     let port = test_ports::free_port();
-    let backup_target = if candidate_count >= 2 {
-        ",{kind=\"provider_model\",provider=\"test\",model=\"recover\",key=\"key\",priority=1}"
-    } else {
-        ""
-    };
-    let (third_model, third_target) = if candidate_count == 3 {
-        (
-            r#"[providers.test.models.third]
-wire_name = "wire-third"
+    let candidates = &[
+        ("test", "test", "wire-e041a3b"),
+        ("backup", "recover", "wire-recover"),
+        ("third", "third", "wire-third"),
+    ][..candidate_count];
+    let providers: String = candidates
+        .iter()
+        .map(|&(provider_id, model_id, wire_model)| {
+            format!(
+                r#"
+[providers.{provider_id}]
+type = "responses"
+base_url = "http://{upstream_addr}/v1"
+default_model = "{model_id}"
+auth = {{type="api_key",entries=[{{alias="key",env="E041A3B_DEADLINE_KEY"}}]}}
+health = {{enabled={health},failure_threshold=1,cooldown_ms=5000}}
+responses = {{process="{process}",streaming="client"}}
+request_timeout_ms = {timeout_ms}
+sse_first_frame_timeout_ms = {first_byte_ms}
+[providers.{provider_id}.models.{model_id}]
+wire_name = "{wire_model}"
 capabilities = ["text"]
-supports_streaming = true"#,
-            ",{kind=\"provider_model\",provider=\"test\",model=\"third\",key=\"key\",priority=0}",
-        )
-    } else {
-        ("", "")
-    };
+supports_streaming = true
+"#
+            )
+        })
+        .collect();
+    let targets = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, &(provider_id, model_id, _))| {
+            let priority = 2 - index;
+            format!(
+                r#"{{kind="provider_model",provider="{provider_id}",model="{model_id}",key="key",priority={priority}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let source = format!(
         r#"
 version = 3
@@ -371,27 +393,10 @@ port = {port}
 routing_group = "default"
 endpoints = ["responses"]
 {execution}
-[providers.test]
-type = "responses"
-base_url = "http://{upstream_addr}/v1"
-default_model = "test"
-auth = {{type="api_key",entries=[{{alias="key",env="E041A3B_DEADLINE_KEY"}}]}}
-health = {{enabled={health},failure_threshold=1,cooldown_ms=5000}}
-responses = {{process="{process}",streaming="client"}}
-request_timeout_ms = {timeout_ms}
-sse_first_frame_timeout_ms = {first_byte_ms}
-[providers.test.models.test]
-wire_name = "wire-e041a3b"
-capabilities = ["text"]
-supports_streaming = true
-[providers.test.models.recover]
-wire_name = "wire-recover"
-capabilities = ["text"]
-supports_streaming = true
-{third_model}
+{providers}
 [route_groups.default.pools.default]
 selection = {{strategy="priority"}}
-targets = [{{kind="provider_model",provider="test",model="test",key="key",priority=2}}{backup_target}{third_target}]
+targets = [{targets}]
 [debug]
 log_console = false
 snapshots = true
@@ -528,7 +533,7 @@ async fn idle_timeout_terminates_uncommitted_direct_sse_with_typed_error_and_sur
 
     assert!(
         elapsed <= Duration::from_secs(6),
-        "idle request took {elapsed:?}; expected the retry floor and backoff to finish"
+        "idle request took {elapsed:?}; expected the sole Provider's idle timeout to finish"
     );
     assert!(
         elapsed >= Duration::from_millis(200),
@@ -947,7 +952,7 @@ async fn expired_request_never_dispatches_or_cools_backup_candidate() {
     assert!(entry.captures.try_recv().is_err());
     let response = reqwest::Client::new()
         .post(format!("{}/v1/responses", entry.base()))
-        .json(&json!({"model":"test.recover","input":"healthy-sibling","stream":true}))
+        .json(&json!({"model":"backup.recover","input":"healthy-sibling","stream":true}))
         .send()
         .await
         .unwrap();
@@ -1066,7 +1071,7 @@ async fn idle_timeout_after_unaccepted_business_frame_breaks_transport_without_b
         .unwrap();
     let response = client
         .post(format!("{}/v1/responses", entry.base()))
-        .json(&json!({"model":"test.recover","input":"healthy-sibling","stream":true}))
+        .json(&json!({"model":"backup.recover","input":"healthy-sibling","stream":true}))
         .send()
         .await
         .unwrap();

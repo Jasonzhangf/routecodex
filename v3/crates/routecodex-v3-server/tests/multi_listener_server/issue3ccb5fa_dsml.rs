@@ -1297,7 +1297,7 @@ async fn responses_direct_dsml_f665809_partial_attempt_exhaustion_is_transport_f
                 }
             }
         }
-        assert_eq!(peer.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(peer.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let health = reqwest::get(format!("http://{}/health", handle.listeners[0].addr))
             .await
             .unwrap();

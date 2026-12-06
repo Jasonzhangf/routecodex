@@ -12,45 +12,24 @@
     "paths": ["/v1/chat/completions"],
     "method": "POST",
     "auth_required": true,
-    "body_must": {"model": "unavailable-model", "messages.0.content": "trigger controlled error", "stream": false},
     "body_must_not": ["routecodex_internal", "metadata_center", "debug_snapshot"],
-    "exact": null
+    "exact": {"model": "unavailable-model", "messages": [{"role": "user", "content": "trigger controlled error"}], "stream": false}
   },
   "upstream_response": {
     "protocol": "openai_chat",
     "mode": "json",
     "status": 429,
     "content_type": "application/json",
-    "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}},
-    "attempts": [
-      {
-        "kind": "json",
-        "status": 429,
-        "content_type": "application/json",
-        "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
-      },
-      {
-        "kind": "json",
-        "status": 429,
-        "content_type": "application/json",
-        "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
-      },
-      {
-        "kind": "json",
-        "status": 429,
-        "content_type": "application/json",
-        "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
-      }
-    ]
+    "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
   },
   "expected_client": {
     "transport": "complete",
     "status": 429,
-    "body_must": {"error.type": "rate_limit_error", "error.message": "controlled rate limit"},
-    "body_must_not": ["routecodex_internal", "metadata_center"],
+    "body_must": {},
+    "body_exact": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}},
     "semantic_terminal_required": false
   },
-  "assertions": {"provider_attempt_count": 3, "probe_attempts_may_occur": true, "no_control_leakage": true},
+  "assertions": {"provider_attempt_count": 1, "probe_attempts_may_occur": false, "no_control_leakage": true},
   "runtime_setup": {
     "provider_id": "mock-chat",
     "model": "mock.unavailable-model",
@@ -62,9 +41,9 @@
     "sha": "bfaedf18301d02a423bd5422d22e41432d231ab8",
     "files": ["internal/gateway/stream_error_open_test.go"],
     "tests": ["internal/gateway/stream_error_open_test.go::TestStreamErrorKeptOpenFailsOverAtOnce"],
-    "adaptation": "The provider error body is used only as an error stimulus. Current RCC requirement closes the exhausted client connection and never returns the provider error."
+    "adaptation": "The only Provider receives one request. RCC returns its terminal HTTP 429 and exact error body."
   },
   "contract_differences": [
-    {"source_behavior": "Magpie reports the provider error to the client when no account remains.", "rcc_requirement": "Provider errors stay internal; on exhaustion close the client connection with no substitute error or success."}
+    {"source_behavior": "Magpie fails over between accounts before reporting the terminal Provider error.", "rcc_requirement": "A request excludes the failed Provider and its accounts. On exhaustion, an eligible terminal HTTP witness is returned unchanged."}
   ]
 }

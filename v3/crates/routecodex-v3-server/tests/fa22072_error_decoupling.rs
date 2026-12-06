@@ -11,7 +11,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, Semaphore},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -29,6 +29,7 @@ static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 
 struct Peer {
     captures: mpsc::UnboundedSender<Value>,
+    final_error_gate: Option<Arc<Semaphore>>,
 }
 fn completed() -> Value {
     json!({"id":"resp_owned","object":"response","status":"completed","model":"wire-owned","output":[{"id":"msg_owned","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"business error word survives","annotations":[]}]}]})
@@ -39,6 +40,9 @@ async fn upstream(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Res
     let (status, media, bytes) = if input.contains("provider-failure")
         && body["model"] != "wire-recover"
     {
+        if let Some(gate) = &peer.final_error_gate {
+            drop(gate.acquire().await);
+        }
         (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "application/json",
@@ -109,12 +113,23 @@ impl Entry {
     }
 }
 async fn start(process: &str, recovery: bool) -> Entry {
+    start_with_final_error_gate(process, recovery, None).await
+}
+
+async fn start_with_final_error_gate(
+    process: &str,
+    recovery: bool,
+    final_error_gate: Option<Arc<Semaphore>>,
+) -> Entry {
     std::env::set_var("FA22072_BOUNDARY_KEY", "owned-fixture-key");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = listener.local_addr().unwrap();
     let (captures, rx) = mpsc::unbounded_channel();
     let (shutdown, stop) = oneshot::channel();
-    let upstream_state = Arc::new(Peer { captures });
+    let upstream_state = Arc::new(Peer {
+        captures,
+        final_error_gate,
+    });
     let peer = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -132,9 +147,28 @@ async fn start(process: &str, recovery: bool) -> Entry {
     let execution = hub_v1_fixture::hub_v1_server_execution("owned");
     let port = test_ports::free_port();
     let targets = if recovery {
-        r#"[{kind="provider_model",provider="test",model="test",key="key",priority=2},{kind="provider_model",provider="test",model="recover",key="key",priority=1}]"#
+        r#"[{kind="provider_model",provider="test",model="test",key="key",priority=2},{kind="provider_model",provider="backup",model="recover",key="key",priority=1}]"#
     } else {
         r#"[{kind="provider_model",provider="test",model="test",key="key",priority=1}]"#
+    };
+    let backup = if recovery {
+        format!(
+            r#"
+[providers.backup]
+type = "responses"
+base_url = "http://{upstream_addr}/v1"
+default_model = "recover"
+auth = {{type="api_key",entries=[{{alias="key",env="FA22072_BOUNDARY_KEY"}}]}}
+health = {{enabled=false,failure_threshold=1,cooldown_ms=5000}}
+responses = {{process="{process}",streaming="always"}}
+[providers.backup.models.recover]
+wire_name = "wire-recover"
+capabilities = ["text","tools"]
+supports_streaming = true
+"#
+        )
+    } else {
+        String::new()
     };
     let source = format!(
         r#"
@@ -157,10 +191,7 @@ responses = {{process="{process}",streaming="always"}}
 wire_name = "wire-owned"
 capabilities = ["text","tools"]
 supports_streaming = true
-[providers.test.models.recover]
-wire_name = "wire-recover"
-capabilities = ["text","tools"]
-supports_streaming = true
+{backup}
 [route_groups.default.pools.default]
 selection = {{strategy="priority"}}
 targets = {targets}
@@ -330,11 +361,9 @@ async fn response_decode_failure_aborts_json_and_sse_and_releases_activity() {
                 &body,
             )
             .await;
-            for _ in 0..3 {
-                let capture = entry.captures.try_recv().unwrap();
-                assert_eq!(capture["model"], "wire-owned");
-                assert!(capture["input"].to_string().contains("response-failure"));
-            }
+            let capture = entry.captures.try_recv().unwrap();
+            assert_eq!(capture["model"], "wire-owned");
+            assert!(capture["input"].to_string().contains("response-failure"));
             assert!(entry.captures.try_recv().is_err());
             if !stream {
                 assert!(wire.is_empty());
@@ -364,7 +393,7 @@ async fn a83b3ce_recover_only_positive_control_at_public_entry() {
     for process in ["direct", "chat"] {
         let mut entry = start(process, true).await;
         let body = json!({
-            "model":"test.recover",
+            "model":"backup.recover",
             "input":"response-failure",
             "stream":false
         })
@@ -453,17 +482,15 @@ async fn p0_error_leak_family_precommit_sse_reselect_or_transport_break() {
         let mut exhaustion = start(process, false).await;
         let wire = raw(&exhaustion, "/v1/responses", &headers, &body).await;
         assert_exhaustion_breaks_sse_transport(process, &wire);
-        for _ in 0..3 {
-            assert_eq!(
-                exhaustion.captures.recv().await.unwrap()["model"],
-                "wire-owned"
-            );
-        }
+        assert_eq!(
+            exhaustion.captures.try_recv().unwrap()["model"],
+            "wire-owned"
+        );
         assert!(
             timeout(Duration::from_millis(100), exhaustion.captures.recv())
                 .await
                 .is_err(),
-            "{process}: exhaustion must stop at the three-failure floor"
+            "{process}: exhaustion must stop after the only Provider fails"
         );
         internal_chain_receipt(&exhaustion, "family-exhaustion").await;
         drained(&exhaustion).await;
@@ -795,7 +822,7 @@ async fn collect_a83b3ce_local_response_decode_failure_recovery(
                         || attempt["diagnostic_source"]["code"] != expected_code
                         || attempt["error_type"] != expected_code
                         || attempt["action"] != "switch_provider"
-                        || attempt["next_provider_key"] != "test:default:key:recover"
+                        || attempt["next_provider_key"] != "backup:default:key:recover"
                     {
                         controls.push(format!(
                             "{process}: failed attempt witness does not bind identity, decode classification, and successor: {attempt}"
@@ -889,9 +916,8 @@ async fn websocket_three_sources_close_without_business_or_error_frames_and_rele
             if input == "malformed-request" {
                 assert!(entry.captures.try_recv().is_err());
             } else {
-                for _ in 0..3 {
-                    entry.captures.recv().await.unwrap();
-                }
+                assert_eq!(entry.captures.try_recv().unwrap()["model"], "wire-owned");
+                assert!(entry.captures.try_recv().is_err());
             }
             drop(socket);
             drained(&entry).await;
@@ -961,7 +987,8 @@ async fn final_provider_error_projects_native_responses_sse_error_event() {
 }
 
 async fn final_provider_error_runs_error_terminal_slice(process: &str) {
-    let mut entry = start(process, false).await;
+    let gate = Arc::new(Semaphore::new(0));
+    let mut entry = start_with_final_error_gate(process, false, Some(gate.clone())).await;
     let before = routecodex_v3_runtime::operation_runner::v3_test_error_operator_executions();
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -972,8 +999,10 @@ async fn final_provider_error_runs_error_terminal_slice(process: &str) {
         .post(format!("{}/v1/responses", entry.base()))
         .json(&json!({"input":"provider-failure","stream":true}))
         .send()
-        .await
-        .unwrap();
+        .await;
+    // The client received the SSE head before the Provider can return its error.
+    gate.add_permits(1);
+    let response = response.expect("the SSE head must arrive while the Provider is held");
     assert_eq!(response.status(), StatusCode::OK);
     assert!(
         response
@@ -999,9 +1028,7 @@ async fn final_provider_error_runs_error_terminal_slice(process: &str) {
         !body.contains("response.completed") && !body.contains("[DONE]"),
         "{body}"
     );
-    for _ in 0..3 {
-        assert_eq!(entry.captures.recv().await.unwrap()["model"], "wire-owned");
-    }
+    assert_eq!(entry.captures.try_recv().unwrap()["model"], "wire-owned");
     assert!(entry.captures.try_recv().is_err());
     let after = routecodex_v3_runtime::operation_runner::v3_test_error_operator_executions();
     let executed: [u64; 6] = std::array::from_fn(|index| after[index] - before[index]);
@@ -1063,7 +1090,7 @@ async fn three_failed_requests_do_not_block_concurrent_or_same_identity_followup
                 "local failure must close before any HTTP head: {wire_text}"
             );
         }
-        let expected_attempts = if origin == "request" { 1 } else { 4 };
+        let expected_attempts = if origin == "request" { 1 } else { 2 };
         for _ in 0..expected_attempts {
             entry.captures.try_recv().unwrap();
         }

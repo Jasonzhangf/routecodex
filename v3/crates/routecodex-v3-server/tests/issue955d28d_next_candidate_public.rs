@@ -1,9 +1,9 @@
 //! issue955d28d: Relay -> Direct next-candidate identity through public HTTP.
 //!
-//! The main cases use one provider with a Chat interface followed by a Responses
-//! sibling in strict priority order. The Chat interface records the projected
-//! request and drops the connection before a response head. The Responses sibling
-//! then receives the actual retry, validates the preserved tool history, returns
+//! The main cases use a Chat provider followed by a separate Responses provider.
+//! The Chat provider records the request and either drops the connection before
+//! sending a response head or returns HTTP 400. The Responses provider receives
+//! the rebuilt wire, validates the dotted tool declaration and history, returns
 //! a real function call, and accepts the client's paired follow-up as a new
 //! request. A lower-priority decoy records any incorrect final selection.
 //!
@@ -37,13 +37,14 @@ const CLIENT_MODEL: &str = "issue955d28d-client";
 const CHAT_MODEL: &str = "issue955d28d-chat";
 const RESPONSES_MODEL: &str = "issue955d28d-responses";
 const DECOY_MODEL: &str = "issue955d28d-decoy";
-const TOOL_NAME: &str = "add";
+const TOOL_NAME: &str = "math.add";
+const RESPONSES_TOOL_NAME: &str = "math_add";
 const HISTORY_CALL_ID: &str = "call_955d28d_history";
 const NEW_CALL_ID: &str = "call_955d28d_add";
 const REQUEST_MARKER: &str = "issue955d28d current request";
 const HISTORY_ARGUMENTS: &str = "{\"a\":7,\"b\":8}";
 const NEW_ARGUMENTS: &str = "{\"a\":2,\"b\":3}";
-const B_KEY: &str = "multi:responses:key1:issue955d28d-responses";
+const B_KEY: &str = "recovery:responses:key1:issue955d28d-responses";
 const FAILED_ATTEMPT_FILE: &str = "provider-failed-attempts.json";
 
 #[derive(Clone, Debug)]
@@ -56,6 +57,7 @@ struct Capture {
 enum ChatBehavior {
     Healthy,
     PreHeadDrop,
+    BadRequest,
 }
 
 struct ChatPeer {
@@ -124,6 +126,9 @@ async fn serve_chat(listener: TcpListener, peer: Arc<ChatPeer>) {
             });
             match *peer.behavior.lock().await {
                 ChatBehavior::PreHeadDrop => drop(socket),
+                ChatBehavior::BadRequest => {
+                    let _ = write_bad_request(&mut socket, "controlled Chat rejection").await;
+                }
                 ChatBehavior::Healthy => {
                     let _ = write_chat_success(&mut socket).await;
                 }
@@ -217,12 +222,37 @@ async fn write_responses_business_or_call(
     socket: &mut TcpStream,
     body: &Value,
 ) -> std::io::Result<()> {
+    let history: Vec<_> = body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some("function_call" | "function_call_output")
+            )
+        })
+        .collect();
+    let followup = history.len() == 4;
+    let mut expected_history = vec![
+        json!({"type":"function_call","call_id":HISTORY_CALL_ID,"name":RESPONSES_TOOL_NAME,"arguments":HISTORY_ARGUMENTS}),
+        json!({"type":"function_call_output","call_id":HISTORY_CALL_ID,"output":"15"}),
+    ];
+    if followup {
+        expected_history.extend([
+            json!({"type":"function_call","call_id":NEW_CALL_ID,"name":RESPONSES_TOOL_NAME,"arguments":NEW_ARGUMENTS}),
+            json!({"type":"function_call_output","call_id":NEW_CALL_ID,"output":"5"}),
+        ]);
+    }
+    if body["tools"][0]["name"] != RESPONSES_TOOL_NAME || history.into_iter().ne(&expected_history)
+    {
+        return write_bad_request(
+            socket,
+            "Responses requires ordered tool-call/result pairs using the declared alias",
+        )
+        .await;
+    }
     let stream = body["stream"].as_bool() == Some(true);
-    let followup = body["input"].as_array().is_some_and(|items| {
-        items
-            .iter()
-            .any(|item| item["type"] == "function_call_output" && item["call_id"] == NEW_CALL_ID)
-    });
     if followup {
         if stream {
             write_responses_business_sse(socket, "add result received").await
@@ -239,7 +269,7 @@ async fn write_responses_business_or_call(
                 "output": [{
                     "type": "function_call",
                     "call_id": NEW_CALL_ID,
-                    "name": TOOL_NAME,
+                    "name": RESPONSES_TOOL_NAME,
                     "arguments": NEW_ARGUMENTS
                 }]
             })
@@ -255,7 +285,7 @@ fn response_call_item(status: &str) -> Value {
         "type": "function_call",
         "status": status,
         "call_id": NEW_CALL_ID,
-        "name": TOOL_NAME,
+        "name": RESPONSES_TOOL_NAME,
         "arguments": if status == "in_progress" { "" } else { NEW_ARGUMENTS }
     })
 }
@@ -365,10 +395,23 @@ async fn write_sse_response(socket: &mut TcpStream, body: &str) -> std::io::Resu
 }
 
 async fn write_json_response(socket: &mut TcpStream, body: &str) -> std::io::Result<()> {
+    write_json_status(socket, "200 OK", body).await
+}
+
+async fn write_bad_request(socket: &mut TcpStream, message: &str) -> std::io::Result<()> {
+    let body = json!({"error": {"message": message}});
+    write_json_status(socket, "400 Bad Request", &body.to_string()).await
+}
+
+async fn write_json_status(
+    socket: &mut TcpStream,
+    status: &str,
+    body: &str,
+) -> std::io::Result<()> {
     socket
         .write_all(
             format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                 body.len(),
                 body
             )
@@ -392,11 +435,11 @@ fn manifest(
     let execution = hub_v1_fixture::hub_v1_server_execution("owned");
     let targets = if b_only {
         format!(
-            r#"[{{ kind = "provider_model", provider = "multi", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}]"#
+            r#"[{{ kind = "provider_model", provider = "recovery", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}]"#
         )
     } else {
         format!(
-            r#"[{{ kind = "provider_model", provider = "multi", model = "{CHAT_MODEL}", key = "key1", interface = "chat", priority = 3 }}, {{ kind = "provider_model", provider = "multi", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}, {{ kind = "provider_model", provider = "other", model = "{DECOY_MODEL}", key = "key2", interface = "responses", priority = 1 }}]"#
+            r#"[{{ kind = "provider_model", provider = "multi", model = "{CHAT_MODEL}", key = "key1", interface = "chat", priority = 3 }}, {{ kind = "provider_model", provider = "recovery", model = "{RESPONSES_MODEL}", key = "key1", interface = "responses", priority = 2 }}, {{ kind = "provider_model", provider = "other", model = "{DECOY_MODEL}", key = "key2", interface = "responses", priority = 1 }}]"#
         )
     };
     let source = format!(
@@ -410,21 +453,25 @@ routing_group = "owned"
 endpoints = ["responses"]
 {execution}
 [providers.multi]
-default_model = "{RESPONSES_MODEL}"
+default_model = "{CHAT_MODEL}"
 auth = {{ type = "api_key", entries = [{{ alias = "key1", env = "{KEY_ENV}" }}] }}
 health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
 [providers.multi.models.{CHAT_MODEL}]
 wire_name = "{CHAT_MODEL}"
 capabilities = ["text", "tools"]
 supports_streaming = true
-[providers.multi.models.{RESPONSES_MODEL}]
-wire_name = "{RESPONSES_MODEL}"
-capabilities = ["text", "tools"]
-supports_streaming = true
 [providers.multi.interfaces.chat]
 type = "openai_chat"
 base_url = "http://127.0.0.1:{chat_port}/v1"
-[providers.multi.interfaces.responses]
+[providers.recovery]
+default_model = "{RESPONSES_MODEL}"
+auth = {{ type = "api_key", entries = [{{ alias = "key1", env = "{KEY_ENV}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+[providers.recovery.models.{RESPONSES_MODEL}]
+wire_name = "{RESPONSES_MODEL}"
+capabilities = ["text", "tools"]
+supports_streaming = true
+[providers.recovery.interfaces.responses]
 type = "responses"
 base_url = "http://127.0.0.1:{responses_port}/v1"
 [providers.other]
@@ -487,8 +534,8 @@ fn execute_add(call: &Value) -> String {
     (a + b).to_string()
 }
 
-fn assert_tool_declaration(tool: &Value) {
-    assert_eq!(tool["name"], TOOL_NAME);
+fn assert_tool_declaration(tool: &Value, wire_name: &str) {
+    assert_eq!(tool["name"], wire_name);
     assert_eq!(tool["description"], "Add two integers.");
     assert_eq!(
         tool["parameters"],
@@ -538,7 +585,7 @@ fn followup_request(original: &Value, call: &Value, client_output: &str) -> Valu
 fn assert_chat_wire(capture: &Capture) {
     assert_eq!(capture.path, "/v1/chat/completions");
     assert_eq!(capture.body["model"], CHAT_MODEL);
-    assert_tool_declaration(&capture.body["tools"][0]["function"]);
+    assert_tool_declaration(&capture.body["tools"][0]["function"], TOOL_NAME);
     assert_eq!(
         capture.body["messages"][1]["tool_calls"][0]["id"],
         HISTORY_CALL_ID
@@ -554,7 +601,7 @@ fn assert_chat_wire(capture: &Capture) {
 fn assert_responses_initial_wire(capture: &Capture) {
     assert_eq!(capture.path, "/v1/responses");
     assert_eq!(capture.body["model"], RESPONSES_MODEL);
-    assert_tool_declaration(&capture.body["tools"][0]);
+    assert_tool_declaration(&capture.body["tools"][0], RESPONSES_TOOL_NAME);
     let input = capture.body["input"]
         .as_array()
         .expect("responses input array");
@@ -575,7 +622,7 @@ fn assert_responses_initial_wire(capture: &Capture) {
 
 fn assert_followup_wire(capture: &Capture) {
     assert_eq!(capture.path, "/v1/responses");
-    assert_tool_declaration(&capture.body["tools"][0]);
+    assert_tool_declaration(&capture.body["tools"][0], RESPONSES_TOOL_NAME);
     let input = capture.body["input"]
         .as_array()
         .expect("follow-up input array");
@@ -674,7 +721,7 @@ async fn wait_new_request_dir(port: u16, before: &BTreeSet<String>) -> String {
     }
 }
 
-async fn wait_failed_attempt(port: u16, request_id: &str) -> Value {
+async fn assert_failed_chat_attempt(port: u16, request_id: &str, behavior: ChatBehavior) {
     let path = PathBuf::from(std::env::var("HOME").unwrap())
         .join(".rcc")
         .join("codex-samples")
@@ -684,10 +731,10 @@ async fn wait_failed_attempt(port: u16, request_id: &str) -> Value {
         .join(request_id)
         .join(FAILED_ATTEMPT_FILE);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
+    let evidence: Value = loop {
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(value) = serde_json::from_str(&raw) {
-                return value;
+                break value;
             }
         }
         assert!(
@@ -695,7 +742,23 @@ async fn wait_failed_attempt(port: u16, request_id: &str) -> Value {
             "failed-attempt evidence {path:?} must appear"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    };
+    assert_eq!(evidence["request_id"], request_id);
+    let attempts = evidence["attempts"].as_array().expect("provider attempts");
+    assert_eq!(attempts.len(), 1);
+    let attempt = &attempts[0];
+    assert_eq!(attempt["provider_id"], "multi");
+    assert_eq!(attempt["model_id"], CHAT_MODEL);
+    assert_eq!(attempt["auth_alias"], "key1");
+    assert_eq!(attempt["action"], "switch_provider");
+    assert_eq!(attempt["next_provider_key"], B_KEY);
+    let provider_status = if behavior == ChatBehavior::BadRequest {
+        json!(400)
+    } else {
+        Value::Null
+    };
+    assert_eq!(attempt["provider_status"], provider_status);
+    println!("failure request_id={request_id} case={behavior:?} next_provider_key={B_KEY}");
 }
 
 async fn public_json_request(client: &reqwest::Client, endpoint: &str, body: Value) -> String {
@@ -793,11 +856,15 @@ async fn issue955d28d_relay_transport_failure_preserves_next_candidate_json_sse_
     );
     control_handle.shutdown().await;
 
-    for stream in [false, true] {
+    for (stream, behavior) in [
+        (false, ChatBehavior::PreHeadDrop),
+        (true, ChatBehavior::PreHeadDrop),
+        (true, ChatBehavior::BadRequest),
+    ] {
         chat.clear().await;
         responses.clear().await;
         decoy.clear().await;
-        chat.set_behavior(ChatBehavior::PreHeadDrop).await;
+        chat.set_behavior(behavior).await;
         let before = request_dirs(port);
         let original = initial_request(stream);
         let body = public_json_request(&client, &endpoint, original.clone()).await;
@@ -818,23 +885,7 @@ async fn issue955d28d_relay_transport_failure_preserves_next_candidate_json_sse_
         let client_output = execute_add(&response["output"][0]);
         assert_eq!(client_output, "5");
         let request_id = wait_new_request_dir(port, &before).await;
-        let evidence = wait_failed_attempt(port, &request_id).await;
-        println!(
-            "failure label=main_{} request_id={request_id} provider_id={} model_id={} auth_alias={} action={} next_provider_key={}",
-            if stream { "sse" } else { "json" },
-            evidence["attempts"][0]["provider_id"].as_str().unwrap_or_default(),
-            evidence["attempts"][0]["model_id"].as_str().unwrap_or_default(),
-            evidence["attempts"][0]["auth_alias"].as_str().unwrap_or_default(),
-            evidence["attempts"][0]["action"].as_str().unwrap_or_default(),
-            evidence["attempts"][0]["next_provider_key"].as_str().unwrap_or_default()
-        );
-        let attempt = &evidence["attempts"][0];
-        assert_eq!(attempt["provider_id"], "multi");
-        assert_eq!(attempt["model_id"], CHAT_MODEL);
-        assert_eq!(attempt["auth_alias"], "key1");
-        assert_eq!(attempt["action"], "switch_provider");
-        assert_eq!(attempt["next_provider_key"], B_KEY);
-        assert_eq!(attempt["provider_status"], Value::Null);
+        assert_failed_chat_attempt(port, &request_id, behavior).await;
 
         let a = chat.captures().await;
         assert_eq!(a.len(), 1, "A must receive exactly one complete Chat wire");
@@ -871,6 +922,7 @@ async fn issue955d28d_relay_transport_failure_preserves_next_candidate_json_sse_
             "the lower-priority C decoy must not receive the request"
         );
 
+        let before_followup = request_dirs(port);
         let followup_body = public_json_request(
             &client,
             &endpoint,
@@ -879,6 +931,10 @@ async fn issue955d28d_relay_transport_failure_preserves_next_candidate_json_sse_
         .await;
         let followup: Value = decode_json_response(&followup_body);
         assert_eq!(followup["output_text"], "add result received");
+        let followup_id = wait_new_request_dir(port, &before_followup).await;
+        assert_failed_chat_attempt(port, &followup_id, behavior).await;
+        let followup_chat_captures = chat.captures().await;
+        assert_eq!(followup_chat_captures.len(), 2);
         let followup_captures = responses.captures().await;
         assert_eq!(followup_captures.len(), 2);
         let followup_capture = &followup_captures[1];
@@ -890,13 +946,13 @@ async fn issue955d28d_relay_transport_failure_preserves_next_candidate_json_sse_
             } else {
                 "main_json_followup"
             },
-            None,
+            Some(&followup_id),
             port,
             followup_capture,
         );
     }
 
-    // A-healthy control: no transport failure means no switch to the sibling.
+    // The healthy Chat provider completes the request on its first attempt.
     chat.clear().await;
     responses.clear().await;
     decoy.clear().await;

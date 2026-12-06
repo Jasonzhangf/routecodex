@@ -3,8 +3,8 @@
 //!
 //! Authoritative goal (m1788710112409-56): after goaichat glm HTTP 400
 //! `invalid_request` / content-required, keep that error on the internal
-//! observability/error path, switch immediately to the next available sibling
-//! model, and continue the original request. The client must never receive
+//! observability/error path, skip its sibling model, select another eligible
+//! Provider, and continue the original request. The client must never receive
 //! HTTP 400 or a wrapped 502. Cooldown/ProbeSuccess is not a pass criterion.
 //! Do not rewrite payload to guess a missing content field.
 
@@ -64,18 +64,31 @@ supports_streaming = true
 supports_thinking = true
 max_context_tokens = 200000
 capabilities = ["text", "tools", "reasoning"]
+[providers.backup]
+type = "responses"
+base_url = "http://backup.invalid/v1"
+default_model = "qwen3.8-max"
+auth = { type = "api_key", entries = [{ alias = "key1", env = "BACKUP_KEY" }] }
+[providers.backup.models."qwen3.8-max"]
+wire_name = "qwen3.8-max"
+supports_streaming = true
+supports_thinking = true
+max_context_tokens = 200000
+capabilities = ["text", "tools", "reasoning"]
 [route_groups.g400iso.pools.client_responses]
 selection = { strategy = "priority" }
 match = { precedence = 10, entry_protocol = "responses", models = ["client-responses"] }
 targets = [
   { kind = "provider_model", provider = "goaichat", model = "glm-5.3", key = "key1", priority = 2 },
-  { kind = "provider_model", provider = "goaichat", model = "qwen3.8-max", key = "key1", priority = 1 }
+  { kind = "provider_model", provider = "goaichat", model = "qwen3.8-max", key = "key1", priority = 1 },
+  { kind = "provider_model", provider = "backup", model = "qwen3.8-max", key = "key1", priority = 0 }
 ]
 [route_groups.g400iso.pools.default]
 selection = { strategy = "priority" }
 targets = [
   { kind = "provider_model", provider = "goaichat", model = "glm-5.3", key = "key1", priority = 2 },
-  { kind = "provider_model", provider = "goaichat", model = "qwen3.8-max", key = "key1", priority = 1 }
+  { kind = "provider_model", provider = "goaichat", model = "qwen3.8-max", key = "key1", priority = 1 },
+  { kind = "provider_model", provider = "backup", model = "qwen3.8-max", key = "key1", priority = 0 }
 ]
 "#,
         )
@@ -123,7 +136,12 @@ impl ResponsesTransport for Glm400ThenQwen200Transport {
                 }),
             });
         }
-        assert_eq!(model, "qwen3.8-max", "next available sibling must be qwen");
+        assert_eq!(
+            request.provider_id(),
+            "backup",
+            "failed Provider siblings must be skipped"
+        );
+        assert_eq!(model, "qwen3.8-max");
         Ok(V3ProviderResp14Raw::from_json(
             request.request_id(),
             request.provider_id(),
@@ -171,10 +189,10 @@ fn assert_glm_400_stayed_internal(
         .observability
         .as_ref()
         .expect("switch-and-continue must keep observability");
-    assert_eq!(observability.provider_id.as_deref(), Some("goaichat"));
+    assert_eq!(observability.provider_id.as_deref(), Some("backup"));
     assert_eq!(
         observability.provider_key.as_deref(),
-        Some("goaichat:default:key1:qwen3.8-max")
+        Some("backup:default:key1:qwen3.8-max")
     );
     assert_eq!(observability.provider_status, Some(200));
     let glm_event = observability
@@ -186,7 +204,7 @@ fn assert_glm_400_stayed_internal(
     assert_eq!(glm_event.action, "switch_provider");
     assert_eq!(
         glm_event.next_provider_key.as_deref(),
-        Some("goaichat:default:key1:qwen3.8-max")
+        Some("backup:default:key1:qwen3.8-max")
     );
     assert!(
         glm_event
@@ -220,7 +238,7 @@ fn assert_glm_400_stayed_internal(
     assert_eq!(captures.len(), 2);
     assert_eq!(captures[0].0, "goaichat");
     assert_eq!(captures[0].1["model"], "glm-5.3");
-    assert_eq!(captures[1].0, "goaichat");
+    assert_eq!(captures[1].0, "backup");
     assert_eq!(captures[1].1["model"], "qwen3.8-max");
     assert_eq!(
         captures[0].1.get("input"),
@@ -263,7 +281,7 @@ async fn run_isolation(stream: bool) -> V3ResponsesRelayRuntimeOutput {
 }
 
 #[tokio::test]
-async fn goaichat_glm_http400_switches_sibling_model_client_never_400_or_502_json() {
+async fn goaichat_glm_http400_switches_provider_client_never_400_or_502_json() {
     let output = run_isolation(false).await;
     match output.client_body {
         V3ResponsesRelayClientBody::Json(body) => {
@@ -278,7 +296,7 @@ async fn goaichat_glm_http400_switches_sibling_model_client_never_400_or_502_jso
 }
 
 #[tokio::test]
-async fn goaichat_glm_http400_switches_sibling_model_client_never_400_or_502_sse() {
+async fn goaichat_glm_http400_switches_provider_client_never_400_or_502_sse() {
     let output = run_isolation(true).await;
     match output.client_body {
         V3ResponsesRelayClientBody::Sse(mut stream) => {

@@ -27,7 +27,7 @@ const ISSUE127_AUTH_ENV: &str = "V3_ISSUE127_DISABLED_HEALTH_KEY";
 
 #[derive(Default)]
 struct Issue127Upstream {
-    receipts: Mutex<BTreeMap<String, usize>>,
+    receipts: Mutex<BTreeMap<String, BTreeMap<String, usize>>>,
     probes: Mutex<u32>,
 }
 
@@ -37,10 +37,8 @@ async fn issue127_upstream(
     Json(body): Json<Value>,
 ) -> Response<Body> {
     assert_eq!(headers["authorization"], "Bearer controlled-issue127-key");
-    assert!(matches!(
-        body["model"].as_str(),
-        Some("main" | "independent")
-    ));
+    let wire_model = body["model"].as_str().expect("wire model");
+    assert!(matches!(wire_model, "main" | "spare-main" | "independent"));
     // Recovery probes share the provider endpoint. Failing them keeps a seeded
     // cooldown in place for the health-enabled control.
     if body.to_string().contains("ping; reply pong") {
@@ -63,6 +61,8 @@ async fn issue127_upstream(
         .lock()
         .await
         .entry(marker.clone())
+        .or_default()
+        .entry(wire_model.to_string())
         .or_default() += 1;
     if marker.starts_with("issue127-fail") {
         return Response::builder()
@@ -130,7 +130,7 @@ default_model = "main"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "{ISSUE127_AUTH_ENV}" }}] }}
 health = {{ enabled = {health_enabled}, failure_threshold = 1, cooldown_ms = {ISSUE127_COOLDOWN_MS} }}
 [providers.spare.models.main]
-wire_name = "main"
+wire_name = "spare-main"
 [providers.independent]
 type = "responses"
 base_url = "{upstream_base}"
@@ -230,7 +230,7 @@ async fn issue127_receipts(state: &Issue127Upstream, marker: &str) -> usize {
         .lock()
         .await
         .get(marker)
-        .copied()
+        .map(|receipts| receipts.values().sum())
         .unwrap_or(0)
 }
 
@@ -308,16 +308,20 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         "the ignored cooldown must not block the first business send"
     );
 
-    // 2) Both identities reach the retry floor. The final HTTP error projects
-    //    while disabled health writes no cooldown.
+    // 2) Each Provider fails once. The final HTTP error projects while
+    //    disabled health writes no cooldown.
     let response = issue127_send(&client, &base, "main", "issue127-fail-real").await;
     assert_eq!(
         response.unwrap().status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    assert!(
-        issue127_receipts(&upstream, "issue127-fail-real").await == 6,
-        "both declared candidates must reach the three-failure floor"
+    assert_eq!(
+        upstream.receipts.lock().await.get("issue127-fail-real"),
+        Some(&BTreeMap::from([
+            ("main".to_string(), 1),
+            ("spare-main".to_string(), 1),
+        ])),
+        "each declared Provider must receive exactly one attempt"
     );
 
     // 3) A fresh request still reaches the same identity.
@@ -366,9 +370,8 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         "health-disabled provider must not persist a fresh automatic cooldown"
     );
 
-    // 6) Health-enabled control: the same seed must be loaded into the health
-    //    projection, and when all candidates are cooled, the business request
-    //    probes from the cooled pool and succeeds.
+    // 6) Health-enabled control: the same seed is visible and blocks both
+    //    candidates until the recovery deadline.
     let enabled_seed = std::env::temp_dir().join(format!(
         "routecodex-issue127-enabled-seed-{}.json",
         std::process::id()
@@ -387,16 +390,19 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         ) && entry["model_id"] == json!("main")),
         "health-enabled control must load the seeded cooldown projection: {control_entries:?}"
     );
-    let response = issue127_send(&client, &control_base, "main", "issue127-control-blocked")
-        .await
-        .expect("cooled-pool probe must reach upstream when all candidates are cooled");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response.text().await.unwrap();
-    assert!(body.contains("issue127-control-blocked"), "{body}");
+    let response = issue127_send(&client, &control_base, "main", "issue127-control-blocked").await;
+    let error = match response {
+        Ok(response) => response
+            .bytes()
+            .await
+            .expect_err("all candidates are cooling and the transport must close"),
+        Err(error) => error,
+    };
+    assert!(!error.is_timeout(), "expected transport closure: {error}");
     assert_eq!(
         issue127_receipts(&upstream, "issue127-control-blocked").await,
-        1,
-        "cooled-pool probe must attempt one upstream candidate and succeed"
+        0,
+        "ineligible cooled candidates must not receive the business request"
     );
     // The control's isolated identity still succeeds with health enabled.
     let response = issue127_send(

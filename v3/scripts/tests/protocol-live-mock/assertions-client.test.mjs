@@ -107,13 +107,15 @@ test('a fully framed Provider error matches only its declared status and body', 
   const expected = {
     transport: 'complete',
     status: 429,
-    body_must: { 'error.type': error.type, 'error.message': error.message },
+    body_exact: { error },
   };
   const check = (result, contract = expected) => assertClientResult(result, contract, 'openai_chat').ok;
   assert.equal(check(actual), true);
   assert.equal(check(actual, { ...expected, status: 200 }), false);
   assert.equal(check({ ...actual, status: 503 }), false);
   assert.equal(check({ ...actual, body: {}, bodyText: '{}' }), false);
+  assert.equal(check({ ...actual, bodyText: JSON.stringify({ body: { error } }) }), false);
+  assert.equal(check({ ...actual, bodyText: JSON.stringify({ error, choices: [] }) }), false);
   assert.equal(check({ ...actual, aborted: true }), false);
 });
 

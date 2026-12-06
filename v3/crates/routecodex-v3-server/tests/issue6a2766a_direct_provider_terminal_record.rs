@@ -183,12 +183,12 @@ async fn issue6a2766a_direct_provider_terminal_record_written_once() {
         .send()
         .await;
 
-    // The provider reaches the three-failure floor and the final real Provider
-    // response reaches the client without a fabricated body or success.
+    // The request exhausts its only Provider after one failure and returns
+    // the real Provider response with its empty body.
     assert_eq!(
         calls.0.load(Ordering::SeqCst),
-        3,
-        "the sole candidate must reach the three-failure retry floor"
+        1,
+        "the sole Provider must receive exactly one attempt"
     );
     let response = response.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -219,11 +219,11 @@ async fn issue6a2766a_direct_provider_terminal_record_written_once() {
             .map(|row| row["event_type"].as_str().unwrap_or("?"))
             .collect::<Vec<_>>()
     );
+    assert_eq!(attempt_rows.len(), 1, "one failed attempt row: {rows:#?}");
+    let attempt_error = &attempt_rows[0]["meta"]["observed_error"];
     assert!(
-        attempt_rows.iter().any(|row| {
-            row["meta"]["observed_error"]["action"] == "terminal_default_floor_exhausted"
-                && row["meta"]["observed_error"]["health_state"] == "last_candidate_terminal"
-        }),
+        attempt_error["action"] == "terminal_default_floor_exhausted"
+            && attempt_error["health_state"] == "last_candidate_terminal",
         "the exhausted floor must keep the incident attempt signature: {rows:#?}"
     );
 

@@ -544,10 +544,7 @@ async fn handle_v3_responses_relay_provider_failure(
     if let (Some(active_keys), Some(episode)) =
         (state.active_keys, state.active_episode.as_deref_mut())
     {
-        use routecodex_v3_error::{
-            classify_v3_active_key_failure, plan_v3_active_key_recovery, V3ActiveKeyFailureClass,
-            V3ActiveKeyRecoveryAction,
-        };
+        use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
         let class = classify_v3_active_key_failure(
             &result.event.diagnostic_source,
             state.active_attempt_dispatched,
@@ -571,53 +568,10 @@ async fn handle_v3_responses_relay_provider_failure(
                     sink(&observability, &diagnostic);
                 }
             }
-            let failed_key =
-                crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                    &selected.candidate,
-                );
-            let prior_count = state.failed_candidates.remove(&failed_key);
-            let health = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
-                context.provider_health,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                Some(&selected.candidate.auth_alias),
-                Some(&selected.candidate.model_id),
-                crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(V3ResponsesRelayRuntimeError::Target)?,
-            )
-            .available;
-            let eligible = !result.business_trial_failed
-                && !feedback.stale
-                && !feedback.transitioned
-                && !(selected.route.estimated_history_turns.is_some()
-                    && context.provider_health.provider_blocked_until_compact(
-                        &context.failure_session_scope,
-                        &selected.candidate.provider_id,
-                    ))
-                && active_keys.selection_current(&episode.selection)
-                && health;
-            match plan_v3_active_key_recovery(class, episode.can_retry(eligible)) {
-                V3ActiveKeyRecoveryAction::RetrySelectedActiveKey => {
-                    *state.retry_selected = Some(selected);
-                    return Ok(None);
-                }
-                V3ActiveKeyRecoveryAction::Reselect => {
-                    active_keys.close_failure(episode).map_err(|error| {
-                        V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
-                    })?;
-                    if let Some(count) = prior_count {
-                        state.failed_candidates.insert(failed_key, count);
-                    } else {
-                        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
-                            state.failed_candidates,
-                            failed_key,
-                        );
-                    }
-                    *state.retry_selected = None;
-                    result.retry_selected = None;
-                }
-                V3ActiveKeyRecoveryAction::Neutral => {}
-            }
+            active_keys
+                .close_failure(episode)
+                .map_err(|error| V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string()))?;
+            result.retry_selected = None;
         }
     }
     match result.decision.action {

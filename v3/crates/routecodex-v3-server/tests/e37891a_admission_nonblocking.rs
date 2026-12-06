@@ -1739,8 +1739,8 @@ targets = [{ kind = "provider_model", provider = "final", model = "model", key =
             .iter()
             .filter(|capture| capture.input == "target")
             .count(),
-        3,
-        "the only declared key must satisfy the three-failure retry floor: {captures:?}"
+        1,
+        "the only declared Provider is attempted once: {captures:?}"
     );
     let ClientOutcome::Http { status, body } = outcome else {
         panic!("final provider must project its complete HTTP witness: {outcome:?}");
@@ -1819,15 +1819,15 @@ targets = [{ kind = "provider_model", provider = "final429", model = "model", ke
                 .iter()
                 .filter(|capture| capture.input == input)
                 .count(),
-            3,
-            "the final key must satisfy the retry floor for each new request: {input}"
+            1,
+            "each independent request may attempt the final Provider once: {input}"
         );
         assert_final_http_error(outcome, &terminal, 429);
     }
     let attempts = failed_attempts["attempts"]
         .as_array()
         .expect("failed attempts must be an array");
-    assert_eq!(attempts.len(), 3, "{failed_attempts}");
+    assert_eq!(attempts.len(), 1, "{failed_attempts}");
     assert_eq!(
         attempts
             .last()
@@ -1845,18 +1845,11 @@ targets = [{ kind = "provider_model", provider = "final429", model = "model", ke
                 && entry["model_id"].as_str() == Some("model")
         })
         .collect();
-    assert_eq!(matching_entries.len(), 1, "{entries:?}");
-    // The first two failures in each request precede the retry floor and
-    // count toward health. The third, terminal failure remains neutral.
-    assert_eq!(
-        matching_entries[0]["failure_count"],
-        outcomes.len() * 2,
-        "only non-terminal retry failures may affect health: {entries:?}"
-    );
+    assert!(matching_entries.is_empty(), "{entries:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn remaining_same_provider_key_is_attempted_after_first_key_failure() {
+async fn next_provider_is_attempted_before_a_sibling_key() {
     let (_home, _guard) = TEST_LOCK.lock().await;
     std::env::set_var(AUTH_ENV, AUTH_SECRET);
     std::env::set_var(SECOND_AUTH_ENV, SECOND_AUTH_SECRET);
@@ -1865,8 +1858,14 @@ async fn remaining_same_provider_key_is_attempted_after_first_key_failure() {
         .lock()
         .await
         .insert(format!("Bearer {AUTH_SECRET}"), 503);
-    let provider_blocks =
+    let mut provider_blocks =
         provider_block_with_two_keys("siblings", peer.base.as_str(), "wire-siblings");
+    let fallback = spawn_peer("different-provider").await;
+    provider_blocks.push_str(&direct_provider_block(
+        "fallback",
+        fallback.base.as_str(),
+        "wire-fallback",
+    ));
     let handle = spawn_v3_server_aggregate(manifest_with_provider_blocks(
         free_port(),
         &provider_blocks,
@@ -1875,7 +1874,8 @@ async fn remaining_same_provider_key_is_attempted_after_first_key_failure() {
 selection = { strategy = "priority" }
 targets = [
   { kind = "provider_model", provider = "siblings", model = "model", key = "key1", priority = 2 },
-  { kind = "provider_model", provider = "siblings", model = "model", key = "key2", priority = 1 }
+  { kind = "provider_model", provider = "siblings", model = "model", key = "key2", priority = 1 },
+  { kind = "provider_model", provider = "fallback", model = "model", key = "key", priority = 0 }
 ]
 "#,
     ))
@@ -1885,8 +1885,10 @@ targets = [
 
     let outcome = send_request(&client(), &endpoint, "target").await;
     let captures = peer.captures.lock().await.clone();
+    let fallback_captures = fallback.captures.lock().await.clone();
     handle.shutdown().await;
     stop_peer(peer).await;
+    stop_peer(fallback).await;
     std::env::remove_var(AUTH_ENV);
     std::env::remove_var(SECOND_AUTH_ENV);
 
@@ -1896,21 +1898,16 @@ targets = [
         }),
         "the failed first key must be attempted: {captures:?}"
     );
+    assert_eq!(captures.len(), 1, "{captures:?}");
+    assert_eq!(fallback_captures.len(), 1, "{fallback_captures:?}");
     assert!(
-        captures.iter().any(|capture| {
-            capture.input == "target"
-                && capture.authorization == format!("Bearer {SECOND_AUTH_SECRET}")
-        }),
-        "the untried sibling key must receive the request: {captures:?}"
-    );
-    assert!(
-        outcome.contains("siblings-business-ok"),
-        "the sibling key success must reach the client: {outcome:?}"
+        outcome.contains("different-provider-business-ok"),
+        "the next Provider success must reach the client: {outcome:?}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn last_of_two_failing_keys_projects_only_its_own_error() {
+async fn failed_provider_projects_its_actual_error_without_attempting_sibling_keys() {
     let (_home, _guard) = TEST_LOCK.lock().await;
     std::env::set_var(AUTH_ENV, AUTH_SECRET);
     std::env::set_var(SECOND_AUTH_ENV, SECOND_AUTH_SECRET);
@@ -1933,8 +1930,6 @@ targets = [
   { kind = \"provider_model\", provider = \"finalkeys\", model = \"model\", key = \"key2\", priority = 1 }
 ]
 ";
-    // Both keys must reach three failures, including the 1/2/5/10-second
-    // retry backoffs, before the final complete HTTP error can be projected.
     let handle = spawn_v3_server_aggregate(manifest_with_execution(
         free_port(),
         &test_declaration(false),
@@ -1961,25 +1956,14 @@ targets = [
         .filter(|capture| capture.input == "target")
         .map(|capture| &capture.authorization)
         .collect::<Vec<_>>();
-    assert_eq!(
-        keys,
-        [
-            &format!("Bearer {AUTH_SECRET}"),
-            &format!("Bearer {SECOND_AUTH_SECRET}"),
-            &format!("Bearer {AUTH_SECRET}"),
-            &format!("Bearer {SECOND_AUTH_SECRET}"),
-            &format!("Bearer {AUTH_SECRET}"),
-            &format!("Bearer {SECOND_AUTH_SECRET}")
-        ],
-        "each candidate remains eligible through the request failure floor"
-    );
+    assert_eq!(keys, [&format!("Bearer {AUTH_SECRET}")]);
     let ClientOutcome::Http { status, body } = outcome else {
         panic!("final key must project its complete HTTP witness: {outcome:?}");
     };
-    assert_eq!(status, 418);
+    assert_eq!(status, 503);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!({"error":{"message":"owned-real-key-failure","http_status":418}})
+        json!({"error":{"message":"owned-real-key-failure","http_status":503}})
     );
 }
 
