@@ -534,10 +534,14 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         return error_output(source, trace, &hook_registry);
                     }
                     Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::OperatorFault(fault)) => {
-                        return direct_runtime_helpers_stream::operator_fault_output(
-                            fault,
+                        return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                            Err(fault),
+                            last_external_http,
                             trace,
                             &hook_registry,
+                            None,
+                            None,
+                            None,
                         );
                     }
                     Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Exhausted { exhaustion: error, source, .. }) => {
