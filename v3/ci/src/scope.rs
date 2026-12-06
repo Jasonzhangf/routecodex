@@ -86,6 +86,31 @@ const FINE_GATES: &[(&str, &str, &str)] = &[
         r"router|route-classifier|classifier",
     ),
     ("v3_tool", r"(?:^|[/_-])tool(?:[/_-]|$)", r"tool"),
+    (
+        "v3_rust",
+        r"^v3/(?:crates/|Cargo\.(?:toml|lock)$)",
+        r"rust|cargo|clippy",
+    ),
+    (
+        "v3_dagpipe",
+        r"^docs/architecture/dagpipe/|^v3/crates/|dagpipe",
+        r"dagpipe",
+    ),
+    (
+        "v3_lifecycle_install",
+        r"^v3/crates/routecodex-v3-(?:lifecycle|cli)/|prepare-v3-previous-release-fixture\.mjs$|install",
+        r"lifecycle|install|previous-release",
+    ),
+    (
+        "v3_protocol_matrix",
+        r"^v3/crates/(?:routecodex-v3-(?:server|runtime|provider-responses|sse|cli)|provider-compat-core)/|v3-protocol-live-mock-matrix\.mjs$",
+        r"protocol-live-mock-matrix|protocol_matrix",
+    ),
+    (
+        "v3_red_fixtures",
+        r"verify-red\.mjs$|red-fixtures\.mjs$",
+        r"verify:red|red-fixtures",
+    ),
 ];
 
 static V3_MARKER: LazyLock<Regex> =
@@ -206,19 +231,133 @@ pub fn write_scope(
     ) {
         writeln!(output, "{key}={value}").map_err(|e| e.to_string())?;
     }
-    let scoped_test_args = scoped_cargo_test_args(entries, pull_request && diff.is_pull_range());
+    let (scoped_test_args, run_host) =
+        scoped_cargo_test_args(entries, pull_request && diff.is_pull_range());
     let test_args = scoped_test_args
         .as_deref()
         .unwrap_or("--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle");
     writeln!(output, "v3_test_args={test_args}").map_err(|e| e.to_string())?;
-    writeln!(output, "v3_test_run_host={}", scoped_test_args.is_none()).map_err(|e| e.to_string())
+    writeln!(output, "v3_test_run_host={run_host}").map_err(|e| e.to_string())
 }
 
-fn scoped_cargo_test_args(entries: &[Entry], pull_request: bool) -> Option<String> {
-    if !pull_request {
-        return None;
+const CRATE_DEPS: &[(&str, &[&str])] = &[
+    ("provider-compat-core", &[]),
+    ("routecodex-v3-agent-memory", &[]),
+    ("routecodex-v3-hooks", &[]),
+    ("routecodex-v3-oauth", &[]),
+    ("routecodex-v3-retention", &[]),
+    ("routecodex-v3-route-classifier", &[]),
+    ("routecodex-v3-sse", &[]),
+    ("routecodex-v3-config", &["routecodex-v3-oauth"]),
+    ("routecodex-v3-config-mgmt", &["routecodex-v3-config"]),
+    ("routecodex-v3-debug", &["routecodex-v3-config"]),
+    ("routecodex-v3-error", &["routecodex-v3-debug"]),
+    (
+        "routecodex-v3-virtual-router",
+        &["routecodex-v3-route-classifier", "routecodex-v3-config"],
+    ),
+    (
+        "routecodex-v3-provider-responses",
+        &[
+            "routecodex-v3-config",
+            "routecodex-v3-error",
+            "routecodex-v3-oauth",
+            "routecodex-v3-sse",
+        ],
+    ),
+    (
+        "routecodex-v3-target",
+        &[
+            "routecodex-v3-config",
+            "routecodex-v3-provider-responses",
+            "routecodex-v3-virtual-router",
+        ],
+    ),
+    (
+        "routecodex-v3-runtime",
+        &[
+            "routecodex-v3-route-classifier",
+            "routecodex-v3-config",
+            "routecodex-v3-debug",
+            "routecodex-v3-agent-memory",
+            "routecodex-v3-error",
+            "routecodex-v3-hooks",
+            "routecodex-v3-provider-responses",
+            "routecodex-v3-target",
+            "routecodex-v3-virtual-router",
+            "routecodex-v3-sse",
+            "routecodex-v3-oauth",
+        ],
+    ),
+    (
+        "routecodex-v3-admin",
+        &[
+            "routecodex-v3-config",
+            "routecodex-v3-config-mgmt",
+            "routecodex-v3-debug",
+            "routecodex-v3-provider-responses",
+            "routecodex-v3-runtime",
+        ],
+    ),
+    (
+        "routecodex-v3-server",
+        &[
+            "routecodex-v3-config",
+            "routecodex-v3-admin",
+            "routecodex-v3-debug",
+            "routecodex-v3-error",
+            "routecodex-v3-runtime",
+            "routecodex-v3-target",
+            "routecodex-v3-sse",
+            "routecodex-v3-provider-responses",
+        ],
+    ),
+    (
+        "routecodex-v3-lifecycle",
+        &[
+            "routecodex-v3-config",
+            "routecodex-v3-server",
+            "routecodex-v3-runtime",
+            "routecodex-v3-provider-responses",
+            "routecodex-v3-hooks",
+        ],
+    ),
+    (
+        "routecodex-v3-cli",
+        &[
+            "routecodex-v3-config",
+            "routecodex-v3-config-mgmt",
+            "routecodex-v3-lifecycle",
+            "routecodex-v3-server",
+            "provider-compat-core",
+            "routecodex-v3-debug",
+            "routecodex-v3-runtime",
+        ],
+    ),
+];
+
+fn expand_reverse_deps(seed: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut affected = seed.clone();
+    loop {
+        let mut added = false;
+        for (crate_name, deps) in CRATE_DEPS {
+            if !affected.contains(*crate_name) && deps.iter().any(|dep| affected.contains(*dep)) {
+                affected.insert((*crate_name).to_string());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
     }
-    let mut crates = BTreeSet::new();
+    affected
+}
+
+fn scoped_cargo_test_args(entries: &[Entry], pull_request: bool) -> (Option<String>, bool) {
+    if !pull_request {
+        return (None, true);
+    }
+    let mut seed_crates = BTreeSet::new();
     for entry in entries {
         let path = entry.path.to_string_lossy();
         let Some(path) = path.strip_prefix("v3/") else {
@@ -232,34 +371,22 @@ fn scoped_cargo_test_args(entries: &[Entry], pull_request: bool) -> Option<Strin
             .and_then(|path| path.split_once('/'))
             .map(|(name, _)| name)
         {
-            Some("routecodex-v3-cli") => {
-                crates.insert("routecodex-v3-cli");
+            Some(name) if CRATE_DEPS.iter().any(|(known, _)| *known == name) => {
+                seed_crates.insert(name.to_string());
             }
-            Some("routecodex-v3-lifecycle") => {
-                crates.insert("routecodex-v3-lifecycle");
-            }
-            Some(name @ ("routecodex-v3-admin" | "routecodex-v3-server")) => {
-                crates.extend([
-                    "routecodex-v3-server",
-                    "routecodex-v3-cli",
-                    "routecodex-v3-lifecycle",
-                ]);
-                if name == "routecodex-v3-admin" {
-                    crates.insert("routecodex-v3-admin");
-                }
-            }
-            _ => return None,
+            _ => return (None, true),
         }
     }
-    if crates.is_empty() {
-        None
-    } else {
-        Some(
-            crates
-                .iter()
-                .map(|name| format!("-p {name}"))
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+    if seed_crates.is_empty() {
+        return (None, false);
     }
+    let affected = expand_reverse_deps(&seed_crates);
+    let run_host =
+        affected.contains("routecodex-v3-cli") || affected.contains("routecodex-v3-lifecycle");
+    let lib_crates: Vec<String> = affected
+        .iter()
+        .filter(|name| *name != "routecodex-v3-cli" && *name != "routecodex-v3-lifecycle")
+        .map(|name| format!("-p {name}"))
+        .collect();
+    (Some(lib_crates.join(" ")), run_host)
 }

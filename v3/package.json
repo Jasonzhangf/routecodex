@@ -22,6 +22,7 @@
     "test:v3-cargo-test-timeout-regression": "node scripts/tests/v3-cargo-test-timeout-regression.mjs",
     "test:v3-cargo-test-stack-env-regression": "node scripts/tests/v3-cargo-test-stack-env-regression.mjs",
     "test:v3-gate-severity-regression": "node scripts/tests/v3-gate-severity-regression.mjs",
+    "verify:local": "node scripts/verify-local.mjs",
     "verify:ci": "node scripts/verify-ci.mjs",
     "verify:isolation": "node scripts/verify-isolation.mjs",
     "test:isolation:red": "node tests/scripts/v3-independent-build-isolation-red-fixtures.mjs",

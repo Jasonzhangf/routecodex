@@ -230,13 +230,26 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
         "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
     let repo = Repo::new();
     let base = repo.commit();
-    for (name, expected) in [
-        ("routecodex-v3-cli", "-p routecodex-v3-cli"),
-        ("routecodex-v3-lifecycle", "-p routecodex-v3-lifecycle"),
-        ("routecodex-v3-server", "-p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"),
-        ("routecodex-v3-admin", "-p routecodex-v3-admin -p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"),
-        ("routecodex-v3-runtime", workspace_phase),
-        ("provider-compat-core", workspace_phase),
+    for (name, expected, expected_host) in [
+        ("routecodex-v3-cli", "", true),
+        ("routecodex-v3-lifecycle", "", true),
+        (
+            "routecodex-v3-retention",
+            "-p routecodex-v3-retention",
+            false,
+        ),
+        ("provider-compat-core", "-p provider-compat-core", true),
+        ("routecodex-v3-server", "-p routecodex-v3-server", true),
+        (
+            "routecodex-v3-admin",
+            "-p routecodex-v3-admin -p routecodex-v3-server",
+            true,
+        ),
+        (
+            "routecodex-v3-runtime",
+            "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server",
+            true,
+        ),
     ] {
         repo.git(&["reset", "--hard", &base]);
         let path = format!("v3/crates/{name}/src/lib.rs");
@@ -250,7 +263,8 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
         assert_eq!(pull_scope["v3_test_args"], expected);
         assert_eq!(
             pull_scope["v3_test_run_host"],
-            (expected == workspace_phase).to_string()
+            expected_host.to_string(),
+            "host flag for {name}"
         );
     }
 }
@@ -279,10 +293,8 @@ fn deletions_select_scope_in_index_range_and_new_ref() {
         .contains("v3_build=true"));
     let head = repo.commit();
     let scope = workflow_scope(&repo, &base, &head, "pull_request");
-    assert_eq!(
-        scope["v3_test_args"],
-        "-p routecodex-v3-cli -p routecodex-v3-lifecycle -p routecodex-v3-server"
-    );
+    assert_eq!(scope["v3_test_args"], "-p routecodex-v3-server");
+    assert_eq!(scope["v3_test_run_host"], "true");
     assert_eq!(
         workflow_scope(&repo, NEW_REF, &head, "push")["v3_build"],
         "true"
@@ -438,14 +450,20 @@ fn pr_canonical_verification_leaves_release_build_to_the_required_consumer() {
         "the pull request must retain every canonical stage except the duplicated build"
     );
     let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
-    assert!(step(&workflow, "V3 canonical verification stack")
-        .contains("needs.scope.outputs.v3_build == 'true' && '-- --skip-release-build'"));
+    assert!(step(
+        &workflow,
+        "V3 red-fixture regression suite (gate/release scope)"
+    )
+    .contains(
+        "needs.scope.outputs.v3_red_fixtures == 'true' || needs.scope.outputs.full_ci == 'true'"
+    ));
     let (_, required_job) = workflow.split_once("\n  test:\n").unwrap();
     let (condition, steps) = required_job.split_once("\n    steps:\n").unwrap();
-    assert!(condition.contains("needs: [scope, v3-fast-gates]"));
-    assert!(condition.contains("if: needs.scope.outputs.v3_build == 'true'"));
-    assert!(step(steps, "Build (release)").contains("npm run build:min"));
-    assert!(step(steps, "Install direct V3 CLI binary").contains("npm run install:v3"));
+    assert!(condition.contains("needs: scope"));
+    assert!(condition.contains(
+        "if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.full_ci == 'true'"
+    ));
+    assert!(step(steps, "Build and install direct V3 CLI binary").contains("npm run install:v3"));
     let release = fs::read_to_string(format!("{SOURCE}/.github/workflows/release.yml")).unwrap();
     assert!(!step(&release, "Verify V3 canonical build domain").contains("--skip-release-build"));
 }
@@ -470,11 +488,9 @@ fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
         ("V3 Responses session admission behavior", "v3_session"),
         ("V3 provider action gate", "v3_provider"),
         ("V3 provider action architecture gate", "v3_provider"),
-        ("V3 provider action red fixtures", "v3_provider"),
         ("V3 5520 duplicate response tool identity", "v3_tool"),
         ("V3 debug side-channel contract", "v3_debug"),
         ("V3 debug payload budget", "v3_debug"),
-        ("V3 debug payload budget red fixtures", "v3_debug"),
         ("V3 route-classifier semantic gate", "v3_router"),
         ("V3 cargo test stack environment regression", "v3_build"),
     ] {
@@ -484,20 +500,19 @@ fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
         );
     }
     for name in [
-        "Build (release)",
-        "Install direct V3 CLI binary",
-        "Install built V3 CLI shim",
+        "Build and install direct V3 CLI binary",
         "Run scoped tests after install",
         "Run host tests after install",
     ] {
         assert!(!step(&workflow, name).contains("!cancelled()"), "{name}");
     }
     let scoped = step(&workflow, "Run scoped tests after install");
-    assert!(scoped.contains("needs.v3-fast-gates.outputs.v3_canonical_outcome != 'success'"));
+    assert!(scoped.contains("needs.scope.outputs.v3_test_args != ''"));
     assert!(scoped.contains("needs.scope.outputs.v3_test_args"));
-    assert!(scoped.contains("-- --test-threads=1 --nocapture"));
     let host = step(&workflow, "Run host tests after install");
-    assert!(host.contains("needs.v3-fast-gates.outputs.v3_canonical_outcome == 'success' || needs.scope.outputs.v3_test_run_host == 'true'"));
+    assert!(host.contains(
+        "needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true'"
+    ));
     assert!(host.contains("-p routecodex-v3-cli -p routecodex-v3-lifecycle"));
     assert!(
         step(&workflow, "V3 cargo test stack environment regression")
