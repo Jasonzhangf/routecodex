@@ -1,3 +1,4 @@
+use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_04_target_exhaustion_decision_with_target_recovery, V3Error03TargetLocalAction,
@@ -30,17 +31,18 @@ pub(crate) fn run_v3_error_04_target_exhaustion_operator_with_target_recovery(
     same_provider_retry_available: bool,
     target_recovery_pending: bool,
 ) -> Result<(Value, V3Error04TargetExhaustionDecision), OperationRunnerError> {
-    let _upstream_projection = input;
-    let typed = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
-        local_action,
-        route_pool_remaining_after_exclusion,
-        default_pool_available,
-        same_provider_retry_available,
-        target_recovery_pending,
-    );
-    let output = serde_json::to_value(&typed)
-        .map_err(|error| OperationRunnerError::new(error.to_string()))?;
-    Ok((output, typed))
+    ErrorStage::Exhaustion.run(input, move |_| {
+        let typed = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
+            local_action,
+            route_pool_remaining_after_exclusion,
+            default_pool_available,
+            same_provider_retry_available,
+            target_recovery_pending,
+        );
+        let output = serde_json::to_value(&typed)
+            .map_err(|error| OperationRunnerError::new(error.to_string()))?;
+        Ok((output, typed))
+    })
 }
 
 #[cfg(test)]

@@ -159,12 +159,12 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     || standardized.request_purpose != raw.request_purpose
                 {
                     return direct_runtime_helpers_stream::source_failure_output(
-                        Ok(routecodex_v3_error::build_v3_error_01_source_raised(
+                        crate::shared_parts::direct_plain_error(
                             V3ErrorSourceKind::InvalidRequest,
                             "V3Req04StandardizedResponses",
                             "preplanned_request_mismatch",
                             "the preplanned ingress belongs to a different request",
-                        )),
+                        ),
                         None,
                         trace,
                         &hook_registry,

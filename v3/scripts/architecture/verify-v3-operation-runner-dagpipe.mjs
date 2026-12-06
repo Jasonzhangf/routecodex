@@ -10,12 +10,9 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   ? path.resolve(process.env.ROUTECODEX_V3_SOURCE_ROOT)
   : path.resolve(v3Root, '..');
 
-// Request and response graphs are required by the runtime.
 const requiredGraphs = [
   'docs/architecture/dagpipe/v3.operation_runner.request.graph.json',
   'docs/architecture/dagpipe/v3.operation_runner.response.graph.json',
-];
-const deferredGraphs = [
   'docs/architecture/dagpipe/v3.operation_runner.error.graph.json',
 ];
 const missingRequiredGraphs = requiredGraphs.filter((rel) => !fs.existsSync(path.join(root, rel)));
@@ -24,14 +21,17 @@ if (missingRequiredGraphs.length > 0) {
   process.exit(1);
 }
 function forEachGraph(callback) {
-  for (const rel of requiredGraphs) callback(rel, false);
-  for (const rel of deferredGraphs) {
-    if (fs.existsSync(path.join(root, rel))) callback(rel, true);
-  }
+  for (const rel of requiredGraphs) callback(rel);
 }
 const fieldProfilesRel = 'docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml';
 const fieldProfiles = loadYaml(fieldProfilesRel);
 const failures = [];
+
+const errorDecisionRel = 'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs';
+const errorDecisionSource = fs.readFileSync(path.join(root, errorDecisionRel), 'utf8');
+if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
+  failures.push(`${errorDecisionRel}: production decisions must execute the compiled Err02–Err05 slice`);
+}
 
 function loadYaml(rel) {
   return YAML.parse(fs.readFileSync(path.join(root, rel), 'utf8')) ?? {};
@@ -1241,16 +1241,8 @@ for (const id of [
 }
 
 const chainIds = new Set((mainlineMap.chains ?? []).map((c) => c.chain_id));
-// The error chain is checked whenever its deferred graph is present.
-if (!chainIds.has('v3.operation_runner.dagpipe.request')) {
-  failures.push('missing mainline chain v3.operation_runner.dagpipe.request');
-}
-for (const id of ['v3.operation_runner.dagpipe.response', 'v3.operation_runner.dagpipe.error']) {
-  if (chainIds.has(id)) continue;
-  const graphRel = id === 'v3.operation_runner.dagpipe.response'
-    ? 'docs/architecture/dagpipe/v3.operation_runner.response.graph.json'
-    : 'docs/architecture/dagpipe/v3.operation_runner.error.graph.json';
-  if (fs.existsSync(path.join(root, graphRel))) {
+for (const id of ['v3.operation_runner.dagpipe.request', 'v3.operation_runner.dagpipe.response', 'v3.operation_runner.dagpipe.error']) {
+  if (!chainIds.has(id)) {
     failures.push(`missing mainline chain ${id}`);
   }
 }
@@ -1476,10 +1468,7 @@ for (const expected of [
 }
 
 const errorGraphRel = 'docs/architecture/dagpipe/v3.operation_runner.error.graph.json';
-// Error graph resource checks are deferred design targets: validate only
-// when the graph is present, never block Node 01.
-if (fs.existsSync(path.join(root, errorGraphRel))) {
-  const errorGraph = JSON.parse(fs.readFileSync(path.join(root, errorGraphRel), 'utf8'));
+const errorGraph = JSON.parse(fs.readFileSync(path.join(root, errorGraphRel), 'utf8'));
 const canonicalErrorStages = [
   {
     nodeId: 'error_err01_source_raised',
@@ -1628,7 +1617,6 @@ for (const [nodeId, expected] of Object.entries(expectedErrorResources)) {
     );
   }
 }
-} // end deferred error graph check
 
 const terminalCleanupEvents = new Set(Object.keys(lifecycleManifest?.typed_cleanup_events?.attempt_cleanup?.consumes ?? {}));
 for (const terminal of ['terminal_client_error', 'cancel', 'disconnect']) {
@@ -1669,5 +1657,4 @@ if (failures.length) {
 
 console.log('[verify:v3-operation-runner-dagpipe] ok');
 console.log(`- required graphs: ${requiredGraphs.length}`);
-console.log(`- deferred graphs present: ${deferredGraphs.filter((rel) => fs.existsSync(path.join(root, rel))).length}`);
 console.log(`- operator_version checks: passed`);

@@ -22,6 +22,8 @@ const RESPONSE_GRAPH_OUTPUT_ARC: &str = "client-frame-candidate";
 const RESPONSE_PROJECTION_OUTPUT_ARC: &str = "client-semantic-response";
 const ERROR_GRAPH_INPUT_ARC: &str = "source-failure";
 const ERROR_GRAPH_OUTPUT_ARC: &str = "internal-error-outcome";
+const ERROR_SOURCE_ARC: &str = "error-source";
+const ERROR_DECISION_ARC: &str = "error-execution-decision";
 const OPERATOR_NAMES: &[&str] = &[
     "routecodex.v3.error.err01_source_raised",
     "routecodex.v3.error.err02_classified",
@@ -164,6 +166,7 @@ struct PreparedOperationRunner {
     response_projection: CompiledGraph,
     normalized_response_projection: CompiledGraph,
     error: CompiledGraph,
+    error_decision: CompiledGraph,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
 }
 
@@ -301,6 +304,17 @@ impl PreparedOperationRunner {
             &BTreeSet::new(),
         )?;
         let error = pipeline_runtime::compile(error_graph.clone(), &registry, &BTreeSet::new())?;
+        let error_decision = pipeline_runtime::compile(
+            prepare_graph_range(
+                &error_graph,
+                error.node_ids(),
+                "error_err02_classified",
+                Some("error_err05_execution_decision"),
+                &format!("{}.error_err02_to_error_err05", error_graph.id),
+            )?,
+            &registry,
+            &BTreeSet::new(),
+        )?;
 
         let mut nodes = HashMap::new();
         for (kind, graph) in [
@@ -342,6 +356,7 @@ impl PreparedOperationRunner {
             response_projection,
             normalized_response_projection,
             error,
+            error_decision,
             nodes,
         })
     }
@@ -452,6 +467,13 @@ impl PreparedOperationRunner {
             HashMap::from([(input_arc.to_string(), input)]),
             &Cancellation::default(),
         );
+        #[cfg(feature = "test-hooks")]
+        if kind == V3OperationGraph::Error {
+            record_error_completions(match &result {
+                Ok(result) => &result.journal,
+                Err(failure) => &failure.journal,
+            });
+        }
         if let Some(observe) = observe {
             observe(match &result {
                 Ok(result) => &result.journal,
@@ -651,6 +673,58 @@ pub fn run_precompiled_request_graph(
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Request, input, operators)
 }
 
+pub(super) fn run_precompiled_error_02_to_05(
+    source: Value,
+    operators: Vec<Box<dyn Operator>>,
+) -> Result<Value, OperationRunnerError> {
+    let runner = precompiled_runner()?;
+    runner.run_graph(
+        V3OperationGraph::Error,
+        &runner.error_decision,
+        (ERROR_SOURCE_ARC, ERROR_DECISION_ARC),
+        source,
+        operators,
+        None,
+        None,
+    )
+}
+
+#[cfg(feature = "test-hooks")]
+static ERROR_COMPLETIONS: [std::sync::atomic::AtomicU64; 6] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+#[cfg(feature = "test-hooks")]
+fn record_error_completions(journal: &[Event]) {
+    use std::sync::atomic::Ordering;
+
+    for event in journal {
+        let Event::NodeCompleted { node_id, .. } = event else {
+            continue;
+        };
+        if let Some(index) = [
+            "error_err01_source_raised",
+            "error_err02_classified",
+            "error_err03_target_local_action",
+            "error_err04_target_exhaustion",
+            "error_err05_execution_decision",
+            "error_err06_client_projected",
+        ]
+        .iter()
+        .position(|stage| *stage == node_id.as_str())
+        {
+            ERROR_COMPLETIONS[index].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn v3_test_error_operator_executions() -> [u64; 6] {
+    ERROR_COMPLETIONS
+        .each_ref()
+        .map(|count| count.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 pub(super) type NodeCallback = Box<dyn FnOnce(Value) -> Result<Value, String> + Send>;
 
 pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
@@ -711,6 +785,10 @@ pub(super) fn run_precompiled_node(
         HashMap::from([(node.input_arc.clone(), input)]),
         &Cancellation::default(),
     )?;
+    #[cfg(feature = "test-hooks")]
+    if kind == V3OperationGraph::Error {
+        record_error_completions(&result.journal);
+    }
     if let Some(trace) = trace {
         if result.journal.iter().any(|event| {
             matches!(event, Event::NodeCompleted { node_id: completed, .. } if completed == node_id)

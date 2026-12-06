@@ -1,3 +1,4 @@
+use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
@@ -21,36 +22,46 @@ pub(crate) fn run_v3_err01_source_raised_operator(
     message: impl Into<String>,
     source_input: V3Err01SourceInput,
 ) -> Result<(Value, V3Error01SourceRaised), OperationRunnerError> {
-    #[cfg(test)]
-    super::ERR01_EXECUTIONS.with(|count| count.set(count.get() + 1));
     let code = code.into();
     let message = message.into();
-    let typed_output = match source_input {
-        V3Err01SourceInput::Plain => {
-            build_v3_error_01_source_raised(source_kind, source_stage, code, message)
-        }
-        V3Err01SourceInput::Internal(internal_code) => build_v3_error_01_source_raised_internal(
-            source_kind,
-            source_stage,
-            code,
-            message,
-            internal_code,
-        ),
-        V3Err01SourceInput::ClientFrameStore(cause) => {
-            build_v3_relay_client_frame_store_source(cause)
-        }
-        V3Err01SourceInput::External(external_error) => build_v3_error_01_source_raised_external(
-            source_kind,
-            source_stage,
-            code,
-            message,
-            external_error,
-        ),
-    };
-    let payload = serde_json::to_value(&typed_output).map_err(|error| {
-        OperationRunnerError::new(format!("serialize Err01 source raised: {error}"))
-    })?;
-    Ok((payload, typed_output))
+    let origin = serde_json::json!({
+        "source_kind": source_kind,
+        "source_stage": source_stage,
+    });
+    ErrorStage::Source.run(origin, move |_| {
+        #[cfg(test)]
+        super::ERR01_EXECUTIONS.with(|count| count.set(count.get() + 1));
+        let typed_output = match source_input {
+            V3Err01SourceInput::Plain => {
+                build_v3_error_01_source_raised(source_kind, source_stage, code, message)
+            }
+            V3Err01SourceInput::Internal(internal_code) => {
+                build_v3_error_01_source_raised_internal(
+                    source_kind,
+                    source_stage,
+                    code,
+                    message,
+                    internal_code,
+                )
+            }
+            V3Err01SourceInput::ClientFrameStore(cause) => {
+                build_v3_relay_client_frame_store_source(cause)
+            }
+            V3Err01SourceInput::External(external_error) => {
+                build_v3_error_01_source_raised_external(
+                    source_kind,
+                    source_stage,
+                    code,
+                    message,
+                    external_error,
+                )
+            }
+        };
+        let payload = serde_json::to_value(&typed_output).map_err(|error| {
+            OperationRunnerError::new(format!("serialize Err01 source raised: {error}"))
+        })?;
+        Ok((payload, typed_output))
+    })
 }
 
 #[cfg(test)]
