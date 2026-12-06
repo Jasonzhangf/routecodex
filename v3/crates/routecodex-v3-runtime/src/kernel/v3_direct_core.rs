@@ -1919,6 +1919,14 @@ where
                 );
             }
         }
+        if provider_status < 400 {
+            crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                active_keys.as_deref(),
+                &direct_failure_session_scope,
+                C::policy_target(&policy),
+                now_epoch_ms,
+            );
+        }
         let mut observability = build_v3_direct_runtime_observability(
             C::policy_target(&policy),
             C::ENTRY_PROTOCOL,

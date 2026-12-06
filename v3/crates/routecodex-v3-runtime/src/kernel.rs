@@ -1902,6 +1902,14 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 );
             }
         }
+        if provider_status < 400 {
+            crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                active_keys.as_deref(),
+                &direct_failure_session_scope,
+                &policy.target,
+                now_epoch_ms,
+            );
+        }
         if let Err(error) = commit_route_policy(&attempt_success_receipt) {
             return direct_runtime_helpers_stream::source_failure_output(
                 runtime_source("V3Router06RoutePoolResolved", error),
