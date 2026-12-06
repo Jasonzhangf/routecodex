@@ -1,6 +1,47 @@
 use super::*;
 use futures_util::{Stream, StreamExt};
 
+#[tokio::test]
+async fn relay_planning_timeout_keeps_the_source_and_terminates_without_a_prior_witness() {
+    use crate::operation_runner::plan_execution::{
+        await_v3_plan_execution_with_deadline, tests::test_manifest,
+    };
+    use routecodex_v3_error::{V3ExternalHttpWitness, V3ProviderTerminalDisposition};
+
+    let manifest = test_manifest("test-provider");
+    let mut control =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
+            .unwrap();
+    let before = crate::operation_runner::err01_execution_count_for_test();
+    let Err(V3PlanExecutionStop::Failed(source)) = await_v3_plan_execution_with_deadline(
+        std::time::Instant::now(),
+        std::future::pending::<Result<(), V3PlanExecutionStop>>(),
+    )
+    .await
+    else {
+        panic!("expired planning must return the original timeout");
+    };
+    let prior = V3ExternalHttpWitness::new(429, vec![], b"prior provider response".to_vec());
+    let failure = map_relay_plan_stop_to_failure::<V3GeminiRelayCodec>(
+        V3PlanExecutionStop::Failed(source.clone()),
+        &mut control,
+        Some(&prior),
+    )
+    .expect("the Relay adapter must consume the typed timeout");
+    let output = V3GeminiRelayCodec::assemble_failure_output(failure, Vec::new(), Vec::new());
+    assert_eq!(output.status, 598);
+    assert_eq!(output.diagnostic_source, Some(source));
+    assert_eq!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::NoResponse)
+    );
+    assert_eq!(
+        crate::operation_runner::err01_execution_count_for_test() - before,
+        1,
+        "the adapter must not raise the deadline failure again"
+    );
+}
+
 fn provider_sse_bytes<S>(source: S) -> routecodex_v3_provider_responses::V3ProviderSseStream
 where
     S: Stream<Item = Result<bytes::Bytes, V3ProviderError>> + Send + 'static,

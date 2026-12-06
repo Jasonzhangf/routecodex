@@ -17,7 +17,7 @@ use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
 use crate::operation_runner::plan_execution::{
     prepare_attempt_planning, V3PlanExecutionModePolicy, V3PlanExecutionStop,
-    V3PlanExecutionTargetSource,
+    V3PlanExecutionTargetSource, PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
 };
 use crate::operation_runner::provider_request::run_provider_request_outbound;
 use crate::provider_failure_runtime_policy::{
@@ -1120,6 +1120,23 @@ fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
     last_external_http: Option<&routecodex_v3_error::V3ExternalHttpWitness>,
 ) -> Result<V3RelayProviderFailure, V3RelayCoreError> {
     match stop {
+        V3PlanExecutionStop::Failed(source)
+            if source.code == PLANNING_RESIDENCE_DEADLINE_EXCEEDED =>
+        {
+            let failure = C::request_failure_builder(
+                source.source_stage,
+                PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
+                &source.message,
+            );
+            // This local planning failure has no HTTP witness of its own.
+            Ok(
+                super::relay_runtime_shared::terminalize_provider_failure_with_source(
+                    failure,
+                    Some(source),
+                    None,
+                ),
+            )
+        }
         V3PlanExecutionStop::Failed(source) => Err(V3RelayCoreError::Target(format!(
             "{}: {}",
             source.code, source.message
