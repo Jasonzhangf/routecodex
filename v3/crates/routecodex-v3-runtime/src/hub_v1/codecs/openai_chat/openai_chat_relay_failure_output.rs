@@ -9,9 +9,10 @@ pub(super) fn provider_failure_output(
         return V3OpenAiChatRelayRuntimeOutput {
             status: 599,
             terminal_disposition: Some(
-                failure
-                    .terminal_disposition
-                    .unwrap_or(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    failure.terminal_disposition,
+                    None,
+                ),
             ),
             client_body: V3OpenAiChatRelayClientBody::Json(Value::Null),
             node_trace: trace,
@@ -245,8 +246,7 @@ mod tests {
         let headers = vec![("content-type".to_string(), b"application/json".to_vec())];
         let body = br#"{"error":{"message":"rate limited"}}"#.to_vec();
         let witness =
-            routecodex_v3_error::V3ExternalHttpWitness::new(429, headers.clone(), body.clone())
-                .with_body_read_failure("provider body truncated");
+            routecodex_v3_error::V3ExternalHttpWitness::new(429, headers.clone(), body.clone());
         let outputs = [
             provider_failure_output(
                 V3RelayProviderFailure {
@@ -276,7 +276,7 @@ mod tests {
                     attempt_source: None,
                     terminal_projection: None,
                     terminal_disposition: Some(
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
                             witness.clone(),
                         ),
                     ),
@@ -311,7 +311,7 @@ mod tests {
                 assert_eq!(witness.status(), 429);
                 assert_eq!(witness.headers(), headers.as_slice());
                 assert_eq!(witness.body(), body.as_slice());
-                assert_eq!(witness.body_read_failure(), Some("provider body truncated"));
+                assert_eq!(witness.body_read_failure(), None);
             }
             other => panic!("expected external HTTP witness, got {other:?}"),
         }

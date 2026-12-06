@@ -1064,13 +1064,14 @@ fn provider_failure_output(
     provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3GeminiRelayRuntimeOutput {
     if let Some(fault) = failure.error_operator_fault {
+        let terminal_disposition =
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                failure.terminal_disposition,
+                None,
+            );
         return V3GeminiRelayRuntimeOutput {
             status: 599,
-            terminal_disposition: Some(
-                failure
-                    .terminal_disposition
-                    .unwrap_or(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
-            ),
+            terminal_disposition: Some(terminal_disposition),
             client_body: V3GeminiRelayClientBody::Json(Value::Null),
             node_trace: trace,
             error_chain: None,
@@ -1155,8 +1156,7 @@ mod tests {
             429,
             vec![("x-upstream".to_string(), b"rate-limit".to_vec())],
             b"{\"error\":{\"code\":\"rate_limited\"}}".to_vec(),
-        )
-        .with_body_read_failure("truncated");
+        );
         let cases = [
             (
                 None,
@@ -1164,7 +1164,7 @@ mod tests {
             ),
             (
                 Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                    routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
                         witness.clone(),
                     ),
                 ),

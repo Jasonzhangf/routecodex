@@ -45,14 +45,13 @@ requireAll(source, sourcePath, [
   'run_v3_anthropic_relay_runtime_req_inbound',
   'V3HubReqInbound01ClientRaw',
   'V3HubReqInbound02Normalized',
-  'build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01',
-  'encode_v3_anthropic_request_as_responses_semantic',
+  'build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(raw)',
   'entry_protocol != V3HubEntryProtocol::Anthropic',
   'EntryProtocolNotAnthropic',
 ]);
 requireAll(readFileSync(resolve(root, closeoutPath), 'utf8'), closeoutPath, [
   'let client_response = crate::hub_v1::relay_runtime_core::run_v3_relay_response_json_graph(',
-  'project_client_response(&payload)',
+  'project_client_response(&payload, prior_output_items)',
   'Ok((client_response, V3RuntimeStreamObservation::default()))',
 ]);
 requireAll(readFileSync(resolve(root, codecPath), 'utf8'), codecPath, [

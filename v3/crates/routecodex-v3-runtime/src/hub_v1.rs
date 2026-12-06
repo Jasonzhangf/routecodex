@@ -37,6 +37,8 @@ use provider_compat_shared::{
 };
 #[path = "hub_v1/skeleton/relay_runtime_shared.rs"]
 mod relay_runtime_shared;
+#[cfg(test)]
+pub(crate) use relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys;
 pub(crate) use relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, build_v3_relay_observability,
     build_v3_runtime_provider_failed_attempt_evidence_from_error,

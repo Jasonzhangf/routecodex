@@ -244,8 +244,8 @@ mod tests {
         );
         assert_eq!(
             output.terminal_disposition,
-            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)),
-            "collapse caller must retain the last external HTTP witness"
+            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
+            "collapse caller must retain last HTTP as private evidence"
         );
         assert_eq!(output.client_payload.status, 599);
     }
