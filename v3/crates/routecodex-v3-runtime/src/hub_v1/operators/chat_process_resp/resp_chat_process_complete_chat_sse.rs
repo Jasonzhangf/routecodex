@@ -53,17 +53,37 @@ fn decode<T: AsRef<[u8]>>(
     Ok(events)
 }
 
-pub(crate) fn projected_sse_has_business_content<T: AsRef<[u8]>>(
+pub(crate) fn projected_sse_frame_input<T: AsRef<[u8]>>(
+    protocol: V3HubProviderWireProtocol,
+    frames: &[T],
+) -> Result<Option<(Value, V3ProviderAttemptBusinessContent)>, String> {
+    let mut facts = V3ProviderAttemptBusinessContent::default();
+    let mut final_event = None;
+    for (_, value) in decode(frames)? {
+        if let Some(value) = value {
+            if value.is_object() {
+                if let Some(previous) = final_event.replace(value) {
+                    facts.observe_event(protocol, &previous);
+                }
+            } else {
+                facts.observe_event(protocol, &value);
+            }
+        }
+    }
+    Ok(final_event.map(|event| (event, facts)))
+}
+
+#[cfg(test)]
+fn projected_sse_has_business_content<T: AsRef<[u8]>>(
     protocol: V3HubProviderWireProtocol,
     frames: &[T],
 ) -> Result<bool, String> {
-    let mut facts = V3ProviderAttemptBusinessContent::default();
-    for (_, value) in decode(frames)? {
-        if let Some(value) = value {
-            facts.observe_event(protocol, &value);
-        }
-    }
-    Ok(facts.has_deliverable_business_content())
+    Ok(
+        projected_sse_frame_input(protocol, frames)?.is_some_and(|(event, mut facts)| {
+            facts.observe_event(protocol, &event);
+            facts.has_deliverable_business_content()
+        }),
+    )
 }
 
 /// Keep exact surviving source spans, including literal/code contexts and
@@ -84,7 +104,7 @@ fn govern_complete_chat_sse(
 }
 
 pub(crate) fn govern_complete_chat_sse_with_context(
-    frames: &[Vec<u8>],
+    frames: &[impl AsRef<[u8]>],
     source_terminal: Option<usize>,
     context: &V3HubRelaySerializedToolContext,
 ) -> V3CompleteChatSseResult {
@@ -270,27 +290,12 @@ pub(crate) fn govern_complete_chat_sse_with_context(
             }));
             continue;
         }
-        let mut fields = Vec::new();
-        let mut written = false;
-        for field in frame.frame().fields() {
-            if matches!(field, SseField::Named { name, .. } if name == "data") {
-                if !written {
-                    fields.push(SseField::Named {
-                        name: "data".into(),
-                        value: value.as_ref().unwrap().to_string(),
-                    });
-                    written = true;
-                }
-            } else {
-                fields.push(field.clone());
-            }
-        }
-        let decoded = build_v3_sse_transport_in_02_from_fields(fields)
-            .map_err(|e| V3RelayCompleteResponseError::Processing(e.to_string()))?;
-        let validated = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(decoded)
-            .map_err(|e| V3RelayCompleteResponseError::Processing(e.to_string()))?;
         output.push(
-            build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes(),
+            crate::hub_v1::FrameCommittedClientResponseJsonOperator::encode_sse_event(
+                &frame,
+                value.as_ref().unwrap(),
+            )
+            .map_err(V3RelayCompleteResponseError::Processing)?,
         );
     }
     Ok(Some((output, terminal)))

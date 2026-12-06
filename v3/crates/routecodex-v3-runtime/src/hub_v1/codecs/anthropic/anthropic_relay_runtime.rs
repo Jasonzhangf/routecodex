@@ -594,6 +594,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 &V3HubRelayResponseHookProfile::empty()
                     .with_tool_thinking_enabled(tool_thinking_enabled),
                 attempt_drop_context,
+                transport_intent,
                 trace,
                 Some(refill),
                 move |finalized| {
@@ -738,24 +739,34 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         }
     }
 
-    fn finalize_buffered_output(
-        mut output: V3AnthropicRelayRuntimeOutput,
+    fn frame_buffered_response(
+        client_response: Value,
         transport_intent: V3HubTransportIntent,
         attempt_budget: &crate::nodes::V3AttemptBudget,
+    ) -> Result<(Value, Option<V3RelayCommittedSseStream>), V3RelayCoreError> {
+        if transport_intent == V3HubTransportIntent::Sse {
+            project_v3_anthropic_client_sse_stream_with_budget(
+                client_response,
+                attempt_budget.clone(),
+            )
+            .map(|(response, stream)| (response, Some(stream)))
+        } else {
+            Ok((client_response, None))
+        }
+    }
+
+    fn finalize_buffered_output(
+        mut output: V3AnthropicRelayRuntimeOutput,
+        stream: Option<V3RelayCommittedSseStream>,
         stream_observation: Option<V3RuntimeStreamObservation>,
-    ) -> Result<V3AnthropicRelayRuntimeOutput, V3RelayCoreError> {
+    ) -> V3AnthropicRelayRuntimeOutput {
         if let Some(observation) = stream_observation {
             output.stream_observation = Some(observation);
         }
-        if transport_intent == V3HubTransportIntent::Sse {
-            let stream = project_v3_anthropic_client_sse_stream_with_budget(
-                output.client_response.clone(),
-                attempt_budget.clone(),
-            )
-            .map_err(V3RelayCoreError::ExecutionControlResponse)?;
+        if let Some(stream) = stream {
             output.client_body = V3AnthropicRelayClientBody::Sse(stream);
         }
-        Ok(output)
+        output
     }
 
     fn json_projection_failure(
@@ -823,6 +834,7 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
                 V3AnthropicRelayRuntimeError::ExecutionControlRequest(error.to_string())
             })?;
     let mut refill = super::relay_runtime_core::V3RelayRefillCarrier {
+        request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         restore_plan: None,
         active_keys: None,
         request_execution_control,

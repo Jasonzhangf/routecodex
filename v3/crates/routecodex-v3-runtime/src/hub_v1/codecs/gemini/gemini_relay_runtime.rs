@@ -2,6 +2,7 @@ use super::V3ProviderCompatErrorClassification;
 use super::*;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
+use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{
@@ -376,40 +377,46 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         if provider_wire_protocol != V3HubProviderWireProtocol::Gemini {
             let request_id = request_id.to_owned();
             let mut outcome = outcome;
-            return Ok(Box::pin(futures_util::stream::once(async move {
-                let projected = async {
-                    let value = super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
-                        provider_wire_protocol,
-                        provider,
-                        &outcome.response_control,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
-                    let projection = project_json_response_with_source(
-                        value, Some(&request_id), provider_wire_protocol, &Value::Null,
-                        V3HubTransportIntent::Sse, &mut Vec::new(),
-                        compatibility_profile.as_deref(), _retain_response_cipher, tool_thinking_enabled, true,
-                        None,
-                    );
-                    if let Err(V3GeminiRelayRuntimeError::Response(error)) = &projection {
-                        outcome.response_control.record_response_governance_failure(error.clone())?;
-                    }
-                    let client = projection.map_err(|error| error.to_string())?;
-                    let mut frame = b"data: ".to_vec();
-                    serde_json::to_writer(&mut frame, &client).map_err(|error| error.to_string())?;
-                    frame.extend_from_slice(b"\n\n");
-                    Ok::<_, String>(frame)
-                }.await;
-                match projected {
+            return Ok(Box::pin(
+                futures_util::stream::once(async move {
                     // Provider success is committed by Runtime only after complete
                     // governance and sealing.
-                    Ok(frame) => Ok(frame),
-                    Err(error) => {
-                        let recorded = outcome.record_failure(&error).await;
-                        Err(recorded.map(|_| error).unwrap_or_else(|error| error))
+                    let projected: Result<V3RelayProjectedSseStream, String> = async {
+                        let value = super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
+                            provider_wire_protocol,
+                            provider,
+                            &outcome.response_control,
+                        )
+                        .await
+                        .map_err(|error| error.to_string())?;
+                        let projection = project_json_response_with_source(
+                            value, Some(&request_id), provider_wire_protocol, &Value::Null,
+                            V3HubTransportIntent::Sse, &mut Vec::new(),
+                            compatibility_profile.as_deref(), _retain_response_cipher, tool_thinking_enabled, true,
+                            None,
+                        );
+                        if let Err(V3GeminiRelayRuntimeError::Response(error)) = &projection {
+                            outcome.response_control.record_response_governance_failure(error.clone())?;
+                        }
+                        let client = projection.map_err(|error| error.to_string())?;
+                        let (_, committed) = project_v3_gemini_client_sse_stream(client)?;
+                        Ok(Box::pin(futures_util::StreamExt::map(
+                            committed,
+                            |frame: bytes::Bytes| Ok(frame.to_vec()),
+                        )) as V3RelayProjectedSseStream)
                     }
-                }
-            })));
+                    .await;
+                    match projected {
+                        Ok(stream) => stream,
+                        Err(error) => {
+                            let recorded = outcome.record_failure(&error).await;
+                            let error = recorded.map(|_| error).unwrap_or_else(|error| error);
+                            Box::pin(futures_util::stream::once(async move { Err(error) }))
+                        }
+                    }
+                })
+                .flatten(),
+            ));
         }
         Ok(project_sse_stream(
             provider,
@@ -616,6 +623,36 @@ fn gemini_error_output_from_projection(
     }
 }
 
+/// 把已治理完成的单帧 Gemini 客户端语义响应投影为客户端 SSE 终帧字节流。
+///
+/// 该 fn 是 Gemini 非 Gemini-wire 分支（原生 Gemini / OpenAI 兼容上游
+/// materialize 出来的 canonical JSON）唯一的单帧客户端 SSE 投影入口：
+/// 帧字节必须经 `ResponseStage::Frame` 算子共享入口
+/// [`execute_v3_operation_runner_response_frame_committed_client_sse`] 取得，
+/// 禁止在 Gemini 目录内绕过算子手写 `data: {json}` 帧字节。
+fn project_v3_gemini_client_sse_stream(
+    client_response: Value,
+) -> Result<(Value, V3ResponsesRelayClientStream), String> {
+    crate::hub_v1::execute_v3_operation_runner_response_frame_committed_client_sse(
+        client_response,
+        move |client_response| {
+            let frame = FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_response);
+            let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(
+                crate::nodes::V3AttemptBudget::process_default(),
+            )
+            .map_err(|error| error.to_string())?;
+            committed.push(frame).map_err(|error| error.to_string())?;
+            committed
+                .mark_last_frame_as_terminal()
+                .map_err(|error| error.to_string())?;
+            let stream = committed
+                .seal_after_validated_terminal()
+                .map_err(|error| error.to_string())?;
+            Ok((client_response, stream))
+        },
+    )
+}
+
 fn project_json_response(
     provider_value: Value,
     transport_intent: V3HubTransportIntent,
@@ -694,11 +731,13 @@ fn project_json_response_with_source(
     let req_id_proj = req_id.clone();
 
     let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
+        if transport_intent == V3HubTransportIntent::Sse {
+            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
+        } else {
+            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
+        },
         trace,
-        move |compat, _| {
-            let compat = compat
-                .ok_or_else(|| V3GeminiRelayRuntimeError::Target("compat missing".to_string()))?;
+        move |compat| {
             let mut resp02 =
                 build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
                     compat,
@@ -741,7 +780,7 @@ fn project_json_response_with_source(
             }
             Ok(resp03)
         },
-        move |resp03, mut payload| {
+        move |mut payload| {
             let projected = if req_id_proj.is_some() {
                 if let Some(accumulated_items) = accumulated_items.as_deref() {
                     super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
@@ -758,12 +797,7 @@ fn project_json_response_with_source(
             } else {
                 payload
             };
-            Ok(
-                super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                    resp03,
-                    projected,
-                ),
-            )
+            Ok(projected)
         },
         Ok,
         V3GeminiRelayRuntimeError::from,
@@ -781,7 +815,13 @@ fn project_json_response_with_source(
 struct V3GeminiSseState {
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     decoder: routecodex_v3_sse::SseIncrementalDecoder,
-    pending: VecDeque<Result<Vec<u8>, String>>,
+    /// 逐帧待展开的 committed client SSE 流队列：每个元素由 `ResponseStage::Frame`
+    /// 共享入口 [`execute_v3_operation_runner_response_frame_committed_client_sse`]
+    /// 对单个 client 帧产出，按 FIFO 单帧级 drain，禁止整条 collect 后一次性推送。
+    ///
+    /// 必须是队列而非单槽：一次 provider chunk 可能解码出多帧，单槽会让后一帧
+    /// 覆盖前一帧的 committed 流并丢帧。
+    inflight_committed: VecDeque<V3ResponsesRelayClientStream>,
     terminal: bool,
     done: bool,
     compatibility_profile: Option<String>,
@@ -842,7 +882,7 @@ fn project_sse_stream(
         decoder: routecodex_v3_sse::SseIncrementalDecoder::new(
             routecodex_v3_sse::SseTransportLimits::default(),
         ),
-        pending: VecDeque::new(),
+        inflight_committed: VecDeque::new(),
         terminal: false,
         done: false,
         compatibility_profile,
@@ -854,8 +894,20 @@ fn project_sse_stream(
         state,
         |mut state| async move {
             loop {
-                if let Some(item) = state.pending.pop_front() {
-                    return Some((item, state));
+                if let Some(mut committed) = state.inflight_committed.pop_front() {
+                    match committed.next().await {
+                        Some(frame) => {
+                            let item = Ok(frame.to_vec());
+                            state.inflight_committed.push_front(committed);
+                            return Some((item, state));
+                        }
+                        None => {
+                            // 该 committed client SSE 流已 drain 完毕；
+                            // terminal 标记仍由 provider 侧 enqueue 流程控制，
+                            // 此处只结束当前帧级共享入口产出的帧字节寿命。
+                            continue;
+                        }
+                    }
                 }
                 if state.done {
                     return None;
@@ -965,9 +1017,9 @@ fn enqueue_sse_client_chunks(
             &state.provider_outcome.response_control,
         )?;
         state.terminal = terminal;
-        state
-            .pending
-            .push_back(Ok(format!("data: {client_payload}\n\n").into_bytes()));
+        state.inflight_committed.push_back(
+            project_v3_gemini_client_sse_stream(client_payload).map(|(_, stream)| stream)?,
+        );
     }
     Ok(())
 }

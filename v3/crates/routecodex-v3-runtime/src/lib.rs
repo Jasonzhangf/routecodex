@@ -63,12 +63,13 @@ pub use kernel::{
     execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,
     plan_v3_responses_protocol_execution_with_provider_health,
     plan_v3_responses_protocol_execution_with_recovery, project_v3_protocol_execution_plan_failure,
-    V3AnthropicDirectCodec, V3ChatDirectCodec, V3DirectProtocolCodec, V3GeminiDirectCodec,
-    V3ResponsesDirectRuntimeOutput, V3ResponsesDirectRuntimeSharedState,
-    V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolExecutionPlanFailure,
-    V3ResponsesProtocolRelayHandoff,
+    V3AnthropicDirectCodec, V3ChatDirectCodec, V3DirectProtocolCodec,
+    V3DirectResponseProjectionFuture, V3GeminiDirectCodec, V3ResponsesDirectRuntimeOutput,
+    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
+    V3ResponsesProtocolExecutionPlanFailure, V3ResponsesProtocolRelayHandoff,
 };
 pub use nodes::*;
+pub use operation_runner::provider_request::V3DirectOutboundHooks;
 pub use provider_action_gate::*;
 pub use provider_failure_runtime_policy::{
     build_v3_provider_global_probe_target, probe_v3_provider_global_target,
@@ -79,5 +80,10 @@ pub use route_policy::*;
 pub use routecodex_v3_provider_responses::{
     V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef,
     V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
+};
+pub mod routing_topology;
+pub use routing_topology::{
+    project_v3_routing_topology, project_v3_routing_topology_from_manifest,
+    V3RoutingTopologyProjection,
 };
 pub use runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};

@@ -152,7 +152,7 @@ impl ResponsesTransport for RelayFailsBeforeDirectHandoffTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_direct_second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unexpected relay execution"}]}]}"#.to_vec().into(),
+            br#"{"id":"resp_direct_second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unexpected relay execution"}]}]}"#.to_vec(),
         ))
     }
 }

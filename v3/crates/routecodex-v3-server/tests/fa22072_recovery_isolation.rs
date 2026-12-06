@@ -646,8 +646,8 @@ async fn public_recovery_witness_with_generation(
                         call.provider == "cooled" && call.body["messages"][0]["content"] == marker
                     })
                     .count(),
-                3,
-                "must reach the three-failure floor for {marker}"
+                1,
+                "the failed pinned Provider must receive one attempt for {marker}"
             );
         }
         drop(captures);
@@ -704,7 +704,7 @@ async fn public_recovery_witness_with_generation(
     let _ = upstream.await;
     assert!(
         settled_promptly,
-        "the request must settle after the three-failure floor and backoff"
+        "the failed pinned Provider must settle after one attempt"
     );
     if require_pending_healthy_progress {
         assert!(attempted_before_release, "healthy Step5 was blocked by the owned pending rescue probe; releasing that probe restored the same request");

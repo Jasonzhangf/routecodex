@@ -442,6 +442,113 @@ fn assert_chat_payload_fidelity(capture: &Value, payload: &ToolFidelityPayload) 
 }
 
 #[tokio::test]
+async fn exec_command_provider_arguments_keep_json_shape_at_public_entries() {
+    let _test_guard = TEST_LOCK.lock().await;
+    let _home_guard = TestHomeGuard::new("exec-command-projection");
+    std::env::set_var(REQ03_KEY_ENV, "req03-opaque-route-secret");
+    let arguments =
+        json!({"cmd":"printf 1","workdir":".","yield_time_ms":500,"max_output_tokens":128});
+    let call_id = "call_exec_arguments";
+    let tools = json!({
+        "name":"exec_command",
+        "parameters":{"type":"object","properties":{
+            "cmd":{"type":"string"},
+            "workdir":{"type":"string"},
+            "yield_time_ms":{"type":"integer"},
+            "max_output_tokens":{"type":"integer"}
+        },"required":["cmd"]}
+    });
+    let (captures_tx, mut captures_rx) = mpsc::unbounded_channel();
+    let (upstream_url, shutdown, task) = start_capture_upstream_with_response(
+        "alpha",
+        captures_tx,
+        StatusCode::OK,
+        json!({
+            "id":"chatcmpl_exec_args",
+            "object":"chat.completion",
+            "model":"alpha-wire",
+            "choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":call_id,"type":"function","function":{"name":"exec_command","arguments":arguments.to_string()}}
+            ]},"finish_reason":"tool_calls"}]
+        }),
+    ).await;
+    let manifest = req03_opaque_route_manifest(free_port(), &upstream_url, &upstream_url, 128_000);
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let base = format!("http://{}", handle.listeners[0].addr);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let chat = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({
+            "model":"alpha.alpha-wire","stream":false,
+            "messages":[{"role":"user","content":"Return a tool call"}],
+            "tools":[{"type":"function","function":tools}]
+        }))
+        .send()
+        .await;
+    let mut response_tool = tools.clone();
+    response_tool["type"] = json!("function");
+    let responses = client
+        .post(format!("{base}/v1/responses"))
+        .json(&json!({
+            "model":"alpha.alpha-wire","stream":false,
+            "input":"Return a tool call","tools":[response_tool]
+        }))
+        .send()
+        .await;
+    let chat = async { chat?.error_for_status()?.json::<Value>().await }.await;
+    let responses = async { responses?.error_for_status()?.json::<Value>().await }.await;
+    let sends = [captures_rx.try_recv(), captures_rx.try_recv()];
+    let extra = captures_rx.try_recv().ok();
+    handle.shutdown().await;
+    shutdown.send(()).unwrap();
+    timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    std::env::remove_var(REQ03_KEY_ENV);
+
+    let chat = chat.unwrap();
+    let responses = responses.unwrap();
+    assert!(
+        extra.is_none(),
+        "each public entry sends exactly one Provider request"
+    );
+    for sent in sends {
+        let sent = sent.unwrap();
+        assert_eq!(sent.body["model"], "alpha-wire");
+        let declared = sent.body["tools"].as_array().unwrap();
+        assert_eq!(declared.len(), 1);
+        assert_eq!(declared[0]["type"], "function");
+        assert_eq!(declared[0]["function"], tools);
+    }
+    let chat_call = &chat["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(chat["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(chat_call["id"], call_id);
+    assert_eq!(chat_call["function"]["name"], "exec_command");
+    let response_call = responses["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call")
+        .unwrap();
+    assert_eq!(response_call["call_id"], call_id);
+    assert_eq!(response_call["name"], "exec_command");
+    for actual in [
+        &chat_call["function"]["arguments"],
+        &response_call["arguments"],
+    ] {
+        assert_eq!(
+            serde_json::from_str::<Value>(actual.as_str().unwrap()).unwrap(),
+            arguments
+        );
+    }
+}
+
+#[tokio::test]
 async fn req03_opaque_route_selects_ordered_provider_and_preserves_tool_payload_blackbox() {
     let _test_guard = TEST_LOCK.lock().await;
     let _home_guard = TestHomeGuard::new("success");
@@ -752,16 +859,9 @@ async fn req03_provider_exhaustion_projects_only_final_typed_error_blackbox() {
         .expect("the second failed provider must be reached before the deadline")
         .expect("provider capture channel remains live");
     assert_eq!(second_failure_capture.provider, "beta");
-    for provider in ["alpha", "beta", "alpha", "beta"] {
-        let capture = captures_rx
-            .recv()
-            .await
-            .expect("retry-floor provider capture");
-        assert_eq!(capture.provider, provider);
-    }
     assert!(
         captures_rx.try_recv().is_err(),
-        "provider exhaustion must contact each declared candidate exactly three times"
+        "this request must contact each failed Provider exactly once"
     );
 
     // The same request must keep its typed artifact and original attempt evidence.

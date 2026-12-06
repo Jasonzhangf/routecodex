@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_error::V3ProviderTerminalDisposition;
 use routecodex_v3_provider_responses::{
     ResponsesTransport, V3ProviderError, V3ProviderRequestHeader, V3ProviderResp14Raw,
     V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
@@ -693,10 +694,15 @@ async fn anthropic_relay_anthropic_provider_sse_eof_before_message_stop_fails() 
         provider_health.runtime_health(),
     )
     .await
-    .expect_err("incomplete SSE must not project success before the residence deadline");
-    assert!(
-        output.to_string().contains("residence_deadline_exceeded"),
-        "{output}"
+    .expect("incomplete SSE must terminate as a typed failure");
+    assert!(matches!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness)) if witness.status() == 200
+    ));
+    assert_eq!(output.provider_failure_attempts.len(), 1);
+    assert_eq!(
+        output.diagnostic_source.unwrap().code,
+        "provider_response_event_codec_failure"
     );
 }
 
@@ -874,11 +880,15 @@ async fn anthropic_relay_anthropic_provider_tool_use_missing_name_fails_without_
         provider_health.runtime_health(),
     )
     .await
-    .expect_err("an incomplete tool identity must not infer a name or project success");
-    assert!(
-        output.to_string().contains("residence_deadline_exceeded"),
-        "{output}"
-    );
+    .expect("an incomplete tool identity must terminate as a typed failure");
+    assert!(matches!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness)) if witness.status() == 200
+    ));
+    assert_eq!(output.provider_failure_attempts.len(), 1);
+    let source = output.diagnostic_source.unwrap();
+    assert_eq!(source.code, "provider_response_error");
+    assert!(source.message.contains("malformed tool_use.name"));
 }
 
 /// A successful provider cyber refusal is representable business output.

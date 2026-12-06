@@ -207,7 +207,7 @@ fn rewrite_snapshot(
 type V3DirectDsmlRewriteResult = Result<Option<(Vec<Vec<u8>>, usize)>, V3DirectResponseHookFailure>;
 
 pub(crate) fn rewrite_v3_direct_dsml_attempt(
-    frames: &[Vec<u8>],
+    frames: &[impl AsRef<[u8]>],
     flushed: usize,
     context: &V3DirectDsmlContext,
 ) -> V3DirectDsmlRewriteResult {
@@ -217,7 +217,8 @@ pub(crate) fn rewrite_v3_direct_dsml_attempt(
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut events = Vec::new();
     for bytes in frames {
-        let Ok(decoded) = decoder.push(build_v3_sse_transport_in_01_raw_chunk(bytes)) else {
+        let Ok(decoded) = decoder.push(build_v3_sse_transport_in_01_raw_chunk(bytes.as_ref()))
+        else {
             return Ok(None);
         };
         for frame in decoded {
@@ -350,7 +351,7 @@ pub(crate) fn rewrite_v3_direct_dsml_attempt(
     let mut terminal_index = 0;
     for (position, (frame, value)) in events.into_iter().enumerate() {
         if position < flushed {
-            output.push(frames[position].clone());
+            output.push(frames[position].as_ref().to_vec());
             continue;
         }
         let Some(mut event) = value.filter(|v| {

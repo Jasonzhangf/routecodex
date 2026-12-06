@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     time::Duration,
 };
 
@@ -71,7 +71,7 @@ impl Drop for TestHomeGuard {
 pub(crate) static LOCK: ServerTestLock = ServerTestLock::new();
 
 pub(crate) struct Upstream {
-    fail_a: bool,
+    pub(crate) fail_a: AtomicBool,
     calls: Mutex<Vec<(String, Value)>>,
 }
 async fn upstream(
@@ -85,7 +85,7 @@ async fn upstream(
         .strip_prefix("Bearer control-fixture-")
         .unwrap();
     state.calls.lock().unwrap().push((alias.to_string(), body));
-    if state.fail_a && alias == "A" {
+    if state.fail_a.load(Ordering::Relaxed) && alias == "A" {
         return Response::builder()
             .status(500)
             .header("content-type", "application/json")
@@ -312,7 +312,7 @@ tiers = [[{{use="controlled/wire"}}]]
         let group = manifest.servers[server_id].routing_group.clone();
         manifest.servers.retain(|id, _| id == server_id);
         let calls = Arc::new(Upstream {
-            fail_a: !fail_publish,
+            fail_a: AtomicBool::new(!fail_publish),
             calls: Mutex::new(Vec::new()),
         });
         let app = Router::new()
@@ -395,6 +395,13 @@ tiers = [[{{use="controlled/wire"}}]]
                 .json(&json!({"model":"client","input":"ordinary text"})),
         )
         .await
+    }
+    pub(crate) async fn hold_a_and_request(&self) -> Result<(u16, Value), String> {
+        for _ in 0..4 {
+            let (status, body) = self.business().await?;
+            assert_eq!(status, 500, "expected A's delivery failure: {body}");
+        }
+        self.business().await
     }
     pub(crate) async fn status(&self) -> Result<(u16, Value), String> {
         response(client().get(format!(

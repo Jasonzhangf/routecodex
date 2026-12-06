@@ -163,20 +163,12 @@ async fn cli_replay_proves_pool_match_default_floor_and_total_exhaustion() {
         exhausted_response.json::<Value>().await.unwrap(),
         json!({"error":"controlled_default_failure"})
     );
-    for attempt in 1..=3 {
-        let exhausted_optional = next_capture(&mut failure_a.captures, "exhaust optional").await;
-        assert_eq!(
-            exhausted_optional.body["model"], "wire-optional",
-            "attempt {attempt}"
-        );
-        let exhausted_default = next_capture(&mut failure_b.captures, "exhaust default").await;
-        assert_eq!(
-            exhausted_default.body["model"], "wire-exhausted",
-            "attempt {attempt}"
-        );
-    }
-    assert_no_capture(&mut failure_a.captures, "exhaust optional retry floor");
-    assert_no_capture(&mut failure_b.captures, "exhaust default retry floor");
+    let exhausted_optional = next_capture(&mut failure_a.captures, "exhaust optional").await;
+    assert_eq!(exhausted_optional.body["model"], "wire-optional");
+    let exhausted_default = next_capture(&mut failure_b.captures, "exhaust default").await;
+    assert_eq!(exhausted_default.body["model"], "wire-exhausted");
+    assert_no_capture(&mut failure_a.captures, "exhaust optional Provider");
+    assert_no_capture(&mut failure_b.captures, "exhaust default Provider");
 
     drop(cli);
     wait_ports_closed(&client, &[success_port, exhausted_port]).await;

@@ -93,10 +93,9 @@ async fn fa22072_pinned_direct_step5_known_failure_evidence_public_entry() {
             .iter()
             .filter(|c| c.body.to_string().contains(&marker))
             .collect();
-        let expected_business = if drop { 3 } else { 1 };
-        if business.len() != expected_business {
+        if business.len() != 1 {
             controls.push(format!(
-                "case{case}: pinned candidate must send {expected_business} business requests, got {}",
+                "case{case}: pinned Provider must receive one business request, got {}",
                 business.len()
             ));
         }
@@ -164,7 +163,7 @@ async fn fa22072_pinned_direct_step5_known_failure_evidence_public_entry() {
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok());
             let attempt_ok = evidence.as_ref().is_some_and(|a| {
                 a["attempts"].as_array().is_some_and(|attempts| {
-                    attempts.len() == 3
+                    attempts.len() == 1
                         && attempts.iter().all(|attempt| {
                             attempt["diagnostic_source"]["source_kind"] == "provider_failure"
                                 && attempt["diagnostic_source"]["message"]

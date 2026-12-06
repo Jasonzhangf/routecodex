@@ -28,9 +28,9 @@ use routecodex_v3_error::{
     V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    v3_provider_auth_handle_from_manifest_entry, V3ProviderAuthHandle, V3ProviderError,
-    V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
-    V3ResponsesProviderTarget, V3Transport13ResponsesHttpRequest,
+    v3_provider_auth_handle_from_manifest_entry, V3ProviderError, V3ProviderHttpFailure,
+    V3ProviderResp14Raw, V3ProviderResponseHeader, V3ResponsesProviderTarget,
+    V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
@@ -314,29 +314,15 @@ pub fn provider_target(
         .iter()
         .find(|entry| entry.alias == selected.auth_alias)
         .ok_or_else(|| "selected auth handle missing".to_string())?;
-    let secret =
-        v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)?.secret;
-    Ok(V3ResponsesProviderTarget {
-        provider_id: selected.provider_id.clone(),
-        interface_id: selected.interface_id.clone(),
-        provider_type: selected.provider_type.clone(),
-        base_url: selected.base_url.clone(),
-        canonical_model_id: selected.model_id.clone(),
-        wire_model: selected.wire_model.clone(),
-        compatibility_profile: selected.compatibility_profile.clone(),
-        headers: provider.headers.clone(),
-        auth: V3ProviderAuthHandle {
-            alias: selected.auth_alias.clone(),
-            secret,
-        },
-        responses_transport: selected.responses_transport,
-        websocket_v2_url: selected.websocket_v2_url.clone(),
-        provider_request_cleanup: selected.provider_request_cleanup.clone(),
-        request_timeout_ms: provider.request_timeout_ms,
-        sse_first_frame_timeout_ms: provider.sse_first_frame_timeout_ms,
-        initial_concurrency_budget: selected.initial_concurrency_budget,
-        concurrency_acquire_timeout_ms: selected.concurrency_acquire_timeout_ms,
-    })
+    let auth = v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)?;
+    let mut target = super::provider_compat_shared::build_v3_selected_provider_target(
+        selected,
+        auth,
+        provider.headers.clone(),
+    );
+    target.request_timeout_ms = provider.request_timeout_ms;
+    target.sse_first_frame_timeout_ms = provider.sse_first_frame_timeout_ms;
+    Ok(target)
 }
 
 /// 从已选 provider 的编译 auth 类型选择业务 wire 认证载体。仅 typed Gemini
@@ -387,6 +373,8 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         terminal_source
             .clone()
             .or_else(|| failure.attempt_source.clone())
+    } else if response_processing_code.is_some() {
+        failure.attempt_source.clone()
     } else {
         None
     };
@@ -427,10 +415,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
     provider_failure_events
         .push(build_v3_runtime_provider_failure_observation_from_policy_event(&result.event));
     if let (Some(active_keys), Some(episode)) = (active_keys, episode) {
-        use routecodex_v3_error::{
-            classify_v3_active_key_failure, plan_v3_active_key_recovery, V3ActiveKeyFailureClass,
-            V3ActiveKeyRecoveryAction,
-        };
+        use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
         let class = classify_v3_active_key_failure(
             terminal_source
                 .as_ref()
@@ -454,61 +439,10 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
             {
                 provider_failure_events.push(diagnostic);
             }
-            let failed_key =
-                crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                    &selected.candidate,
-                );
-            let prior_count = state.failed_candidates.remove(&failed_key);
-            let health = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
-                context.provider_health,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                Some(&selected.candidate.auth_alias),
-                Some(&selected.candidate.model_id),
-                crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(|_| "active-key eligibility clock failed".to_string())?,
-            )
-            .available;
-            let eligible = !result.business_trial_failed
-                && !feedback.stale
-                && !feedback.transitioned
-                && !(selected.route.estimated_history_turns.is_some()
-                    && context.provider_health.provider_blocked_until_compact(
-                        &context.failure_session_scope,
-                        &selected.candidate.provider_id,
-                    ))
-                && active_keys.selection_current(&episode.selection)
-                && health;
-            match plan_v3_active_key_recovery(class, episode.can_retry(eligible)) {
-                V3ActiveKeyRecoveryAction::RetrySelectedActiveKey => {
-                    for event in provider_failure_events
-                        .iter_mut()
-                        .rev()
-                        .filter(|event| event.action != "active_key_durability_failure")
-                        .take(1)
-                    {
-                        event.action = "retry_active_key".to_string();
-                    }
-                    *retry_selected = Some(selected);
-                    return Ok(None);
-                }
-                V3ActiveKeyRecoveryAction::Reselect => {
-                    active_keys
-                        .close_failure(episode)
-                        .map_err(|error| error.to_string())?;
-                    if let Some(count) = prior_count {
-                        state.failed_candidates.insert(failed_key, count);
-                    } else {
-                        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
-                            state.failed_candidates,
-                            failed_key,
-                        );
-                    }
-                    *retry_selected = None;
-                    result.retry_selected = None;
-                }
-                V3ActiveKeyRecoveryAction::Neutral => {}
-            }
+            active_keys
+                .close_failure(episode)
+                .map_err(|error| error.to_string())?;
+            result.retry_selected = None;
         }
     }
     match result.decision.action {
@@ -563,7 +497,11 @@ pub(crate) fn build_v3_runtime_provider_failure_observation_from_policy_event(
             .and_then(|external| external.code.clone()),
         // The real upstream HTTP status; `None` for a response-less failure.
         external_error_status: event.provider_status,
-        internal_code: None,
+        internal_code: event
+            .diagnostic_source
+            .internal_error
+            .as_ref()
+            .map(|internal| internal.internal_code.to_owned()),
         // V3RelayProviderFailurePolicyEvent does not carry the upstream request
         // id: record an honest unknown rather than a synthesised value.
         upstream_request_id: None,
@@ -934,6 +872,30 @@ pub(crate) fn provider_response_governance_failure(
             provider_request_failure("V3HubRespChatProcess03Governed", "relay_unharvestable_tool_markup", "recognized incomplete tool invocation cannot be delivered"),
             Some(routecodex_v3_error::V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup),
         ),
+        V3RelayCoreError::ResponseGovernance(
+            error @ (super::V3HubRelayResponseError::ClientFrameFailed { .. }
+            | super::V3HubRelayResponseError::ClientFrameStoreFailed { .. }),
+        ) => {
+            let mut failure = provider_request_failure(
+                "V3ServerRespOutbound06ClientFrame",
+                "relay_client_frame_failed",
+                &error,
+            );
+            failure.status = 599;
+            if let super::V3HubRelayResponseError::ClientFrameStoreFailed { error } = error {
+                match crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    failure.source_stage,
+                    "relay_client_frame_failed",
+                    provider_failure_message(&failure),
+                    crate::operation_runner::V3Err01SourceInput::ClientFrameStore(error),
+                ) {
+                    Ok((_, source)) => failure.attempt_source = Some(source),
+                    Err(fault) => failure.error_operator_fault = Some(fault),
+                }
+            }
+            (failure, Some(routecodex_v3_error::V3InternalErrorCode::V3RelayClientFrameProcessing))
+        }
         V3RelayCoreError::ResponseGovernance(error) => {
             let mut failure = provider_request_failure("V3HubRespChatProcess03Governed", "relay_response_processing_failure", error);
             failure.status = 599;
@@ -1491,6 +1453,34 @@ pub(crate) fn relay_request_execution_control(
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+
+    #[test]
+    fn relay_client_frame_store_failure_retains_its_typed_error01_cause() {
+        let cause = routecodex_v3_error::V3AttemptStoreError::LocalResourceExhausted(
+            "provider SSE attempt exceeded its frame limit (6)".to_owned(),
+        );
+        let (failure, code) = provider_response_governance_failure(
+            V3RelayCoreError::ResponseGovernance(
+                crate::hub_v1::V3HubRelayResponseError::ClientFrameStoreFailed {
+                    error: cause.clone(),
+                },
+            ),
+            "request",
+            "provider",
+        );
+        assert_eq!(failure.status, 599);
+        assert_eq!(
+            code,
+            Some(routecodex_v3_error::V3InternalErrorCode::V3RelayClientFrameProcessing)
+        );
+        let source = failure.attempt_source.expect("typed Error01 source");
+        assert!(routecodex_v3_error::is_v3_recoverable_response_processing_source(&source));
+        assert_eq!(source.source_stage, "V3ServerRespOutbound06ClientFrame");
+        assert_eq!(
+            source.internal_error.unwrap().client_frame_store_cause,
+            Some(cause)
+        );
+    }
 
     #[test]
     fn incomplete_provider_http_error_body_is_not_an_external_http_witness() {

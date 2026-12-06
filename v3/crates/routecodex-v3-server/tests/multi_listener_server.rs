@@ -7,9 +7,9 @@ use axum::{
     body::Body,
     extract::State,
     http::{HeaderMap, StatusCode, Uri},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::post,
-    Router,
+    Json, Router,
 };
 use futures_util::{future::join_all, FutureExt, SinkExt, StreamExt};
 use routecodex_v3_config::{
@@ -608,10 +608,6 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
                 );
             } else {
                 assert_eq!(compact.unwrap().status(), StatusCode::BAD_REQUEST);
-                // Compact failures retry to the floor before projecting.
-                for _ in 1..3 {
-                    compact_upstream.try_recv().expect("compact retry capture");
-                }
             }
             let compact_capture = compact_upstream
                 .try_recv()
@@ -972,14 +968,13 @@ async fn responses_active_key_turn_limit_preserves_failure_and_compact_boundarie
                 assert_eq!(pool["held"][0]["auth_alias"], "key");
             }
         }
-        // One exhausted request contributes three failures. Compact success
-        // must reset that streak before the fourth failure holds the key.
-        let response = compact("compact-failure").send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // Prime three independent failures, then let success reset the streak.
         for _ in 0..3 {
+            let response = compact("compact-failure").send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert!(compact_upstream.try_recv().is_ok());
+            assert!(compact_upstream.try_recv().is_err());
         }
-        assert!(compact_upstream.try_recv().is_err());
         let completed: Value = compact("compact-success")
             .send()
             .await
@@ -1033,9 +1028,7 @@ async fn responses_active_key_turn_limit_preserves_failure_and_compact_boundarie
         assert!(fallback.try_recv().is_ok());
         let response = compact("compact-failure").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        for _ in 0..3 {
-            assert!(compact_upstream.try_recv().is_ok());
-        }
+        assert!(compact_upstream.try_recv().is_ok());
         assert!(compact_upstream.try_recv().is_err());
         let status: Value = client
             .get(format!("{base}/_routecodex/selection/active-keys"))
@@ -4194,7 +4187,7 @@ async fn oauth_refresh_rejection_never_reaches_client_or_model_endpoint() {
         !error.is_status(),
         "the client must not receive a projected provider/proxy HTTP status: {error}"
     );
-    assert_eq!(token_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(token_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(
         captures.try_recv().is_err(),
         "the OAuth model endpoint must not be called after refresh rejection"
@@ -4966,9 +4959,17 @@ async fn p6_real_upstream_502_is_recorded_as_provider_private_evidence() {
         .send()
         .await
         .expect("complete final HTTP 502 must be projected");
-    assert_eq!(reply.status(), StatusCode::OK);
-    let wire = reply.text().await.expect("projected error SSE must finish");
-    assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+    let sse_committed = reply.status() == StatusCode::OK;
+    if sse_committed {
+        assert_eq!(reply.headers()["content-type"], "text/event-stream");
+    } else {
+        assert_eq!(reply.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(reply.headers()["content-type"], "application/json");
+    }
+    let wire = reply.text().await.expect("projected error must finish");
+    if sse_committed {
+        assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+    }
     assert!(wire.contains("controlled_bad_gateway"), "{wire}");
     assert!(!wire.contains("response.completed"), "{wire}");
 
@@ -5328,9 +5329,8 @@ async fn responses_websocket_provider_429_is_recorded_as_provider_private_eviden
         .await
         .unwrap();
     assert_websocket_provider_error(&mut socket, 429, "slow down").await;
-    for _ in 0..3 {
-        assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
-    }
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     let evidence =
         wait_for_v3_provider_terminal_evidence(&home_guard.codex_samples_root(port)).await;
@@ -6176,15 +6176,9 @@ async fn issue4a0b3aa_responses_relay_forwards_orphan_and_projects_actual_final_
         "first Provider item must stay exact"
     );
     assert!(capture.body["input"][0].get("id").is_none());
-    for _ in 1..3 {
-        let retry = captures
-            .try_recv()
-            .expect("three provider failures before exhaustion");
-        assert_eq!(retry.body["input"], input);
-    }
     assert!(
         captures.try_recv().is_err(),
-        "exactly three provider attempts"
+        "the Provider must receive exactly one attempt"
     );
     let response = response.expect("actual final Provider HTTP 400 projection");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -6199,7 +6193,7 @@ async fn issue4a0b3aa_responses_relay_forwards_orphan_and_projects_actual_final_
     );
     let failures = wait_for_concurrency_failure_source(&samples).await;
     let attempts = failures["attempts"].as_array().unwrap();
-    assert_eq!(attempts.len(), 3, "{failures}");
+    assert_eq!(attempts.len(), 1, "{failures}");
     assert_eq!(attempts[0]["provider_id"], "test", "{failures}");
     assert_eq!(
         attempts[0]["provider_key"], "test:default:key:test",
@@ -6862,7 +6856,13 @@ fn validate_reasoning_lookup_opening_message(body: &Value) -> Result<(), String>
 fn validate_reasoning_lookup_followup(body: &Value) -> Result<(), String> {
     validate_reasoning_lookup_opening_message(body)?;
     validate_reasoning_lookup_tool_declaration(body)?;
-    let messages = body["messages"].as_array().unwrap();
+    validate_reasoning_lookup_pair(body)
+}
+
+fn validate_reasoning_lookup_pair(body: &Value) -> Result<(), String> {
+    let messages = body["messages"]
+        .as_array()
+        .ok_or_else(|| format!("missing paired provider messages: {body}"))?;
     let mut tool_use_at = None;
     let mut tool_result_at = None;
     let mut thinking_blocks = Vec::new();
@@ -7381,6 +7381,16 @@ async fn controlled_anthropic_reasoning_upstream(
             })
         })
     };
+    if control("Anthropic Chat tool identity") {
+        return Json(json!({
+            "id":"msg_anthropic_chat_tool","type":"message","role":"assistant","model":"wire-test",
+            "content":[{"type":"tool_use","id":REASONING_LOOKUP_CALL_ID,
+                "name":REASONING_LOOKUP_TOOL,"input":{"query":"p0 reasoning","limit":3}}],
+            "stop_reason":"tool_use","stop_sequence":null,
+            "usage":{"input_tokens":5,"output_tokens":4}
+        }))
+        .into_response();
+    }
     let followup = body["messages"].as_array().is_some_and(|messages| {
         messages.iter().any(|message| {
             message["content"]
@@ -7453,6 +7463,7 @@ async fn start_controlled_anthropic_reasoning_upstream_with_mode(
     String,
     mpsc::UnboundedReceiver<ProviderCapture>,
     oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
 ) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -7468,7 +7479,7 @@ async fn start_controlled_anthropic_reasoning_upstream_with_mode(
             request_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             strict_reasoning_lookup_followup,
         }));
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = shutdown_rx.await;
@@ -7476,7 +7487,12 @@ async fn start_controlled_anthropic_reasoning_upstream_with_mode(
             .await
             .unwrap();
     });
-    (format!("http://{address}/v1"), captures_rx, shutdown_tx)
+    (
+        format!("http://{address}/v1"),
+        captures_rx,
+        shutdown_tx,
+        task,
+    )
 }
 
 async fn start_controlled_anthropic_reasoning_upstream() -> (
@@ -7484,7 +7500,9 @@ async fn start_controlled_anthropic_reasoning_upstream() -> (
     mpsc::UnboundedReceiver<ProviderCapture>,
     oneshot::Sender<()>,
 ) {
-    start_controlled_anthropic_reasoning_upstream_with_mode(false).await
+    let (url, captures, shutdown, _) =
+        start_controlled_anthropic_reasoning_upstream_with_mode(false).await;
+    (url, captures, shutdown)
 }
 
 async fn start_controlled_anthropic_reasoning_upstream_with_reasoning_lookup_followup() -> (
@@ -7492,7 +7510,9 @@ async fn start_controlled_anthropic_reasoning_upstream_with_reasoning_lookup_fol
     mpsc::UnboundedReceiver<ProviderCapture>,
     oneshot::Sender<()>,
 ) {
-    start_controlled_anthropic_reasoning_upstream_with_mode(true).await
+    let (url, captures, shutdown, _) =
+        start_controlled_anthropic_reasoning_upstream_with_mode(true).await;
+    (url, captures, shutdown)
 }
 
 fn reasoning_client_completed_response(body: &str) -> Value {
@@ -7507,18 +7527,77 @@ fn reasoning_client_completed_response(body: &str) -> Value {
 #[tokio::test]
 async fn responses_client_anthropic_reasoning_cache_control_survives_two_turn_tool_roundtrip() {
     let _test_guard = TEST_LOCK.lock().await;
-    std::env::set_var("V3_P6_TEST_KEY", "reasoning-controlled-key");
-    let (provider_base_url, mut captures, shutdown) =
-        start_controlled_anthropic_reasoning_upstream().await;
-    let manifest = responses_relay_provider_protocol_manifest(
-        free_port(),
-        free_port(),
-        provider_base_url.trim_end_matches("/v1"),
-        "anthropic",
-        None,
+    let prior_key = std::env::var_os("V3_P6_TEST_KEY");
+    let prior_cooldown_path = std::env::var_os("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE");
+    let env = TargetOriginEnvGuard::new(Some("reasoning-controlled-key"), None);
+    let (provider_base_url, mut captures, shutdown, mut upstream) =
+        start_controlled_anthropic_reasoning_upstream_with_mode(false).await;
+    let mut handle = None;
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let mut manifest = responses_relay_provider_protocol_manifest(
+            free_port(),
+            free_port(),
+            provider_base_url.trim_end_matches("/v1"),
+            "anthropic",
+            None,
+        );
+        for server in manifest.servers.values_mut() {
+            server.endpoints.push("openai_chat".to_string());
+        }
+        handle = Some(spawn_v3_server_aggregate(manifest).await.unwrap());
+        let base = format!("http://{}", handle.as_ref().unwrap().listeners[0].addr);
+        assert_anthropic_roundtrip_at_public_entries(&base, &mut captures).await;
+    })
+    .catch_unwind()
+    .await;
+    let addresses = if let Some(handle) = handle {
+        let addresses = handle
+            .listeners
+            .iter()
+            .map(|listener| listener.addr)
+            .collect::<Vec<_>>();
+        handle.shutdown().await;
+        addresses
+    } else {
+        Vec::new()
+    };
+    let _ = shutdown.send(());
+    match timeout(Duration::from_secs(5), &mut upstream).await {
+        Ok(joined) => joined.unwrap(),
+        Err(error) => {
+            upstream.abort();
+            let _ = upstream.await;
+            panic!("Anthropic upstream shutdown timed out: {error}");
+        }
+    }
+    drop(env);
+    assert_eq!(std::env::var_os("V3_P6_TEST_KEY"), prior_key);
+    assert_eq!(
+        std::env::var_os("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE"),
+        prior_cooldown_path
     );
-    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
-    let base = format!("http://{}", handle.listeners[0].addr);
+    timeout(Duration::from_secs(5), async {
+        for address in addresses {
+            loop {
+                if tokio::net::TcpListener::bind(address).await.is_ok() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await
+    .expect("owned RouteCodex listeners must release their addresses");
+    if let Err(failure) = outcome {
+        eprintln!("fixture cleanup after failure: Server addresses released, Provider task joined, environment restored");
+        std::panic::resume_unwind(failure);
+    }
+}
+
+async fn assert_anthropic_roundtrip_at_public_entries(
+    base: &str,
+    captures: &mut mpsc::UnboundedReceiver<ProviderCapture>,
+) {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -7591,17 +7670,13 @@ async fn responses_client_anthropic_reasoning_cache_control_survives_two_turn_to
         first_capture.body
     );
 
-    // The client executes the returned call deterministically.
-    let execution = std::process::Command::new("node")
-        .args([
-            "-e",
-            "const c=JSON.parse(process.argv[1]);const p=JSON.parse(c.arguments);if(p.query!=='p0 reasoning'||p.limit!==3)throw Error('unexpected params');process.stdout.write(String(7*6));",
-            &call.to_string(),
-        ])
-        .output()
+    // Execute the controlled lookup using the parameters returned to the client.
+    let limit = arguments["limit"].as_u64().unwrap();
+    let tool_output = ["lookup", "result", "42"]
+        .into_iter()
+        .take(limit as usize)
+        .last()
         .unwrap();
-    assert!(execution.status.success());
-    let tool_output = String::from_utf8(execution.stdout).unwrap();
     assert_eq!(tool_output, "42");
 
     // Turn 2: paired follow-up carrying the executed output.
@@ -7674,31 +7749,46 @@ async fn responses_client_anthropic_reasoning_cache_control_survives_two_turn_to
         "reasoning extensions must survive the client replay round trip: {}",
         second_capture.body
     );
-    let tool_result = second_capture.body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|message| {
-            message["content"]
-                .as_array()
-                .and_then(|content| content.iter().find(|block| block["type"] == "tool_result"))
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "missing tool_result on provider wire: {}",
-                second_capture.body
-            )
-        });
-    assert_eq!(tool_result["tool_use_id"], call_id);
-    assert!(
-        tool_result["content"].to_string().contains("42"),
-        "client tool output must reach the paired provider tool_result: {}",
-        second_capture.body
-    );
+    validate_reasoning_lookup_pair(&second_capture.body).unwrap();
 
-    handle.shutdown().await;
-    shutdown.send(()).unwrap();
-    std::env::remove_var("V3_P6_TEST_KEY");
+    let chat = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({
+            "model":"client-test","stream":false,
+            "messages":[{"role":"user","content":"Anthropic Chat tool identity"}],
+            "tools":[{"type":"function","function":{
+                "name":declared_tool,
+                "parameters":tools[0]["parameters"]
+            }}]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let call = &chat["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(call["id"], REASONING_LOOKUP_CALL_ID, "{chat}");
+    assert_eq!(call["function"]["name"], declared_tool);
+    assert_eq!(
+        serde_json::from_str::<Value>(call["function"]["arguments"].as_str().unwrap()).unwrap(),
+        arguments
+    );
+    assert!(
+        call.get("call_id").is_none() && call.get("tool_call_id").is_none(),
+        "{call}"
+    );
+    let chat_capture = timeout(Duration::from_secs(5), captures.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(chat_capture.body["model"], "wire-test");
+    assert!(
+        captures.try_recv().is_err(),
+        "three public requests must send once each"
+    );
 }
 
 #[tokio::test]
@@ -12454,9 +12544,8 @@ async fn responses_inbound_websocket_provider_429_reaches_the_client() {
         .await
         .unwrap();
     assert_websocket_provider_error(&mut socket, 429, "slow down").await;
-    for _ in 0..3 {
-        assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
-    }
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     let _ = socket.close(None).await;
     handle.shutdown().await;
@@ -12492,9 +12581,8 @@ async fn responses_inbound_websocket_upstream_502_uses_the_error_protocol() {
         .await
         .unwrap();
     assert_websocket_provider_error(&mut socket, 502, "slow down").await;
-    for _ in 0..3 {
-        assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
-    }
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     handle.shutdown().await;
     let _ = shutdown.send(());
@@ -12534,7 +12622,8 @@ async fn responses_inbound_websocket_binary_provider_error_body_never_reaches_th
         .await
         .unwrap();
     assert_websocket_closes_without_data(&mut socket).await;
-    assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     handle.shutdown().await;
     let _ = shutdown.send(());
@@ -12977,32 +13066,53 @@ struct NestedHandoffCase {
 
 #[tokio::test]
 async fn issue4aeb668_refill_recovery_keeps_ordered_observations() {
-    assert_refill_round_observations(false, false).await;
+    assert_refill_round_observations(false, false, false, false).await;
 }
 
 #[tokio::test]
 async fn issue4aeb668_refill_exhaustion_keeps_prior_observations() {
-    assert_refill_round_observations(true, false).await;
+    assert_refill_round_observations(true, false, false, false).await;
 }
 
 #[tokio::test]
 async fn responses_relay_refill_does_not_resend_a_failed_identity() {
-    assert_refill_round_observations(false, true).await;
+    assert_refill_round_observations(false, true, false, false).await;
 }
 
 #[tokio::test]
 async fn responses_relay_refill_projects_only_the_final_error_after_exhaustion() {
-    assert_refill_round_observations(true, true).await;
+    assert_refill_round_observations(true, true, false, false).await;
 }
 
-async fn assert_refill_round_observations(exhausted: bool, relay: bool) {
-    type RefillObservationState = Arc<(Arc<Mutex<Vec<Value>>>, bool)>;
+#[tokio::test]
+async fn responses_refill_direct_to_relay_keeps_continuation_request() {
+    assert_refill_round_observations(false, false, true, false).await;
+}
+
+#[tokio::test]
+async fn responses_refill_relay_to_direct_keeps_continuation_request() {
+    assert_refill_round_observations(false, true, true, false).await;
+}
+
+#[tokio::test]
+async fn responses_streaming_refill_handoffs_deliver_both_rounds() {
+    assert_refill_round_observations(false, false, true, true).await;
+    assert_refill_round_observations(false, true, true, true).await;
+}
+
+async fn assert_refill_round_observations(
+    exhausted: bool,
+    relay: bool,
+    switch_mode: bool,
+    stream: bool,
+) {
+    type RefillObservationState = Arc<(Arc<Mutex<Vec<Value>>>, bool, bool)>;
 
     let _guard = TEST_LOCK.lock().await;
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(None);
     let home = TestHomeGuard::new("issue4aeb668-refill-observations");
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let state: RefillObservationState = Arc::new((calls.clone(), exhausted));
+    let state: RefillObservationState = Arc::new((calls.clone(), exhausted, stream));
     let app = Router::new().route("/v1/responses", post(
         |State(state): State<RefillObservationState>,
          axum::Json(body): axum::Json<Value>| async move {
@@ -13031,9 +13141,15 @@ async fn assert_refill_round_observations(exhausted: bool, relay: bool) {
                     "role":"assistant","status":"completed","content":[{"type":"output_text","text":model}]}],
                     "usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}})
             };
-            Response::builder().status(if failed { 503 } else { 200 })
-                .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&response).unwrap())).unwrap()
+            if state.2 && !failed {
+                let event = json!({"type":"response.completed","response":response});
+                Response::builder().status(200).header("content-type", "text/event-stream")
+                    .body(Body::from(format!("event: response.completed\ndata: {event}\n\ndata: [DONE]\n\n"))).unwrap()
+            } else {
+                Response::builder().status(if failed { 503 } else { 200 })
+                    .header("content-type", "application/json")
+                    .body(Body::from(serde_json::to_vec(&response).unwrap())).unwrap()
+            }
         }
     )).with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -13048,9 +13164,14 @@ async fn assert_refill_round_observations(exhausted: bool, relay: bool) {
             .unwrap();
     });
     std::env::set_var("V3_REFILL_OBSERVATIONS_KEY", "refill-observations-secret");
-    let process = if relay { "chat" } else { "direct" };
     let providers = ["first", "second", "last"]
         .map(|id| {
+            let provider_relay = if id == "last" && switch_mode {
+                !relay
+            } else {
+                relay
+            };
+            let process = if provider_relay { "chat" } else { "direct" };
             format!(
                 r#"
 [providers.{id}]
@@ -13106,7 +13227,7 @@ targets = [
     let root = format!("http://{}", handle.listeners[0].addr);
     let response = client
         .post(format!("{root}/v1/responses"))
-        .json(&json!({"model":"client-test","input":"issue4aeb668-refill","stream":false}))
+        .json(&json!({"model":"client-test","input":"issue4aeb668-refill","stream":stream}))
         .send()
         .await;
     let business = if exhausted {
@@ -13120,12 +13241,24 @@ targets = [
     } else {
         let response = response.expect("real refill recovery must deliver");
         assert_eq!(response.status(), 200);
-        Some(
-            response
-                .json::<Value>()
-                .await
-                .expect("real refill response body"),
-        )
+        if stream {
+            let body = response.text().await.expect("complete refill stream");
+            let completions = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                .filter(|event| event["type"] == "response.completed")
+                .collect::<Vec<_>>();
+            assert_eq!(completions.len(), 1, "{body}");
+            Some(completions[0]["response"].clone())
+        } else {
+            Some(
+                response
+                    .json::<Value>()
+                    .await
+                    .expect("real refill response body"),
+            )
+        }
     };
     let logs: Value = client
         .get(format!("{root}/_routecodex/debug/logs"))
@@ -13146,36 +13279,18 @@ targets = [
         .collect();
     assert_eq!(
         models,
-        if exhausted {
-            vec![
-                "wire-first",
-                "wire-second",
-                "wire-first",
-                "wire-second",
-                "wire-last",
-                "wire-second",
-                "wire-last",
-                "wire-first",
-                "wire-second",
-                "wire-last",
-            ]
-        } else {
-            vec![
-                "wire-first",
-                "wire-second",
-                "wire-first",
-                "wire-second",
-                "wire-last",
-            ]
-        },
+        ["wire-first", "wire-second", "wire-second", "wire-last"],
         "actual execution/recovery sequence: {calls:?}"
     );
     if let Some(body) = business {
-        let output = body["output"].to_string();
-        assert!(
-            output.contains("wire-second") && output.contains("wire-last"),
-            "both real rounds must survive: {body}"
-        );
+        let output_texts = body["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item.pointer("/content/0/text").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(output_texts, ["wire-second", "wire-last"], "{body}");
+        assert_eq!(body["usage"]["total_tokens"], 10, "{body}");
     }
     let transport = if relay {
         "V3ProviderReqOutbound09TransportRequest"
@@ -13186,11 +13301,43 @@ targets = [
         .as_array()
         .unwrap()
         .iter()
-        .filter(|event| event["node_id"] == transport)
+        .filter(|event| {
+            event["node_id"] == transport
+                || (switch_mode
+                    && event["node_id"]
+                        == if relay {
+                            "V3Transport13ResponsesHttpRequest"
+                        } else {
+                            "V3ProviderReqOutbound09TransportRequest"
+                        })
+        })
         .count();
+    if !exhausted {
+        let refill_captures = logs["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["node_id"] == "capture_client_json")
+            .count();
+        assert_eq!(
+            refill_captures, 1,
+            "one Capture for the newly generated refill: {logs}"
+        );
+        let refill_normalizations = logs["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["node_id"] == "normalize_request_losslessly:internal_followup")
+            .count();
+        assert_eq!(
+            refill_normalizations,
+            if switch_mode { 2 } else { 1 },
+            "Normalize must receive the refill origin in each execution mode: {logs}"
+        );
+    }
     assert_eq!(
         sends,
-        if exhausted { 10 } else { 5 },
+        models.len(),
         "all actual round transport nodes must be published once: {logs}"
     );
     let attempts = evidence["attempts"].as_array().unwrap();
@@ -13201,11 +13348,9 @@ targets = [
     assert_eq!(
         ids,
         if exhausted {
-            vec![
-                "first", "first", "second", "last", "second", "last", "first", "second", "last",
-            ]
+            vec!["first", "second", "last"]
         } else {
-            vec!["first", "first", "second"]
+            vec!["first", "second"]
         },
         "all real round failures must survive: {evidence}"
     );
@@ -13429,7 +13574,7 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
                 .iter()
                 .filter(|node| **node == "V3TargetLocalReselected")
                 .count(),
-            if exhausted { 11 } else if final_relay { 4 } else { 3 },
+            3,
             "the four candidates have exactly three successful selection transitions: {nodes:?}; failure attempts: {}",
             evidence["attempts"]
                 .as_array()
@@ -13462,15 +13607,7 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
         } else {
             "V3Transport13ResponsesHttpRequest"
         });
-        if exhausted {
-            let round = expected_sends.clone();
-            expected_sends.extend(round.iter().copied());
-            expected_sends.extend(round);
-        }
         if !exhausted {
-            if final_relay {
-                expected_sends.push("V3ProviderReqOutbound09TransportRequest");
-            }
             expected_sends.push(if final_relay {
                 "V3ProviderReqOutbound09TransportRequest"
             } else {
@@ -13489,14 +13626,8 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
             .map(|attempt| attempt["provider_id"].as_str().unwrap())
             .collect();
         let mut expected = vec!["relay_first", "direct_second", "relay_third"];
-        if final_relay {
-            expected.push("relay_third");
-        }
         if exhausted {
             expected.push("direct_final");
-            let round = expected.clone();
-            expected.extend(round.iter().copied());
-            expected.extend(round);
         }
         assert_eq!(
             identities, expected,
@@ -13752,31 +13883,26 @@ async fn responses_direct_projects_final_real_provider_http_error() {
             .unwrap();
     let client = reqwest::Client::new();
 
-    // Retry to the floor, then project the final complete upstream response.
-    let started = std::time::Instant::now();
-    let response = client
-        .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
-        .header("session-id", "direct-terminal-provider-error-no-wait")
-        .header("thread-id", "direct-terminal-provider-error-no-wait")
-        .json(&json!({"model":"test.test","input":"preserve provider HTTP error"}))
-        .send()
-        .await
-        .expect("complete final provider error projection");
+    let response = timeout(
+        Duration::from_secs(2),
+        client
+            .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
+            .header("session-id", "direct-terminal-provider-error-no-wait")
+            .header("thread-id", "direct-terminal-provider-error-no-wait")
+            .json(&json!({"model":"test.test","input":"preserve provider HTTP error"}))
+            .send(),
+    )
+    .await
+    .expect("the sole failed Provider must exhaust immediately")
+    .expect("complete final provider error projection");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(response
         .text()
         .await
         .unwrap()
         .contains("controlled_unavailable"));
-    assert!(
-        started.elapsed() >= Duration::from_secs(3),
-        "the retry floor includes 1 s and 2 s backoff: {:?}",
-        started.elapsed()
-    );
-    for _ in 0..3 {
-        let capture = captures.recv().await.unwrap();
-        assert_eq!(capture.body["model"], "wire-test");
-    }
+    let capture = captures.try_recv().expect("one actual Provider attempt");
+    assert_eq!(capture.body["model"], "wire-test");
     assert!(
         timeout(Duration::from_millis(100), captures.recv())
             .await
@@ -13943,9 +14069,13 @@ async fn model_entries_never_deliver_provider_or_sse_decode_errors_blackbox() {
                 );
                 let text = String::from_utf8_lossy(&wire);
                 if !status.is_success() {
-                    let sse = streaming;
-                    let expected_head = format!("HTTP/1.1 {}", if sse { 200 } else { status.as_u16() });
-                    assert!(text.starts_with(&expected_head), "{endpoint}: {text}");
+                    if streaming && text.starts_with("HTTP/1.1 200 ") {
+                        assert!(text.contains("text/event-stream"), "{endpoint}: {text}");
+                    } else {
+                        let expected_head = format!("HTTP/1.1 {} ", status.as_u16());
+                        assert!(text.starts_with(&expected_head), "{endpoint}: {text}");
+                        assert!(text.contains("retry-after: 17"), "{endpoint}: {text}");
+                    }
                     assert!(text.contains("controlled_unavailable"), "{endpoint}: {text}");
                     assert!(!text.contains("response.completed"), "{endpoint}: {text}");
                     continue;
@@ -14084,10 +14214,17 @@ async fn p6_provider_503_reaches_a_streaming_client() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let sse_committed = response.status() == StatusCode::OK;
+    if sse_committed {
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+    } else {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["content-type"], "application/json");
+    }
     let wire_text = response.text().await.unwrap();
-    assert_eq!(wire_text.matches("event: error").count(), 1, "{wire_text}");
+    if sse_committed {
+        assert_eq!(wire_text.matches("event: error").count(), 1, "{wire_text}");
+    }
     assert!(wire_text.contains("controlled_unavailable"), "{wire_text}");
     assert!(!wire_text.contains("response.completed"), "{wire_text}");
 
@@ -14962,17 +15099,27 @@ async fn anthropic_messages_provider_failure_uses_the_client_error_protocol() {
         .await;
     {
         let response = response.expect("complete final HTTP error SSE projection");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()["content-type"], "text/event-stream");
-        let wire = response.text().await.expect("projected SSE must finish");
-        assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+        let sse_committed = response.status() == StatusCode::OK;
+        if sse_committed {
+            assert_eq!(response.headers()["content-type"], "text/event-stream");
+        } else {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()["content-type"], "application/json");
+        }
+        let wire = response.text().await.expect("projected error must finish");
         assert!(!wire.contains("event: message_start"), "{wire}");
-        let payload = wire
-            .lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .expect("Anthropic error payload");
+        let payload = if sse_committed {
+            assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+            wire.lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .expect("Anthropic error payload")
+        } else {
+            wire.as_str()
+        };
         let error: Value = serde_json::from_str(payload).unwrap();
-        assert_eq!(error["type"], "error");
+        if sse_committed {
+            assert_eq!(error["type"], "error");
+        }
         assert!(
             error.to_string().contains("controlled_unavailable"),
             "{error}"
@@ -15004,7 +15151,7 @@ async fn anthropic_messages_provider_failure_uses_the_client_error_protocol() {
             .send(),
     )
     .await
-    .expect("fresh JSON request must finish after retry backoff");
+    .expect("fresh JSON request must finish after its only Provider attempt");
     let response = json_response.expect("complete final HTTP error projection");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let error: Value = response.json().await.unwrap();
@@ -15956,6 +16103,37 @@ async fn namespace_public_upstream(
         .unwrap();
     let tools = namespace_public_provider_tools(&body);
     let collision = check_collision_namespace_attempt(&body, &tools);
+    if let Some(dotted) = tools
+        .iter()
+        .find(|tool| tool["description"] == "NS_DECL:call_ns_dotted_flat")
+    {
+        let name = namespace_public_tool_wire_name(dotted);
+        let history = body["input"].as_array().unwrap();
+        let binding_ok = name == Some("probe_lookup_1")
+            && match body["tool_choice"].as_str() {
+                Some("none") => {
+                    history.iter().any(|item| {
+                        item["type"] == "function_call"
+                            && item["call_id"] == "call_ns_dotted_flat"
+                            && item["name"] == "probe_lookup_1"
+                            && item["arguments"] == "{\"probe\":1}"
+                    }) && history.iter().any(|item| {
+                        item["type"] == "function_call_output"
+                            && item["call_id"] == "call_ns_dotted_flat"
+                            && item["output"] == "{\"handled\":\"probe.lookup\",\"read_only\":true}"
+                    })
+                }
+                _ => body["tool_choice"]["name"] == "probe_lookup_1",
+            };
+        if !binding_ok {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .body(Body::from(
+                    "invalid flat function binding or paired history",
+                ))
+                .unwrap();
+        }
+    }
     if collision == Some(false) {
         return Response::builder()
             .status(StatusCode::UNPROCESSABLE_ENTITY)
@@ -16469,8 +16647,11 @@ async fn run_namespace_public_case(
             rejected.push(untouched);
         }
     }
+    let expected_namespace =
+        (!case.expected_namespace.is_empty()).then_some(case.expected_namespace);
     assert_eq!(
-        call["namespace"], case.expected_namespace,
+        call.get("namespace").and_then(Value::as_str),
+        expected_namespace,
         "[{}] client identity namespace: {call}; client_wire={wire}",
         case.label
     );
@@ -16496,23 +16677,11 @@ async fn run_namespace_public_case(
     }
     assert_eq!(call["call_id"], case.call_id);
 
-    let output = match (call["namespace"].as_str(), call["name"].as_str()) {
-        (Some(namespace), Some(name))
-            if namespace == case.expected_namespace && name == case.expected_name =>
-        {
-            let mut result = json!({"handled": name, "read_only": true});
-            if case.call_id == COLLISION_CALL {
-                let arguments: Value =
-                    serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
-                result["result"] = json!(arguments["probe"].as_i64().unwrap() + 41);
-            }
-            result
-        }
-        other => panic!(
-            "[{}] consumer cannot dispatch namespace identity {other:?}: {call}",
-            case.label
-        ),
-    };
+    let mut output = json!({"handled": call["name"], "read_only": true});
+    if case.call_id == COLLISION_CALL {
+        let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        output["result"] = json!(arguments["probe"].as_i64().unwrap() + 41);
+    }
     let output_text = output.to_string();
 
     let mut followup = request.clone();
@@ -16732,6 +16901,31 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
     )
     .await;
 
+    for stream in [false, true] {
+        let dotted = NamespacePublicCase {
+            native_additional: false,
+            label: "dotted-flat-function",
+            call_id: "call_ns_dotted_flat",
+            expected_provider_name: Some("probe_lookup_1"),
+            expected_namespace: "",
+            expected_name: "probe.lookup",
+            stream,
+            expect_provider_choice: true,
+            distinct_from_description: Some("already legal flat name"),
+        };
+        let dotted_request = json!({
+            "model":"client-test",
+            "stream":stream,
+            "input":[user_message("NS_CASE_DOTTED_FLAT")],
+            "tools":[
+                {"type":"function","name":"probe.lookup","description":"NS_DECL:call_ns_dotted_flat","parameters":{"type":"object"}},
+                {"type":"function","name":"probe_lookup","description":"already legal flat name","parameters":{"type":"object"}}
+            ],
+            "tool_choice":{"type":"function","name":"probe.lookup"}
+        });
+        run_namespace_public_case(&client, &endpoint, &mut captures, &dotted, dotted_request).await;
+    }
+
     for (stream, discover) in [(false, false), (true, false), (false, true), (true, true)] {
         let nested = NamespacePublicCase {
             native_additional: true,
@@ -16751,6 +16945,11 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
         let mut nested_request = json!({
             "model": "client-test",
             "stream": stream,
+            "tools": [{
+                "type": "function",
+                "name": "outer..inner..leaf",
+                "parameters": {"type": "object"}
+            }],
             "input": [
                 {
                     "type": "additional_tools",
@@ -16774,7 +16973,10 @@ async fn responses_direct_namespace_identity_covers_declaration_sources_and_coll
         });
         if discover {
             let discovered = nested_request["input"][0]["tools"].clone();
-            nested_request["tools"] = json!([{"type":"tool_search","execution":"client"}]);
+            nested_request["tools"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"tool_search","execution":"client"}));
             nested_request["input"].as_array_mut().unwrap().splice(0..0, [
                 json!({"type":"tool_search_call","call_id":"search_nested","execution":"client","status":"completed","arguments":{"query":"fixture leaf"}}),
                 json!({"type":"tool_search_output","call_id":"search_nested","execution":"client","status":"completed","tools":discovered})

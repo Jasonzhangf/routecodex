@@ -85,6 +85,9 @@ const nodeOwners = array(h1Function?.node_owner_files)
     node: entry?.node,
     ownerFile: entry?.owner_file,
     builderSymbol: entry?.builder_symbol,
+    operatorSymbol: entry?.operator_symbol,
+    outputType: entry?.output_type,
+    outputTypeFile: entry?.output_type_file,
   }))
   .filter((owner) => owner.node);
 if (!nodeOwners.length) fail(`${FUNCTION_MAP}: H1 node_owner_files missing`);
@@ -94,6 +97,7 @@ const sourceFiles = [
   rootFile,
   ...rustFiles(HUB_SOURCE_DIR),
   ...rustFiles(HUB_TEST_DIR),
+  ...nodeOwners.map((owner) => owner.outputTypeFile),
 ].filter(Boolean).filter((file, index, arr) => arr.indexOf(file) === index);
 
 function typeDefinitionPattern(symbol) {
@@ -122,11 +126,15 @@ function fnDefinitionFiles(symbol) {
   return filesMatching(fnDefinitionPattern(symbol));
 }
 
+function operatorDefinitionFiles(symbol) {
+  return filesMatching(new RegExp(`define_graph_callback_operator!\\(\\s*${escapeRegExp(symbol)}\\s*,`));
+}
+
 function symbolDefinitionFiles(symbol) {
   const raw = String(symbol ?? '');
   const base = raw.split('::')[0];
   if (!base) return [];
-  if (raw.includes('::')) return typeDefinitionFiles(base);
+  if (raw.includes('::')) return [...typeDefinitionFiles(base), ...operatorDefinitionFiles(base)];
   const fnDefs = fnDefinitionFiles(base);
   return fnDefs.length ? fnDefs : typeDefinitionFiles(base);
 }
@@ -136,14 +144,33 @@ function checkFileExists(file) {
 }
 
 for (const owner of nodeOwners) {
-  if (!owner.ownerFile || !owner.builderSymbol) {
+  if (!owner.ownerFile || Boolean(owner.builderSymbol) === Boolean(owner.operatorSymbol)) {
     fail(`${FUNCTION_MAP}: incomplete H1 node owner declaration ${JSON.stringify(owner)}`);
     continue;
   }
   checkFileExists(owner.ownerFile);
-  const nodeDefs = typeDefinitionFiles(owner.node);
-  if (nodeDefs.length !== 1 || nodeDefs[0] !== owner.ownerFile) {
-    fail(`${owner.node}: expected one definition in ${owner.ownerFile}, got ${nodeDefs.join(', ') || 'none'}`);
+  if (owner.operatorSymbol) {
+    const definitions = operatorDefinitionFiles(owner.operatorSymbol);
+    if (definitions.length !== 1 || definitions[0] !== owner.ownerFile) {
+      fail(`${owner.operatorSymbol}: expected one definition in ${owner.ownerFile}, got ${definitions.join(', ') || 'none'}`);
+    }
+    if (typeDefinitionFiles(owner.node).length) {
+      fail(`${owner.node}: obsolete stage wrapper duplicates operator ${owner.operatorSymbol}`);
+    }
+    continue;
+  }
+  if (Boolean(owner.outputType) !== Boolean(owner.outputTypeFile)) {
+    fail(`${owner.node}: output type and its owner file must be declared together`);
+  }
+  const outputType = owner.outputType ?? owner.node;
+  const outputTypeFile = owner.outputTypeFile ?? owner.ownerFile;
+  checkFileExists(outputTypeFile);
+  const nodeDefs = typeDefinitionFiles(outputType);
+  if (nodeDefs.length !== 1 || nodeDefs[0] !== outputTypeFile) {
+    fail(`${outputType}: expected one definition in ${outputTypeFile}, got ${nodeDefs.join(', ') || 'none'}`);
+  }
+  if (outputType !== owner.node && typeDefinitionFiles(owner.node).length) {
+    fail(`${owner.node}: obsolete stage wrapper duplicates output type ${outputType}`);
   }
   const builderDefs = fnDefinitionFiles(owner.builderSymbol);
   if (builderDefs.length !== 1 || builderDefs[0] !== owner.ownerFile) {
@@ -158,7 +185,7 @@ for (const helper of sharedHelpers) {
     if (typeDefinitionPattern(owner.node).test(text)) {
       fail(`${helper}: shared helper must not define node ${owner.node}`);
     }
-    if (fnDefinitionPattern(owner.builderSymbol).test(text)) {
+    if (owner.builderSymbol && fnDefinitionPattern(owner.builderSymbol).test(text)) {
       fail(`${helper}: shared helper must not define builder ${owner.builderSymbol}`);
     }
   }
@@ -174,7 +201,7 @@ if (rootFile) {
 }
 
 const declaredNodes = new Set(nodeOwners.map((owner) => owner.node));
-const ownerByBuilder = new Map(nodeOwners.map((owner) => [owner.builderSymbol, owner]));
+const nodeEntrypoints = new Set(nodeOwners.map((owner) => owner.builderSymbol ?? `${owner.operatorSymbol}::new`));
 const allEdges = array(mainlineMap.chains).flatMap((chain) => array(chain.edges));
 const h1Edges = array(mainlineMap.chains)
   .filter((chain) => chain?.owner_feature_id === 'v3.hub_pipeline_static_skeleton')
@@ -195,7 +222,7 @@ for (const edge of allEdges) {
     if (defs.length === 1 && defs[0] !== file) {
       fail(`${MAINLINE_MAP}: ${edge.step_id} ${kind}_file ${file} does not match ${symbol} definition ${defs[0]}`);
     } else if (defs.length > 1) {
-      if (ownerByBuilder.has(symbol)) {
+      if (nodeEntrypoints.has(symbol)) {
         fail(`${MAINLINE_MAP}: ${edge.step_id} ${kind}_symbol ${symbol} has duplicate definitions: ${defs.join(', ')}`);
       } else if (!defs.includes(file)) {
         fail(`${MAINLINE_MAP}: ${edge.step_id} ${kind}_file ${file} is not one of ${symbol} definitions: ${defs.join(', ')}`);

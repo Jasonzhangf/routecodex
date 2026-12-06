@@ -17,7 +17,6 @@ pub use provider_compat_error::{
     extract_v3_provider_compat_boundary_field, provider_compat_boundary_source,
     V3ProviderCompatError, V3ProviderCompatErrorClassification,
 };
-pub(crate) use provider_req_compat_06_provider_compat::apply_v3_provider_req_compat_to_provider_payload_with_drops;
 
 #[path = "hub_v1/operators/provider_compat/provider_request_dry_run.rs"]
 mod provider_request_dry_run;
@@ -27,11 +26,14 @@ pub(crate) use provider_request_dry_run::{
 };
 mod provider_compat_shared;
 pub(crate) use provider_compat_shared::{
-    build_v3_provider_transport_request_for_protocol,
-    build_v3_provider_transport_request_from_parts, is_v3_retain_response_cipher,
-    provider_protocol_compat_id, provider_wire_protocol_for_provider_type,
-    provider_wire_protocol_for_selected_candidate, v3_provider_profile_requires_upstream_sse,
-    V3ProviderWireTransportContext,
+    build_v3_direct_provider_target, construct_direct_provider_transport,
+    is_v3_retain_response_cipher, provider_protocol_compat_id,
+    provider_wire_protocol_for_provider_type, provider_wire_protocol_for_selected_candidate,
+    v3_provider_profile_requires_upstream_sse,
+};
+#[cfg(test)]
+use provider_compat_shared::{
+    build_v3_provider_transport_request_from_parts, V3ProviderWireTransportContext,
 };
 #[path = "hub_v1/skeleton/relay_runtime_shared.rs"]
 mod relay_runtime_shared;
@@ -132,7 +134,7 @@ pub(crate) use provider_attempt_business_content::*;
 #[path = "hub_v1/operators/chat_process_resp/resp_chat_process_complete_chat_sse.rs"]
 mod resp_chat_process_complete_chat_sse;
 pub(crate) use resp_chat_process_complete_chat_sse::{
-    projected_sse_has_business_content, V3RelayCompleteResponseError,
+    projected_sse_frame_input, V3RelayCompleteResponseError,
 };
 #[cfg(test)]
 #[path = "hub_v1/sse_trees/provider_sse_json_codec_mcp_namespace_tests.rs"]
@@ -145,9 +147,12 @@ pub use resp_chat_process_03_governed::*;
 mod resp_chat_process_codex_integer_values;
 pub use responses_relay_runtime::execute_v3_responses_relay_runtime_with_default_transport_health;
 mod resp_outbound_05_client_semantic;
-pub use resp_outbound_05_client_semantic::*;
+pub(crate) use resp_outbound_05_client_semantic::InverseProjectClientResponseOperator;
 mod server_resp_outbound_06_client_frame;
-pub use server_resp_outbound_06_client_frame::*;
+pub(crate) use server_resp_outbound_06_client_frame::{
+    execute_v3_operation_runner_response_frame_committed_client_sse,
+    FrameCommittedClientResponseJsonOperator,
+};
 
 #[path = "hub_v1/skeleton/relay_request.rs"]
 mod relay_request;

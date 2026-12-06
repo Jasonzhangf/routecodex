@@ -1,8 +1,10 @@
 use super::relay_runtime_shared::bind_v3_selected_business_auth_kind;
 use super::responses_relay_failures::V3_RELAY_TRANSPORT_HANG_REASON;
 use super::*;
+use crate::hub_v1::{plan_and_govern_relay_request, V3RelayRequestPlanningError};
 use crate::operation_runner::plan_execution::{
-    V3PlanExecutionModePolicy, V3PlanExecutionStop, V3PlanExecutionTargetSource,
+    prepare_attempt_planning, V3PlanExecutionModePolicy, V3PlanExecutionStop,
+    V3PlanExecutionTargetSource,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -230,9 +232,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             manifest.debug.projection_drop_log_file.clone(),
             std::sync::Arc::clone(&original_client_payload),
         );
-        let req02 = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(req01)
-            .map_err(V3ResponsesRelayRuntimeError::ClientInboundCanonical)?;
-        trace.push("V3HubReqInbound02Normalized");
         let request_hook_profile = responses_relay_request_hook_profile(manifest, &input.server_id);
         let deterministic_sample = v3_relay_provider_target_selection_sample(&input.request_id);
         let resolve_mode = match initial_expanded.as_ref() {
@@ -254,35 +253,50 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 deterministic_sample,
             },
         };
-        let (target_resolved_request, resolved_target) =
-            match crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-                req02.payload().clone(),
-                resolve_mode,
+        let image_history = initial_relay_seeds
+            .request_execution_control
+            .as_ref()
+            .and_then(|control| control.image_history.clone());
+        use crate::operation_runner::{V3RelayRequestIngressError, V3ResolveTargetOperatorError};
+        let (req02, resolved_target) = match crate::operation_runner::run_v3_relay_request_ingress(
+            req01,
+            build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01,
+            resolve_mode,
+            move |payload| {
                 crate::image_history::has_unprojected_history_images(
-                    req02.payload(),
-                    initial_relay_seeds
-                        .request_execution_control
-                        .as_ref()
-                        .and_then(|control| control.image_history.as_ref()),
-                ),
-            ) {
-                Ok(resolved) => resolved,
-                Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {
-                    return Err(V3ResponsesRelayRuntimeError::Target(format!(
-                        "{}: {}",
-                        source.code, source.message
-                    )));
-                }
-                Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(
-                    fault,
-                )) => {
-                    return Ok(provider_failure_output(
-                        V3ResponsesRelayProviderFailure::from(fault),
-                        trace,
-                        0,
-                    ));
-                }
-            };
+                    payload,
+                    image_history.as_ref(),
+                )
+            },
+            &mut trace,
+        ) {
+            Ok(ingress) => ingress,
+            Err(V3RelayRequestIngressError::Normalize(error)) => {
+                return Err(V3ResponsesRelayRuntimeError::ClientInboundCanonical(error));
+            }
+            Err(V3RelayRequestIngressError::Runner(error)) => {
+                return Err(V3ResponsesRelayRuntimeError::StaticRegistry(
+                    error.to_string(),
+                ));
+            }
+            Err(V3RelayRequestIngressError::Resolve(V3ResolveTargetOperatorError::Typed(
+                source,
+            ))) => {
+                return Err(V3ResponsesRelayRuntimeError::Target(format!(
+                    "{}: {}",
+                    source.code, source.message
+                )));
+            }
+            Err(V3RelayRequestIngressError::Resolve(
+                V3ResolveTargetOperatorError::OperatorFault(fault),
+            )) => {
+                return Ok(provider_failure_output(
+                    V3ResponsesRelayProviderFailure::from(fault),
+                    trace,
+                    0,
+                ));
+            }
+        };
         route_policy_pending = resolved_target.route_policy_pending;
         let target_source = match initial_expanded.clone() {
             Some(expanded) => V3PlanExecutionTargetSource::Expanded(expanded),
@@ -334,38 +348,41 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
         let allowed_execution_modes = handle_error_before_resp03!(
             allowed_execution_modes_for_relay_server(manifest, &input.server_id,)
         );
-        let (execution_planned_request, initial_plan) =
+        let plan = prepare_attempt_planning(
+            manifest,
+            target_source,
+            &input.failure_session_scope,
+            &provider_health,
+            active_keys.clone(),
+            &failed_candidates,
+            v3_relay_provider_policy_now_epoch_ms()
+                .map_err(V3ResponsesRelayRuntimeError::Target)?,
+            deterministic_sample,
+            retry_selected
+                .take()
+                .or_else(|| initial_selected_target.take())
+                .map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
+            V3PlanExecutionModePolicy::DirectEntry {
+                entry_protocol: V3HubEntryProtocol::Responses,
+                allowed_modes: allowed_execution_modes.clone(),
+            },
+            transport.is_offline(),
+        );
+        let image_history = request_execution_control.image_history.clone();
+        let (initial_plan, request_outcome) =
             match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
                 request_execution_control
                     .attempt_budget()
                     .residence_deadline(),
-                crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
-                    request_execution_control.attempt_budget(),
-                    target_resolved_request,
-                    manifest,
-                    target_source,
-                    &input.failure_session_scope,
-                    &provider_health,
-                    active_keys.clone(),
-                    &failed_candidates,
-                    &failed_candidates.busy_candidates,
-                    v3_relay_provider_policy_now_epoch_ms()
-                        .map_err(V3ResponsesRelayRuntimeError::Target)?,
-                    deterministic_sample,
-                    allow_exhaustion_rescue_probe,
-                    retry_selected
-                        .take()
-                        .or_else(|| initial_selected_target.take()).map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
-                    V3PlanExecutionModePolicy::DirectEntry {
-                        entry_protocol: V3HubEntryProtocol::Responses,
-                        allowed_modes: allowed_execution_modes.clone(),
-                    },
-                ),
+                async move {
+                    plan_and_govern_relay_request(req02, request_hook_profile, image_history, plan)
+                },
             )
             .await
             {
                 Ok(plan) => plan,
-                Err(stop) => {
+                Err(V3RelayRequestPlanningError::Govern(error)) => return Err(error.into()),
+                Err(V3RelayRequestPlanningError::Plan(stop)) => {
                     let failure = map_responses_plan_stop_to_failure(
                         stop,
                         &mut request_execution_control,
@@ -381,15 +398,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
         let retained_expanded = initial_plan.expanded;
         failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
         let mut initial_selected = Some((initial_plan.selected, initial_plan.protocol_decision));
-        let mut req02 = req02;
-        req02.previous.payload.0 = std::sync::Arc::new(execution_planned_request);
-        let request_outcome = {
-            compile_v3_hub_relay_request_hooks().run_from_normalized_with_image_history(
-                req02,
-                &request_hook_profile,
-                request_execution_control.image_history.clone(),
-            )?
-        };
         trace.push("V3HubReqChatProcess04Governed");
         let provider_semantic_body = std::sync::Arc::clone(request_outcome.payload_arc());
         let anthropic_response_projection_context =
@@ -438,7 +446,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     attempt_budget.residence_deadline(),
                     crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                         attempt_budget.clone(),
-                    (*req05.previous.previous.previous.payload.0).clone(),
+                    std::sync::Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
                     manifest,
                     V3PlanExecutionTargetSource::Expanded(retained_expanded.clone()),
                     &input.failure_session_scope,
@@ -455,6 +463,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         entry_protocol: V3HubEntryProtocol::Responses,
                         allowed_modes: allowed_execution_modes.clone(),
                     },
+                    transport.is_offline(),
                 ))
                 .await
                 {
@@ -565,6 +574,15 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     protocol_direct_handoff: Some(V3ResponsesProtocolDirectHandoff {
                         request_payload: (*original_client_payload).clone(),
                         plan: V3ResponsesProtocolExecutionPlan {
+                            refill_prefix: Default::default(),
+                            request_origin_kind: if invocation_source
+                                == V3HubInvocationSource::Refill
+                            {
+                                crate::operation_runner::V3RequestOriginKind::InternalFollowup
+                            } else {
+                                crate::operation_runner::V3RequestOriginKind::ClientEntry
+                            },
+                            native_ingress: None,
                             decision: protocol_decision,
                             node_trace: handoff_trace.clone(),
                             expanded: retained_expanded.clone(),
@@ -654,9 +672,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     &input.request_id,
                     &projection_drop_context,
                     None,
-                    false,
                     Vec::new(),
-                    false,
                     &mut trace,
                 ) {
                     Ok(out) => out,
@@ -752,6 +768,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 &mut failed_candidates,
                 v3_relay_provider_policy_now_epoch_ms()
                     .map_err(V3ResponsesRelayRuntimeError::Target)?,
+                transport.is_offline(),
             )
             .map_err(V3ResponsesRelayRuntimeError::Target)?
             {

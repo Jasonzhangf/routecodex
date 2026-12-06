@@ -1100,9 +1100,90 @@
         "version": 2
       },
       "version": 41
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我们理论上任何错误都不是在同一个provider里面去试的，都要切provider",
+          "role": "user",
+          "source": "Current Codex chat 01a24691-dd13-7c13-86bb-996e65938d16, 2026-12-05"
+        },
+        "base_version": 9,
+        "operation": "replace",
+        "project_id": "routecodex",
+        "request_id": "user-20261205-provider-failover-routecodex-client-provider-error-decoupling",
+        "requirement_id": "routecodex-client-provider-error-decoupling",
+        "text": "客户端与 Provider 错误按声明候选顺序解耦。当前 pool、后续 tier、default 或冷却候选中还有合规的其他 Provider 时，真实 Provider HTTP 错误保留原始 status、body、typed 来源及完整 listener/provider/interface/model/key 身份，进入内部 Error 链记录、打印和按政策更新健康状态，然后切换下一家合规 Provider。业务尝试失败后，同一请求排除该 Provider ID 的全部 alias、interface 与 model。只有最后一家可尝试的 Provider 返回真实 Provider HTTP 错误且声明路径已耗尽时，才按客户端协议必要转换透传该真实错误。HTTP/SSE 传输头、心跳和 WebSocket 握手与业务提交分离。内部请求或响应错误、无真实 Provider HTTP 响应、Provider 传输失败和本地合成状态不得冒充 Provider 错误；该分支耗尽时只检测性终止受影响请求传输，禁止错误状态、错误 payload 和伪造完成。已交付的业务帧不得撤回、改写、抑制或重放。内部路由、冷却、重试、Provider 状态与诊断信息不得进入 client payload。\n\n上游整次响应没有任何可交付业务内容时，RCC 将该尝试判为内部 502 错误，进入现有 typed Error 链，按已声明路径切换 Provider；不能把它作为正常 completed 空响应交付。空响应判定基于完整尝试的业务内容，不依赖 usage 或 output_tokens；tool-call-only、refusal、reasoning、content_filter 等实际业务结果不算空响应。该 502 只用于 RCC 内部分类、恢复和诊断，不返回客户端；恢复耗尽后仍按本条中止或关闭该请求的传输，不伪造成功。\n\n请求路径错误直接进入 Error 链，不因严重程度退出该请求的错误主线，也不继续构造成功响应。上游原本返回 200，但 RCC 响应处理过程产生内部 599 错误时，也进入 Error 链。请求路径错误、响应处理错误和空响应保留各自 typed 来源、内部分类及上游实际状态，统一由现有 Error 链决定切换 Provider 或终止；不得旁路、吞错或把错误包装为成功空响应。\n\nResponses Direct 的已证实协议标签或控制包裹不作为客户端可见的业务正文。治理由唯一注册的 Direct response hook 执行：清理已证实的独立 DSML/analysis 标记，忠实保留普通正文、工具标识、参数、call_id、配对结果以及实际 reasoning、refusal、content_filter 等业务内容；明确的 thinking 包裹内容应保留为可表示的 reasoning，不泄露为可见 output_text。此规则不授权删除引用、代码示例或具有无法无损重关联的 opaque 数据。\n\n若完成全部已声明治理后，整次 provider 响应只有可移除的文本协议标签，没有其他可交付业务内容，则丢弃整次尝试，形成现有内部 provider_response_empty/502，进入 typed Error 链并切换其他 eligible provider。原上游状态保留为内部证据，不将标签、内部错误或伪造的空成功返回客户端；候选耗尽后，仅可检测地中止该请求传输。\n\n文本标记治理按用户明确策略执行：完整的工具、reasoning 或文本包裹应在唯一文本治理 owner 中收割为可忠实表示的协议内容。残缺标记只允许剥离和有限收割；若已识别工具执行 turn 却无法还原工具调用，则丢弃本次 provider attempt，进入现有内部 typed Error/传输失败恢复链切换 Provider 或终止，即使同时有普通正文也不得将残缺工具当正常响应交付。若工具完整，仅 thinking 或文本标签残缺，则清理这些标签并保留完整工具及前后文字。reasoning 残缺且无法定位起始时按文本保留；孤立结束标记只移除标记，保留前后文字。不得猜测缺失参数、工具身份或 reasoning 起点，不以业务参数无效为代理失败理由。Relay 的文本治理仍由 Chat Process 持有；Direct 的文本治理仅由注册 Direct hook 持有。\n\n文本中的工具调用收割后，必须从可见正文剥离对应工具段，保留周围文字，并使用目标协议的工具调用终止语义：Chat finish_reason=tool_calls；Responses 返回原生 function/custom_tool_call 及其合法终态，内部或原有显式 finish reason 与工具调用一致，不添加非标准的 Responses 字段。必须验证完整参数、call_id 配对、实际安全工具执行及后续 turn。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我们理论上任何错误都不是在同一个provider里面去试的，都要切provider",
+          "role": "user",
+          "source": "Current Codex chat 01a24691-dd13-7c13-86bb-996e65938d16, 2026-12-05"
+        },
+        "requirement_id": "routecodex-client-provider-error-decoupling",
+        "status": "active",
+        "text": "客户端与 Provider 错误按声明候选顺序解耦。当前 pool、后续 tier、default 或冷却候选中还有合规的其他 Provider 时，真实 Provider HTTP 错误保留原始 status、body、typed 来源及完整 listener/provider/interface/model/key 身份，进入内部 Error 链记录、打印和按政策更新健康状态，然后切换下一家合规 Provider。业务尝试失败后，同一请求排除该 Provider ID 的全部 alias、interface 与 model。只有最后一家可尝试的 Provider 返回真实 Provider HTTP 错误且声明路径已耗尽时，才按客户端协议必要转换透传该真实错误。HTTP/SSE 传输头、心跳和 WebSocket 握手与业务提交分离。内部请求或响应错误、无真实 Provider HTTP 响应、Provider 传输失败和本地合成状态不得冒充 Provider 错误；该分支耗尽时只检测性终止受影响请求传输，禁止错误状态、错误 payload 和伪造完成。已交付的业务帧不得撤回、改写、抑制或重放。内部路由、冷却、重试、Provider 状态与诊断信息不得进入 client payload。\n\n上游整次响应没有任何可交付业务内容时，RCC 将该尝试判为内部 502 错误，进入现有 typed Error 链，按已声明路径切换 Provider；不能把它作为正常 completed 空响应交付。空响应判定基于完整尝试的业务内容，不依赖 usage 或 output_tokens；tool-call-only、refusal、reasoning、content_filter 等实际业务结果不算空响应。该 502 只用于 RCC 内部分类、恢复和诊断，不返回客户端；恢复耗尽后仍按本条中止或关闭该请求的传输，不伪造成功。\n\n请求路径错误直接进入 Error 链，不因严重程度退出该请求的错误主线，也不继续构造成功响应。上游原本返回 200，但 RCC 响应处理过程产生内部 599 错误时，也进入 Error 链。请求路径错误、响应处理错误和空响应保留各自 typed 来源、内部分类及上游实际状态，统一由现有 Error 链决定切换 Provider 或终止；不得旁路、吞错或把错误包装为成功空响应。\n\nResponses Direct 的已证实协议标签或控制包裹不作为客户端可见的业务正文。治理由唯一注册的 Direct response hook 执行：清理已证实的独立 DSML/analysis 标记，忠实保留普通正文、工具标识、参数、call_id、配对结果以及实际 reasoning、refusal、content_filter 等业务内容；明确的 thinking 包裹内容应保留为可表示的 reasoning，不泄露为可见 output_text。此规则不授权删除引用、代码示例或具有无法无损重关联的 opaque 数据。\n\n若完成全部已声明治理后，整次 provider 响应只有可移除的文本协议标签，没有其他可交付业务内容，则丢弃整次尝试，形成现有内部 provider_response_empty/502，进入 typed Error 链并切换其他 eligible provider。原上游状态保留为内部证据，不将标签、内部错误或伪造的空成功返回客户端；候选耗尽后，仅可检测地中止该请求传输。\n\n文本标记治理按用户明确策略执行：完整的工具、reasoning 或文本包裹应在唯一文本治理 owner 中收割为可忠实表示的协议内容。残缺标记只允许剥离和有限收割；若已识别工具执行 turn 却无法还原工具调用，则丢弃本次 provider attempt，进入现有内部 typed Error/传输失败恢复链切换 Provider 或终止，即使同时有普通正文也不得将残缺工具当正常响应交付。若工具完整，仅 thinking 或文本标签残缺，则清理这些标签并保留完整工具及前后文字。reasoning 残缺且无法定位起始时按文本保留；孤立结束标记只移除标记，保留前后文字。不得猜测缺失参数、工具身份或 reasoning 起点，不以业务参数无效为代理失败理由。Relay 的文本治理仍由 Chat Process 持有；Direct 的文本治理仅由注册 Direct hook 持有。\n\n文本中的工具调用收割后，必须从可见正文剥离对应工具段，保留周围文字，并使用目标协议的工具调用终止语义：Chat finish_reason=tool_calls；Responses 返回原生 function/custom_tool_call 及其合法终态，内部或原有显式 finish reason 与工具调用一致，不添加非标准的 Responses 字段。必须验证完整参数、call_id 配对、实际安全工具执行及后续 turn。",
+        "version": 10
+      },
+      "version": 42
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我们理论上任何错误都不是在同一个provider里面去试的，都要切provider",
+          "role": "user",
+          "source": "Current Codex chat 01a24691-dd13-7c13-86bb-996e65938d16, 2026-12-05"
+        },
+        "base_version": 2,
+        "operation": "replace",
+        "project_id": "routecodex",
+        "request_id": "user-20261205-provider-failover-routecodex-active-key-queue",
+        "requirement_id": "routecodex-active-key-queue",
+        "text": "显式启用的 active queue 只调度声明的活跃账号。顺序模式优先队首，轮询模式分配新请求，粘性模式优先复用会话已成功的活跃账号。\n\n一次已派发的业务尝试失败后，同一请求跳过该 Provider 的全部账号。active queue 继续记录真实派发失败。连续第四次失败解除该成员的现有会话绑定，并按声明暂停成员或移至队尾。接下来的独立请求按生效队列选择。匹配业务成功清零。未派发的本地错误和客户端取消不计数。队列和手动释放只改变选择状态，Provider 健康保持独立。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我们理论上任何错误都不是在同一个provider里面去试的，都要切provider",
+          "role": "user",
+          "source": "Current Codex chat 01a24691-dd13-7c13-86bb-996e65938d16, 2026-12-05"
+        },
+        "requirement_id": "routecodex-active-key-queue",
+        "status": "active",
+        "text": "显式启用的 active queue 只调度声明的活跃账号。顺序模式优先队首，轮询模式分配新请求，粘性模式优先复用会话已成功的活跃账号。\n\n一次已派发的业务尝试失败后，同一请求跳过该 Provider 的全部账号。active queue 继续记录真实派发失败。连续第四次失败解除该成员的现有会话绑定，并按声明暂停成员或移至队尾。接下来的独立请求按生效队列选择。匹配业务成功清零。未派发的本地错误和客户端取消不计数。队列和手动释放只改变选择状态，Provider 健康保持独立。",
+        "version": 3
+      },
+      "version": 43
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我们理论上任何错误都不是在同一个provider里面去试的，都要切provider",
+          "role": "user",
+          "source": "Current Codex chat 01a24691-dd13-7c13-86bb-996e65938d16, 2026-12-05"
+        },
+        "base_version": 5,
+        "operation": "replace",
+        "project_id": "routecodex",
+        "request_id": "user-20261205-provider-failover-routecodex-precool-observation-and-healthy-alternative",
+        "requirement_id": "routecodex-precool-observation-and-healthy-alternative",
+        "text": "合法请求遇到真实 Provider HTTP 错误时，只要声明路径内仍有合规且本请求未失败的其他 Provider，保留 typed 原因并立即选择该 Provider 的下一候选。同一请求排除已失败 Provider ID 的所有候选。状态、健康观测、冷却和显式诊断使用独立 listener/provider/interface/model/key 身份。Provider 健康状态不构成业务容量、准入或等待门槛。保持 routecodex-no-request-admission-wait 的唯一允许请求延迟。\n\n非最终候选返回的真实可恢复 Provider 错误归入完整身份的连续计数。普通真实 HTTP 429 单独记录次数与首末时间。匹配真实业务成功清零。达到十次且首末跨度不超过 120 秒时，该身份冷却 15 秒，计时到期后后续请求可重新选择，无须探测或独占恢复。第十次的首末跨度超过 120 秒时保持可路由。第十一次或以后且跨度严格超过 120 秒时进入一小时冷却。普通真实 HTTP 429 不依赖共享计数触发一小时。其他真实可恢复错误继续按共享计数在达到十次时触发一小时。真实 HTTP 403 按完整身份单独连续计数，即使响应体报告鉴权、权限、账户或额度错误，也须连续十次 403 才进入一小时冷却。其他真实 HTTP 错误或匹配业务成功打断 403 连续计数。其他确认不可恢复的鉴权、权限、账户或额度错误直接进入一小时冷却。\n\n一小时冷却到期后，下一次符合原声明路由、请求和健康条件的真实业务尝试可原子独占当前 cooldown episode 的恢复试用。只有该拥有 trial 的完整 attempt 在通过业务治理并取得 Runtime success receipt 后，才能在同一次 health-state 写入中原子清除该 episode；HTTP 2xx 头、未完成 SSE、空或被治理清空的业务结果以及显式诊断都不能恢复。trial 失败保留原 cooldown，只推进该身份的后续 trial cadence；取消只释放所有权。旧 acquisition、旧 episode 或旧 store 的结果不得修改较新的 episode。自动恢复不得生成独立 provider 请求；其他请求不等待该 trial，并沿声明后继立即继续。\n\n显式操作员诊断与自动业务恢复分离。只有明确人工调用可以执行一次有界诊断；诊断只产生 observation，不恢复、重置或缩短业务 cooldown，不顺延自动 retry，也不调度重复发送。没有自动 recovery 或 target-rescue 合成请求。\n\n最后或唯一可尝试的 Provider 的失败身份仍不冷却。该尝试保留 typed 错误和终点证据，不因本次失败创建冷却或恢复探测。确实耗尽后的客户端终点按 routecodex-client-provider-error-decoupling 处理，保留完整真实最终 HTTP 错误并按协议透传。剩余合规候选存在时维持原请求通信，错误留在内部。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我们理论上任何错误都不是在同一个provider里面去试的，都要切provider",
+          "role": "user",
+          "source": "Current Codex chat 01a24691-dd13-7c13-86bb-996e65938d16, 2026-12-05"
+        },
+        "requirement_id": "routecodex-precool-observation-and-healthy-alternative",
+        "status": "active",
+        "text": "合法请求遇到真实 Provider HTTP 错误时，只要声明路径内仍有合规且本请求未失败的其他 Provider，保留 typed 原因并立即选择该 Provider 的下一候选。同一请求排除已失败 Provider ID 的所有候选。状态、健康观测、冷却和显式诊断使用独立 listener/provider/interface/model/key 身份。Provider 健康状态不构成业务容量、准入或等待门槛。保持 routecodex-no-request-admission-wait 的唯一允许请求延迟。\n\n非最终候选返回的真实可恢复 Provider 错误归入完整身份的连续计数。普通真实 HTTP 429 单独记录次数与首末时间。匹配真实业务成功清零。达到十次且首末跨度不超过 120 秒时，该身份冷却 15 秒，计时到期后后续请求可重新选择，无须探测或独占恢复。第十次的首末跨度超过 120 秒时保持可路由。第十一次或以后且跨度严格超过 120 秒时进入一小时冷却。普通真实 HTTP 429 不依赖共享计数触发一小时。其他真实可恢复错误继续按共享计数在达到十次时触发一小时。真实 HTTP 403 按完整身份单独连续计数，即使响应体报告鉴权、权限、账户或额度错误，也须连续十次 403 才进入一小时冷却。其他真实 HTTP 错误或匹配业务成功打断 403 连续计数。其他确认不可恢复的鉴权、权限、账户或额度错误直接进入一小时冷却。\n\n一小时冷却到期后，下一次符合原声明路由、请求和健康条件的真实业务尝试可原子独占当前 cooldown episode 的恢复试用。只有该拥有 trial 的完整 attempt 在通过业务治理并取得 Runtime success receipt 后，才能在同一次 health-state 写入中原子清除该 episode；HTTP 2xx 头、未完成 SSE、空或被治理清空的业务结果以及显式诊断都不能恢复。trial 失败保留原 cooldown，只推进该身份的后续 trial cadence；取消只释放所有权。旧 acquisition、旧 episode 或旧 store 的结果不得修改较新的 episode。自动恢复不得生成独立 provider 请求；其他请求不等待该 trial，并沿声明后继立即继续。\n\n显式操作员诊断与自动业务恢复分离。只有明确人工调用可以执行一次有界诊断；诊断只产生 observation，不恢复、重置或缩短业务 cooldown，不顺延自动 retry，也不调度重复发送。没有自动 recovery 或 target-rescue 合成请求。\n\n最后或唯一可尝试的 Provider 的失败身份仍不冷却。该尝试保留 typed 错误和终点证据，不因本次失败创建冷却或恢复探测。确实耗尽后的客户端终点按 routecodex-client-provider-error-decoupling 处理，保留完整真实最终 HTTP 错误并按协议透传。剩余合规候选存在时维持原请求通信，错误留在内部。",
+        "version": 6
+      },
+      "version": 44
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 41
+  "version": 44
 }

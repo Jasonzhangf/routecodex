@@ -1047,7 +1047,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure(
         "responses_cross_protocol_anthropic_sse",
         cross_sse,
@@ -1066,7 +1066,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure("missing_block_type_sse", missing_block_type, &["valid"]).await;
 
     // 4) stop_reason=stop_sequence without stop_sequence must fail attempt (no fabricated completion).
@@ -1080,7 +1080,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_json_failure(
         "missing_stop_sequence_json",
         missing_seq,
@@ -1099,7 +1099,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_json_failure(
         "unknown_stop_reason_json",
         unknown_stop,
@@ -1118,7 +1118,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_json_failure("empty_attempt_json", empty_attempt, &["file_only"]).await;
 
     // 7) Public /v1/chat/completions stream -> Anthropic upstream emitting late cross-protocol `response.*` event must abort before finish_reason/[DONE].
@@ -1134,7 +1134,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure(
         "chat_cross_protocol_anthropic_sse",
         chat_anthropic_cross,
@@ -1155,7 +1155,7 @@ targets = [
         }))
         .send()
         .await;
-    assert!(state.responses_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.responses_hits.load(Ordering::SeqCst) > before);
     assert_hard_sse_failure(
         "chat_cross_protocol_responses_sse",
         chat_responses_cross,
@@ -1175,7 +1175,7 @@ targets = [
         .send()
         .await
         .unwrap();
-    assert!(state.anthropic_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.anthropic_hits.load(Ordering::SeqCst) > before);
     assert_eq!(pos_resp.status(), StatusCode::OK);
     let pos_json: Value = pos_resp.json().await.unwrap();
     assert_eq!(
@@ -1196,7 +1196,7 @@ targets = [
         .send()
         .await
         .unwrap();
-    assert!(state.responses_hits.load(Ordering::SeqCst) >= before + 1);
+    assert!(state.responses_hits.load(Ordering::SeqCst) > before);
     assert_eq!(pos_chat.status(), StatusCode::OK);
     let pos_chat_json: Value = pos_chat.json().await.unwrap();
     assert_eq!(
@@ -2587,7 +2587,7 @@ targets = [
     let bad_cap_attempts = bad_cap_evidence["attempts"]
         .as_array()
         .expect("bad_cap attempts must be an array");
-    assert_eq!(bad_cap_attempts.len(), 3, "{bad_cap_evidence}");
+    assert_eq!(bad_cap_attempts.len(), 1, "{bad_cap_evidence}");
     let last_bad_cap_attempt = bad_cap_attempts.last().unwrap();
     assert_eq!(
         last_bad_cap_attempt["action"], "terminal_request_local_provider_compat_exhausted",
@@ -3238,7 +3238,7 @@ targets = [
         ],
     )
     .await;
-    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 5);
+    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 3);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 1);
     server
         .wait_for_codex_sample_persistence()
@@ -3285,7 +3285,7 @@ targets = [
             && paired_sse_text.contains("response.completed"),
         "expected paired SSE web_search delivery on first attempt: {paired_sse_text}"
     );
-    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 6);
+    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 4);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 1);
 
     // 5) SSE unpaired web_search_tool_result -> recovers to backup and records provider_status=200 + runtime_failure.
@@ -3307,7 +3307,7 @@ targets = [
             && !unpaired_sse_text.contains("companion prose"),
         "expected backup SSE delivery without primary leakage: {unpaired_sse_text}"
     );
-    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 7);
+    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 5);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 2);
     server
         .wait_for_codex_sample_persistence()
@@ -3369,6 +3369,8 @@ targets = [
         sse_exhausted_evidence["terminal_source"]["source_stage"],
         "V3ProviderResp14Raw"
     );
+    assert_eq!(state.primary_hits.load(Ordering::SeqCst), 6);
+    assert_eq!(state.backup_hits.load(Ordering::SeqCst), 2);
 
     drop(server);
     let _ = p_sd.send(());
@@ -4431,7 +4433,7 @@ path = [
         final_err.is_err() || !final_err.unwrap().status().is_success(),
         "final candidate transport exhaustion must break request transport"
     );
-    assert_eq!(final_only_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(final_only_hits.load(Ordering::SeqCst), 1);
     let pool_final: Value = client
         .get(format!(
             "http://127.0.0.1:{final_port}/_routecodex/health/cooldown-pool"

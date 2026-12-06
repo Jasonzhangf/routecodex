@@ -267,14 +267,9 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_consumer() {
     let outcome =
         run_relay_consumer(&receiving, server_id, port, request_id, payload, handoff).await;
     let sources = relay_ordered_sources(&outcome);
-    let provider_ids: Vec<_> = sources
-        .iter()
-        .filter_map(|source| source["external_error"]["provider_id"].as_str())
-        .collect();
-    if sources.len() != 6 || provider_ids != ["alpha", "beta", "alpha", "beta", "alpha", "beta"] {
+    if sources != expected_pair() {
         diagnostics.push(format!(
-            "seeded Relay terminal consumer must carry the retry-ordered [A, B] sources: {:?}",
-            sources
+            "seeded Relay terminal consumer must carry the ordered [A, B] sources: {sources:?}"
         ));
     }
     let counts = [
@@ -283,9 +278,9 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_consumer() {
         delta.captured().await.len(),
     ];
     let actual_order = order.lock().await.clone();
-    if counts != [3, 3, 0] || actual_order != ["alpha", "beta", "alpha", "beta", "alpha", "beta"] {
+    if counts != [1, 1, 0] || actual_order != ["alpha", "beta"] {
         diagnostics.push(format!(
-            "seeded Relay terminal consumer order must retry [alpha, beta] three times with decoy zero: counts={counts:?} order={actual_order:?}"
+            "seeded Relay terminal consumer must send once each to alpha and beta with decoy zero: counts={counts:?} order={actual_order:?}"
         ));
     }
     alpha.abort().await;

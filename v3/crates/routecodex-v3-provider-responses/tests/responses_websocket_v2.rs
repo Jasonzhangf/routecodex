@@ -10,6 +10,7 @@ use routecodex_v3_provider_responses::{
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio_tungstenite::{
@@ -372,20 +373,32 @@ async fn guarded_websocket_upgrade_retains_http_rejections_before_the_first_busi
         let address = listener.local_addr().unwrap();
         let upstream = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            let result = accept_hdr_async(socket, move |request: &Request, _: Response| {
-                assert_eq!(
-                    request.headers()["authorization"],
-                    "Bearer websocket-secret"
-                );
-                let mut refusal = ErrorResponse::new(Some("controlled rejection".into()));
-                *refusal.status_mut() = status.try_into().unwrap();
-                refusal
-                    .headers_mut()
-                    .insert("content-length", "20".parse().unwrap());
-                Err(refusal)
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(socket.read_line(&mut request).await.unwrap(), 0);
+                }
             })
-            .await;
-            assert!(result.is_err());
+            .await
+            .expect("WebSocket upgrade request head");
+            assert!(request.starts_with("GET /v1/responses HTTP/1.1\r\n"));
+            assert!(request.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.eq_ignore_ascii_case("authorization")
+                        && value.trim() == "Bearer websocket-secret"
+                })
+            }));
+            let body = "controlled rejection";
+            let response = format!(
+                "HTTP/1.1 {status} Rejected\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
         });
 
         let mut target = target(&format!("ws://{address}/v1/responses"));

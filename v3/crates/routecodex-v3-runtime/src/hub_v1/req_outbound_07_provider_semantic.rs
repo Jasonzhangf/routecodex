@@ -11,6 +11,7 @@ use super::{
     V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubReqTarget06Resolved, V3HubTransportIntent,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
 use crate::selected_provider_model_binding::{
     bind_v3_selected_provider_model, V3SelectedProviderModelBinding,
@@ -33,30 +34,41 @@ pub fn build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(
     input: V3HubReqTarget06Resolved,
     provider_protocol: V3HubProviderWireProtocol,
 ) -> Result<V3HubReqOutbound07ProviderSemantic, V3ProviderCompatError> {
+    let payload = input.previous.governed_payload().clone();
     let profile = V3ProviderCompatProfileId::from_config(
         input.selected_target.compatibility_profile.as_deref(),
     );
-    let projected =
-        crate::operation_runner::execute_v3_operation_runner_request_project_standard_provider_request(
-            input.previous.governed_payload().clone(),
-            input
-                .previous
-                .previous
-                .previous
-                .previous
-                .entry_protocol,
-            input
-                .previous
-                .previous
-                .previous
-                .previous
-                .transport_intent,
-            provider_protocol,
-            input.selected_target.clone(),
-        )
-        .map_err(|error| {
-            classify_v3_provider_compat_error("request_protocol", &profile, error.message)
-        })?;
+    let (payload, mut output) = RequestStage::Project.run(
+        payload,
+        None,
+        move |payload| {
+            let mut output = project_relay_provider_request(input, provider_protocol, payload)?;
+            let payload =
+                Arc::unwrap_or_clone(std::mem::take(&mut output.standard_provider_payload.0));
+            Ok((payload, output))
+        },
+        |message| classify_v3_provider_compat_error("request_protocol", &profile, message),
+    )?;
+    output.standard_provider_payload.0 = Arc::new(payload);
+    Ok(output)
+}
+
+pub(crate) fn project_relay_provider_request(
+    input: V3HubReqTarget06Resolved,
+    provider_protocol: V3HubProviderWireProtocol,
+    governed_payload: Value,
+) -> Result<V3HubReqOutbound07ProviderSemantic, V3ProviderCompatError> {
+    let profile = V3ProviderCompatProfileId::from_config(
+        input.selected_target.compatibility_profile.as_deref(),
+    );
+    let projected = project_v3_operation_runner_standard_provider_request(
+        &governed_payload,
+        input.previous.previous.previous.previous.entry_protocol,
+        input.previous.previous.previous.previous.transport_intent,
+        provider_protocol,
+        &input.selected_target,
+    )
+    .map_err(|error| classify_v3_provider_compat_error("request_protocol", &profile, error))?;
     Ok(V3HubReqOutbound07ProviderSemantic {
         previous: input,
         provider_protocol,
@@ -103,7 +115,7 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
     selected: &routecodex_v3_target::V3TargetCandidate,
 ) -> Result<V3HubReqOutbound07StandardProjection, String> {
     let mut drops = Vec::new();
-    let namespace_registry = NamespaceToolIdentityRegistry::from_request(
+    let mut namespace_registry = NamespaceToolIdentityRegistry::from_request(
         governed_payload,
         &provider_protocol_compat_id(provider_protocol),
     )?;
@@ -173,6 +185,9 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
         transport_intent,
     );
     if provider_protocol == V3HubProviderWireProtocol::Responses {
+        if entry_protocol == V3HubEntryProtocol::Responses {
+            namespace_registry.bind_responses_flat_function_names(governed_payload);
+        }
         namespace_registry.project_request(&mut provider_protocol_payload, "openai-responses")?;
     }
     if entry_protocol == V3HubEntryProtocol::Responses {

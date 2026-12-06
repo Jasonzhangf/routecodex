@@ -1,78 +1,16 @@
-use super::{
-    build_v3_provider_transport_request_from_parts, V3ProviderReqOutbound08WirePayload,
-    V3ProviderWireTransportContext,
-};
-use crate::operation_runner::provider_request::ProviderRequestStage;
+use super::provider_compat_shared::build_v3_provider_transport_request;
+use super::V3ProviderReqOutbound08WirePayload;
+#[cfg(test)]
+use super::{build_v3_provider_transport_request_from_parts, V3ProviderWireTransportContext};
 use routecodex_v3_provider_responses::{
     V3ProviderRequestHeader, V3Transport13ResponsesHttpRequest,
 };
-use serde_json::Value;
-
-#[derive(Debug)]
-pub struct V3ProviderReqOutbound09TransportRequest {
-    pub(crate) previous: V3ProviderReqOutbound08WirePayload,
-    pub(crate) transport: Option<V3Transport13ResponsesHttpRequest>,
-}
-
-pub fn build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08(
-    input: V3ProviderReqOutbound08WirePayload,
-) -> V3ProviderReqOutbound09TransportRequest {
-    V3ProviderReqOutbound09TransportRequest {
-        previous: input,
-        transport: None,
-    }
-}
-
-impl V3ProviderReqOutbound09TransportRequest {
-    pub fn compat_profile_id(&self) -> &str {
-        self.previous.compat_profile().as_str()
-    }
-
-    pub fn provider_request_projection(&self) -> Option<Value> {
-        self.transport
-            .as_ref()
-            .map(V3Transport13ResponsesHttpRequest::provider_request_projection)
-    }
-
-    pub fn provider_request_body(&self) -> Option<&Value> {
-        self.transport
-            .as_ref()
-            .map(V3Transport13ResponsesHttpRequest::body)
-    }
-}
 
 pub fn build_v3_provider_req_outbound_09_transport_from_wire(
     input: V3ProviderReqOutbound08WirePayload,
     provider_headers: Vec<V3ProviderRequestHeader>,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    build_v3_provider_req_outbound_09_with_trace(input, provider_headers, None)
-}
-
-pub(crate) fn build_v3_provider_req_outbound_09_with_trace(
-    input: V3ProviderReqOutbound08WirePayload,
-    provider_headers: Vec<V3ProviderRequestHeader>,
-    trace: Option<&mut Vec<&'static str>>,
-) -> Result<V3Transport13ResponsesHttpRequest, String> {
-    let protocol = input.provider_protocol();
-    let mut wire = input
-        .wire
-        .ok_or_else(|| "provider transport requires typed Provider12 wire output".to_string())?;
-    let context = V3ProviderWireTransportContext::from_wire(&wire);
-    let (_, transport) = ProviderRequestStage::Transport.run(
-        std::mem::take(wire.body_mut()),
-        trace,
-        move |body| {
-            let transport = build_v3_provider_transport_request_from_parts(
-                protocol,
-                context,
-                body,
-                provider_headers,
-            )?;
-            Ok((transport.body().clone(), transport))
-        },
-        |error| error,
-    )?;
-    Ok(transport)
+    build_v3_provider_transport_request(input.protocol, input.wire, provider_headers, true)
 }
 
 #[cfg(test)]
@@ -205,7 +143,6 @@ mod tests {
             Some(V3ResponsesStreamIntent::Json),
         )
         .expect("R08 wire")
-        .0
     }
 
     #[test]
@@ -328,10 +265,10 @@ mod tests {
             selected,
             V3HubProviderWireProtocol::Responses,
         );
-        let wire = req08.provider_wire().unwrap();
+        let wire = req08.provider_wire();
         let context = V3ProviderWireTransportContext::from_wire(wire);
         let transport = build_v3_provider_transport_request_from_parts(
-            req08.provider_protocol(),
+            req08.protocol,
             context,
             json!({"not": "the captured wire body"}),
             Vec::new(),
@@ -342,27 +279,6 @@ mod tests {
             transport.provider_request_projection()["body"],
             *transport.body()
         );
-        assert!(req08.provider_wire().is_some());
-    }
-
-    #[test]
-    fn construct_transport_request_requires_typed_wire_side_output() {
-        let selected = selected_candidate("responses");
-        let req08 = r08(
-            json!({
-                "model": "client-model",
-                "messages": [{"role": "user", "content": "missing-wire"}]
-            }),
-            selected,
-            V3HubProviderWireProtocol::Responses,
-        );
-        let missing_wire = super::super::V3ProviderReqOutbound08WirePayload {
-            previous: req08.previous,
-            wire: None,
-        };
-        let error = build_v3_provider_req_outbound_09_transport_from_wire(missing_wire, Vec::new())
-            .expect_err("transport creation must not invent a wire body");
-        assert!(error.contains("typed Provider12 wire output"), "{error}");
     }
 
     #[test]
@@ -398,15 +314,10 @@ mod tests {
         )
         .unwrap()
         .with_stream_intent(V3ResponsesStreamIntent::Json);
-        let req08 = r08(
-            json!({
-                "model": "client-model",
-                "messages": [{"role": "user", "content": "compact-body"}]
-            }),
-            selected,
-            V3HubProviderWireProtocol::Responses,
-        );
-        let req08 = V3ProviderReqOutbound08WirePayload::from_test_parts(req08.previous, wire);
+        let req08 = V3ProviderReqOutbound08WirePayload {
+            protocol: V3HubProviderWireProtocol::Responses,
+            wire,
+        };
         let transport =
             build_v3_provider_req_outbound_09_transport_from_wire(req08, Vec::new()).unwrap();
         assert_eq!(

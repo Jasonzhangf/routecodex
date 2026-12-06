@@ -12,19 +12,19 @@
 //! 骨架执行流程（路由 -> 选择 -> 决策 -> 策略 -> wire -> transport -> 发送 ->
 //! 响应投影 -> 客户端帧 + 失败策略循环）在 `crate::kernel::execute_v3_direct_runtime_kernel_core`
 //! 中只实现一份。
-use crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use crate::nodes::{V3ChatDirect11Policy, V3Req04StandardizedChat};
+use crate::V3DirectOutboundHooks;
 use crate::{
     direct_response_hooks::V3DirectResponseCompatContext, operation_runner::V3Err01SourceInput,
     shared_parts::V3DirectSourceResult,
 };
 use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind, V3InternalErrorCode};
-use routecodex_v3_provider_responses::{V3Provider12ResponsesWirePayload, V3ProviderResp14Raw};
+use routecodex_v3_provider_responses::V3ProviderResp14Raw;
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use std::future::Future;
 use std::pin::Pin;
 
-pub(crate) type V3DirectResponseProjectionFuture = Pin<
+pub type V3DirectResponseProjectionFuture = Pin<
     Box<
         dyn Future<Output = V3DirectSourceResult<crate::shared_parts::V3ProviderResponseProjection>>
             + Send,
@@ -55,8 +55,10 @@ pub(crate) fn build_direct_response_compat_context(
 
 pub trait V3DirectProtocolCodec {
     type Standardized;
-    type Policy;
+    type Policy: Clone + Send + Sync + 'static;
     type Control;
+    type Projected: Send + 'static;
+    type Compatible: Send + 'static;
 
     const ENTRY_PROTOCOL: &'static str;
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol;
@@ -76,21 +78,14 @@ pub trait V3DirectProtocolCodec {
         standardized: &Self::Standardized,
     ) -> &crate::hub_v1::V3ToolThinkingTurnContext;
     fn policy_target(policy: &Self::Policy) -> &V3Target10ConcreteProviderSelected;
+    fn policy_body(policy: &Self::Policy) -> &serde_json::Value;
+
+    fn request_hooks() -> V3DirectOutboundHooks<Self::Policy, Self::Projected, Self::Compatible>;
 
     fn run_route(
         selected: V3Target10ConcreteProviderSelected,
         standardized: &Self::Standardized,
     ) -> Self::Policy;
-
-    fn run_request_projection(
-        policy: &Self::Policy,
-        request_key_catalog: &V3DirectRequestKeyHookCatalog,
-        drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload>;
-
-    fn run_provider_transport(
-        wire: V3Provider12ResponsesWirePayload,
-    ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>;
 
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,
@@ -198,6 +193,8 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
     type Standardized = V3Req04StandardizedChat;
     type Policy = V3ChatDirect11Policy;
     type Control = ();
+    type Projected = ();
+    type Compatible = ();
 
     const ENTRY_PROTOCOL: &'static str = "openai_chat";
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol =
@@ -242,23 +239,12 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
         crate::nodes::build_v3_chat_direct_11_policy_from_v3_target_10(selected, standardized)
     }
 
-    fn run_request_projection(
-        policy: &Self::Policy,
-        request_key_catalog: &V3DirectRequestKeyHookCatalog,
-        drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
-    ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-        crate::hooks::chat_direct_request_projection_hook_with_key_catalog_and_drop_context(
-            policy,
-            request_key_catalog,
-            drop_context,
-        )
+    fn policy_body(policy: &Self::Policy) -> &serde_json::Value {
+        &policy.request_body
     }
 
-    fn run_provider_transport(
-        wire: V3Provider12ResponsesWirePayload,
-    ) -> V3DirectSourceResult<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest>
-    {
-        crate::hooks::chat_direct_provider_transport_hook(wire)
+    fn request_hooks() -> V3DirectOutboundHooks<Self::Policy, (), ()> {
+        crate::hooks::chat_direct_outbound_hooks()
     }
 
     fn provider_transport_handoff_scope(
@@ -310,35 +296,45 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
         if standardized.tool_thinking_turn_context.enabled_flag() {
             return Ok(true);
         }
-        let current_payload_start = crate::hub_v1::current_v3_tool_thinking_payload_start(
-            &standardized.body,
-        )
-        .map_err(|error| {
-            crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Req04StandardizedChat",
-                "direct_tool_thinking_req04_current_boundary_missing",
-                error,
-                V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedChat),
-            )
-            .map(|(_, source)| source)
-        })?;
         standardized.tool_thinking_turn_context =
-            crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
+            crate::operation_runner::provider_request::govern_v3_direct_request(
                 &mut standardized.body,
-                current_payload_start,
-                enabled,
-            )
-            .map_err(|error| {
-                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                    V3ErrorSourceKind::RuntimeFailure,
-                    "V3Req04StandardizedChat",
-                    "direct_tool_thinking_req04_injection_failed",
-                    error.to_string(),
-                    V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedChat),
-                )
-                .map(|(_, source)| source)
-            })?;
+                move |mut body| {
+                    let current_payload_start =
+                        crate::hub_v1::current_v3_tool_thinking_payload_start(&body).map_err(
+                            |error| {
+                                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                                    V3ErrorSourceKind::RuntimeFailure,
+                                    "V3Req04StandardizedChat",
+                                    "direct_tool_thinking_req04_current_boundary_missing",
+                                    error,
+                                    V3Err01SourceInput::Internal(
+                                        V3InternalErrorCode::V3Req04StandardizedChat,
+                                    ),
+                                )
+                                .map(|(_, source)| source)
+                            },
+                        )?;
+                    let context = crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
+                        &mut body,
+                        current_payload_start,
+                        enabled,
+                    )
+                    .map_err(|error| {
+                        crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                            V3ErrorSourceKind::RuntimeFailure,
+                            "V3Req04StandardizedChat",
+                            "direct_tool_thinking_req04_injection_failed",
+                            error.to_string(),
+                            V3Err01SourceInput::Internal(
+                                V3InternalErrorCode::V3Req04StandardizedChat,
+                            ),
+                        )
+                        .map(|(_, source)| source)
+                    })?;
+                    Ok((body, context))
+                },
+            )?;
         Ok(enabled)
     }
 

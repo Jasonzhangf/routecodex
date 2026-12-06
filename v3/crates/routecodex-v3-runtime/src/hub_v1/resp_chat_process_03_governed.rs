@@ -327,10 +327,6 @@ impl V3HubRespChatProcess03Governed {
         self.provider_payload()
     }
 
-    pub(crate) fn provider_raw(&self) -> &V3ProviderRespInbound01Raw {
-        self.previous.provider_raw()
-    }
-
     pub fn terminality(&self) -> V3HubResponseTerminality {
         self.terminality
     }
@@ -1271,6 +1267,12 @@ pub enum V3HubRelayResponseError {
     },
     #[error("provider response compat failed: {reason}")]
     ProviderCompatFailed { reason: String },
+    #[error("client SSE framing failed: {reason}")]
+    ClientFrameFailed { reason: String },
+    #[error("client SSE framing failed: {error}")]
+    ClientFrameStoreFailed {
+        error: crate::nodes::V3AttemptStoreError,
+    },
     #[error("provider response contained no deliverable business content after Relay governance")]
     GovernedAttemptEmpty,
     #[error("provider response contains a recognized incomplete tool invocation")]
@@ -1284,7 +1286,7 @@ type V3NormalizeHookFn = fn(
 ) -> Result<V3HubRespInbound02Normalized, V3HubRelayResponseError>;
 type V3CompleteChatSseHookFn =
     fn(
-        &[Vec<u8>],
+        &[bytes::Bytes],
         Option<usize>,
         &V3HubRelaySerializedToolContext,
     ) -> Result<Option<(Vec<Vec<u8>>, usize)>, super::V3RelayCompleteResponseError>;

@@ -22,7 +22,10 @@ pub(crate) mod provider_request;
 pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod precompiled;
+mod request_ingress;
+pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
 mod resolve_target;
+pub(crate) mod response;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators,
     run_v3_error_02_to_05_decision_operators_with_target_recovery,
@@ -36,6 +39,9 @@ pub(crate) use operators::{
 };
 macro_rules! define_graph_callback_operator {
     ($name:ident, $operator_name:expr) => {
+        $crate::operation_runner::define_graph_callback_operator!($name, $operator_name, Object);
+    };
+    ($name:ident, $operator_name:expr, $input:ident) => {
         pub(crate) struct $name<F> {
             callback: std::sync::Mutex<Option<F>>,
         }
@@ -61,7 +67,7 @@ macro_rules! define_graph_callback_operator {
             }
 
             fn input_type(&self) -> pipeline_runtime::ValueType {
-                pipeline_runtime::ValueType::Object
+                pipeline_runtime::ValueType::$input
             }
 
             fn output_type(&self) -> pipeline_runtime::ValueType {
@@ -90,10 +96,17 @@ pub use precompiled::{
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
     V3OperationGraph,
 };
+pub(crate) use precompiled::{
+    run_precompiled_normalized_response_graph, run_precompiled_response_projection_graph,
+};
+pub(crate) use request_ingress::{
+    normalize_v3_direct_request, run_v3_direct_request_ingress, V3DirectRequestIngressError,
+};
 pub(crate) use resolve_target::{
-    run_v3_resolve_target_operator, run_v3_resolve_target_operator_with_history_images,
     V3ResolveTargetExecutionMode, V3ResolveTargetOperatorError, V3ResolveTargetSideOutput,
 };
+#[cfg(feature = "test-hooks")]
+pub use response::v3_test_set_response_frame_fault;
 
 const REQUEST_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.request.graph.json");
@@ -561,21 +574,19 @@ pub fn execute_v3_operation_runner_request_capture_client_json_with_origin(
     request_graph_entry()?.capture_client_json_with_origin(payload, origin)
 }
 
-pub(crate) fn execute_v3_operation_runner_request_project_standard_provider_request(
+pub(crate) fn capture_refill_client_json(
     payload: Value,
-    entry_protocol: crate::hub_v1::V3HubEntryProtocol,
-    transport_intent: crate::hub_v1::V3HubTransportIntent,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-    selected_target: routecodex_v3_target::V3TargetCandidate,
-) -> Result<crate::hub_v1::V3HubReqOutbound07StandardProjection, OperationRunnerError> {
-    crate::hub_v1::project_v3_operation_runner_standard_provider_request(
-        &payload,
-        entry_protocol,
-        transport_intent,
-        provider_protocol,
-        &selected_target,
-    )
-    .map_err(OperationRunnerError::new)
+    request_id: &str,
+    round: u32,
+) -> Result<(Value, V3RequestOriginKind), OperationRunnerError> {
+    let origin = V3RequestOrigin::new(
+        request_id,
+        format!("{request_id}-refill-{round}"),
+        V3RequestOriginKind::InternalFollowup,
+    )?;
+    let captured =
+        execute_v3_operation_runner_request_capture_client_json_with_origin(payload, &origin)?;
+    Ok((captured, origin.origin_kind))
 }
 
 #[cfg(test)]

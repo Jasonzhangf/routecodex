@@ -1,8 +1,12 @@
-use super::{
-    V3HubRespOutbound05ClientSemantic, V3HubTransportIntent, V3ResponsesRelayClientStream,
+use super::V3ResponsesRelayClientStream;
+use crate::operation_runner::response::ResponseStage;
+use routecodex_v3_sse::{
+    build_v3_sse_transport_in_02_from_fields,
+    build_v3_sse_transport_in_03_from_v3_sse_transport_in_02,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField,
+    SseTransportIn03ValidatedFrameStream,
 };
 use serde_json::Value;
-use std::sync::Arc;
 
 const OPERATOR_NAME: &str = "routecodex.v3.operation.frame_committed_client_response";
 
@@ -10,57 +14,6 @@ crate::operation_runner::define_graph_callback_operator!(
     FrameCommittedClientResponseJsonOperator,
     OPERATOR_NAME
 );
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct V3ServerRespOutbound06ClientFrame {
-    pub(crate) previous: V3HubRespOutbound05ClientSemantic,
-    framed_client_payload: Arc<Value>,
-}
-
-pub fn try_build_v3_server_resp_outbound_06_with_framer<F>(
-    input: V3HubRespOutbound05ClientSemantic,
-    frame_json_fn: F,
-) -> Result<V3ServerRespOutbound06ClientFrame, String>
-where
-    F: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
-{
-    let framed_client_payload = execute_v3_operation_runner_response_frame_committed_client_json(
-        input.client_payload().clone(),
-        frame_json_fn,
-    )?;
-    Ok(V3ServerRespOutbound06ClientFrame {
-        previous: input,
-        framed_client_payload: Arc::new(framed_client_payload),
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn try_build_v3_server_resp_outbound_06_with_framer_and_memory_raw_capture(
-    input: V3HubRespOutbound05ClientSemantic,
-    memory_raw_capture: &routecodex_v3_config::V3MemoryRawCaptureManifest,
-    request_id: &str,
-) -> Result<V3ServerRespOutbound06ClientFrame, String> {
-    let memory_raw_capture = memory_raw_capture.clone();
-    let request_id = request_id.to_owned();
-    try_build_v3_server_resp_outbound_06_with_framer(input, move |mut input| {
-        crate::direct_response_hooks::apply_v3_memory_raw_capture_json_payload_with_config(
-            &mut input,
-            &memory_raw_capture,
-            &request_id,
-        );
-        Ok(input)
-    })
-}
-
-pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_json<F>(
-    client_semantic_response: Value,
-    frame_json_fn: F,
-) -> Result<Value, String>
-where
-    F: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
-{
-    frame_json_fn(client_semantic_response)
-}
 
 pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_sse<F>(
     client_semantic_response: Value,
@@ -72,25 +25,47 @@ where
         + Sync
         + 'static,
 {
-    frame_sse_fn(client_semantic_response)
+    ResponseStage::Frame.run(client_semantic_response, frame_sse_fn, |error| error)
 }
 
-impl V3ServerRespOutbound06ClientFrame {
-    pub fn response_exit_node(&self) -> &'static str {
-        "V3ServerRespOutbound06ClientFrame"
+impl FrameCommittedClientResponseJsonOperator<fn(Value) -> Result<Value, String>> {
+    /// OpenAI Chat / Direct 客户端协议 `[DONE]` 终帧字节的唯一真源。
+    ///
+    /// 所有需要向客户端补发 SSE `[DONE]` 终结帧的路径（OpenAI Chat relay、
+    /// Direct chat relay）都必须通过本关联函数取字节，禁止再手写
+    /// `b"data: [DONE]\n\n"` 字面量。
+    pub(crate) fn seal_done_sentinel() -> Vec<u8> {
+        b"data: [DONE]\n\n".to_vec()
     }
 
-    pub fn transport_intent(&self) -> V3HubTransportIntent {
-        self.previous
-            .previous
-            .previous
-            .provider_raw()
-            .transport_intent
+    pub(crate) fn encode_sse_data(payload: &Value) -> Vec<u8> {
+        format!("data: {payload}\n\n").into_bytes()
     }
 
-    pub fn into_client_payload(self) -> Value {
-        Arc::try_unwrap(self.framed_client_payload)
-            .unwrap_or_else(|payload| payload.as_ref().clone())
+    pub(crate) fn encode_sse_event(
+        frame: &SseTransportIn03ValidatedFrameStream,
+        payload: &Value,
+    ) -> Result<Vec<u8>, String> {
+        let mut fields = Vec::with_capacity(frame.frame().fields().len());
+        let mut written = false;
+        for field in frame.frame().fields() {
+            if matches!(field, SseField::Named { name, .. } if name == "data") {
+                if !written {
+                    fields.push(SseField::Named {
+                        name: "data".into(),
+                        value: payload.to_string(),
+                    });
+                    written = true;
+                }
+            } else {
+                fields.push(field.clone());
+            }
+        }
+        let decoded =
+            build_v3_sse_transport_in_02_from_fields(fields).map_err(|error| error.to_string())?;
+        let validated = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(decoded)
+            .map_err(|error| error.to_string())?;
+        Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes())
     }
 }
 
@@ -132,174 +107,6 @@ mod tests {
                 .iter()
                 .all(|frame| frame["type"] != "response.failed" && frame["type"] != "error"),
             "legal business terminals must not fabricate a client failure: {frames:?}"
-        );
-    }
-
-    #[test]
-    fn frame_committed_client_response_json_operator_returns_sdk_output() {
-        use super::super::*;
-        let raw = build_v3_provider_resp_inbound_01_raw(
-            json!({"status":"completed","output":[],"semantic":"candidate"}),
-            V3HubEntryProtocol::Responses,
-            V3HubProviderWireProtocol::Responses,
-            V3HubExecutionMode::Direct,
-            V3HubInvocationSource::Client,
-            V3HubTransportIntent::Json,
-        );
-        let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw).unwrap();
-        let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
-        let governed = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized);
-        let semantic = super::super::try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-            governed,
-            Ok,
-        )
-        .unwrap();
-        let output = try_build_v3_server_resp_outbound_06_with_framer(semantic, |mut input| {
-            input["finalized"] = json!(true);
-            Ok(input)
-        })
-        .expect("JSON finalization operator must run")
-        .into_client_payload();
-        assert_eq!(output["semantic"], "candidate");
-        assert_eq!(output["finalized"], true);
-    }
-
-    #[test]
-    fn frame_committed_client_response_memory_raw_capture_consumer() {
-        use super::super::*;
-        use std::fs;
-        use std::path::PathBuf;
-
-        struct TempRoot(PathBuf);
-
-        impl TempRoot {
-            fn new(tag: &str) -> Self {
-                let path = std::env::temp_dir().join(format!(
-                    "rcc-{tag}-{}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .expect("system clock must be after the Unix epoch")
-                        .as_nanos()
-                ));
-                fs::create_dir_all(&path).expect("memory consumer temp root must be created");
-                Self(path)
-            }
-        }
-
-        impl Drop for TempRoot {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let request_id = "request/frame-memory-consumer";
-        let host_id_prefix = "frame-memory-consumer-";
-        let root = TempRoot::new("frame-memory-consumer");
-        let envelope = json!({
-            "memory": {
-                "entries": [{
-                    "schema": "routecodex.memory.raw-entry.v1",
-                    "category": "knowledge",
-                    "title": "Client frame memory consumer",
-                    "content": "The frame strips the terminal memory unit before client commit.",
-                    "tags": ["client-frame", "memory"]
-                }]
-            }
-        });
-        let envelope_text =
-            serde_json::to_string(&envelope).expect("memory envelope must serialize");
-        let raw = build_v3_provider_resp_inbound_01_raw(
-            json!({
-                "id": "resp_memory_frame",
-                "status": "completed",
-                "opaque_provider_field": {"keep": [null, true]},
-                "output": [{
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{
-                        "type": "output_text",
-                        "text": format!("Answer retained. {envelope_text}")
-                    }]
-                }]
-            }),
-            V3HubEntryProtocol::Responses,
-            V3HubProviderWireProtocol::Responses,
-            V3HubExecutionMode::Direct,
-            V3HubInvocationSource::Client,
-            V3HubTransportIntent::Json,
-        );
-        let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw).unwrap();
-        let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
-        let governed = build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized);
-        let semantic = super::super::try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector(
-            governed,
-            Ok,
-        )
-        .unwrap();
-        let manifest = routecodex_v3_config::V3MemoryRawCaptureManifest {
-            enabled: true,
-            project_root: root.0.clone(),
-            output_contract: "responses.output_text".to_owned(),
-            host_id_prefix: host_id_prefix.to_owned(),
-        };
-
-        let output = try_build_v3_server_resp_outbound_06_with_framer_and_memory_raw_capture(
-            semantic, &manifest, request_id,
-        )
-        .expect("memory-aware client framing must succeed")
-        .into_client_payload();
-
-        assert_eq!(
-            output["output"][0]["content"][0]["text"],
-            "Answer retained."
-        );
-        assert_eq!(output["opaque_provider_field"]["keep"], json!([null, true]));
-        assert!(
-            !serde_json::to_string(&output)
-                .expect("client output must serialize")
-                .contains("\"memory\""),
-            "memory envelope residue reached the client: {output}"
-        );
-
-        let published = fs::read_dir(root.0.join("memory").join("L3"))
-            .expect("memory publication directory must exist")
-            .map(|entry| {
-                entry
-                    .expect("memory publication entry must be readable")
-                    .path()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            published.len(),
-            1,
-            "one terminal memory entry must publish one L3 file: {published:?}"
-        );
-        assert_eq!(
-            published[0]
-                .extension()
-                .and_then(|extension| extension.to_str()),
-            Some("md")
-        );
-        let markdown = fs::read_to_string(&published[0])
-            .expect("memory publication must exist at the library-owned L3 path");
-        assert!(markdown.contains("<!-- project-memory:v1 "));
-        assert!(markdown.contains("# Client frame memory consumer"));
-        assert!(
-            markdown.contains("The frame strips the terminal memory unit before client commit.")
-        );
-    }
-
-    #[test]
-    fn frame_committed_client_response_json_operator_preserves_finalization_error() {
-        let error = execute_v3_operation_runner_response_frame_committed_client_json(
-            json!({"semantic": "candidate"}),
-            |_| Err("JSON finalization failed explicitly".to_string()),
-        )
-        .expect_err("SDK output cannot mask a finalization error");
-        assert!(
-            error.contains("JSON finalization failed explicitly"),
-            "{error}"
         );
     }
 
@@ -413,100 +220,5 @@ mod tests {
             )
             .expect_err("a function call without call_id cannot be framed");
         assert!(error.contains("missing call_id"), "{error}");
-    }
-
-    fn governed_for_staging() -> super::super::V3HubRespChatProcess03Governed {
-        use super::super::*;
-        let raw = build_v3_provider_resp_inbound_01_raw(
-            json!({"id": "resp_staging", "status": "completed", "output": []}),
-            V3HubEntryProtocol::Responses,
-            V3HubProviderWireProtocol::Responses,
-            V3HubExecutionMode::Direct,
-            V3HubInvocationSource::Client,
-            V3HubTransportIntent::Json,
-        );
-        let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw)
-            .expect("staging compat");
-        let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat)
-            .expect("staging normalization");
-        build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(normalized)
-    }
-
-    fn committed_sse_stream(frames: &[&str]) -> V3ResponsesRelayClientStream {
-        let mut builder = crate::nodes::V3CommittedClientSseBuilder::with_budget(
-            crate::nodes::V3AttemptBudget::process_default(),
-        )
-        .expect("committed SSE builder");
-        for frame in frames {
-            builder
-                .push(frame.as_bytes().to_vec())
-                .expect("valid SSE frame");
-        }
-        builder
-            .mark_last_frame_as_terminal()
-            .expect("terminal marker");
-        builder
-            .seal_after_validated_terminal()
-            .expect("sealed committed SSE stream")
-    }
-
-    #[test]
-    fn server_resp_outbound_06_json_stages_every_entry_protocol_candidate() {
-        // The JSON staging executor is protocol agnostic: it must return the
-        // complete client candidate unchanged and never invent a frame.
-        let candidates = [
-            json!({"id": "resp_json", "status": "completed", "output": [], "opaque": {"keep": true}}),
-            json!({"id": "chatcmpl_json", "object": "chat.completion", "choices": [], "opaque": {"keep": true}}),
-            json!({"responseId": "gemini_json", "candidates": [], "opaque": {"keep": true}}),
-            json!({"id": "msg_json", "type": "message", "content": [], "opaque": {"keep": true}}),
-        ];
-
-        for candidate in candidates {
-            let staged = execute_v3_operation_runner_response_frame_committed_client_json(
-                candidate.clone(),
-                Ok,
-            )
-            .expect("protocol candidate JSON staging must succeed");
-            assert_eq!(staged, candidate);
-        }
-    }
-
-    #[test]
-    fn server_resp_outbound_06_empty_servertool_candidate_is_not_fabricated() {
-        let staged =
-            execute_v3_operation_runner_response_frame_committed_client_json(json!({}), Ok)
-                .expect("the empty servertool staging candidate must pass the frame node");
-        assert_eq!(staged, json!({}));
-    }
-
-    #[tokio::test]
-    async fn server_resp_outbound_06_sse_stages_committed_candidates_for_every_entry_protocol() {
-        let candidates = [
-            json!({"type": "response.completed", "response": {"id": "resp_sse"}}),
-            json!({"id": "chatcmpl_sse", "object": "chat.completion.chunk", "choices": []}),
-            json!({"candidates": [{"content": {"role": "model", "parts": []}}]}),
-            json!({"events": [{"event": "message_stop", "data": "stop"}]}),
-        ];
-        let frames = ["data: {}\n\n", "data: [DONE]\n\n"];
-
-        for candidate in candidates {
-            let semantic =
-                super::super::resp_outbound_05_client_semantic::
-                    build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                        governed_for_staging(),
-                        candidate,
-                    );
-            let (staged, stream) = execute_v3_operation_runner_response_frame_committed_client_sse(
-                semantic.client_payload().clone(),
-                move |mut payload| {
-                    payload["staged"] = json!(true);
-                    Ok((payload, committed_sse_stream(&frames)))
-                },
-            )
-            .expect("committed SSE staging must cover the protocol candidate");
-            assert_eq!(staged["staged"], true);
-            let collected = stream.collect::<Vec<_>>().await;
-            assert_eq!(collected.len(), 2);
-        }
     }
 }

@@ -22,6 +22,7 @@ const state = {
   collapsedTiers: new Set(),
   queues: new Map(),
   queueBusy: false,
+  topology: new Map(),
 };
 
 const tree = document.getElementById("route-tree");
@@ -85,7 +86,58 @@ function memberMatches(member, query) {
   return !query || member.use.toLowerCase().includes(query);
 }
 
+function renderTopologyBar() {
+  const host = document.getElementById("routing-topology-bar");
+  if (!host) return;
+  const serverId = state.activeServer;
+  const topo = serverId ? state.topology.get(serverId) : null;
+  if (!topo) {
+    const group = currentServer();
+    const pools = Array.isArray(group?.pools) ? group.pools : [];
+    const clsCount = pools.filter(p => p.name !== "default").reduce((n, p) => n + (p.tiers || []).reduce((m, t) => m + (t.members?.length || 0), 0), 0);
+    const defCount = pools.filter(p => p.name === "default").reduce((n, p) => n + (p.tiers || []).reduce((m, t) => m + (t.members?.length || 0), 0), 0);
+    host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Classification (${clsCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Default (${defCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Cooldown Revival</span></div>`;
+    return;
+  }
+  const pools = Array.isArray(topo.pools) ? topo.pools : [];
+  const clsCount = pools.filter(p => p.tier === "classification").reduce((n, p) => n + (p.targets?.length || 0), 0);
+  const defCount = pools.filter(p => p.tier === "default").reduce((n, p) => n + (p.targets?.length || 0), 0);
+  const inFlightSeen = new Map();
+  for (const p of pools) {
+    for (const t of p.targets || []) {
+      const k = `${t.provider_id}:${t.key_alias || ""}`;
+      if (!inFlightSeen.has(k)) inFlightSeen.set(k, t.in_flight || 0);
+    }
+  }
+  const inFlight = Array.from(inFlightSeen.values()).reduce((a, b) => a + b, 0);
+  const healed = [];
+  for (const p of pools) {
+    for (const t of p.targets || []) {
+      for (const path of t.self_healed_paths || []) {
+        healed.push(`${t.provider_id}/${t.model_id}: ${path}`);
+      }
+    }
+  }
+  const badgesHtml = [
+    inFlight > 0 ? `<span class="topology-badge">in-flight ${inFlight}</span>` : "",
+    ...healed.map(item => `<span class="topology-badge">self-heal ${escapeHtml(item)}</span>`),
+  ].filter(Boolean).join("");
+  host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Classification (${clsCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Default (${defCount})</span><span class="topology-arrow">→</span><span class="topology-tier ${topo.cooldown_count ? "has-cooldown" : ""}">Cooldown Revival (${topo.cooldown_count || 0})</span></div>${badgesHtml ? `<div class="topology-badges">${badgesHtml}</div>` : ""}`;
+}
+
+async function loadTopology(serverId = state.activeServer) {
+  if (!serverId) return;
+  try {
+    const topo = await api(`/api/routes/topology?server_id=${encodeURIComponent(serverId)}`);
+    state.topology.set(serverId, topo);
+  } catch {
+    state.topology.delete(serverId);
+  }
+  renderTopologyBar();
+}
+
 function renderRoutes() {
+  renderTopologyBar();
   const group = currentServer();
   const query = state.query.trim().toLowerCase();
   if (!group) {
@@ -154,6 +206,7 @@ async function loadQueue(serverId = state.activeServer) {
   try {
     const data = await api(`/api/routes/active-keys?server_id=${encodeURIComponent(serverId)}`);
     state.queues.set(serverId, { data });
+    await loadTopology(serverId);
   } catch (error) {
     state.queues.set(serverId, { error: error.message });
     announce("err", `Queue load failed: ${error.message}`);

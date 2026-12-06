@@ -11,6 +11,18 @@ const verifier = resolve(repoRoot, 'v3/scripts/architecture/verify-v3-hub-v1-nod
 
 const fixtures = [
   {
+    name: 'transport stage restores retired wrapper',
+    relative: 'v3/crates/routecodex-v3-runtime/src/hub_v1/common.rs',
+    append: '\npub struct V3ProviderReqOutbound09TransportRequest;\n',
+    diagnostic: /obsolete stage wrapper duplicates output type/,
+  },
+  {
+    name: 'response frame restores retired wrapper',
+    relative: 'v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs',
+    append: '\npub struct V3ServerRespOutbound06ClientFrame;\n',
+    diagnostic: /obsolete stage wrapper duplicates operator FrameCommittedClientResponseJsonOperator/,
+  },
+  {
     name: 'mainline builder mapped back to root',
     relative: 'docs/architecture/v3-mainline-call-map.yml',
     from: '    callee_symbol: build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01\n    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs',
@@ -72,7 +84,11 @@ function copyRequiredTree(root) {
   };
   add(owner.module_export_owner_file);
   for (const entry of owner.node_owner_files) {
-    add(entry.owner_file, `pub struct ${entry.node};`);
+    if (entry.operator_symbol) {
+      add(entry.owner_file, readFileSync(join(repoRoot, entry.owner_file), 'utf8'));
+      continue;
+    }
+    add(entry.output_type_file ?? entry.owner_file, `pub struct ${entry.output_type ?? entry.node};`);
     add(entry.owner_file, `pub fn ${entry.builder_symbol}() {}`);
   }
   for (const helper of owner.shared_helper_owner_files) add(helper.file);
@@ -84,6 +100,7 @@ function copyRequiredTree(root) {
       if (!file.startsWith('v3/crates/routecodex-v3-runtime/src/hub_v1')
           && !file.startsWith('v3/crates/routecodex-v3-runtime/tests/')) continue;
       const base = symbol.split('::')[0];
+      if (owner.node_owner_files.some((entry) => entry.operator_symbol === base)) continue;
       const node = owner.node_owner_files.some((entry) => entry.node === base);
       add(file, symbol.includes('::') || node ? `pub struct ${base};` : `pub fn ${base}() {}`);
     }

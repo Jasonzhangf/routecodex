@@ -315,6 +315,31 @@ async fn direct_json_empty_complete_response_is_provider_failure() {
     assert_eq!(error.code, "provider_response_empty");
 }
 
+#[test]
+fn direct_json_compat_keeps_non_object_body_on_provider_error_lane() {
+    let plan = crate::direct_response_hooks::V3DirectResponseCompatPlan {
+        provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
+        canonical_model_id: "fixture".to_owned(),
+        blocks: Vec::new(),
+        provider_compat_profile: Some("chat:openai".to_owned()),
+        custom_tool_function_binding: None,
+    };
+    let source =
+        expect_ordinary_source(super::protocol_helpers::project_direct_json_provider_body(
+            b"[]",
+            "provider",
+            "request",
+            200,
+            false,
+            false,
+            plan.provider_response_compat_profile(),
+            &plan,
+            false,
+        ));
+    assert_eq!(source.source_kind, V3ErrorSourceKind::ProviderFailure);
+    assert_eq!(source.code, "provider_response_empty");
+}
+
 #[tokio::test]
 async fn direct_json_text_response_still_projects() {
     let raw = V3ProviderResp14Raw::from_json(
@@ -970,19 +995,53 @@ fn direct_sse_cc_sol_compat_accepts_compact_data_prefix() {
     assert!(!text.contains("<thinking>"));
 }
 
-#[test]
-fn direct_sse_cc_sol_compat_buffers_split_event() {
-    let mut buffer = Vec::new();
-    assert!(apply_cc_sol_thinking_tags_to_sse_chunk_buffered(
-        &mut buffer,
-        b"data:{\"text\":\"<thinking>plan"
-    )
-    .is_empty());
-    let projected =
-        apply_cc_sol_thinking_tags_to_sse_chunk_buffered(&mut buffer, b"</thinking>answer\"}\n\n");
-    let text = String::from_utf8(projected).expect("utf8 SSE chunk");
-    assert!(!text.contains("<thinking>"));
-    assert!(text.contains("\"reasoning_content\":\"plan\""));
+#[tokio::test]
+async fn direct_sse_cc_sol_compat_projects_split_crlf_event_before_stream_end() {
+    let source = provider_sse_bytes(stream::iter([
+        Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"<thinking>plan".to_vec()),
+        Ok(b"</thinking>answer\"}\r\n\r".to_vec()),
+        Ok(b"\n".to_vec()),
+    ]));
+    let mut observed = observed_sse_client_stream(
+        "cc-sol".to_string(),
+        source,
+        V3RuntimeStreamObservation::default(),
+        Some("responses:thinking-tags"),
+        crate::hub_v1::V3HubProviderWireProtocol::Responses,
+    );
+    assert!(expect_direct_value(observed.next().await.unwrap()).is_empty());
+    assert!(expect_direct_value(observed.next().await.unwrap()).is_empty());
+    let projected = expect_direct_value(observed.next().await.unwrap());
+    let text = std::str::from_utf8(&projected).expect("utf8 SSE chunk");
+    assert!(text.contains("\"delta\":\"answer\""), "{text}");
+    assert!(text.contains("\"reasoning_content\":\"plan\""), "{text}");
+}
+
+#[tokio::test]
+async fn direct_sse_cc_sol_compat_retains_typed_provider_error_for_truncated_frame() {
+    let source = provider_sse_bytes(stream::iter([
+        Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"prefix\"}\n\n".to_vec()),
+        Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"truncated\n\n".to_vec()),
+    ]));
+    let mut observed = observed_sse_client_stream(
+        "cc-sol".to_string(),
+        source,
+        V3RuntimeStreamObservation::default(),
+        Some("responses:thinking-tags"),
+        crate::hub_v1::V3HubProviderWireProtocol::Responses,
+    );
+    assert!(!expect_direct_value(observed.next().await.unwrap()).is_empty());
+    assert!(expect_direct_value(observed.next().await.unwrap()).is_empty());
+    let source = expect_ordinary_source(observed.next().await.unwrap());
+    assert_eq!(source.source_kind, V3ErrorSourceKind::ProviderFailure);
+    assert_eq!(source.code, "provider_response_sse_invalid");
+    let external = source.external_error.unwrap();
+    assert_eq!(external.provider_id.as_deref(), Some("cc-sol"));
+    assert_eq!(
+        external.code.as_deref(),
+        Some("PROVIDER_RESPONSE_SSE_INVALID")
+    );
+    assert!(observed.next().await.is_none());
 }
 
 #[tokio::test]

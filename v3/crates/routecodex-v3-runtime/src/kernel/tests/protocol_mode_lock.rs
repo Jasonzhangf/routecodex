@@ -128,7 +128,7 @@ impl ResponsesTransport for DirectProviderFamilyFailureTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_sibling","status":"completed","output_text":"ok"}"#.to_vec().into(),
+            br#"{"id":"resp_sibling","status":"completed","output_text":"ok"}"#.to_vec(),
         ))
     }
 }
@@ -171,7 +171,7 @@ impl ResponsesTransport for DirectTransportFailureWithoutResponse {
 }
 
 #[tokio::test]
-async fn direct_generic_provider_http_400_reselects_untried_sibling_model() {
+async fn direct_generic_provider_http_400_exhausts_provider_family() {
     let routing_group = "direct_provider_compat_sibling";
     let manifest = scoped_test_manifest(provider_compat_sibling_manifest(), routing_group);
     let raw = V3Server03HttpRequestRaw {
@@ -209,19 +209,22 @@ async fn direct_generic_provider_http_400_reselects_untried_sibling_model() {
     .await;
 
     assert!(
-        output.node_trace.contains(&"V3TargetLocalReselected"),
-        "generic provider HTTP 400 must preserve the untried sibling: {output:?}"
+        !output.node_trace.contains(&"V3TargetLocalReselected"),
+        "the sibling model belongs to the same Provider: {output:?}"
     );
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        2,
-        "one failed model and one successful sibling attempt: {output:?}"
+        1,
+        "the request must dispatch only the first model: {output:?}"
     );
     assert!(
-        output.error_chain.is_none(),
-        "successful sibling must complete without a terminal error: {output:?}"
+        output.error_chain.is_some(),
+        "the terminal attempt retains its typed error: {output:?}"
     );
-    assert_eq!(output.client_payload.status, 200);
+    assert!(matches!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) if witness.status() == 400
+    ));
 }
 
 struct DirectSecondProviderSuccessTransport {
@@ -244,7 +247,7 @@ impl ResponsesTransport for DirectSecondProviderSuccessTransport {
                 name: "content-type".to_string(),
                 value: b"application/json".to_vec(),
             }],
-            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec().into(),
+            br#"{"id":"resp_second","status":"completed","output_text":"ok"}"#.to_vec(),
         ))
     }
 }
@@ -394,21 +397,17 @@ async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_with
         crate::register_responses_direct_hooks(),
         &transport,
     );
-    // The last HTTP400 records exact identity health, ends this request
-    // transport immediately, and stays out of the client.
     let output = execution.await;
-    assert_eq!(transport.sends.load(Ordering::SeqCst), 3);
-    // Capacity admission is removed, so there is no process-shared lease snapshot here.
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        3,
-        "generic provider HTTP 400 must retry up to 3 attempts on the last candidate: {output:?}"
+        1,
+        "generic provider HTTP 400 exhausts the sole Provider: {output:?}"
     );
-    assert_eq!(output.observability.as_ref().and_then(|value| value.attempts), Some(3),
+    assert_eq!(output.observability.as_ref().and_then(|value| value.attempts), Some(1),
         "exhaustion must preserve its completed provider attempts: {output:?}");
     assert!(matches!(output.terminal_disposition, Some(V3ProviderTerminalDisposition::ProjectExternalHttp(ref witness))
         if witness.status() == 400 && String::from_utf8_lossy(witness.body()).contains("prompt is too long")),
-        "the complete final provider400 stays internal for diagnostics: {output:?}");
+        "the complete final provider 400 stays available for client projection: {output:?}");
     assert!(
         output.error_chain.is_some(),
         "generic provider HTTP 400 exhaustion must retain its internal error: {output:?}"
@@ -475,8 +474,8 @@ async fn direct_transport_failure_without_response_records_exact_identity_observ
 
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
-        3,
-        "a response-less transport failure must retry up to 3 attempts on the last candidate: {output:?}"
+        1,
+        "a response-less transport failure exhausts the sole Provider: {output:?}"
     );
     let observation = output
         .observability
@@ -691,6 +690,35 @@ targets = [{ kind = "provider_model", provider = "primary", model = "primary-mod
     )
     .expect("compact protocol plan");
     assert_eq!(plan.decision.target.route.pool_id, "compact");
+}
+
+#[test]
+fn responses_preplan_checks_continuation_before_routing_the_normalized_body() {
+    let manifest = test_manifest();
+    let failure = plan_v3_responses_protocol_execution_with_provider_health(
+        &manifest,
+        V3Server03HttpRequestRaw {
+            request_purpose: V3RequestPurpose::Conversation,
+            port: None,
+            pipeline_id: None,
+            server_id: "test".into(),
+            failure_session_scope: test_failure_session_scope("preplan-continuation"),
+            request_id: "req-preplan-continuation".into(),
+            execution_id: "exec-preplan-continuation".into(),
+            method: "POST".into(),
+            path: "/v1/responses".into(),
+            body: json!({
+                "model": "client-model",
+                "input": "continue",
+                "previous_response_id": "resp_existing"
+            }),
+        },
+        V3ProviderFailureRuntimeHealth::from_manifest(&manifest),
+        0,
+    )
+    .expect_err("preplanning must read previous_response_id from the Normalize output");
+    assert!(failure.source.message.contains("non-continuation responses requests"));
+    assert!(!failure.node_trace.contains(&"V3Router05RequestClassified"));
 }
 
 #[test]

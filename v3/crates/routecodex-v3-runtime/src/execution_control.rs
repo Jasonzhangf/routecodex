@@ -123,32 +123,15 @@ impl Default for V3AttemptStoreLimits {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3AttemptStoreError {
-    ResidenceDeadlineExceeded(String),
-    LocalResourceExhausted(String),
-    InvalidAttemptState(String),
-    /// The complete-attempt text governance must decide a committed tail, but
-    /// the registered owner refused to project it as business content. The
-    /// transport ends detectably without projecting further frames.
-    PostCommitGovernedTail(String),
-}
-
-impl fmt::Display for V3AttemptStoreError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ResidenceDeadlineExceeded(message)
-            | Self::LocalResourceExhausted(message)
-            | Self::InvalidAttemptState(message)
-            | Self::PostCommitGovernedTail(message) => formatter.write_str(message),
-        }
-    }
-}
+pub use routecodex_v3_error::V3AttemptStoreError;
 
 #[derive(Clone)]
 pub(crate) struct V3AttemptBudget {
     inner: Arc<V3AttemptBudgetInner>,
 }
+
+type RecoveryEpisodes =
+    BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>;
 
 /// Opaque request execution control carried across handoffs and refills.
 /// The server moves this value without reading its attempt budget or failed
@@ -161,8 +144,7 @@ pub struct V3RequestExecutionControl {
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
-    pub(crate) recovery_episodes:
-        Arc<Mutex<BTreeMap<(String, String, String, String), crate::attempt_recovery::Episode>>>,
+    pub(crate) recovery_episodes: Arc<Mutex<RecoveryEpisodes>>,
     pub(crate) flight_record: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>,
     pub(crate) wire_dispatch_ordinal: Arc<AtomicU32>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
@@ -310,7 +292,6 @@ impl V3RequestExecutionControl {
         observed.map(|generation| *self.compaction_generation.get_or_init(|| generation))
     }
 
-    #[cfg(test)]
     pub(crate) fn acquire_business_recovery_trial(
         &self,
         store: &V3ProviderHealthStore,
@@ -320,36 +301,13 @@ impl V3RequestExecutionControl {
         model_id: &str,
         now_ms: u64,
     ) -> Result<bool, V3AttemptStoreError> {
-        self.acquire_business_recovery_trial_with_options(
-            store,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn acquire_business_recovery_trial_with_options(
-        &self,
-        store: &V3ProviderHealthStore,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-        allow_before_expiry: bool,
-    ) -> Result<bool, V3AttemptStoreError> {
         let acquisition = store
-            .acquire_provider_business_recovery_trial_for_interface_with_options(
+            .acquire_provider_business_recovery_trial_for_interface(
                 provider_id,
                 interface_id,
                 Some(auth_alias),
                 Some(model_id),
                 now_ms,
-                allow_before_expiry,
             )
             .map_err(|error| {
                 V3AttemptStoreError::InvalidAttemptState(format!(
@@ -1017,11 +975,6 @@ impl V3CommittedClientSseBuilder {
         Ok(())
     }
 
-    fn ensure_fully_buffered(&self, owner: &str) -> Result<(), V3AttemptStoreError> {
-        let _ = owner;
-        Ok(())
-    }
-
     pub(crate) fn mark_last_frame_as_terminal(&mut self) -> Result<(), V3AttemptStoreError> {
         let terminal_frame_index = self.frames.len().checked_sub(1).ok_or_else(|| {
             V3AttemptStoreError::InvalidAttemptState(
@@ -1038,7 +991,6 @@ impl V3CommittedClientSseBuilder {
         &mut self,
         mut rewrite: impl FnMut(Vec<u8>) -> Vec<u8>,
     ) -> Result<(), V3AttemptStoreError> {
-        self.ensure_fully_buffered("committed SSE frame rewrite")?;
         let old_bytes = self.byte_len;
         let mut new_bytes = 0usize;
         let mut rewritten = Vec::with_capacity(self.frames.len());
@@ -1074,18 +1026,12 @@ impl V3CommittedClientSseBuilder {
     /// same reservation, frame limit and byte limit as the original attempt.
     pub(crate) fn rewrite_complete_attempt<E>(
         &mut self,
-        rewrite: impl FnOnce(&[Vec<u8>]) -> Result<Option<(Vec<Vec<u8>>, usize)>, E>,
+        rewrite: impl FnOnce(&[Bytes]) -> Result<Option<(Vec<Vec<u8>>, usize)>, E>,
     ) -> Result<(), E>
     where
         E: From<V3AttemptStoreError>,
     {
-        self.ensure_fully_buffered("whole-attempt response hook")?;
-        let materialized = self
-            .frames
-            .iter()
-            .map(|frame| frame.to_vec())
-            .collect::<Vec<_>>();
-        let Some((frames, terminal)) = rewrite(&materialized)? else {
+        let Some((frames, terminal)) = rewrite(&self.frames)? else {
             return Ok(());
         };
         self.adopt_rewritten_attempt(frames, terminal)

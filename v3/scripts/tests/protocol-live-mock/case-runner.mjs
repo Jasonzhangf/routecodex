@@ -382,6 +382,9 @@ export async function runCase({
     if (turn.declaredAttemptCount !== null && business.length !== turn.declaredAttemptCount) {
       diagnostics.push(`provider attempt count ${business.length} != asserted ${turn.declaredAttemptCount} for turn ${turn.index + 1}`);
     }
+    if (fixture.assertions?.probe_attempts_may_occur === false && probes.length !== 0) {
+      diagnostics.push(`unexpected provider probe count ${probes.length} for turn ${turn.index + 1}`);
+    }
     diagnostics.push(...collectProviderExpectationDiagnostics(turn, window, business));
     if (turn.clientExpected) {
       const clientResult = assertClientResult(sent.observed, {

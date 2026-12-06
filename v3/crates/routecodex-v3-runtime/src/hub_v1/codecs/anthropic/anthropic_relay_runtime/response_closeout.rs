@@ -1,10 +1,12 @@
 use super::*;
+use crate::hub_v1::relay_runtime_core::V3RelayResponseGraphInput;
 
 pub(super) async fn closeout_anthropic_relay_sse_response<F>(
     resp01: V3ProviderRespInbound01Raw,
     request_id: &str,
     response_hook_profile: &V3HubRelayResponseHookProfile,
     projection_drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
+    client_transport: V3HubTransportIntent,
     trace: &mut Vec<&'static str>,
     refill: Option<&mut crate::hub_v1::relay_runtime_core::V3RelayRefillCarrier>,
     project_client_response: F,
@@ -30,8 +32,12 @@ where
         )
         .map_err(V3AnthropicRelayRuntimeError::Target)?;
     trace.push("V3HubRespInbound02Normalized");
-    closeout_anthropic_relay_normalized_response(
-        resp02,
+    run_anthropic_response_graph(
+        if client_transport == V3HubTransportIntent::Sse {
+            V3RelayResponseGraphInput::NormalizedForSse(resp02)
+        } else {
+            V3RelayResponseGraphInput::Normalized(resp02)
+        },
         request_id,
         response_hook_profile,
         trace,
@@ -52,44 +58,23 @@ where
     F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
 {
     trace.push("V3ProviderRespInbound01Raw");
+    let input = if resp01.transport_intent == V3HubTransportIntent::Sse {
+        V3RelayResponseGraphInput::RawForSse(resp01)
+    } else {
+        V3RelayResponseGraphInput::Raw(resp01)
+    };
     run_anthropic_response_graph(
-        AnthropicResponseGraphInput::Raw(resp01),
+        input,
         request_id,
         response_hook_profile,
         trace,
         refill,
         project_client_response,
     )
-}
-
-fn closeout_anthropic_relay_normalized_response<F>(
-    resp02: V3HubRespInbound02Normalized,
-    request_id: &str,
-    response_hook_profile: &V3HubRelayResponseHookProfile,
-    trace: &mut Vec<&'static str>,
-    refill: Option<&mut crate::hub_v1::relay_runtime_core::V3RelayRefillCarrier>,
-    project_client_response: F,
-) -> Result<(Value, V3RuntimeStreamObservation), V3AnthropicRelayRuntimeError>
-where
-    F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
-{
-    run_anthropic_response_graph(
-        AnthropicResponseGraphInput::Normalized(resp02),
-        request_id,
-        response_hook_profile,
-        trace,
-        refill,
-        project_client_response,
-    )
-}
-
-enum AnthropicResponseGraphInput {
-    Raw(V3ProviderRespInbound01Raw),
-    Normalized(V3HubRespInbound02Normalized),
 }
 
 fn run_anthropic_response_graph<F>(
-    input: AnthropicResponseGraphInput,
+    input: V3RelayResponseGraphInput,
     request_id: &str,
     response_hook_profile: &V3HubRelayResponseHookProfile,
     trace: &mut Vec<&'static str>,
@@ -99,14 +84,6 @@ fn run_anthropic_response_graph<F>(
 where
     F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
 {
-    let graph_input = match input {
-        AnthropicResponseGraphInput::Raw(r) => {
-            crate::hub_v1::relay_runtime_core::V3RelayResponseGraphInput::Raw(r)
-        }
-        AnthropicResponseGraphInput::Normalized(n) => {
-            crate::hub_v1::relay_runtime_core::V3RelayResponseGraphInput::Normalized(n)
-        }
-    };
     let (accumulated_items, accumulated_usage) = match refill.as_ref() {
         Some(r) => (
             Some(r.accumulated_items.clone()),
@@ -120,56 +97,37 @@ where
         .clone()
         .with_complete_provider_attempt(true);
     let hooks = compile_v3_hub_relay_response_hooks();
-    let shared_facts = Arc::new(Mutex::new((
-        false,
-        None::<crate::hub_v1::relay_runtime_core::V3RelayChatProcessRound>,
-    )));
-    let facts_norm = Arc::clone(&shared_facts);
-    let facts_gov = Arc::clone(&shared_facts);
+    let round = Arc::new(Mutex::new(None));
+    let governed_round = Arc::clone(&round);
 
     let client_response = crate::hub_v1::relay_runtime_core::run_v3_relay_response_json_graph(
-        graph_input,
+        input,
         trace,
-        move |compat, existing_resp02| {
-            let resp02 = match (compat, existing_resp02) {
-                (Some(compat), _) => {
-                    build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
-                        compat,
-                        None,
-                        Some(&req_id),
-                    )
-                    .map_err(V3AnthropicRelayRuntimeError::Target)?
-                }
-                (None, Some(resp02)) => resp02,
-                (None, None) => {
-                    return Err(V3AnthropicRelayRuntimeError::Target(
-                        "resp02 missing".to_string(),
-                    ));
-                }
-            };
-            let resp02_payload = resp02.provider_raw().payload.0.clone();
+        move |compat| {
+            build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
+                compat,
+                None,
+                Some(&req_id),
+            )
+            .map_err(V3AnthropicRelayRuntimeError::Target)
+        },
+        move |resp02| {
+            let resp02_payload = resp02.provider_payload();
             if !crate::hub_v1::v3_provider_json_attempt_has_deliverable_business_content(
                 resp02.semantic_protocol(),
-                &resp02_payload,
+                resp02_payload,
             ) {
                 return Err(V3AnthropicRelayRuntimeError::ProviderResponseEmpty);
             }
             let has_source_summary = has_refill
                 && super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
-                    &resp02_payload,
+                    resp02_payload,
                 );
-            if let Ok(mut f) = facts_norm.lock() {
-                f.0 = has_source_summary;
-            }
-            Ok(resp02)
-        },
-        move |resp02| {
             let resp03 = hooks
                 .govern(resp02, &response_hook_profile)
                 .map_err(V3AnthropicRelayRuntimeError::from)?
                 .into_governed();
             if has_refill {
-                let has_source_summary = facts_gov.lock().map(|f| f.0).unwrap_or(false);
                 let finalized_response = resp03.finalized_payload().clone();
                 let governed_completed = finalized_response
                     .get("status")
@@ -187,13 +145,13 @@ where
                         || resp03.previous.source_terminal_completed,
                     finalized_response,
                 };
-                if let Ok(mut f) = facts_gov.lock() {
-                    f.1 = Some(round);
+                if let Ok(mut output) = governed_round.lock() {
+                    *output = Some(round);
                 }
             }
             Ok(resp03)
         },
-        move |resp03, mut payload| {
+        move |mut payload| {
             if let Some(accumulated_items) = accumulated_items.as_deref() {
                 super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
                     &mut payload,
@@ -201,13 +159,7 @@ where
                     accumulated_usage.as_ref(),
                 );
             }
-            let projected = project_client_response(&payload)?;
-            Ok(
-                super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                    resp03,
-                    projected,
-                ),
-            )
+            project_client_response(&payload)
         },
         Ok,
         |err| V3AnthropicRelayRuntimeError::Target(err.reason),
@@ -219,7 +171,7 @@ where
     )?;
     if let (Some(refill), Some(round)) = (
         refill,
-        shared_facts.lock().ok().and_then(|mut f| f.1.take()),
+        round.lock().ok().and_then(|mut output| output.take()),
     ) {
         refill.round = Some(round);
     }

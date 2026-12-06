@@ -38,6 +38,7 @@ pub(crate) enum V3ResolveTargetExecutionMode {
     },
 }
 
+#[derive(Clone)]
 pub(crate) struct V3ResolveTargetSideOutput {
     pub(crate) opaque_hit: V3Router07OpaqueTargetHitOnce,
     pub(crate) route_policy_pending: Option<V3RoutePolicyPendingGuard>,
@@ -215,14 +216,29 @@ fn routing_view_with_requested_model<'a>(
     std::borrow::Cow::Owned(routing_view)
 }
 
-pub(crate) fn run_v3_resolve_target_operator(
+#[cfg(test)]
+fn run_v3_resolve_target_operator(
     canonical_request: Value,
     mode: V3ResolveTargetExecutionMode,
 ) -> Result<(Value, V3ResolveTargetSideOutput), V3ResolveTargetOperatorError> {
-    run_v3_resolve_target_operator_with_history_images(canonical_request, mode, false)
+    super::provider_request::RequestStage::Resolve.run(
+        canonical_request,
+        None,
+        move |request| resolve_request_target(request, mode, false),
+        |error| {
+            V3ResolveTargetOperatorError::Typed(
+                routecodex_v3_error::build_v3_error_01_source_raised(
+                    routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
+                    "V3Router05RequestClassified",
+                    "resolve_target_operator_failed",
+                    error,
+                ),
+            )
+        },
+    )
 }
 
-pub(crate) fn run_v3_resolve_target_operator_with_history_images(
+pub(super) fn resolve_request_target(
     canonical_request: Value,
     mode: V3ResolveTargetExecutionMode,
     has_unprojected_history_images: bool,

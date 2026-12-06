@@ -152,7 +152,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
                         // provider-health 失败。
                         if !done_seen {
                             done_seen = true;
-                            pending.push_back((b"data: [DONE]\n\n".to_vec(), false));
+                            pending.push_back((crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(), false));
                         }
                         return match pending.pop_front() {
                             Some((frame, _terminal)) => Some((
@@ -240,7 +240,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
                                 if data == "[DONE]" {
                                     transducer.finish()?;
                                     done_seen = true;
-                                    pending.push_back((b"data: [DONE]\n\n".to_vec(), false));
+                                    pending.push_back((crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(), false));
                                     continue;
                                 }
                                 if done_seen {
@@ -265,7 +265,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
                                     )
                                     .map_err(|error| error.to_string())?;
                                     pending.push_back((
-                                        format!("data: {governed}\n\n").into_bytes(),
+                                        FrameCommittedClientResponseJsonOperator::encode_sse_data(&governed),
                                         mark_terminal,
                                     ));
                                     mark_terminal = false;
@@ -384,10 +384,8 @@ fn project_gemini_sse_as_openai_chat_stream(
             );
 
             let mut frames = Vec::<Vec<u8>>::new();
-            let mut append_chunk = |chunk: &Value| -> Result<(), String> {
-                let encoded = serde_json::to_string(chunk).map_err(|error| error.to_string())?;
-                frames.push(format!("data: {encoded}\n\n").into_bytes());
-                Ok(())
+            let mut append_chunk = |chunk| {
+                frames.push(FrameCommittedClientResponseJsonOperator::encode_sse_data(&Value::Object(chunk)));
             };
 
             for choice in choices.iter() {
@@ -422,10 +420,7 @@ fn project_gemini_sse_as_openai_chat_stream(
                         "choices".to_string(),
                         Value::Array(vec![Value::Object(chunk_choice)]),
                     );
-                    if let Err(reason) = append_chunk(&Value::Object(chunk)) {
-                        let recorded = provider_outcome.record_failure(&reason).await;
-                        return Err(recorded.map(|_| reason).unwrap_or_else(|record| record));
-                    }
+                    append_chunk(chunk);
                 }
 
                 if let Some(finish_reason) = choice_object.get("finish_reason").cloned() {
@@ -439,10 +434,7 @@ fn project_gemini_sse_as_openai_chat_stream(
                         "choices".to_string(),
                         Value::Array(vec![Value::Object(terminal_choice)]),
                     );
-                    if let Err(reason) = append_chunk(&Value::Object(chunk)) {
-                        let recorded = provider_outcome.record_failure(&reason).await;
-                        return Err(recorded.map(|_| reason).unwrap_or_else(|record| record));
-                    }
+                    append_chunk(chunk);
                 }
             }
 
@@ -450,13 +442,10 @@ fn project_gemini_sse_as_openai_chat_stream(
                     let mut chunk = chat.clone();
                     chunk.insert("choices".to_string(), Value::Array(Vec::new()));
                     chunk.insert("usage".to_string(), usage);
-                    if let Err(reason) = append_chunk(&Value::Object(chunk)) {
-                        let recorded = provider_outcome.record_failure(&reason).await;
-                        return Err(recorded.map(|_| reason).unwrap_or_else(|record| record));
-                    }
+                append_chunk(chunk);
             }
 
-            frames.push(b"data: [DONE]\n\n".to_vec());
+            frames.push(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel());
             Ok(frames)
         })
         .flat_map(|result: Result<Vec<Vec<u8>>, String>| {

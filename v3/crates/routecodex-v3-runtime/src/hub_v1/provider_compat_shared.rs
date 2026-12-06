@@ -1,11 +1,59 @@
 use super::V3HubProviderWireProtocol;
 use routecodex_v3_provider_responses::{
     build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency,
-    build_v3_transport_13_responses_request_from_wire_parts, V3Provider12ResponsesWirePayload,
-    V3ProviderRequestHeader, V3ResponsesProviderTarget, V3ResponsesRequestEndpoint,
-    V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
+    build_v3_transport_13_responses_request_from_wire_parts,
+    v3_provider_auth_secret_handle_from_declaration_fields, V3Provider12ResponsesWirePayload,
+    V3ProviderAuthHandle, V3ProviderRequestHeader, V3ResponsesProviderTarget,
+    V3ResponsesRequestEndpoint, V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };
 use std::time::Duration;
+
+pub(crate) fn build_v3_direct_provider_target(
+    selected: &routecodex_v3_target::V3TargetCandidate,
+) -> Result<V3ResponsesProviderTarget, String> {
+    let auth = V3ProviderAuthHandle {
+        alias: selected.auth_alias.clone(),
+        secret: v3_provider_auth_secret_handle_from_declaration_fields(
+            selected.oauth_declaration.as_ref(),
+            selected.env_name.as_deref(),
+            selected.token_file.as_deref(),
+            selected.secret_file.as_deref(),
+            selected.secret_key.as_deref(),
+            selected.api_key.as_deref(),
+            &selected.auth_alias,
+        )?,
+    };
+    Ok(build_v3_selected_provider_target(
+        selected,
+        auth,
+        selected.headers.clone(),
+    ))
+}
+
+pub(super) fn build_v3_selected_provider_target(
+    selected: &routecodex_v3_target::V3TargetCandidate,
+    auth: V3ProviderAuthHandle,
+    headers: std::collections::BTreeMap<String, String>,
+) -> V3ResponsesProviderTarget {
+    V3ResponsesProviderTarget {
+        provider_id: selected.provider_id.clone(),
+        interface_id: selected.interface_id.clone(),
+        provider_type: selected.provider_type.clone(),
+        base_url: selected.base_url.clone(),
+        canonical_model_id: selected.model_id.clone(),
+        wire_model: selected.wire_model.clone(),
+        compatibility_profile: selected.compatibility_profile.clone(),
+        headers,
+        auth,
+        responses_transport: selected.responses_transport,
+        websocket_v2_url: selected.websocket_v2_url.clone(),
+        provider_request_cleanup: selected.provider_request_cleanup.clone(),
+        request_timeout_ms: selected.request_timeout_ms,
+        sse_first_frame_timeout_ms: selected.sse_first_frame_timeout_ms,
+        initial_concurrency_budget: selected.initial_concurrency_budget,
+        concurrency_acquire_timeout_ms: selected.concurrency_acquire_timeout_ms,
+    }
+}
 
 /// OpenCode Zen 免费层只接受 OpenCode 客户端的流式请求：非流式请求会直接
 /// 返回 403 `FreeTierError`。该契约声明在上游必须始终走 SSE；客户端响应格式仍由
@@ -64,15 +112,74 @@ pub(crate) fn anthropic_messages_url(base_url: &str) -> String {
     format!("{}/v1/messages?beta=true", base_url.trim_end_matches('/'))
 }
 
-pub(crate) fn build_v3_provider_transport_request_for_protocol(
+#[cfg(test)]
+fn build_v3_provider_transport_request_for_protocol(
     provider_protocol: V3HubProviderWireProtocol,
     wire: V3Provider12ResponsesWirePayload,
+    retain_request_cipher: bool,
 ) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    build_v3_provider_transport_request(provider_protocol, wire, Vec::new(), retain_request_cipher)
+}
+
+pub(super) fn build_v3_provider_transport_request(
+    provider_protocol: V3HubProviderWireProtocol,
+    mut wire: V3Provider12ResponsesWirePayload,
+    provider_headers: Vec<V3ProviderRequestHeader>,
+    retain_request_cipher: bool,
+) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    use crate::operation_runner::provider_request::RequestStage;
+
+    let context = V3ProviderWireTransportContext::from_wire(&wire);
+    let (body, mut transport) = RequestStage::Transport.run(
+        std::mem::take(wire.body_mut()),
+        None,
+        move |body| {
+            let mut transport = construct_provider_transport_request(
+                provider_protocol,
+                context,
+                body,
+                provider_headers,
+                retain_request_cipher,
+            )?;
+            Ok((std::mem::take(transport.body_mut()), transport))
+        },
+        |error| error,
+    )?;
+    *transport.body_mut() = body;
+    Ok(transport)
+}
+
+pub(crate) fn construct_provider_transport_request(
+    provider_protocol: V3HubProviderWireProtocol,
+    context: V3ProviderWireTransportContext,
+    mut body: serde_json::Value,
+    provider_headers: Vec<V3ProviderRequestHeader>,
+    retain_request_cipher: bool,
+) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
+        &mut body,
+        retain_request_cipher,
+    );
     build_v3_provider_transport_request_from_parts(
         provider_protocol,
-        V3ProviderWireTransportContext::from_wire(&wire),
-        wire.body().clone(),
+        context,
+        body,
+        provider_headers,
+    )
+}
+
+pub(crate) fn construct_direct_provider_transport(
+    provider_protocol: V3HubProviderWireProtocol,
+    mut wire: V3Provider12ResponsesWirePayload,
+    retain_request_cipher: bool,
+) -> Result<V3Transport13ResponsesHttpRequest, String> {
+    let context = V3ProviderWireTransportContext::from_wire(&wire);
+    construct_provider_transport_request(
+        provider_protocol,
+        context,
+        std::mem::take(wire.body_mut()),
         Vec::new(),
+        retain_request_cipher,
     )
 }
 
@@ -284,6 +391,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::OpenAiChat,
             wire,
+            true,
         )
         .unwrap();
         let headers = request
@@ -365,6 +473,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::OpenAiChat,
             wire,
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -381,6 +490,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::OpenAiChat,
             wire,
+            true,
         )
         .unwrap();
         assert_eq!(request.body()["stream"], false);
@@ -429,6 +539,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::OpenAiChat,
             wire,
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -468,6 +579,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::OpenAiChat,
             wire,
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -513,6 +625,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::Responses,
             wire,
+            true,
         )
         .unwrap();
         let headers = request
@@ -565,6 +678,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::OpenAiChat,
             wire,
+            true,
         )
         .unwrap();
         let headers = request
@@ -612,6 +726,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::Anthropic,
             wire,
+            true,
         )
         .unwrap();
         assert_eq!(
@@ -652,6 +767,7 @@ mod tests {
         let request = build_v3_provider_transport_request_for_protocol(
             V3HubProviderWireProtocol::Gemini,
             wire,
+            true,
         )
         .unwrap();
         assert_eq!(

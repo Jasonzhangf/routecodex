@@ -826,7 +826,6 @@ features:
   - v3-hub-relay-copy-probe-02
   - v3-hub-relay-copy-probe-03
   - v3-hub-relay-copy-probe-04
-  - v3-hub-relay-copy-probe-05
   required_contract:
   - Relay JSON request payload moves through Req01-Req04 without a runtime full-payload clone or JSON roundtrip
   - Relay SSE response permits only provider-inbound protocol event aggregation at the adjacent owner and retains one response exit without non-owner shape rebuild
@@ -1385,7 +1384,7 @@ features:
   - Provider wire records malformed current-turn data:image input failure internally before transport and never projects a model-client error; valid current images remain normal payload
   - Provider transport resolves env and token-file auth only at send boundary
   - Provider raw response preserves JSON bytes and validated SSE event bytes
-  - A JSON client on a provider carrying the upstream-SSE contract receives a buffered JSON client body from the committed upstream SSE replay, while a provider without that contract keeps the previous pass-through behavior
+  - For a JSON client on Direct Chat, the declared upstream-SSE contract produces a complete Chat response from private buffered events. The shared Frame stages the JSON before Runtime commits it.
   - Provider HTTP transport accepts application/json raw response bodies for SSE-intent requests while preserving request-side Accept/stream SSE intent
   - Provider HTTP transport rejects text/event-stream raw responses for JSON-intent requests instead of silently switching provider response kind
   - Provider transport dispatches by selected provider_type; Anthropic targets use /v1/messages, x-api-key, anthropic-version, Anthropic wire, and Responses client projection
@@ -1414,6 +1413,7 @@ features:
   - auth secret values never enter manifest, Debug, Error, Provider wire Debug, transport request Debug, or client payload
   required_gates:
   - npm run test:v3-opencode-zen-provider-headers
+  - node v3/scripts/run-v3-cargo-test.mjs --locked -p routecodex-v3-server --test no_response_adjudication_blackbox -- --exact --test-threads=1 direct_chat_upstream_sse_returns_json_with_complete_tool_call direct_chat_folded_json_frame_failure_recovers_before_commit direct_chat_folded_json_reducer_failure_recovers_before_commit direct_chat_folded_json_empty_attempt_preserves_both_statuses
   - npm run test:v3-opencode-zen-tcm-bridge-blackbox
   - npm run test:v3-provider-responses
   - npm run test:v3-responses-direct-blackbox
@@ -1528,21 +1528,25 @@ features:
     command: npm run test:v3-active-key-selection
     test_design: docs/design/v3-active-key-selection.md
     test_ids:
-    - account_rotation::first_account_failure_switches_routed_and_explicit_requests
+    - account_rotation::failed_provider_does_not_use_another_account_in_the_same_request
+    - account_rotation::failed_provider_switches_to_a_different_provider
+    - account_rotation::responses_dry_run_previews_a_rotated_provider_without_sending
+    - account_rotation::responses_direct_business_without_rotation_state_does_not_send
+    - account_rotation::first_account_failure_advances_fresh_routed_and_explicit_requests
     - account_rotation::periodic_rotation_keeps_order_and_wraps_after_idle_windows
     - account_rotation::request_failure_keeps_the_current_account
-    - account_rotation::upstream_header_timeout_advances_to_the_next_account
+    - account_rotation::upstream_header_timeout_advances_the_next_independent_request
     - account_rotation::a_late_success_cannot_return_the_current_account_to_the_previous_one
     - account_rotation::an_upstream_stream_disconnect_reselects_without_committing_the_failed_attempt
     - account_rotation::account_rotation_is_shared_across_routes_and_isolated_between_listeners
     - account_rotation::a_stale_websocket_selection_rebuilds_the_request_before_sending_a_frame
-    - account_rotation::websocket_connection_refusal_switches_to_the_next_account
+    - account_rotation::websocket_connection_refusal_switches_provider_and_advances_fresh_requests
     - account_rotation::ordinary_websocket_upgrade_rejections_leave_the_current_account_in_place
     - account_rotation::incomplete_websocket_upgrade_body_cannot_rotate_or_project_a_final_http_error
     - account_rotation::websocket_business_io_distinguishes_a_reset_from_an_invalid_frame
     - account_rotation::websocket_account_errors_rotate_on_quota_exhaustion_but_not_rate_limiting
     - account_rotation::a_reselected_websocket_account_reconnects_after_a_failed_reused_send
-    - account_rotation::a_stale_websocket_selection_preserves_the_previous_http_failure
+    - account_rotation::a_failed_provider_skips_its_websocket_interface_and_preserves_the_http_failure
     provider_send_guard:
       command: cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --lib rejected_send_guard
       test_id: transport::tests::rejected_send_guard_never_connects_to_the_provider
@@ -1555,10 +1559,10 @@ features:
       - directory_account_rotation_preserves_order_and_can_omit_the_period
       - directory_account_rotation_rejects_invalid_members_period_and_conflicting_pool_policy
   active_key_selection_blackbox:
-    requirement: routecodex-active-key-queue v2
+    requirement: routecodex-active-key-queue v3
     command: npm run test:v3-active-key-selection
     test_design: docs/design/v3-active-key-selection.md
-    failure_mode: Sticky fourth-failure retry and reselection preserve each caller request's identity headers and the selected alias credential for Responses HTTP providers in Direct and Relay. The cross-protocol Chat case retains its header exclusion, queue order, fresh-session assignment and inactive-account boundary.
+    failure_mode: Four failed requests advance the active-key queue for the next request. Reselection preserves each caller request's identity headers and the selected alias credential for Responses HTTP providers in Direct and Relay. The cross-protocol Chat case retains its header exclusion, queue order, fresh-session assignment and inactive-account boundary.
     test_ids:
     - active_queue_success_retains_head_and_excludes_inactive_alias
     - fourth_recoverable_failure_reselects_and_next_request_keeps_b
@@ -1583,6 +1587,7 @@ features:
     - review_regressions::legacy_duplicate_identity_keeps_first_merged_row_rank
     - review_regressions::legacy_duplicate_identity_keeps_scheduled_tier_table
     - business_recovery::due_active_head_has_one_business_trial_while_other_requests_use_b
+    - business_recovery::failover_requires_ready_unowned_recovery_trial
     - business_recovery::held_active_member_cannot_acquire_trial_and_release_keeps_health
     - business_recovery::failed_owned_trial_defers_without_spending_active_retry_budget
     - business_recovery::cancelled_business_trial_releases_custody_without_holding_the_active_key
@@ -1590,7 +1595,7 @@ features:
     - final_boundaries::fresh_choice_invalidated_during_validation_uses_b_in_each_dispatch_loop
     - final_boundaries::fresh_unsent_hold_preserves_legacy_default_occurrence
     - final_boundaries::fresh_unsent_hold_reaches_b
-    - final_boundaries::stale_failed_tail_retry_excludes_a_across_declarations_and_sends_b
+    - final_boundaries::failed_tail_excludes_the_provider_across_declarations
     - final_boundaries::contended_trial_is_health_neutral_in_each_dispatch_loop
     - final_boundaries::relay_direct_handoff_preserves_actual_http
     - final_boundaries::direct_relay_handoff_preserves_actual_http
@@ -1785,8 +1790,8 @@ features:
     - final_provider_final_key_projects_real_http_error
     - final_provider_final_key_projects_429_and_stays_health_neutral
     - relay_final_provider_final_key_projects_429_and_stays_health_neutral
-    - remaining_same_provider_key_is_attempted_after_first_key_failure
-    - last_of_two_failing_keys_projects_only_its_own_error
+    - next_provider_is_attempted_before_a_sibling_key
+    - failed_provider_projects_its_actual_error_without_attempting_sibling_keys
     - issue0afb440_non_last_failure_switches_immediately_direct
     - issue0afb440_non_last_failure_switches_immediately_relay
     - issue0afb440_healthy_sibling_completes_while_first_request_recovers
@@ -1837,8 +1842,8 @@ features:
       never hard-reject a candidate
   - After genuine web_search/search and multimodal/vision capability validation, Target10 preserves configured candidate order among candidates within their declared context window; an omitted max_context_tokens compiles to the documented 200000-token default. The scaled context estimate is advisory ordering evidence only: a candidate at or above its declared window, including explicit direct pins, stays selectable and is never marked context_window_exceeded or skipped before availability/transport; provider health and request-local provider-failure exclusion remain the explicit switch inputs and the real provider owns the context verdict
   - A candidate at 90 percent through 100 percent of its context window remains eligible, is demoted only below normal candidates in the same route tier, and still outranks every lower route tier
-  - Request/provider compatibility failures are candidate-scoped across providerId+interfaceId+authAlias+modelId and remain health-neutral, so sibling interfaces/models in the same provider remain selectable; transport and provider-health failures are interface-scoped across all auth keys/models for the failed provider+interface, while persistent cooldown remains provider-interface-key-model scoped
-  - A cooldown or request-local failure on one interface never excludes a sibling interface of the same provider; the fallback request remains able to select the sibling interface with its own endpoint and transport contract
+  - After a failed attempt, the current request excludes all interfaces, keys and models under the failed Provider ID. Persistent cooldown remains scoped to the actual interface, key and model within the listener.
+  - An independent request may select any eligible sibling interface under its declared endpoint and transport contract.
   - A non-null previous_response_id is rejected before routing; it never selects an exact-pin target, local restore, or Target model capability
   - OpenAI Responses request.reasoning is aliased to the thinking route fact before pool matching
   - Target dedupe retains provenance across the captured matched pool and declared default
@@ -2534,6 +2539,7 @@ features:
     messages.
   - Forced choice, native Chat history and explicit namespace references project only through exact declared identities. Responses history may associate a namespace-less call only when the current declarations contain one unique same-kind identity with the exact full leaf and no same-kind plain declaration owns that name. Function and custom never cross-bind; prefixes, separators, call IDs, source item IDs and arguments grant no authority; undeclared or ambiguous references remain unchanged.
   - Responses Direct passthrough preserves the native namespace and leaf name of references to native additional_tools declarations. A declaration whose implicit wire name collides uses the assigned alias and its own schema in the same carrier. History, forced choice, and allowed_tools use the same binding. The response inverse accepts only an emitted alias of the matching tool kind.
+  - Responses provider flat tool names use the request-local identity binding to replace characters outside ASCII letters, digits, underscore and hyphen. Already legal plain names reserve their addresses before aliases. Declaration, forced selection and paired history use the same unique wire name; JSON and SSE restore the exact client name without inferring a namespace from dots. Native additional_tools namespaces keep their existing representation when their implicit name needs no alias.
   - Direct parity test is a verification binding over existing Direct mainline edges `v3-rd-09-direct-policy` and `v3-rd-10`; it must not create a second protocol-parity owner edge for those production
     nodes.
   required_blackbox:
@@ -2543,6 +2549,7 @@ features:
   - responses_direct_additional_tools_declarations_execute_and_follow_up_once
   - responses_direct_additional_tool_collision_executes_and_follows_up_once
   - responses_direct_namespace_identity_covers_declaration_sources_and_collisions_for_public_consumer
+  - responses_native_provider_receives_legal_flat_names_and_restores_dotted_client_identity
   - namespace_wire_bindings_preserve_plain_calls_colliding_paths_and_native_custom
   - namespace_target_bindings_keep_kind_choice_history_and_inverse
   - namespace_custom_malformed_wrapper_preserves_complete_provider_input
@@ -2769,6 +2776,8 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_relay_runtime_closeout.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs
+  - v3/crates/routecodex-v3-server/tests/no_response_adjudication_blackbox.rs
   - v3/crates/routecodex-v3-config
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server.rs
@@ -2790,6 +2799,9 @@ features:
   - controlled JSON and SSE prove the same fixed Req01-Req09 and Resp01-Resp06 topology
   - Responses Relay JSON and SSE enter the same fixed topology and do not enter P6 Direct policy nodes
   - Responses Relay source server entry binds /v1/responses to the hub relay runtime for both JSON and SSE and is covered by server-level closeout tests
+  - relay_json_response_graph_returns_frame_output_and_propagates_frame_errors proves that the production response graph returns the framing operator output and surfaces explicit framing failure
+  - responses_relay_json_returns_visible_text_and_publishes_memory verifies the HTTP payload and one L3 publication through the existing Relay JSON frame
+  - gemini_relay_json_projection_preserves_opaque_fields_and_tool_arguments verifies the first upstream attempt and the Gemini client output through the production Relay response graph
   - V2 default config projection binds /v1/responses to the Responses Direct runtime owner while explicit Relay remains a valid controlled/manual binding
   - v3-hub-relay-closeout-01 through v3-hub-relay-closeout-14 remain adjacent and anchored to docs/architecture/manifests/v3.hub_relay.runtime_closeout.mainline.yml
   - Responses Relay provider-facing JSON blackbox preserves tools and the current-turn function_call/function_call_output pairing
@@ -2807,7 +2819,8 @@ features:
   - OpenAI Chat provider SSE keeps same-id and id-less deltas attached to the active call for their wire index, while ordinary parallel indices remain distinct
   - OpenAI Chat provider SSE reattaches a previously seen tool_call id to its original materialized call after the same wire index is reused, while preserving cross-index duplicate ids for Resp03 rejection
   - provider-request dry-run uses the shared no-network transport terminal effect for Responses Relay and Anthropic Messages Relay
-  - Responses Relay last default retries exactly twice with fixed 5s delay and projects on the third failure
+  - Responses Relay excludes the failed Provider for the current request. The successor's outbound projection binds the dotted tool declaration and call history to its wire alias and restores the original tool name for execution and paired follow-up.
+  - When the last eligible Provider fails, only the final complete external HTTP witness may be projected under the client commitment rule.
   - provider/client payloads do not leak session metadata_center resource or routecodex control fields
   required_gates:
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling a83b3ce_relay_local_response_decode_failure_tries_next_eligible_candidate_at_public_entry -- --exact
@@ -3813,7 +3826,7 @@ features:
   - A held provider probe or a full tier cannot delay an accepted request; healthy concurrent work completes while another request is held, and empty/ineligible tiers continue declared successors.
   - A full or cooled candidate never becomes a Deferred admission state; request selection never acquires a business lease, permit, FIFO ticket, or queue.
   - The only request-local exclusion state is a failed-key/cooled-identity set; capacity-busy provenance and provider_concurrency_busy are removed from active request contracts.
-  - A same-provider untried sibling key and the declared default successor remain eligible immediately after a failed key; no shared admission or recovery lane is entered.
+  - After a failed Provider attempt, the declared default successor remains eligible if it belongs to another Provider. The current request skips sibling keys and continues without an admission or recovery wait.
   - Client cancellation, actual transport timeout and pre-stream deadline expiry remain terminal inputs. A successor that has started producing frames uses its rolling idle timeout.
   - A provider HTTP429 is exact-identity background health/cooldown evidence only; current and fresh requests use healthy alternatives without joining that identity's wait lane.
   - A received HTTP429 constrains only its exact identity; current and fresh requests immediately use healthy alternatives without joining that identity's wait lane, and unrelated keys/models retain their configured parallelism
@@ -4078,7 +4091,8 @@ features:
   - v3/crates/routecodex-v3-server/src/client_sse_transport.rs
   contract:
   - docs/goals/v3-responses-direct-precommit-sse-failure-test-design.md
-  - docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
+  - docs/architecture/wiki/v3-direct-sse-accept-skeleton.md
   - docs/architecture/v3-resource-operation-map.yml
   - docs/architecture/v3-function-map.yml
   - docs/architecture/v3-mainline-call-map.yml
@@ -4086,6 +4100,8 @@ features:
   - Direct and Relay stay transport-live while buffering. An accepted, fully governed response is projected once in protocol order.
   - OpenAI Chat [DONE] after terminal finish_reason commits the complete attempt.
   - A failed pre-commit attempt is discarded before any replacement attempt is exposed.
+  - A Direct Frame execution fault preserves the upstream HTTP 200 and the local internal 599. The declared successor can complete with no leaked prefix. Exhaustion breaks transport without a normal terminal or an error payload.
+  - A local Direct Frame failure releases a held recovery trial without delaying its next admissible business attempt.
   - A client cancellation while an attempt is pending aborts only the owned runtime work and releases the attempt reservation.
   - A provider SSE timeout recovers to a completed candidate while request residence remains.
   - issue0026412_relay_reselects_after_progressing_attempt_fails_past_residence proves that a real malformed Relay SSE attempt stays private and the next eligible candidate completes even after the original residence deadline. Both upstream attempt counts and the complete client terminal are checked.
@@ -4098,6 +4114,7 @@ features:
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test strict_attempt_buffer_public -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test client_cancel_terminal_public -- --nocapture --test-threads=1
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test issued9fd985_port_local_health -- direct_frame_failure_releases_owned_provider_trial_without_deferring_it --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --lib client_sse_channel_
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test e041a3b_response_timeout -- --test-threads=1
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_sse_full_attempt_commit -- --nocapture
@@ -4599,14 +4616,21 @@ features:
   - the first node is compiled and run by pipeline_runtime from the deterministic SESE slice derived from the canonical request graph; the selected node keeps its canonical operator/version/schema/effects, and the slice exits at client-json
   - RuntimeRequestGraphEntry owns slice derivation, pipeline_runtime::compile, and Runtime::run; there is no direct Operator call path
   - Direct-to-Relay handoff reuses the in-flight captured value and existing request_execution_control; it does not re-enter Server ingress or recapture
-  - the candidate binds normalize_request_losslessly through V3HubRelayRequestHooks::run and build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01; Direct retains V3Server03HttpRequestRaw/C::build_standardized and does not claim the Relay binding
-  - the candidate binds request transforms through run_v3_single_node_operator, which selects the canonical graph node, creates an SDK Registry, calls pipeline_runtime::compile, and executes Runtime::run
+  - both Relay paths run normalization and target resolution in one canonical ingress segment. Direct retains its native normalization and calls the same resolve_target operator for uncaptured routing.
+  - Runtime initial planning and reselection bind plan_execution through the shared request stage executor. The graph carries the real request payload and the typed plan, exhaustion or fault stays outside JSON.
+  - Relay Chat governance and standard projection bind the canonical operators using their actual request payload. Governance moves the resulting JSON back into the original normalized request and preserves the typed tool context.
+  - Direct and Relay invoke the registered Provider compatibility, wire and transport request operators, keeping the direct request hooks, configurable Provider account rotation and compatibility restore plan. Transport construction consumes the required typed wire payload produced by the encode operator.
+  - RequestStage binds native and Relay transforms through run_typed_precompiled_node, shared with ResponseStage. Relay normalization and target resolution execute together through run_precompiled_request_ingress.
   - the two Relay request callers execute adjust_provider_private_request, encode_provider_wire and construct_transport_request in run_v3_relay_request_outbound_graph through compiled SDK slices; successful SDK events appear in the existing opt-in request trace
   - the Responses request helper is synchronous so SDK execution does not enlarge the async transport poll frame
   - the real response callers bind adjust_provider_private_response, normalize_provider_response, and govern_chat_response through build_provider_resp_compat_02_from_v3_provider_resp_inbound_01, build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id, and V3HubRelayResponseHookRegistry::govern
   - request and response operator instance fields carry typed context outside business JSON; declared side outputs are consumed, and original typed errors remain errors
   - the thirteen scoped accepted candidate nodes are request capture_client_json, normalize_request_losslessly, resolve_target, plan_execution, govern_chat_request, project_standard_provider_request, adjust_provider_private_request, encode_provider_wire, construct_transport_request; and response adjust_provider_private_response, normalize_provider_response, govern_chat_response, frame_committed_client_response
-  - frame acceptance covers only the existing Responses JSON caller; identity, Direct, and hosted frame paths remain pending, so no addressable global frame node is claimed
+  - Frame acceptance covers four Relay JSON closeouts and four Relay SSE client protocols. For Anthropic SSE, the raw and normalized response slices end at Project, and the compiled Frame slice owns the projected event array and its replay budget. Chat and Gemini encode the projected events and run one compiled Frame slice after complete-attempt governance. Responses uses the existing semantic response to Frame path.
+  - the Server no_response_adjudication_blackbox public cases relay_chat_frame_fault_keeps_upstream_status_and_hides_failed_attempt and relay_anthropic_frame_budget_recovers_without_committing_failed_attempt verify internal 599 at the Frame source, upstream HTTP 200 preservation, failed-attempt isolation, and successor delivery. relay_chat_many_small_frames_commit_independently_for_concurrent_clients verifies frame counts and one terminal per concurrent request. issuee63d2f2_chat_sse_fragmented_label_preserves_visible_order verifies visible event order. b878f6c_gemini_relay_filtering_candidate_without_content_preserves_terminal and c8e707e_anthropic_relay_sse_tool_input_delta_executes_and_follows_up verify protocol terminal and tool-history fidelity.
+  - native Direct JSON runs complete-payload admission in the shared Frame slice after registered response hooks. Runtime publishes the attempt receipt only after consuming that output. The public native_direct_json_consumes_the_shared_response_frame checks the actual JSON body and one Frame stage.
+  - native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstream_status checks both native Direct kernels through HTTP, with blank-result 502, fault-injected Frame 599, real upstream 200, successor delivery and detectable transport exhaustion.
+  - Direct SSE has independent public coverage for failed-attempt isolation, Frame recovery and trial ownership. The assembled SSE-to-JSON, hosted and listener rollout paths retain distinct acceptance.
   - resolve_target and plan_execution are SDK-wired through actual Direct kernel, four-protocol Relay, and Server non-admitting preplan callers; initial execution and reselection both use run_v3_plan_execution_operator_with_probes, the actual typed V3PlanExecutionModePolicy is consumed, and control does not mirror into payload
   - resolve_target and plan_execution passed the final combined58/58 matrix, Server127/127, and Runtime1358/0fail/1existingignored; no pending-node acceptance is inferred from those results
   - pre-dispatch protocol-plan failure projects through SDK02..06; kernel::tests::protocol_plan_failure_preserves_source_status_and_pool_exhausted preserves the real failure source and status, while multi_listener_server::responses_selection_exhaustion_never_reaches_the_client uses immutable authoring TOML, an enabled-provider wire-success control, exact Target09 provenance, zero disabled-phase captures, comments-only detectable SSE termination, and zero-byte JSON termination; tests::target_origin_health_neutrality::target_origin_json_and_sse_leave_exact_aggregate_health_and_persistence_unchanged supervises one owned child that compares every retained listener store through the gated Provider-owned typed observer for fresh and populated baselines across JSON and SSE, including isolated persistence content; after both aggregate phases release, the owned upstream favors shutdown, drains the actual backlog into the accepted counter before dropping the listener, joins, and records the final zero count; the module proves a queued arrival is counted and rejected both when shutdown is already ready and as an intentional post-phase child closeout failure, and proves direct-flush, assertion-plus-shutdown, and cleanup-only persistence stalls end with the exact child reaped, recorded addresses released, and the parent-owned HOME absent
@@ -4685,6 +4709,21 @@ features:
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
   candidate_test_bindings:
+  - node: capture_client_json
+    tests:
+    - multi_listener_server::issue4aeb668_refill_recovery_keeps_ordered_observations
+    - multi_listener_server::responses_relay_refill_does_not_resend_a_failed_identity
+    - multi_listener_server::responses_refill_direct_to_relay_keeps_continuation_request
+    - multi_listener_server::responses_refill_relay_to_direct_keeps_continuation_request
+    - multi_listener_server::responses_streaming_refill_handoffs_deliver_both_rounds
+    - no_response_adjudication_blackbox::refill_chat_relay_entry_bounded_refill_public
+  - node: project_standard_provider_request
+    tests:
+    - active_key_selection_public::provider_operators::native_direct_requests_use_the_same_provider_outbound_graph
+    - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
+    - active_key_selection_public::provider_operators::extension_direct_codec_uses_the_fixed_graph_and_stops_on_operator_failure
+    - active_key_selection_public::provider_operators::responses_registered_request_hook_edits_the_actual_provider_body_once
+    - active_key_selection_public::provider_operators::responses_preplan_cannot_send_a_different_requests_body
   - node: adjust_provider_private_request
     tests:
     - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
@@ -4700,7 +4739,6 @@ features:
     tests:
     - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
     - provider_req_outbound_09_transport_request::tests::construct_transport_request_consumes_sdk_input_not_captured_wire_body
-    - provider_req_outbound_09_transport_request::tests::construct_transport_request_requires_typed_wire_side_output
   - node: adjust_provider_private_response
     tests:
     - provider_resp_compat_02_provider_compat::tests::canonical_adjust_node_executes_the_real_custom_tool_response_compat

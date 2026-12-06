@@ -1839,9 +1839,10 @@ async fn responses_relay_provider_context_error_reselects_next_candidate_before_
         timing.internal.checked_add(timing.external),
         Some(timing.runtime_total)
     );
-    // The first 400 switches immediately to an untried successor. The failed
-    // identity is still eligible for later rotation below the retry floor.
-    assert!(observability.unavailable_candidates.is_empty());
+    assert_eq!(
+        observability.unavailable_candidates,
+        ["limited:default:key1:gpt-5.5:active_key_excluded"]
+    );
     assert_eq!(
         observability
             .usage
@@ -1911,7 +1912,10 @@ async fn responses_relay_provider_response_decode_error_reselects_next_candidate
     assert_eq!(observability.provider_id.as_deref(), Some("minimax"));
     assert_eq!(observability.provider_status, Some(200));
     assert_eq!(observability.attempts, Some(3));
-    assert!(observability.unavailable_candidates.is_empty());
+    assert_eq!(
+        observability.unavailable_candidates,
+        ["limited:default:key1:gpt-5.5:active_key_excluded"]
+    );
     assert_eq!(observability.provider_failure_events.len(), 1);
     let provider_event = &observability.provider_failure_events[0];
     assert_eq!(provider_event.provider_key, "limited:default:key1:gpt-5.5");
@@ -2449,7 +2453,7 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
 }
 
 #[tokio::test]
-async fn responses_relay_default_floor_projects_error_after_three_failures() {
+async fn responses_relay_default_floor_projects_error_after_one_provider_failure() {
     let server_id = "responses_default_floor_success";
     let transport = ResponsesDefaultFloorFailsThenSucceedsTransport {
         captures: Mutex::new(Vec::new()),
@@ -2492,21 +2496,21 @@ async fn responses_relay_default_floor_projects_error_after_three_failures() {
     assert_eq!(observability.provider_id.as_deref(), Some("limited"));
     assert_eq!(observability.provider_status, Some(429));
     assert_eq!(observability.response_status.as_deref(), Some("error"));
-    assert_eq!(observability.attempts, Some(5));
+    assert_eq!(observability.attempts, Some(1));
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 3);
+    assert_eq!(captures.len(), 1);
     assert!(captures
         .iter()
         .all(|(provider_id, _)| provider_id == "limited"));
 }
 
 #[tokio::test]
-async fn responses_relay_default_floor_projects_error_after_retry_backoff() {
+async fn responses_relay_default_floor_exhausts_without_in_provider_recovery() {
     let server_id = "responses_default_floor_terminal";
     let started = std::time::Instant::now();
     let transport = ResponsesDefaultFloorFailsThenSucceedsTransport {
         captures: Mutex::new(Vec::new()),
-        fail_count: usize::MAX,
+        fail_count: 1,
     };
     let output = tokio::time::timeout(
         Duration::from_secs(14),
@@ -2534,7 +2538,7 @@ async fn responses_relay_default_floor_projects_error_after_retry_backoff() {
         ),
     )
     .await
-    .expect("default floor must terminate after three failures and bounded backoff")
+    .expect("the only failed Provider must exhaust the request")
     .unwrap();
 
     assert_eq!(output.status, 502);
@@ -2551,12 +2555,12 @@ async fn responses_relay_default_floor_projects_error_after_retry_backoff() {
     assert_eq!(observability.provider_id.as_deref(), Some("limited"));
     assert_eq!(observability.provider_status, Some(429));
     assert_eq!(observability.response_status.as_deref(), Some("error"));
-    assert_eq!(observability.attempts, Some(5));
+    assert_eq!(observability.attempts, Some(1));
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 3);
+    assert_eq!(captures.len(), 1);
     assert!(
-        started.elapsed() >= Duration::from_secs(3),
-        "the second and third attempts must honor the 1 s and 2 s backoff"
+        started.elapsed() < Duration::from_secs(1),
+        "the request has no other Provider and must complete without retry backoff"
     );
     assert!(captures
         .iter()

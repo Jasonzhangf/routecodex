@@ -132,6 +132,20 @@ impl LearnedCompatDenylist {
             .map(|e| e.paths.clone())
             .unwrap_or_default()
     }
+    pub fn snapshot_paths(&self) -> Vec<((String, String), Vec<String>)> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        expire(&mut state, Instant::now());
+        state
+            .entries
+            .iter()
+            .map(|(k, e)| {
+                (
+                    k.clone(),
+                    e.paths.iter().map(|p| p.path.as_str().to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
     pub fn len(&self) -> usize {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         expire(&mut state, Instant::now());

@@ -33,7 +33,7 @@ use routecodex_v3_sse::{
     build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField, SseIncrementalDecoder,
     SseTransportIn03ValidatedFrameStream, SseTransportLimits,
 };
-use routecodex_v3_target::{V3ActiveKeyEpisode, V3TargetCandidate, V3TargetInterpreter};
+use routecodex_v3_target::{V3ActiveKeyEpisode, V3TargetCandidate};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -42,8 +42,8 @@ pub mod direct_request_key_hooks;
 mod direct_runtime_helpers_stream {
     pub(crate) use super::{
         build_direct_sse_output_item_done_frame, client_disconnect_terminal_output,
-        collect_direct_sse_attempt_after_terminal_with_hooks, direct_attempt_budget_error_source,
-        inspect_direct_sse_governed_frames, operator_fault_output, parse_direct_sse_json_frames,
+        direct_attempt_budget_error_source, inspect_direct_sse_governed_frames,
+        operator_fault_output, parse_direct_sse_json_frames,
         policy_failure_output_with_observability, project_and_collect_direct_sse_attempt,
         provider_terminal_output, rewrite_direct_sse_terminal_output_items, runtime_source,
         sdk_fault_leaf_source, shift_direct_sse_output_index, source_failure_output,
@@ -63,8 +63,13 @@ use direct_runtime_timing::finish_v3_direct_runtime_timing;
 pub(crate) use direct_sse_consumers::V3DirectSseTypedHookCatalog;
 mod v3_direct_gemini_codec;
 mod v3_direct_protocol_codec;
+pub use crate::operation_runner::provider_request::{
+    V3DirectProviderRequest, V3DirectProviderRequestError,
+};
 pub use v3_direct_gemini_codec::V3GeminiDirectCodec;
-pub use v3_direct_protocol_codec::{V3ChatDirectCodec, V3DirectProtocolCodec};
+pub use v3_direct_protocol_codec::{
+    V3ChatDirectCodec, V3DirectProtocolCodec, V3DirectResponseProjectionFuture,
+};
 mod v3_direct_anthropic_codec;
 pub use v3_direct_anthropic_codec::{
     V3AnthropicDirect11Policy, V3AnthropicDirectCodec, V3Req04StandardizedAnthropic,
@@ -122,6 +127,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         initial_route_policy_scope,
         initial_route_policy_pending,
         initial_protocol_decision,
+        initial_standardized_request,
+        request_origin_kind,
         initial_plan_trace,
         provider_health_neutral,
         allow_exhaustion_rescue_probe,
@@ -134,40 +141,208 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     // stage-3 丢弃记录要写「客户端原始值」，必须在 Req04 归一化之前取句柄：
     // `standardized.body` 之后会被 control prepare 与 before-send 改写。
     let client_original_body = std::sync::Arc::new(raw.body.clone());
-    let mut standardized = match build_v3_req_04_standardized_responses_from_v3_server_03(raw) {
-        Ok(standardized) => standardized,
-        Err(error) => {
-            trace.push("V3Req04StandardizedResponses");
-            return direct_runtime_helpers_stream::source_failure_output(
-                runtime_source("V3Req04StandardizedResponses", error),
-                None,
-                trace,
-                &hook_registry,
-            );
+    let initial_selected_target_present = initial_selected_target.is_some();
+    let preplanned = initial_selected_target_present
+        || initial_expanded.is_some()
+        || initial_protocol_decision.is_some();
+    let (mut standardized, request_execution_control, fresh_ingress) = if preplanned {
+        let standardized = match initial_standardized_request {
+            Some(standardized) => {
+                if standardized.request_id != raw.request_id
+                    || standardized.execution_id != raw.execution_id
+                    || standardized.server_id != raw.server_id
+                    || standardized.port != raw.port
+                    || standardized.pipeline_id != raw.pipeline_id
+                    || standardized.failure_session_scope != raw.failure_session_scope
+                    || standardized.endpoint != raw.path
+                    || standardized.method != raw.method
+                    || standardized.request_purpose != raw.request_purpose
+                {
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        Ok(routecodex_v3_error::build_v3_error_01_source_raised(
+                            V3ErrorSourceKind::InvalidRequest,
+                            "V3Req04StandardizedResponses",
+                            "preplanned_request_mismatch",
+                            "the preplanned ingress belongs to a different request",
+                        )),
+                        None,
+                        trace,
+                        &hook_registry,
+                    );
+                }
+                standardized
+            }
+            None => match crate::operation_runner::normalize_v3_direct_request(
+                raw,
+                request_origin_kind,
+                build_v3_req_04_standardized_responses_from_v3_server_03,
+                |standardized| &mut standardized.body,
+            ) {
+                Ok(standardized) => standardized,
+                Err(error) => {
+                    trace.push("V3Req04StandardizedResponses");
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        runtime_source("V3Req04StandardizedResponses", error),
+                        None,
+                        trace,
+                        &hook_registry,
+                    );
+                }
+            },
+        };
+        trace.push("V3Req04StandardizedResponses");
+        let request_execution_control = match resolve_v3_direct_request_execution_control(
+            request_execution_control,
+            manifest,
+            &standardized.server_id,
+        ) {
+            Ok(control) => control,
+            Err(source) => {
+                return direct_runtime_helpers_stream::source_failure_output(
+                    source,
+                    None,
+                    trace,
+                    &hook_registry,
+                )
+            }
+        };
+        (standardized, request_execution_control, None)
+    } else {
+        struct DirectIngressPreparation {
+            request_execution_control: V3RequestExecutionControl,
+            provider_health: V3ProviderFailureRuntimeHealth,
+            compaction_turn_limit_generation: Option<u64>,
+            request_is_compaction: bool,
         }
+
+        let planned_manifest = std::sync::Arc::new(manifest.clone());
+        let control_manifest = std::sync::Arc::clone(&planned_manifest);
+        let fresh_health = provider_health.clone();
+        let ingress = match crate::operation_runner::run_v3_direct_request_ingress(
+            raw,
+            request_origin_kind,
+            build_v3_req_04_standardized_responses_from_v3_server_03,
+            |standardized| &mut standardized.body,
+            move |standardized| {
+                let request_execution_control = match resolve_v3_direct_request_execution_control(
+                    request_execution_control,
+                    &control_manifest,
+                    &standardized.server_id,
+                ) {
+                    Ok(control) => control,
+                    Err(source) => return Err(source),
+                };
+                if let Some(source) = v3_direct_retired_continuation_error(&standardized.body) {
+                    return Err(source);
+                }
+                let provider_health = fresh_health.unwrap_or_else(|| {
+                    V3ProviderFailureRuntimeHealth::from_manifest(&control_manifest)
+                });
+                let request_is_compaction = standardized.request_purpose.is_compaction()
+                    || standardized
+                        .endpoint
+                        .trim_end_matches('/')
+                        .ends_with("/responses/compact");
+                let compaction_turn_limit_generation = request_is_compaction
+                    .then(|| {
+                        request_execution_control.retain_compaction_generation(
+                            provider_health.compaction_turn_limit_generation(
+                                &standardized.failure_session_scope,
+                            ),
+                        )
+                    })
+                    .flatten();
+                Ok(DirectIngressPreparation {
+                    request_execution_control,
+                    provider_health,
+                    compaction_turn_limit_generation,
+                    request_is_compaction,
+                })
+            },
+            move |standardized, prepared| {
+                crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
+                    manifest: std::sync::Arc::clone(&planned_manifest),
+                    server_id: standardized.server_id.clone(),
+                    endpoint_path: standardized.endpoint.clone(),
+                    entry_protocol: "responses".to_string(),
+                    request_id: standardized.request_id.clone(),
+                    session_id: standardized.failure_session_scope.session_id().to_string(),
+                    conversation_id: standardized.failure_session_scope.session_id().to_string(),
+                    port: standardized.server_id.clone(),
+                    longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
+                        &planned_manifest,
+                        &standardized.server_id,
+                    ),
+                    is_compaction: prepared.request_is_compaction,
+                    now_epoch_ms,
+                }
+            },
+            |payload, prepared| {
+                crate::image_history::has_unprojected_history_images(
+                    payload,
+                    prepared.request_execution_control.image_history.as_ref(),
+                )
+            },
+        ) {
+            Ok(ingress) => ingress,
+            Err(crate::operation_runner::V3DirectRequestIngressError::Normalize(error)) => {
+                trace.push("V3Req04StandardizedResponses");
+                return direct_runtime_helpers_stream::source_failure_output(
+                    runtime_source("V3Req04StandardizedResponses", error),
+                    None,
+                    trace,
+                    &hook_registry,
+                );
+            }
+            Err(crate::operation_runner::V3DirectRequestIngressError::Prepare(error)) => {
+                trace.push("V3Req04StandardizedResponses");
+                return direct_runtime_helpers_stream::source_failure_output(
+                    error,
+                    None,
+                    trace,
+                    &hook_registry,
+                );
+            }
+            Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
+                crate::operation_runner::V3ResolveTargetOperatorError::Typed(source),
+            )) => {
+                trace.push("V3Req04StandardizedResponses");
+                return error_output(source, trace, &hook_registry);
+            }
+            Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
+                crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault),
+            )) => {
+                trace.push("V3Req04StandardizedResponses");
+                return direct_runtime_helpers_stream::operator_fault_output(
+                    fault,
+                    trace,
+                    &hook_registry,
+                );
+            }
+        };
+        trace.push("V3Req04StandardizedResponses");
+        (
+            ingress.standardized,
+            ingress.prepared.request_execution_control,
+            Some((
+                ingress.target,
+                ingress.prepared.provider_health,
+                ingress.prepared.compaction_turn_limit_generation,
+            )),
+        )
     };
-    trace.push("V3Req04StandardizedResponses");
-    let request_execution_control = match resolve_v3_direct_request_execution_control(
-        request_execution_control,
-        manifest,
-        &standardized.server_id,
-    ) {
-        Ok(control) => control,
-        Err(source) => {
-            return direct_runtime_helpers_stream::source_failure_output(
-                source,
-                None,
-                trace,
-                &hook_registry,
-            )
-        }
-    };
+    if request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup {
+        trace.push("normalize_request_losslessly:internal_followup");
+    }
     let attempt_budget = request_execution_control.attempt_budget();
     if let Some(plan_trace) = initial_plan_trace {
         // Reuse the Server's Router05..Target09 trace without re-entering the Router.
         trace.extend(plan_trace);
     }
-    if let Some(source) = v3_direct_retired_continuation_error(&standardized.body) {
+    if let Some(source) = preplanned
+        .then(|| v3_direct_retired_continuation_error(&standardized.body))
+        .flatten()
+    {
         return direct_runtime_helpers_stream::source_failure_output(
             source,
             None,
@@ -188,23 +363,29 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         );
     }
     let direct_failure_session_scope = standardized.failure_session_scope.clone();
-    let provider_health =
-        provider_health.unwrap_or_else(|| V3ProviderFailureRuntimeHealth::from_manifest(manifest));
     let request_is_compaction = standardized.request_purpose.is_compaction()
         || standardized
             .endpoint
             .trim_end_matches('/')
             .ends_with("/responses/compact");
-    let compaction_turn_limit_generation = if request_is_compaction {
-        request_execution_control.retain_compaction_generation(
-            provider_health.compaction_turn_limit_generation(&direct_failure_session_scope),
-        )
-    } else {
-        None
-    };
+    let (fresh_resolved_target, provider_health, compaction_turn_limit_generation) =
+        match fresh_ingress {
+            Some((target, health, generation)) => (Some(target), health, generation),
+            None => {
+                let health = provider_health
+                    .unwrap_or_else(|| V3ProviderFailureRuntimeHealth::from_manifest(manifest));
+                let generation = request_is_compaction
+                    .then(|| {
+                        request_execution_control.retain_compaction_generation(
+                            health.compaction_turn_limit_generation(&direct_failure_session_scope),
+                        )
+                    })
+                    .flatten();
+                (None, health, generation)
+            }
+        };
     let availability = provider_health.session_bound_availability(&direct_failure_session_scope);
     let mut pinned_selected = None;
-    let initial_selected_target_present = initial_selected_target.is_some();
     let mut route_policy_pending = initial_route_policy_pending;
     let mut route_policy_scope = initial_route_policy_scope.unwrap_or_else(|| {
         crate::route_policy::V3RoutePolicyScope::without_conversation(
@@ -227,44 +408,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 ),
             ),
         )
-    } else if pinned_selected.is_none() && !initial_selected_target_present {
-        let resolved = crate::operation_runner::run_v3_resolve_target_operator_with_history_images(
-            standardized.body.clone(),
-            crate::operation_runner::V3ResolveTargetExecutionMode::DirectFresh {
-                manifest: std::sync::Arc::new(manifest.clone()),
-                server_id: standardized.server_id.clone(),
-                endpoint_path: standardized.endpoint.clone(),
-                entry_protocol: "responses".to_string(),
-                request_id: standardized.request_id.clone(),
-                session_id: direct_failure_session_scope.session_id().to_string(),
-                conversation_id: direct_failure_session_scope.session_id().to_string(),
-                port: standardized.server_id.clone(),
-                longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
-                    manifest,
-                    &standardized.server_id,
-                ),
-                is_compaction: request_is_compaction,
-                now_epoch_ms,
-            },
-            crate::image_history::has_unprojected_history_images(
-                &standardized.body,
-                request_execution_control.image_history.as_ref(),
-            ),
-        );
-        let (resolved_request, resolved_target) = match resolved {
-            Ok(value) => value,
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source)) => {
-                return error_output(source, trace, &hook_registry);
-            }
-            Err(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault)) => {
-                return direct_runtime_helpers_stream::operator_fault_output(
-                    fault,
-                    trace,
-                    &hook_registry,
-                );
-            }
-        };
-        standardized.body = resolved_request;
+    } else if let Some(resolved_target) = fresh_resolved_target {
         route_policy_pending = resolved_target.route_policy_pending;
         if let Some(scope) = resolved_target.route_policy_scope {
             route_policy_scope = scope;
@@ -359,7 +503,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     attempt_budget.residence_deadline(),
                     crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                         attempt_budget.clone(),
-                    standardized.body.clone(),
+                    std::mem::take(&mut standardized.body),
                     manifest,
                     source.clone(),
                     &direct_failure_session_scope,
@@ -374,6 +518,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     crate::operation_runner::plan_execution::V3PlanExecutionModePolicy::responses_entry(
                         allowed_modes.clone(), standardized.request_purpose,
                     ),
+                    transport.is_offline(),
                 ))
                 .await
                 {
@@ -763,14 +908,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 }
             }};
         }
-        let mut wire = match hook_registry
-            .run_request_projection_with_drop_context(&policy, &projection_drop_context)
-        {
-            Ok(value) => value,
-            Err(source) => {
-                recover_post_selection_build_error!(source, "V3RequestProjection")
-            }
-        };
         let retain_request_cipher = expanded
             .as_ref()
             .map(|expanded| {
@@ -780,20 +917,29 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 )
             })
             .unwrap_or(false);
-        routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
-            wire.body_mut(),
+        use crate::operation_runner::provider_request::V3DirectProviderRequestError;
+        let observe = manifest.debug.snapshots || manifest.debug.codex_samples;
+        let request = match hook_registry.run_provider_request(
+            &policy,
+            &projection_drop_context,
             retain_request_cipher,
-        );
-        trace.push("V3Provider12ResponsesWirePayload");
-        let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
-        let ns_tool_identities = wire.namespace_identities().clone();
-        let transport_request = match hook_registry.run_provider_transport(wire) {
-            Ok(value) => value,
-            Err(source) => {
+            observe.then_some(&mut trace),
+        ) {
+            Ok(request) => request,
+            Err(V3DirectProviderRequestError::Projection(source)) => {
+                recover_post_selection_build_error!(source, "V3RequestProjection")
+            }
+            Err(V3DirectProviderRequestError::Transport(source)) => {
+                trace.push("V3Provider12ResponsesWirePayload");
                 recover_post_selection_build_error!(source, "V3Transport13ResponsesHttpRequest")
             }
-        }
-        .with_client_identity_headers(&client_identity_headers);
+        };
+        trace.push("V3Provider12ResponsesWirePayload");
+        let custom_tool_function_binding = request.custom_tool_function_binding;
+        let ns_tool_identities = request.namespace_identities;
+        let transport_request = request
+            .transport
+            .with_client_identity_headers(&client_identity_headers);
         let handoff_scope = match (
             standardized.pipeline_id.clone(),
             standardized.port,
@@ -870,6 +1016,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             &direct_failure_session_scope,
             &mut failed_candidates,
             now_epoch_ms.saturating_add(active_dispatch_clock.elapsed().as_millis() as u64),
+            transport.is_offline(),
         ) {
             Ok(true) => {}
             Ok(false) => continue,
@@ -1389,8 +1536,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             let normalization = hook_registry
                 .project_complete_direct_json(body, &direct_dsml_context)
                 .map_err(crate::hooks::direct_complete_response_error_source);
-            if normalization.is_ok() {
-                crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
+            if let Err(source) = normalization.and_then(|()| {
+                crate::direct_response_hooks::project_v3_direct_json_response(
                     body,
                     crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
                         manifest,
@@ -1398,16 +1545,21 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     ),
                     retain_response_cipher,
                     response_projection.compat_plan.provider_protocol,
-                );
-            }
-            if let Err(source) = normalization.and_then(|()| {
-                crate::shared_parts::enforce_v3_provider_json_attempt_admission(
+                )?;
+                let framed_body = prepare_direct_json_response_frame(
+                    std::mem::take(body),
                     response_projection.compat_plan.provider_protocol,
-                    body,
-                    &policy.target.candidate.provider_id,
+                    policy.target.candidate.provider_id.clone(),
                     provider_status,
-                )
+                )?;
+                *body = framed_body;
+                trace.push("V3ServerRespOutbound06ClientFrame");
+                Ok(())
             }) {
+                runtime_timing.finish_external_if_active_nonfatal(
+                    &standardized.request_id,
+                    "direct_json_frame_failed",
+                );
                 let source = match source {
                     Ok(source) => source,
                     Err(fault) => {
@@ -1419,6 +1571,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         )
                     }
                 };
+                let frame_failure_status =
+                    direct_json_frame_failure_status(&source, provider_status);
                 let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
@@ -1430,7 +1584,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     },
                     &policy.target,
                     source,
-                    provider_status,
+                    frame_failure_status,
                     &mut V3DirectProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
                         trace: &mut trace,

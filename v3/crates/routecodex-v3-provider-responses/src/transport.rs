@@ -341,6 +341,13 @@ impl V3Transport13ResponsesRequest {
         }
     }
 
+    pub fn body_mut(&mut self) -> &mut Value {
+        match &mut self.kind {
+            V3Transport13ResponsesRequestKind::Http { body, .. } => body,
+            V3Transport13ResponsesRequestKind::WebSocketV2 { event, .. } => event,
+        }
+    }
+
     pub fn stream_intent(&self) -> V3ResponsesStreamIntent {
         match &self.kind {
             V3Transport13ResponsesRequestKind::Http { stream_intent, .. }
@@ -853,6 +860,11 @@ pub trait ResponsesTransport: Send + Sync {
         None
     }
 
+    /// Offline fixture transports consume prepared requests without dispatch-time auth or recovery.
+    fn is_offline(&self) -> bool {
+        false
+    }
+
     #[must_use = "transport send futures must be awaited"]
     async fn send(
         &self,
@@ -1076,7 +1088,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
             attempt_key.as_ref(),
         )
         .await?;
-        let _in_flight = crate::in_flight_tracker::V3InFlightTracker::process_shared()
+        let in_flight = crate::in_flight_tracker::V3InFlightTracker::process_shared()
             .enter(&request.provider_key());
         let auth_carrier = request.auth_carrier;
         let client = if request.client_identity_headers_forwarded {
@@ -1162,7 +1174,12 @@ impl ResponsesTransport for ProviderResponsesTransport {
                                 reason,
                             })?;
                     }
-                    return Ok(hold_sse_handoff(raw, self.handoff.clone(), attempt_key));
+                    return Ok(hold_sse_handoff(
+                        raw,
+                        self.handoff.clone(),
+                        attempt_key,
+                        in_flight,
+                    ));
                 } else {
                     if let Some(attempt_key) = &attempt_key {
                         self.handoff
@@ -1198,6 +1215,7 @@ fn hold_sse_handoff(
     raw: V3ProviderResp14Raw,
     handoff: crate::transport_handoff::V3ProviderTransportAttemptBroker,
     attempt_key: Option<crate::transport_handoff::V3ProviderTransportAttemptKey>,
+    in_flight: crate::in_flight_tracker::V3InFlightGuard,
 ) -> V3ProviderResp14Raw {
     let compatibility_profile = raw.compatibility_profile().map(ToOwned::to_owned);
     let sse_first_frame_timeout_ms = raw.sse_first_frame_timeout_ms();
@@ -1207,8 +1225,8 @@ fn hold_sse_handoff(
         unreachable!("provider handoff must only wrap an SSE response");
     };
     let stream = Box::pin(stream::unfold(
-        (stream, 0_u64, false),
-        move |(mut stream, provider_sequence, terminal)| {
+        (stream, 0_u64, false, in_flight),
+        move |(mut stream, provider_sequence, terminal, in_flight)| {
             let handoff = handoff.clone();
             let attempt_key = attempt_key.clone();
             async move {
@@ -1226,7 +1244,12 @@ fn hold_sse_handoff(
                         match observed {
                             Ok(true) => Some((
                                 Ok(bytes),
-                                (stream, provider_sequence.saturating_add(1), false),
+                                (
+                                    stream,
+                                    provider_sequence.saturating_add(1),
+                                    false,
+                                    in_flight,
+                                ),
                             )),
                             Ok(false) | Err(_) => {
                                 if let Some(attempt_key) = &attempt_key {
@@ -1251,7 +1274,7 @@ fn hold_sse_handoff(
                                             provider_sequence
                                         ),
                                     }),
-                                    (stream, provider_sequence, true),
+                                    (stream, provider_sequence, true, in_flight),
                                 ))
                             }
                         }
@@ -1261,7 +1284,7 @@ fn hold_sse_handoff(
                             let _ = handoff
                                 .transition(attempt_key, V3ProviderTransportAttemptState::Failed);
                         }
-                        Some((Err(error), (stream, provider_sequence, true)))
+                        Some((Err(error), (stream, provider_sequence, true, in_flight)))
                     }
                     None => {
                         if let Some(attempt_key) = &attempt_key {
@@ -2270,6 +2293,17 @@ async fn sniff_2xx_unknown_content_type_response(
 pub(crate) const DISCOVERY_REQUEST_ID: &str = "admin-discover";
 const DISCOVERY_TIMEOUT_SECS: u64 = 15;
 
+fn shared_discovery_http_client() -> &'static reqwest::Client {
+    static DISCOVERY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    DISCOVERY_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(V3_PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS))
+            .tcp_keepalive(Duration::from_secs(V3_PROVIDER_HTTP_TCP_KEEPALIVE_SECS))
+            .build()
+            .expect("valid V3 model discovery HTTP client configuration")
+    })
+}
+
 pub async fn discover_v3_provider_model_entries(
     provider_id: &str,
     provider_type: &str,
@@ -2288,17 +2322,9 @@ pub async fn discover_v3_provider_model_entries(
     )
     .await?;
     let remaining = remaining_timeout(discovery_deadline, DISCOVERY_REQUEST_ID, provider_id)?;
-    let client = reqwest::Client::builder()
-        .timeout(remaining)
-        .build()
-        .map_err(|error| V3ProviderError::InternalTransport {
-            request_id: DISCOVERY_REQUEST_ID.to_string(),
-            provider_id: provider_id.to_string(),
-            lane: crate::V3ProviderInternalTransportLane::Request,
-            reason: format!("model discovery client build failed: {error}"),
-        })?;
-    let mut request = client
+    let mut request = shared_discovery_http_client()
         .get(&url)
+        .timeout(remaining)
         .header(reqwest::header::ACCEPT, "application/json");
     request = match provider_type {
         "anthropic" => request

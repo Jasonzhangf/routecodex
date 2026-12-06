@@ -573,8 +573,8 @@ supported; no local continuation is introduced.
 
 | Node family | Current production caller/callee | Current runtime implementation | Design owner | Physical ablation | Verification evidence |
 | --- | --- | --- | --- | --- | --- |
-| Request capture/normalize | HTTP: `pending_endpoint_after_responses_admission_inner`; WebSocket: `handle_responses_websocket_message_with_mode`; Relay: `V3HubRelayRequestHooks::run`; Direct retains `V3Server03HttpRequestRaw`/`C::build_standardized` | `capture_client_json` and `normalize_request_losslessly` are compiled/run through canonical single-node SDK execution; Direct normalization remains in its existing owner | `routecodex-v3-runtime` fixed runner | remove remaining mode-specific normalization only at Direct's later cutover | actual binding table in `v3-mainline-call-map.yml`; same-entry tool and payload black-box replay |
-| Target/execution/request projection | Direct: `execute_v3_responses_direct_runtime_kernel_core`, `execute_v3_direct_runtime_kernel_core_resident`, and `plan_v3_responses_protocol_execution_with_provider_health`; Relay: `execute_v3_relay_runtime_core`, `execute_v3_responses_relay_runtime_inner`, and `execute_v3_anthropic_relay_runtime_inner` | current Direct/Relay loops call `run_v3_resolve_target_operator` and `run_v3_plan_execution_operator_with_probes`; fresh full-chain matrix acceptance passed | `routecodex-v3-runtime` | preserve accepted routing-before-governance order | design graph + this matrix |
+| Request capture/normalize | HTTP and Responses WebSocket capture the parsed value. Direct uses `normalize_v3_direct_request`. Relay uses `run_v3_relay_request_ingress`. | Both modes run the registered Normalize operator. Direct uses the native codec. Relay normalizes before Resolve in one graph segment. | `routecodex-v3-runtime` fixed runner | Direct callers share one normalization entry | actual binding table in `v3-mainline-call-map.yml` and same-entry tool and payload black-box replay |
+| Target/execution/request projection | Direct kernels and Relay use the shared request stages. | Relay executes initial Plan and Chat Process governance together. Native Direct hooks retain their fixed boundaries. Direct and Relay run Project through Transport in one compiled request section per Provider attempt. Runtime sends the typed transport result. | `routecodex-v3-runtime` | The request body moves through the graph ARCs. The target, bindings, and transport stay typed. | design graph, public operator snapshots, and protocol matrix |
 | Response normalize/govern/project | old Direct/Relay response loops | current codecs and hooks | `routecodex-v3-runtime` | remove second response exit | design graph + this matrix |
 | Error | existing `error.mainline.yml` callers | ErrorErr01-06 chain | `error.pipeline_contract` / `error.client_projection` | none; retain chain | `error.mainline.yml` + error graph |
 
@@ -654,16 +654,13 @@ types without another capture or payload rewrite:
 
 | Existing downstream owner | Current input boundary | First-node handoff rule |
 | --- | --- | --- |
-| Direct Chat/Responses | `V3Server03HttpRequestRaw` -> `C::build_standardized` in `v3_direct_core.rs` | construct the existing raw request from `client-json`; do not call Relay normalization |
+| Direct Chat, Responses, Anthropic, Gemini | `V3Server03HttpRequestRaw` -> `normalize_v3_direct_request` -> native codec | pass captured `client-json` to the Normalize operator with native metadata held in typed state |
 | OpenAI Chat/Gemini Relay | Relay runtime input -> `V3HubReqInbound01ClientRaw` -> existing Req02 | adapt the same `client-json` value into Req01; the adapter has no capture or mapping semantics |
 | Responses/Anthropic Relay | protocol Relay input -> existing Req01/Req02 boundary in `responses_relay_runtime_inner.rs` or `anthropic_relay_runtime.rs` | adapt the same `client-json` value into the existing input; do not claim a shared old normalizer exists |
 | Direct-to-Relay handoff | existing `request_execution_control` handoff in `executors.rs` or `responses_direct_server_outcome.rs` | retain the in-flight `client-json` value and existing control unchanged; do not re-enter ingress or execute capture a second time |
 
-Anthropic and Gemini Direct are not current supported branches; the first node preserves their
-existing pending/unsupported behavior and does not add protocol capability. The HTTP dispatcher
-and WebSocket handler are alternate Server transports into one Runtime operation, not separate
-field-mapping implementations. `request_origin_kind` is consumed only at request normalization and
-is never encoded into the captured JSON.
+The HTTP dispatcher and WebSocket handler feed one Runtime capture operation.
+`request_origin_kind` is held in typed state at request normalization.
 
 The first delivery must:
 

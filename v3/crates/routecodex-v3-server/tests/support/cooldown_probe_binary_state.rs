@@ -950,11 +950,17 @@ endpoints = ["responses"]
 type = "responses"
 base_url = "http://127.0.0.1:{upstream_port}/v1"
 default_model = "test"
-auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_COOLDOWN_MANUAL_TEST_KEY" }}, {{ alias = "spare", env = "V3_COOLDOWN_BINARY_SPARE_KEY" }}] }}
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_COOLDOWN_MANUAL_TEST_KEY" }}] }}
 [providers.slow_direct_trial.models.test]
+[providers.slow_direct_trial_spare]
+type = "responses"
+base_url = "http://127.0.0.1:{upstream_port}/v1"
+default_model = "test"
+auth = {{ type = "api_key", entries = [{{ alias = "spare", env = "V3_COOLDOWN_BINARY_SPARE_KEY" }}] }}
+[providers.slow_direct_trial_spare.models.test]
 [route_groups.default.pools.default]
 selection = {{ strategy = "priority" }}
-targets = [{{ kind = "provider_model", provider = "slow_direct_trial", model = "test", key = "key", priority = 100 }}, {{ kind = "provider_model", provider = "slow_direct_trial", model = "test", key = "spare", priority = 1 }}]
+targets = [{{ kind = "provider_model", provider = "slow_direct_trial", model = "test", key = "key", priority = 100 }}, {{ kind = "provider_model", provider = "slow_direct_trial_spare", model = "test", key = "spare", priority = 1 }}]
 "#)).await;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -1250,11 +1256,19 @@ type = "{provider_type}"
 base_url = "http://127.0.0.1:{upstream_port}/v1"
 default_model = "test"
 concurrency = {{ max_in_flight = 4, acquire_timeout_ms = 60000, stale_lease_ms = 120000 }}
-auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_COOLDOWN_MANUAL_TEST_KEY" }}, {{ alias = "spare", env = "V3_COOLDOWN_BINARY_SPARE_KEY" }}] }}
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_COOLDOWN_MANUAL_TEST_KEY" }}] }}
 [providers.{provider_id}.models.test]
+[providers.{provider_id}_spare]
+type = "{provider_type}"
+{probe_timeout}
+base_url = "http://127.0.0.1:{upstream_port}/v1"
+default_model = "test"
+concurrency = {{ max_in_flight = 4, acquire_timeout_ms = 60000, stale_lease_ms = 120000 }}
+auth = {{ type = "api_key", entries = [{{ alias = "spare", env = "V3_COOLDOWN_BINARY_SPARE_KEY" }}] }}
+[providers.{provider_id}_spare.models.test]
 [route_groups.default.pools.default]
 selection = {{ strategy = "priority" }}
-targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test", key = "key", priority = 100 }}, {{ kind = "provider_model", provider = "{provider_id}", model = "test", key = "spare", priority = 1 }}]
+targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test", key = "key", priority = 100 }}, {{ kind = "provider_model", provider = "{provider_id}_spare", model = "test", key = "spare", priority = 1 }}]
 "#), Some(clock.clone())).await;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -1272,8 +1286,8 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
     };
     if in_flight_success {
         // The held request already owns one slot, so the three concurrent
-        // business attempts must be refused together. The request-local failed
-        // identity exclusion still selects the spare for each request.
+        // business attempts must be refused together. The request-local
+        // Provider exclusion selects the spare for each request.
         let mut attempts = Vec::new();
         for _ in 0..3 {
             let client = client.clone();

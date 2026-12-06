@@ -466,12 +466,13 @@ fn project_json_response(
     let facts_proj = std::sync::Arc::clone(&shared_facts);
 
     let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
+        if transport_intent == V3HubTransportIntent::Sse {
+            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
+        } else {
+            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
+        },
         trace,
-        move |compat, _| {
-            let compat = compat.ok_or_else(|| {
-                V3OpenAiChatRelayRuntimeError::Target("compat missing".to_string())
-            })?;
+        move |compat| {
             let resp02 =
                 build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
                     compat,
@@ -514,7 +515,7 @@ fn project_json_response(
             }
             Ok(resp03)
         },
-        move |resp03, mut payload| {
+        move |mut payload| {
             if let Some(accumulated_items) = accumulated_items.as_deref() {
                 super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
                     &mut payload,
@@ -536,12 +537,7 @@ fn project_json_response(
             } else {
                 payload
             };
-            Ok(
-                super::resp_outbound_05_client_semantic::build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload(
-                    resp03,
-                    projected,
-                ),
-            )
+            Ok(projected)
         },
         Ok,
         V3OpenAiChatRelayRuntimeError::from,
@@ -699,7 +695,7 @@ fn project_sse_stream(
                     // provider 可在 [DONE] 前关闭流；客户端协议仍必须收到终止帧。
                     if !state.seen_done {
                         state.seen_done = true;
-                        state.pending.push_back(Ok(b"data: [DONE]\n\n".to_vec()));
+                        state.pending.push_back(Ok(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel()));
                     }
                     // Provider success is committed by Runtime only after complete
                     // governance and sealing; the codec reports protocol facts.
@@ -812,7 +808,9 @@ fn enqueue_sse_client_chunks(
                 return Err("OpenAI Chat SSE emitted [DONE] before terminal finish_reason".into());
             }
             state.seen_done = true;
-            state.pending.push_back(Ok(b"data: [DONE]\n\n".to_vec()));
+            state.pending.push_back(Ok(
+                crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+            ));
             continue;
         }
         if object.has_data() && !object.is_json_valid() {
@@ -873,9 +871,9 @@ fn enqueue_sse_client_chunks(
         }
         state.terminal =
             state.terminal || openai_chat_sse_payload_has_terminal_finish_reason(&client_payload)?;
-        state
-            .pending
-            .push_back(Ok(format!("data: {client_payload}\n\n").into_bytes()));
+        state.pending.push_back(Ok(
+            FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_payload),
+        ));
     }
     Ok(())
 }
@@ -1087,12 +1085,16 @@ fn project_responses_sse_as_openai_chat_stream(
                                     &provider_outcome.response_control,
                                 )
                                 .map_err(|error| error.to_string())?;
-                                pending.push_back(format!("data: {governed}\n\n").into_bytes());
+                                pending.push_back(
+                                    FrameCommittedClientResponseJsonOperator::encode_sse_data(
+                                        &governed,
+                                    ),
+                                );
                             }
                             if event_type == "response.completed"
                                 || event_type == "response.incomplete"
                             {
-                                pending.push_back(b"data: [DONE]\n\n".to_vec());
+                                pending.push_back(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel());
                                 done_seen = true;
                             }
                         }

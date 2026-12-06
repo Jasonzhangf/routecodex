@@ -286,19 +286,14 @@ async fn chat_entry_same_protocol_provider_runs_direct_isolated() {
             "error": {"type": "rate_limit_error", "message": "raw provider secret detail"}
         })
     );
-    for _ in 0..3 {
-        let error_capture = tokio::time::timeout(Duration::from_secs(2), captures_rx.recv())
-            .await
-            .expect("provider failure must produce a capture")
-            .unwrap();
-        assert_eq!(
-            error_capture.body.pointer("/messages/0/content"),
-            Some(&json!("fail"))
-        );
-    }
+    let error_capture = captures_rx.try_recv().expect("one Provider failure");
+    assert_eq!(
+        error_capture.body.pointer("/messages/0/content"),
+        Some(&json!("fail"))
+    );
     assert!(
         captures_rx.try_recv().is_err(),
-        "exactly three failed attempts"
+        "the failed Provider must receive only one attempt"
     );
 
     handle.shutdown().await;

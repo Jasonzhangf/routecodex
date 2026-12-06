@@ -818,8 +818,8 @@ async fn final_provider_error_stays_health_neutral_and_terminal() {
         &ErrorTransport,
     )
     .await
-    .expect("a final eligible provider failure must terminate after the three-failure floor");
-    assert_eq!(output.provider_failure_attempts.len(), 3);
+    .expect("a final eligible Provider failure must terminate after one failed attempt");
+    assert_eq!(output.provider_failure_attempts.len(), 1);
     assert!(output
         .provider_failure_attempts
         .iter()

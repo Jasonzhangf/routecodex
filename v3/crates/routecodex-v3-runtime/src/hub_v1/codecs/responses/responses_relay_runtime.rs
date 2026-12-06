@@ -254,12 +254,17 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     let mut relay_seeds = initial_relay_seeds.clone();
     relay_seeds.active_keys = provider_health.active_keys();
     let mut payload = input.payload.clone();
-    let mut accumulated_items: Vec<Value> = Vec::new();
-    let mut accumulated_usage: Option<V3RuntimeUsageSummary> = None;
+    let prefix = std::mem::take(&mut relay_seeds.refill_prefix);
+    let mut accumulated_items = prefix.items;
+    let mut accumulated_usage = prefix.usage;
+    let inherited_prefix = !accumulated_items.is_empty() || accumulated_usage.is_some();
     let mut accumulated_attempts: Option<usize> = None;
     let mut accumulated_trace = Vec::new();
     let mut accumulated_failures = Vec::new();
     let mut rounds = 0usize;
+    let mut request_origin_kind = initial_relay_seeds
+        .request_origin_kind
+        .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry);
     loop {
         let mut seeds = relay_seeds.clone();
         seeds.request_execution_control = Some(control.clone());
@@ -276,10 +281,12 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             payload: payload.clone(),
             ..input.clone()
         };
-        let invocation_source = if rounds == 0 {
-            V3HubInvocationSource::Client
-        } else {
+        let invocation_source = if request_origin_kind
+            == crate::operation_runner::V3RequestOriginKind::InternalFollowup
+        {
             V3HubInvocationSource::Refill
+        } else {
+            V3HubInvocationSource::Client
         };
         let chat_process_refill = V3ResponsesRelayRefillSignal::default();
         let mut output = execute_v3_responses_relay_runtime_inner_with_refill(
@@ -334,14 +341,23 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                         if let Some(observability) = output.observability.as_mut() {
                             accumulated_failures.append(&mut observability.provider_failure_events);
                         }
-                        payload = next_payload;
+                        (payload, request_origin_kind) =
+                            crate::operation_runner::capture_refill_client_json(
+                                next_payload,
+                                &input.request_id,
+                                control.refill_used(),
+                            )
+                            .map_err(|error| {
+                                V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string())
+                            })?;
+                        accumulated_trace.push("capture_client_json");
                         rounds += 1;
                         continue;
                     }
                 }
             }
         }
-        if rounds > 0 {
+        if rounds > 0 || inherited_prefix {
             if let Some(mut finalized) = output.finalized_response.take() {
                 // The refill loop only accumulates usage when it launches the
                 // next execution. Fold the final execution's usage in before
@@ -389,6 +405,12 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                 };
                 accumulated_failures.append(events);
                 *events = accumulated_failures;
+            }
+            if let Some(handoff) = output.protocol_direct_handoff.as_mut() {
+                handoff.plan.refill_prefix = crate::kernel::V3ResponsesRefillPrefix {
+                    items: accumulated_items,
+                    usage: accumulated_usage,
+                };
             }
         }
         output.provider_snapshots = Some(snapshots.into_payload(
@@ -522,10 +544,7 @@ async fn handle_v3_responses_relay_provider_failure(
     if let (Some(active_keys), Some(episode)) =
         (state.active_keys, state.active_episode.as_deref_mut())
     {
-        use routecodex_v3_error::{
-            classify_v3_active_key_failure, plan_v3_active_key_recovery, V3ActiveKeyFailureClass,
-            V3ActiveKeyRecoveryAction,
-        };
+        use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
         let class = classify_v3_active_key_failure(
             &result.event.diagnostic_source,
             state.active_attempt_dispatched,
@@ -549,53 +568,10 @@ async fn handle_v3_responses_relay_provider_failure(
                     sink(&observability, &diagnostic);
                 }
             }
-            let failed_key =
-                crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                    &selected.candidate,
-                );
-            let prior_count = state.failed_candidates.remove(&failed_key);
-            let health = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
-                context.provider_health,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                Some(&selected.candidate.auth_alias),
-                Some(&selected.candidate.model_id),
-                crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(V3ResponsesRelayRuntimeError::Target)?,
-            )
-            .available;
-            let eligible = !result.business_trial_failed
-                && !feedback.stale
-                && !feedback.transitioned
-                && !(selected.route.estimated_history_turns.is_some()
-                    && context.provider_health.provider_blocked_until_compact(
-                        &context.failure_session_scope,
-                        &selected.candidate.provider_id,
-                    ))
-                && active_keys.selection_current(&episode.selection)
-                && health;
-            match plan_v3_active_key_recovery(class, episode.can_retry(eligible)) {
-                V3ActiveKeyRecoveryAction::RetrySelectedActiveKey => {
-                    *state.retry_selected = Some(selected);
-                    return Ok(None);
-                }
-                V3ActiveKeyRecoveryAction::Reselect => {
-                    active_keys.close_failure(episode).map_err(|error| {
-                        V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
-                    })?;
-                    if let Some(count) = prior_count {
-                        state.failed_candidates.insert(failed_key, count);
-                    } else {
-                        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
-                            state.failed_candidates,
-                            failed_key,
-                        );
-                    }
-                    *state.retry_selected = None;
-                    result.retry_selected = None;
-                }
-                V3ActiveKeyRecoveryAction::Neutral => {}
-            }
+            active_keys
+                .close_failure(episode)
+                .map_err(|error| V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string()))?;
+            result.retry_selected = None;
         }
     }
     match result.decision.action {

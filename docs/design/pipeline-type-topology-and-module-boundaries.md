@@ -110,7 +110,7 @@ V3 Hub v1 每个 contract node 必须有且只有一个 split owner file。命�
 | `V3HubReqOutbound07ProviderSemantic` | `hub_v1/req_outbound_07_provider_semantic.rs` | `build_v3_hub_req_outbound_07_from_v3_hub_req_target_06` |
 | `ProviderReqCompat06ProviderCompat` | `hub_v1/provider_req_compat_06_provider_compat.rs` | `build_provider_req_compat_06_from_v3_hub_req_outbound_07` |
 | `V3ProviderReqOutbound08WirePayload` | `hub_v1/provider_req_outbound_08_wire_payload.rs` | `build_v3_provider_req_outbound_08_from_provider_req_compat_06` |
-| `V3ProviderReqOutbound09TransportRequest` | `hub_v1/provider_req_outbound_09_transport_request.rs` | `build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08` |
+| `V3ProviderReqOutbound09TransportRequest` | `hub_v1/provider_req_outbound_09_transport_request.rs` | `build_v3_provider_req_outbound_09_with_trace` |
 | `V3ProviderRespInbound01Raw` | `hub_v1/provider_resp_inbound_01_raw.rs` | `build_v3_provider_resp_inbound_01_raw` |
 | `ProviderRespCompat02ProviderCompat` | `hub_v1/provider_resp_compat_02_provider_compat.rs` | `build_provider_resp_compat_02_from_v3_provider_resp_inbound_01` |
 | `V3HubRespInbound02Normalized` | `hub_v1/resp_inbound_02_normalized.rs` | `build_v3_hub_resp_inbound_02_from_provider_resp_compat_02` |

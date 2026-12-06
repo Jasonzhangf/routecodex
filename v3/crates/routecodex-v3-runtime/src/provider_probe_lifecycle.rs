@@ -232,8 +232,8 @@ impl V3ProviderFailureRuntimeHealth {
             return Ok(V3ProviderDiagnosticOutcome::OwnerUnavailable);
         };
         let identity = routecodex_v3_provider_responses::V3ProviderCooldownProbeKey {
-            provider_id: target.provider_id.clone().into(),
-            interface_id: target.interface_id.clone().into(),
+            provider_id: target.provider_id.clone(),
+            interface_id: target.interface_id.clone(),
             auth_alias: Some(target.auth.alias.clone()),
             model_id: Some(target.canonical_model_id.clone()),
         };

@@ -17,12 +17,20 @@ auth = { type = "api_key", entries = [{ alias = "key", env = "FIRST_KEY" }] }
 wire_name = "wire-first"
 [providers.first.models.sibling]
 wire_name = "wire-sibling"
+[providers.second]
+type = "responses"
+base_url = "http://second.invalid/v1"
+default_model = "test"
+auth = { type = "api_key", entries = [{ alias = "key", env = "SECOND_KEY" }] }
+[providers.second.models.test]
+wire_name = "wire-second"
 [forwarders.responses]
 model = "client-model"
 selection = { strategy = "priority" }
 targets = [
   { kind = "provider_model", provider = "first", model = "test", key = "key", priority = 2 },
-  { kind = "provider_model", provider = "first", model = "sibling", key = "key", priority = 1 }
+  { kind = "provider_model", provider = "first", model = "sibling", key = "key", priority = 1 },
+  { kind = "provider_model", provider = "second", model = "test", key = "key", priority = 0 }
 ]
 [route_groups.__SCOPE__.pools.default]
 selection = { strategy = "priority" }
@@ -33,6 +41,14 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
         parse_v3_config_02_authoring(&source).expect("provider-compat sibling authoring"),
     )
     .expect("provider-compat sibling manifest")
+}
+
+fn excluded_first_provider() -> BTreeMap<String, u8> {
+    let excluded = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
+    BTreeMap::from([
+        ("first:default:key:test".into(), excluded),
+        ("first:default:key:sibling".into(), excluded),
+    ])
 }
 
 #[tokio::test]
@@ -106,7 +122,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
     };
     assert_eq!(selected.candidate.provider_id, "first");
     assert_eq!(selected.candidate.model_id, "test");
-    let failed_key = v3_relay_provider_candidate_key(&selected.candidate);
     let target = V3TargetInterpreter::default();
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
@@ -142,18 +157,18 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         },
     )
     .await
-    .expect("relay compat failure must reselect a same-provider sibling");
+    .expect("relay compat failure must reselect a different Provider");
 
     let reselected = result
         .retry_selected
-        .expect("compat failure must reselect the sibling model");
-    assert_eq!(reselected.candidate.provider_id, "first");
+        .expect("compat failure must reselect the different Provider");
+    assert_eq!(reselected.candidate.provider_id, "second");
     assert_eq!(reselected.candidate.auth_alias, "key");
-    assert_eq!(reselected.candidate.model_id, "sibling");
+    assert_eq!(reselected.candidate.model_id, "test");
     assert_eq!(
         failed_candidates,
-        BTreeMap::from([(failed_key.clone(), 1)]),
-        "compat failure must exclude only the exact failed candidate"
+        excluded_first_provider(),
+        "compat failure excludes the failed Provider for this request"
     );
     assert_eq!(
         result.event.health_record.state,
@@ -164,7 +179,7 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
     assert_eq!(result.event.action, "switch_provider");
     assert_eq!(
         result.event.next_provider_key.as_deref(),
-        Some("first:default:key:sibling")
+        Some("second:default:key:test")
     );
     assert!(
         health
@@ -194,7 +209,7 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
 }
 
 #[tokio::test]
-async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_records_health() {
+async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_identity_health() {
     let scope = "relay_generic_provider_http_400";
     let manifest = provider_compat_sibling_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
@@ -206,7 +221,6 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
-    let failed_key = v3_relay_provider_candidate_key(&selected.candidate);
     let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
@@ -240,10 +254,7 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
     .await
     .expect("generic provider HTTP 400 must follow provider-scoped health handling");
 
-    // A generic provider HTTP 400 may select a sibling, so the exact failed
-    // identity is excluded for this request while typed observation still owns
-    // its health state.
-    assert_eq!(failed_candidates, BTreeMap::from([(failed_key, 1)]));
+    assert_eq!(failed_candidates, excluded_first_provider());
     assert_ne!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -280,10 +291,10 @@ async fn relay_generic_provider_http_400_excludes_only_failed_identity_and_recor
     let retry = result
         .retry_selected
         .as_ref()
-        .expect("generic provider HTTP 400 must retain the untried sibling candidate");
-    assert_eq!(retry.candidate.provider_id, "first");
+        .expect("generic provider HTTP 400 must retain the different Provider");
+    assert_eq!(retry.candidate.provider_id, "second");
     assert_eq!(retry.candidate.auth_alias, "key");
-    assert_eq!(retry.candidate.model_id, "sibling");
+    assert_eq!(retry.candidate.model_id, "test");
     assert!(
         health
             .availability("first", Some("key"), Some("sibling"), u64::MAX)
@@ -337,18 +348,18 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         },
     )
     .await
-    .expect("upstream invalid-request error must be request-local and reselect sibling");
+    .expect("upstream invalid-request error must be request-local and reselect another Provider");
 
     let reselected = result
         .retry_selected
-        .expect("invalid_request_error must reselect the sibling model");
-    assert_eq!(reselected.candidate.provider_id, "first");
+        .expect("invalid_request_error must reselect another Provider");
+    assert_eq!(reselected.candidate.provider_id, "second");
     assert_eq!(reselected.candidate.auth_alias, "key");
-    assert_eq!(reselected.candidate.model_id, "sibling");
+    assert_eq!(reselected.candidate.model_id, "test");
     assert_eq!(
         failed_candidates,
-        BTreeMap::from([("first:default:key:test".to_string(), 1)]),
-        "invalid_request_error must exclude only the exact failed candidate"
+        excluded_first_provider(),
+        "invalid_request_error excludes the failed Provider for this request"
     );
     assert_eq!(
         result.event.health_record.state,
@@ -359,7 +370,7 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
     assert_eq!(result.event.action, "switch_provider");
     assert_eq!(
         result.event.next_provider_key.as_deref(),
-        Some("first:default:key:sibling")
+        Some("second:default:key:test")
     );
     assert!(result.terminal_projection.is_none());
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));

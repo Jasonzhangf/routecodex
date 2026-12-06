@@ -466,25 +466,54 @@ async fn responses_relay_preserves_late_tool_call_ids_through_execution_and_foll
         .send()
         .await;
     let response = rejected_response.expect("complete final HTTP error must be projected");
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
+    let content_type = response.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let media_type = content_type.split(';').next().unwrap().trim();
     let wire = tokio::time::timeout(Duration::from_secs(10), response.text())
         .await
         .expect("mismatched follow-up must settle")
         .expect("projected error SSE must finish");
-    let events = response_sse_events(&wire);
-    assert_eq!(
-        events.len(),
-        1,
-        "only the final provider error is projected: {wire}"
-    );
-    assert_eq!(events[0]["type"], "error");
+    let projected = if status == StatusCode::OK {
+        assert_eq!(media_type, "text/event-stream", "{content_type}");
+        let normalized = wire.replace("\r\n", "\n").replace('\r', "\n");
+        let frames: Vec<_> = normalized
+            .split("\n\n")
+            .filter_map(|block| {
+                let data: Vec<_> = block
+                    .lines()
+                    .filter_map(|line| match line.split_once(':') {
+                        Some(("data", value)) => Some(value.strip_prefix(' ').unwrap_or(value)),
+                        None if line == "data" => Some(""),
+                        _ => None,
+                    })
+                    .collect();
+                (!data.is_empty()).then(|| data.join("\n"))
+            })
+            .collect();
+        assert_eq!(frames.len(), 1, "one final Provider error: {wire}");
+        assert!(normalized.ends_with("\n\n"), "{wire}");
+        let event: Value = serde_json::from_str(&frames[0]).unwrap();
+        assert_eq!(event["type"], "error");
+        event
+    } else {
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(media_type, "application/json", "{content_type}");
+        serde_json::from_str::<Value>(&wire).unwrap()
+    };
     let rejected_upstream = received_capture(&mut captures, "mismatched follow-up").await;
     let reason = rejected_upstream
         .rejection
         .as_deref()
         .expect("controlled provider must reject mismatched paired tool history");
     assert!(reason.contains("controlled upstream history mismatch"));
-    assert_eq!(events[0]["error"]["message"], reason);
+    if status == StatusCode::OK {
+        assert_eq!(projected["error"]["message"], reason);
+    } else {
+        assert_eq!(projected, json!({"error":{"message":reason}}));
+    }
     let mut expected_mismatched_history = expected_tool_history();
     expected_mismatched_history[2]["content"] = json!("wrong late id");
     assert_eq!(
@@ -492,14 +521,7 @@ async fn responses_relay_preserves_late_tool_call_ids_through_execution_and_foll
         expected_mismatched_history,
         "the provider must receive the non-empty history with the mismatched result"
     );
-    for _ in 1..3 {
-        let retry = received_capture(&mut captures, "mismatched retry").await;
-        assert_eq!(retry.rejection.as_deref(), Some(reason));
-        assert_eq!(
-            submitted_tool_history(&retry.body),
-            expected_mismatched_history
-        );
-    }
+    assert!(captures.try_recv().is_err(), "one failed Provider attempt");
 
     let followup = json!({
         "model":CLIENT_MODEL,

@@ -362,35 +362,6 @@ fn cooldown_only_exhaustion_returns_without_waiting_for_probes() {
     }
     let budget =
         crate::execution_control::V3AttemptBudget::from_manifest(&manifest, "test").unwrap();
-    let mut excluded = BTreeMap::new();
-    let empty_probe_pending = BTreeSet::new();
-    for expected in provider_ids {
-        let selection = run_v3_plan_execution_operator_with_probes(
-            budget.clone(),
-            request.clone(),
-            &manifest,
-            V3PlanExecutionTargetSource::Expanded(expanded.clone()),
-            &scope,
-            &health,
-            &excluded,
-            &empty_probe_pending,
-            now_ms,
-            0,
-            true,
-            None,
-            direct_policy(),
-        );
-        let Ok((_, plan)) = futures_util::FutureExt::now_or_never(selection)
-            .expect("cooled candidate must select without awaiting probes")
-        else {
-            panic!("untried cooled candidate {expected} in multi-candidate pool must remain selectable");
-        };
-        assert_eq!(plan.selected.candidate.provider_id, expected);
-        excluded.insert(
-            candidate_key(&plan.selected.candidate),
-            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        );
-    }
     let selection = tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(async move {
@@ -403,7 +374,7 @@ fn cooldown_only_exhaustion_returns_without_waiting_for_probes() {
                     V3PlanExecutionTargetSource::Expanded(expanded),
                     &scope,
                     &health,
-                    &excluded,
+                    &BTreeMap::new(),
                     &BTreeSet::new(),
                     now_ms,
                     0,
@@ -419,7 +390,7 @@ fn cooldown_only_exhaustion_returns_without_waiting_for_probes() {
     );
     assert!(
         matches!(selection, Err(V3PlanExecutionStop::Exhausted { .. })),
-        "all-cooled candidates must produce a typed exhaustion once untried candidates are spent"
+        "providers with a cooldown still in effect must produce a typed exhaustion"
     );
 }
 

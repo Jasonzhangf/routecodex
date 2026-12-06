@@ -35,11 +35,13 @@ mod test_ports;
 static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 const KEY_A_ENV: &str = "STRICT_ATTEMPT_BUFFER_KEY_A";
 const KEY_B_ENV: &str = "STRICT_ATTEMPT_BUFFER_KEY_B";
+const FRAME_FAULT_RESPONSE_ID: &str = "resp_strict_buffer_frame_fault";
 
 #[derive(Clone, Copy)]
 enum Scenario {
     Barrier,
     FailedPrefix,
+    FrameFault { backup: bool },
 }
 
 #[derive(Clone)]
@@ -80,7 +82,7 @@ fn direct_completed(text: &str) -> String {
         json!({
             "type": "response.completed",
             "response": {
-                "id": "resp_strict_buffer",
+                "id": if text == "frame-fault-prefix" { FRAME_FAULT_RESPONSE_ID } else { "resp_strict_buffer" },
                 "object": "response",
                 "status": "completed",
                 "model": "wire-strict",
@@ -154,6 +156,8 @@ async fn upstream(
         "failed-prefix"
     } else if auth_alias == "b" {
         "backup-success"
+    } else if matches!(state.scenario, Scenario::FrameFault { .. }) {
+        "frame-fault-prefix"
     } else if relay {
         "relay-prefix"
     } else {
@@ -171,7 +175,7 @@ async fn upstream(
     };
     let release = Arc::clone(&state.release);
     let prefix_sent = state.prefix_sent.clone();
-    let hold_terminal = auth_alias != "b";
+    let hold_terminal = auth_alias != "b" && !matches!(state.scenario, Scenario::FrameFault { .. });
     let stream = stream::unfold(
         (Some(prefix_frame), false),
         move |(frame, terminal_sent)| {
@@ -283,16 +287,39 @@ async fn start(
     let provider_type = if relay { "openai_chat" } else { "responses" };
     let process = if relay { "chat" } else { "direct" };
     let provider_id = if relay { "relay" } else { "primary" };
-    let alternate_auth = if matches!(scenario, Scenario::FailedPrefix) {
-        format!(r#", {{ alias = "b", env = "{KEY_B_ENV}" }}"#)
+    let has_backup = matches!(
+        scenario,
+        Scenario::FailedPrefix | Scenario::FrameFault { backup: true }
+    );
+    let provider_source = |id: &str, key: &str, key_env: &str| {
+        format!(
+            r#"
+[providers.{id}]
+type = "{provider_type}"
+base_url = "http://{upstream_addr}/v1"
+default_model = "test"
+auth = {{ type = "api_key", entries = [{{ alias = "{key}", env = "{key_env}" }}] }}
+responses = {{ process = "{process}", streaming = "always" }}
+request_timeout_ms = 5000
+sse_first_frame_timeout_ms = 5000
+[providers.{id}.models.test]
+wire_name = "wire-strict"
+capabilities = ["text"]
+supports_streaming = true
+"#
+        )
+    };
+    let primary_provider = provider_source(provider_id, "a", KEY_A_ENV);
+    let backup_provider = if has_backup {
+        provider_source("backup", "b", KEY_B_ENV)
     } else {
         String::new()
     };
-    let targets = if matches!(scenario, Scenario::FailedPrefix) {
+    let targets = if has_backup {
         format!(
             r#"targets = [
   {{ kind = "provider_model", provider = "{provider_id}", interface = "default", model = "test", key = "a", priority = 2 }},
-  {{ kind = "provider_model", provider = "{provider_id}", interface = "default", model = "test", key = "b", priority = 1 }}
+  {{ kind = "provider_model", provider = "backup", interface = "default", model = "test", key = "b", priority = 1 }}
 ]"#
         )
     } else {
@@ -310,18 +337,8 @@ port = {port}
 routing_group = "default"
 endpoints = ["responses"]
 {execution}
-[providers.{provider_id}]
-type = "{provider_type}"
-base_url = "http://{upstream_addr}/v1"
-default_model = "test"
-auth = {{ type = "api_key", entries = [{{ alias = "a", env = "{KEY_A_ENV}" }}{alternate_auth}] }}
-responses = {{ process = "{process}", streaming = "always" }}
-request_timeout_ms = 5000
-sse_first_frame_timeout_ms = 5000
-[providers.{provider_id}.models.test]
-wire_name = "wire-strict"
-capabilities = ["text"]
-supports_streaming = true
+{primary_provider}
+{backup_provider}
 [route_groups.default.pools.default]
 selection = {{ strategy = "priority" }}
 {targets}
@@ -471,7 +488,7 @@ async fn assert_failed_prefix_reselects_once(relay: bool) {
             model: "wire-strict".to_string(),
             auth_alias,
         }),
-        "each key of the same provider, interface and model must be dispatched exactly once"
+        "each distinct Provider must receive exactly one wire attempt"
     );
     let records = std::fs::read_to_string(records_path).unwrap();
     let terminal_rows = records
@@ -489,13 +506,13 @@ async fn assert_failed_prefix_reselects_once(relay: bool) {
         2,
         "one failed attempt and one completion"
     );
-    let provider_id = if relay { "relay" } else { "primary" };
+    let primary_id = if relay { "relay" } else { "primary" };
     let failed = &terminal_rows[0]["row"];
     let completed = &terminal_rows[1]["row"];
     assert_eq!(failed["request_key"], completed["request_key"]);
-    for (row, event, key) in [
-        (failed, "request.provider_attempt_failed", "a"),
-        (completed, "request.completed", "b"),
+    for (row, event, provider_id, key) in [
+        (failed, "request.provider_attempt_failed", primary_id, "a"),
+        (completed, "request.completed", "backup", "b"),
     ] {
         assert_eq!(row["event_type"], event);
         assert_eq!(row["scope"]["port"], port);
@@ -525,4 +542,99 @@ async fn strict_buffer_direct_failed_prefix_reselects_once() {
 #[tokio::test]
 async fn strict_buffer_relay_failed_prefix_reselects_once() {
     assert_failed_prefix_reselects_once(true).await;
+}
+
+struct FrameFaultGuard;
+
+impl Drop for FrameFaultGuard {
+    fn drop(&mut self) {
+        routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(
+            FRAME_FAULT_RESPONSE_ID,
+            false,
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_frame_fault_preserves_upstream_status_and_recovers_or_breaks_transport() {
+    let _test = TEST_LOCK.lock().await;
+    routecodex_v3_runtime::kernel::v3_test_set_direct_sse_frame_fault(
+        FRAME_FAULT_RESPONSE_ID,
+        true,
+    );
+    let _fault = FrameFaultGuard;
+    for backup in [true, false] {
+        let (entry, mut captures, _prefix_sent) =
+            start(false, Scenario::FrameFault { backup }).await;
+        let mut socket = send_request(
+            &entry,
+            json!({"model":"test","input":"hello","stream":true}),
+        )
+        .await;
+        let wire = read_to_end(&mut socket, Vec::new()).await;
+        let text = wire_text(&wire);
+        let port = entry.handle.listeners[0].addr.port();
+        let records_path = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".rcc/logs")
+            .join(format!("server-v3-{port}.request-records.jsonl"));
+        entry.stop().await;
+        let mut attempts = Vec::new();
+        while let Some(attempt) = captures.recv().await {
+            attempts.push(attempt.auth_alias);
+        }
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(!text.contains("frame-fault-prefix"), "{text}");
+        assert!(!text.contains("direct_sse_frame_operator_failed"), "{text}");
+        if backup {
+            assert_eq!(attempts, ["a", "b"]);
+            assert!(text.contains("backup-success"), "{text}");
+            assert!(text.contains("event: response.completed"), "{text}");
+        } else {
+            assert_eq!(attempts, ["a"]);
+            assert!(!text.contains("event: response.completed"), "{text}");
+            assert!(!text.ends_with("0\r\n\r\n"), "{text}");
+        }
+        let records = std::fs::read_to_string(records_path).unwrap();
+        let rows: Vec<_> = records
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .map(|row| row["row"].clone())
+            .collect();
+        let failed = rows
+            .iter()
+            .find(|row| row["event_type"] == "request.provider_attempt_failed")
+            .unwrap_or_else(|| panic!("missing Frame failure: {records}"));
+        let error = &failed["meta"]["observed_error"];
+        assert_eq!(failed["meta"]["provider_id"], "primary");
+        assert_eq!(failed["meta"]["provider_status"], 200);
+        assert_eq!(error["external_error_status"], 200);
+        assert_eq!(error["internal_code"], "500-220");
+        assert_eq!(
+            failed["meta"]["error_category"],
+            "direct_sse_frame_operator_failed"
+        );
+        assert!(error["cooldown_until_ms"].is_null());
+        if backup {
+            let completed = rows
+                .iter()
+                .find(|row| row["event_type"] == "request.completed")
+                .unwrap_or_else(|| panic!("missing backup completion: {records}"));
+            assert_eq!(completed["request_key"], failed["request_key"]);
+            assert_eq!(completed["meta"]["provider_id"], "backup");
+        } else {
+            let terminal = rows
+                .iter()
+                .find(|row| row["event_type"] == "request.failed")
+                .unwrap_or_else(|| panic!("missing terminal failure: {records}"));
+            let chain = terminal["meta"]["observed_error"]["chain"]
+                .as_array()
+                .unwrap();
+            assert!(
+                chain.iter().any(|node| {
+                    node["node"] == "V3Error06ClientProjected" && node["code"] == "599"
+                }),
+                "{terminal}"
+            );
+        }
+    }
 }

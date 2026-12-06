@@ -1603,7 +1603,9 @@ features:
     builder_symbol: build_v3_provider_req_outbound_08_wire_from_compat_06
   - node: V3ProviderReqOutbound09TransportRequest
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_outbound_09_transport_request.rs
-    builder_symbol: build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
+    builder_symbol: build_v3_provider_req_outbound_09_transport_from_wire
+    output_type: V3Transport13ResponsesHttpRequest
+    output_type_file: v3/crates/routecodex-v3-provider-responses/src/transport.rs
   - node: V3ProviderRespInbound01Raw
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/provider_resp_inbound_01_raw.rs
     builder_symbol: build_v3_provider_resp_inbound_01_raw
@@ -1618,10 +1620,10 @@ features:
     builder_symbol: build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02
   - node: V3HubRespOutbound05ClientSemantic
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
-    builder_symbol: try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
+    operator_symbol: InverseProjectClientResponseOperator
   - node: V3ServerRespOutbound06ClientFrame
     owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs
-    builder_symbol: try_build_v3_server_resp_outbound_06_with_framer
+    operator_symbol: FrameCommittedClientResponseJsonOperator
   shared_helper_owner_files:
   - file: v3/crates/routecodex-v3-runtime/src/hub_v1/common.rs
     owner_boundary: shared enums/value types used by multiple nodes; no node-local
@@ -1683,12 +1685,10 @@ features:
   - build_v3_hub_req_outbound_07_from_v3_hub_req_target_06
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - build_v3_provider_req_outbound_08_wire_from_compat_06
-  - build_v3_provider_req_outbound_09_from_v3_provider_req_outbound_08
+  - build_v3_provider_req_outbound_09_transport_from_wire
   - build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
   - build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
   - build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02
-  - try_build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_projector
-  - try_build_v3_server_resp_outbound_06_with_framer
   config_owner_file: v3/crates/routecodex-v3-config/src/validate.rs
   config_symbols:
   - compile_hub_v1
@@ -1942,7 +1942,6 @@ features:
   - v3-hub-relay-copy-probe-02
   - v3-hub-relay-copy-probe-03
   - v3-hub-relay-copy-probe-04
-  - v3-hub-relay-copy-probe-05
   entry_symbols:
   - relay_json_moves_one_business_payload_through_req04
   - relay_sse_keeps_one_canonical_payload_without_materializing_stream
@@ -2666,7 +2665,7 @@ features:
   - V3HubRespOutbound05ClientSemantic
   canonical_builders:
   - build_v3_hub_resp_inbound_02_from_provider_resp_compat_02
-  - build_v3_hub_resp_outbound_05_from_v3_hub_resp_chat_process_03_with_client_payload
+  - run_v3_relay_response_json_graph
   canonical_codecs:
   - parse_v3_provider_sse_json_data
   - classify_v3_provider_sse_json_data
@@ -3683,7 +3682,7 @@ features:
   - govern_v3_hub_relay_response
   - inspect_v3_resp03_finish_reason
   - project_v3_apply_patch_freeform_calls_at_resp03
-  - resp05_consumes_resp03_governed_payload_without_semantic_repair
+  - run_v3_relay_response_json_graph
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_relay_response_semantics.rs
@@ -5371,7 +5370,7 @@ features:
   - v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs
   - v3/crates/routecodex-v3-server/tests/client_cancel_terminal_public.rs
   - v3/crates/routecodex-v3-server/tests/strict_attempt_buffer_public.rs
-  - docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
   resource_bindings: [v3.sse.direct.full_attempt_buffer, v3.execution.attempt_control_state, v3.execution.attempt_budget, v3.execution.attempt_payload_store, v3.error.chain]
   entry_symbols:
   - V3CommittedClientSseBuilder
@@ -5400,7 +5399,7 @@ features:
   - v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs
   - v3/crates/routecodex-v3-server/tests/client_cancel_terminal_public.rs
   - v3/crates/routecodex-v3-server/tests/strict_attempt_buffer_public.rs
-  - docs/architecture/dagpipe/graphs/responses-sse-client-frame-commit.graph.json
+  - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
   - docs/architecture/manifests/v3.direct_sse_accept_skeleton.mainline.yml
   - docs/architecture/wiki/v3-direct-sse-accept-skeleton.md
   - docs/goals/v3-responses-direct-precommit-sse-failure-test-design.md
@@ -6574,7 +6573,7 @@ features:
   - normalize_v3_operation_runner_request_losslessly
   - project_v3_operation_runner_standard_provider_request
   - run_v3_single_node_operator
-  - run_v3_resolve_target_operator
+  - run_v3_direct_request_ingress
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - build_v3_provider_req_outbound_08_wire_from_compat_06
   - build_v3_provider_req_outbound_09_transport_from_wire
