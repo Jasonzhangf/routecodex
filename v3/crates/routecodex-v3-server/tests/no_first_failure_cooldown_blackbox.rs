@@ -230,7 +230,7 @@ targets = [
   {{ kind = "provider_model", provider = "primary", model = "main", key = "{alias}", priority = 100 }}{fallback_target}
 ]
 [route_groups.health.pools.other]
-match = {{ entry_protocol = "responses", required_capabilities = ["web_search"], precedence = 10 }}
+match = {{ entry_protocol = "responses", required_capabilities = ["search"], precedence = 10 }}
 targets = [
   {{ kind = "provider_model", provider = "primary", model = "other", key = "{alias}", priority = 100 }},
   {{ kind = "provider_model", provider = "fallback", model = "main", key = "fallback", priority = 1 }}
@@ -609,20 +609,13 @@ async fn no_first_failure_cooldown_public_http() {
     );
     receipt(&state, "health-test:fail-isolated").await;
     assert_identities(pool(&client, &base).await, &[]);
-    request_with_input(
+    request_with_tool(
         &client,
         &base,
         "other",
         "health-test:other-model",
-        json!([{
-            "type": "message",
-            "role": "user",
-            "content": [
-                {"type": "input_text", "text": "health-test:other-model"},
-                {"type": "input_text", "text": "search the web"}
-            ]
-        }]),
-        Some(json!([{"type": "web_search"}])),
+        "exec_command",
+        r#"{"cmd":"rg -n fixture"}"#,
     )
     .await;
     request_with_tool(
@@ -650,7 +643,7 @@ async fn no_first_failure_cooldown_public_http() {
         None,
     )
     .await;
-    receipt(&state, "health-test:other-model").await;
+    receipt_at(&state, "health-test:other-model", "other").await;
     receipt(&state, "health-test:other-key").await;
     assert_eq!(
         state
@@ -662,20 +655,13 @@ async fn no_first_failure_cooldown_public_http() {
     );
     assert_identities(pool(&client, &base).await, &[]);
 
-    request_with_input(
+    request_with_tool(
         &client,
         &base,
         "other",
         "health-test:server-terminal",
-        json!([{
-            "type": "message",
-            "role": "user",
-            "content": [
-                {"type": "input_text", "text": "health-test:server-terminal"},
-                {"type": "input_text", "text": "search the web"}
-            ]
-        }]),
-        Some(json!([{"type": "web_search"}])),
+        "exec_command",
+        r#"{"cmd":"rg -n fixture"}"#,
     )
     .await;
     receipt_at(&state, "health-test:server-terminal", "other").await;

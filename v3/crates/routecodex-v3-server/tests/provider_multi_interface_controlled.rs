@@ -352,7 +352,7 @@ async fn responses_entry_routes_pinned_interfaces_to_independent_endpoints() {
     let default_response = client
         .post(&endpoint)
         .json(&json!({
-            "model": "direct-client",
+            "model": "wire-model",
             "input": "plain request"
         }))
         .send()
@@ -371,8 +371,13 @@ async fn responses_entry_routes_pinned_interfaces_to_independent_endpoints() {
         .post(&endpoint)
         .json(&json!({
             "model": "direct-client",
-            "input": "search the web for the direct request",
-            "tools": [{"type": "web_search"}]
+            "input": [{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "direct request"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="}
+                ]
+            }]
         }))
         .send()
         .await
@@ -582,13 +587,18 @@ async fn responses_entry_excludes_sibling_interfaces_only_for_the_failed_request
         );
 
         if index == 0 || index == 9 {
-            let input = format!("search the web for the independent sibling request {index}");
+            let input = format!("independent sibling request {index}");
             let response = client
                 .post(&endpoint)
                 .json(&json!({
                     "model": "direct-client",
-                    "input": input,
-                    "tools": [{"type": "web_search"}]
+                    "input": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": input},
+                            {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="}
+                        ]
+                    }]
                 }))
                 .send()
                 .await
@@ -761,7 +771,7 @@ async fn responses_entry_preserves_interface_selected_tool_dispatch_json_and_sse
             .unwrap();
     });
 
-    let handle = spawn_v3_server_aggregate(manifest(
+    let direct_handle = spawn_v3_server_aggregate(manifest(
         free_port(),
         responses_addr.port(),
         chat_addr.port(),
@@ -769,7 +779,16 @@ async fn responses_entry_preserves_interface_selected_tool_dispatch_json_and_sse
     ))
     .await
     .unwrap();
-    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let relay_handle = spawn_v3_server_aggregate(manifest(
+        free_port(),
+        responses_addr.port(),
+        chat_addr.port(),
+        "chat",
+    ))
+    .await
+    .unwrap();
+    let direct_endpoint = format!("http://{}/v1/responses", direct_handle.listeners[0].addr);
+    let relay_endpoint = format!("http://{}/v1/responses", relay_handle.listeners[0].addr);
     let client = reqwest::Client::new();
     let cases = [
         (
@@ -807,16 +826,16 @@ async fn responses_entry_preserves_interface_selected_tool_dispatch_json_and_sse
     ];
 
     for (label, model, stream, expected_path, call_id, expected_final_text) in cases {
-        let input = if expected_path == "/v1/responses" {
-            "search the web and execute the declared tool"
+        let endpoint = if expected_path == "/v1/responses" {
+            &direct_endpoint
         } else {
-            "execute the declared tool"
+            &relay_endpoint
         };
         let first = client
-            .post(&endpoint)
+            .post(endpoint)
             .json(&json!({
                 "model": model,
-                "input": input,
+                "input": "execute the declared tool",
                 "stream": stream,
                 "tools": [{
                     "type": "namespace",
@@ -940,7 +959,7 @@ async fn responses_entry_preserves_interface_selected_tool_dispatch_json_and_sse
         }
 
         let follow_up = client
-            .post(&endpoint)
+            .post(endpoint)
             .json(&json!({
                 "model": model,
                 "stream": stream,
@@ -1035,7 +1054,8 @@ async fn responses_entry_preserves_interface_selected_tool_dispatch_json_and_sse
         }
     }
 
-    handle.shutdown().await;
+    direct_handle.shutdown().await;
+    relay_handle.shutdown().await;
     responses_shutdown_tx.send(()).unwrap();
     chat_shutdown_tx.send(()).unwrap();
 }
@@ -1081,7 +1101,7 @@ health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
 [providers.multi.models.wire-model]
 wire_name = "wire-model"
 aliases = ["direct-client", "relay-client"]
-capabilities = ["text", "tools"]
+capabilities = ["text", "tools", "vision"]
 supports_streaming = true
 
 [providers.multi.interfaces.responses]
@@ -1095,17 +1115,12 @@ base_url = "http://127.0.0.1:{chat_port}/v1"
 
 [route_groups.controlled.pools.direct_client]
 selection = {{ strategy = "priority" }}
-match = {{ precedence = 10, entry_protocol = "responses", required_capabilities = ["web_search"] }}
+match = {{ precedence = 10, entry_protocol = "responses", required_capabilities = ["multimodal"] }}
 targets = [{{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "responses", priority = 1 }}]
 
 [route_groups.controlled.pools.relay_client]
 selection = {{ strategy = "priority" }}
 match = {{ precedence = 10, entry_protocol = "openai_chat", required_capabilities = ["thinking"] }}
-targets = [{{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "chat", priority = 1 }}]
-
-[route_groups.controlled.pools.relay_client_from_responses]
-selection = {{ strategy = "priority" }}
-match = {{ precedence = 10, entry_protocol = "responses", required_capabilities = ["thinking"] }}
 targets = [{{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "chat", priority = 1 }}]
 
 [route_groups.controlled.pools.default]
@@ -1146,7 +1161,7 @@ health = {{ enabled = true, failure_threshold = 10, cooldown_ms = 3600000 }}
 [providers.multi.models.wire-model]
 wire_name = "wire-model"
 aliases = ["direct-client"]
-capabilities = ["text", "tools"]
+capabilities = ["text", "tools", "vision"]
 supports_streaming = true
 
 [providers.multi.interfaces.failure]
@@ -1176,7 +1191,7 @@ responses = {{ process = "chat", streaming = "never" }}
 
 [route_groups.controlled.pools.sibling]
 selection = {{ strategy = "priority" }}
-match = {{ precedence = 20, entry_protocol = "responses", required_capabilities = ["web_search"] }}
+match = {{ precedence = 20, entry_protocol = "responses", required_capabilities = ["multimodal"] }}
 targets = [{{ kind = "provider_model", provider = "multi", model = "wire-model", key = "key", interface = "success", priority = 1 }}]
 
 [route_groups.controlled.pools.direct_client]

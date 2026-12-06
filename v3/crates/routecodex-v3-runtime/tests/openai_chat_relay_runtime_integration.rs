@@ -4324,7 +4324,7 @@ targets = [{ kind = "provider_model", provider = "text", model = "deepseek-v4-fl
     .unwrap()
 }
 
-fn manifest_with_anthropic_hosted_websearch() -> routecodex_v3_config::V3Config05ManifestPublished {
+fn manifest_with_anthropic_function_tool() -> routecodex_v3_config::V3Config05ManifestPublished {
     ensure_openai_chat_relay_test_state_dir();
     compile_v3_config_05_manifest(
         parse_v3_config_02_authoring(
@@ -4347,11 +4347,7 @@ default_model = "MiniMax-M3"
 auth = { type = "api_key", entries = [{ alias = "key1", env = "MM_KEY" }] }
 [providers.mm.models.MiniMax-M3]
 wire_name = "MiniMax-M3"
-capabilities = ["text", "tools", "multimodal", "vision", "web_search"]
-[route_groups.cross_protocol.pools.web_search]
-selection = { strategy = "priority" }
-match = { precedence = 20, required_capabilities = ["web_search"] }
-targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
+capabilities = ["text", "tools"]
 [route_groups.cross_protocol.pools.default]
 selection = { strategy = "priority" }
 targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
@@ -4475,17 +4471,14 @@ fn routing_only_current_turn_image_drives_multimodal() {
 }
 
 #[tokio::test]
-async fn openai_chat_hosted_web_search_tool_use_passes_through_as_chat_tool_calls() {
-    // Provider-owned hosted `web_search` server tool stays transparent to the
-    // client (MEMORY 4241): project it to chat tool_calls instead of treating
-    // it as a local search request.
-    let manifest = manifest_with_anthropic_hosted_websearch();
+async fn openai_chat_anthropic_web_search_function_keeps_its_tool_call() {
+    let manifest = manifest_with_anthropic_function_tool();
     let transport = AnthropicWebSearchWireTransport {
         captured_request: Mutex::new(None),
     };
     let payload = json!({
         "messages": [{"role": "user", "content": "search routecodex"}],
-        "tools": [{"type": "function", "function": {"name": "websearch", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}],
+        "tools": [{"type": "function", "function": {"name": "web_search", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}],
         "stream": false
     });
     let output = execute_v3_openai_chat_relay_runtime(
@@ -4495,16 +4488,16 @@ async fn openai_chat_hosted_web_search_tool_use_passes_through_as_chat_tool_call
             failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
                 "test-server",
                 "test-group",
-                "openai-chat-hosted-web-search",
+                "openai-chat-web-search-function",
             )
             .expect("scope"),
-            request_id: "openai-chat-hosted-web-search-1".into(),
+            request_id: "openai-chat-web-search-function-1".into(),
             payload,
         },
         &transport,
     )
     .await
-    .expect("hosted web_search tool_use must pass through as chat tool_calls");
+    .expect("Anthropic tool_use must pass through as a Chat tool call");
     assert_eq!(output.status, 200);
     let client_response = match output.client_body {
         V3OpenAiChatRelayClientBody::Json(value) => value,
@@ -4512,132 +4505,15 @@ async fn openai_chat_hosted_web_search_tool_use_passes_through_as_chat_tool_call
     };
     let tool_calls = client_response["choices"][0]["message"]["tool_calls"]
         .as_array()
-        .expect("hosted web_search must project to chat tool_calls");
-    assert_eq!(
-        tool_calls[0]["function"]["name"], "web_search",
-        "hosted web_search server tool must be transparent to the client: {client_response}"
-    );
-}
-
-#[tokio::test]
-async fn openai_chat_forwarder_hosted_web_search_tool_use_passes_through_as_chat_tool_calls() {
-    // A forwarder model routes a web_search intent to an Anthropic-wire pool.
-    // The provider-owned hosted `web_search` tool_use must stay transparent and
-    // project to chat tool_calls for client execution (MEMORY 4241).
-    let manifest = compile_v3_config_05_manifest(
-        parse_v3_config_02_authoring(
-            r#"
-version = 3
-[servers.s]
-bind = "127.0.0.1"
-port = 1
-routing_group = "g"
-endpoints = ["openai_chat"]
-[servers.s.execution]
-allowed_modes = ["direct", "relay"]
-allowed_invocation_sources = ["client", "refill", "dry_run"]
-allowed_transports = ["json", "sse"]
-attempt_store = {}
-[providers.mm]
-type = "anthropic"
-base_url = "https://api.minimaxi.com/anthropic"
-default_model = "MiniMax-M3"
-auth = { type = "api_key", entries = [{ alias = "key1", env = "MM_KEY" }] }
-[providers.mm.models."MiniMax-M3"]
-wire_name = "MiniMax-M3"
-capabilities = ["text", "tools", "web_search"]
-[providers.text]
-type = "openai_chat"
-base_url = "http://text.invalid/v1"
-default_model = "plain-model"
-auth = { type = "api_key", entries = [{ alias = "key1", env = "TXT_KEY" }] }
-[providers.text.models.plain-model]
-wire_name = "plain-model"
-capabilities = ["text", "tools"]
-[forwarders."fwd.gpt"]
-model = "gpt-5.5"
-selection = { strategy = "priority" }
-targets = [{ kind = "provider_model", provider = "text", model = "plain-model", key = "key1", priority = 1 }]
-[route_groups.g.pools.web_search]
-selection = { strategy = "priority" }
-match = { precedence = 20, required_capabilities = ["web_search"] }
-targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
-[route_groups.g.pools.default]
-selection = { strategy = "priority" }
-targets = [{ kind = "provider_model", provider = "text", model = "plain-model", key = "key1", priority = 1 }]
-"#,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-
-    struct WsWireTransport;
-    #[async_trait]
-    impl ResponsesTransport for WsWireTransport {
-        async fn send(
-            &self,
-            request: V3Transport13ResponsesHttpRequest,
-        ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
-            Ok(V3ProviderResp14Raw::from_json(
-                request.request_id().to_string(),
-                request.provider_id().to_string(),
-                200,
-                vec![V3ProviderResponseHeader {
-                    name: "content-type".to_string(),
-                    value: b"application/json".to_vec(),
-                }],
-                serde_json::to_vec(&json!({
-                    "id": "msg_ws_1",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": "MiniMax-M3",
-                    "content": [
-                        {"type": "tool_use", "id": "call_ws_1", "name": "web_search",
-                         "input": {"query": "RouteCodex release"}}
-                    ],
-                    "stop_reason": "tool_use",
-                    "usage": {"input_tokens": 11, "output_tokens": 5}
-                }))
-                .unwrap(),
-            ))
-        }
-    }
-
-    let output = execute_v3_openai_chat_relay_runtime(
-        &manifest,
-        V3OpenAiChatRelayRuntimeInput {
-            server_id: "s".into(),
-            failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
-                "test-server",
-                "test-group",
-                "openai-chat-forwarder-hosted-web-search",
-            )
-            .expect("scope"),
-            request_id: "openai-chat-forwarder-hosted-web-search-1".into(),
-            payload: json!({
-                "model": "gpt-5.5",
-                "messages": [{"role": "user", "content": "search the web for RouteCodex release"}],
-                "tools": [{"type": "function", "function": {"name": "websearch",
-                 "description": "Search the web", "parameters": {"type":"object","properties":{}}}}],
-                "stream": false
-            }),
-        },
-        &WsWireTransport,
-    )
-    .await
-    .expect("hosted web_search tool_use must pass through as chat tool_calls");
-    assert_eq!(output.status, 200);
-    let client_response = match output.client_body {
-        V3OpenAiChatRelayClientBody::Json(value) => value,
-        V3OpenAiChatRelayClientBody::Sse(_) => panic!("expected JSON client body"),
-    };
-    let tool_calls = client_response["choices"][0]["message"]["tool_calls"]
-        .as_array()
-        .expect("hosted web_search must project to chat tool_calls");
-    assert_eq!(
-        tool_calls[0]["function"]["name"], "web_search",
-        "hosted web_search server tool must be transparent to the client: {client_response}"
-    );
+        .expect("the declared function must project to Chat tool_calls");
+    assert_eq!(tool_calls.len(), 1);
+    assert_eq!(tool_calls[0]["id"], "call_ws_1");
+    assert_eq!(tool_calls[0]["function"]["name"], "web_search");
+    let arguments: Value =
+        serde_json::from_str(tool_calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments, json!({"query": "routecodex"}));
+    let captured = transport.captured_request.lock().unwrap();
+    assert_eq!(captured.as_ref().unwrap()["tools"][0]["name"], "web_search");
 }
 
 #[tokio::test]
