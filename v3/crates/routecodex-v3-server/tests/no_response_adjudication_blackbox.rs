@@ -99,15 +99,7 @@ async fn e63_review_attempt(
     if recovery {
         bodies.push(e63_review_wire(kind, &recovered, stream));
     }
-    let auth_entries = if recovery {
-        vec![
-            ("first".into(), KEY_ENV.into()),
-            ("second".into(), RECOVERY_KEY_ENV.into()),
-        ]
-    } else {
-        vec![("first".into(), KEY_ENV.into())]
-    };
-    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+    let (endpoint, handle, mut captures, request_heads, shutdown) = start_entry_configured(
         kind,
         process,
         StatusCode::OK,
@@ -119,44 +111,61 @@ async fn e63_review_attempt(
         String::new(),
         EntryOptions {
             attempt_bodies: bodies,
-            auth_entries,
+            same_protocol_recovery_key_env: recovery.then(|| RECOVERY_KEY_ENV.into()),
+            capture_headers: kind == "gemini" && recovery,
             ..EntryOptions::default()
         },
     )
     .await;
     let base = endpoint.trim_end_matches("/v1/responses");
+    let model = if recovery { "router-test" } else { "test.test" };
     let (endpoint, request) = match (native_entry, kind) {
         (true, "gemini") => (
-            format!("{base}/v1beta/models/test.test/generateContent"),
+            format!("{base}/v1beta/models/{model}/generateContent"),
             json!({"contents":[{"role":"user","parts":[{"text":"review-contract"}]}],"stream":stream}),
         ),
         (true, "anthropic") => (
             format!("{base}/v1/messages"),
-            json!({"model":"test.test","max_tokens":128,"messages":[{"role":"user","content":"review-contract"}],"stream":stream}),
+            json!({"model":model,"max_tokens":128,"messages":[{"role":"user","content":"review-contract"}],"stream":stream}),
         ),
         (true, "openai_chat") => (
             format!("{base}/v1/chat/completions"),
-            json!({"model":"test.test","messages":[{"role":"user","content":"review-contract"}],"stream":stream}),
+            json!({"model":model,"messages":[{"role":"user","content":"review-contract"}],"stream":stream}),
         ),
         _ => (
             endpoint,
-            json!({"model":"test.test","input":"review-contract","stream":stream}),
+            json!({"model":model,"input":"review-contract","stream":stream}),
         ),
     };
     let consumed = consume_response(client().post(endpoint).json(&request).send().await).await;
-    let attempts = std::iter::from_fn(|| captures.try_recv().ok()).count();
+    let attempts = drain_attempt_models(&mut captures);
     stop_entry(handle, shutdown).await;
     assert_eq!(
-        attempts,
-        if recovery {
-            2
-        } else if matches!(expected, E63ReviewOutcome::Exhaust) {
-            3
-        } else {
-            1
-        },
+        attempts.len(),
+        if recovery { 2 } else { 1 },
         "{kind}/{process}/{stream}: {consumed:?}"
     );
+    if let Some(mut request_heads) = request_heads {
+        let paths: Vec<_> = std::iter::from_fn(|| request_heads.try_recv().ok())
+            .map(|head| head.path)
+            .collect();
+        let models: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                path.rsplit('/')
+                    .next()
+                    .and_then(|last_segment| last_segment.split_once(':'))
+                    .map(|(model, _)| model)
+            })
+            .collect();
+        assert_eq!(
+            models,
+            [Some("wire-test"), Some("wire-recovery")],
+            "{paths:?}"
+        );
+    } else if recovery {
+        assert_eq!(attempts, ["wire-test", "wire-recovery"]);
+    }
     if matches!(expected, E63ReviewOutcome::Exhaust) {
         assert!(
             consumed.transport_error.is_some(),
@@ -405,9 +414,20 @@ async fn refill_public_chain(
     stream: bool,
     fallback_body: String,
     attempt_bodies: Vec<String>,
-    auth_entries: Vec<(String, String)>,
+    mut auth_entries: Vec<(String, String)>,
     refill_max: Option<u32>,
 ) -> (ConsumedResponse, usize) {
+    let same_protocol_recovery_key_env = if auth_entries.len() == 2 {
+        auth_entries.pop().map(|(_, env)| env)
+    } else {
+        None
+    };
+    let model = if same_protocol_recovery_key_env.is_some() {
+        "router-test"
+    } else {
+        "test.test"
+    };
+    let recovery = same_protocol_recovery_key_env.is_some();
     let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
         "responses",
         process,
@@ -421,6 +441,7 @@ async fn refill_public_chain(
         EntryOptions {
             attempt_bodies,
             auth_entries,
+            same_protocol_recovery_key_env,
             refill_max,
             ..EntryOptions::default()
         },
@@ -430,7 +451,7 @@ async fn refill_public_chain(
         client()
             .post(&endpoint)
             .json(&json!({
-                "model":"test.test",
+                "model":model,
                 "input":"controlled refill regression",
                 "stream":stream
             }))
@@ -438,9 +459,14 @@ async fn refill_public_chain(
             .await,
     )
     .await;
-    let attempts = std::iter::from_fn(|| captures.try_recv().ok()).count();
+    let attempts = drain_attempt_models(&mut captures);
     stop_entry(handle, shutdown).await;
-    (consumed, attempts)
+    if recovery {
+        // The first business success permits a single normal refill on the
+        // replacement Provider. The failed Provider remains excluded.
+        assert_eq!(attempts, ["wire-test", "wire-recovery", "wire-recovery"]);
+    }
+    (consumed, attempts.len())
 }
 
 /// Stable public ID: limit 0 delivers the original governed response exactly
@@ -823,10 +849,7 @@ async fn native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstr
             ..EntryOptions::default()
         };
         if recover {
-            options.auth_entries = vec![
-                ("first".to_owned(), KEY_ENV.to_owned()),
-                ("second".to_owned(), RECOVERY_KEY_ENV.to_owned()),
-            ];
+            options.same_protocol_recovery_key_env = Some(RECOVERY_KEY_ENV.into());
             options.attempt_bodies.push(
                 native_direct_json_frame_response(
                     provider,
@@ -846,16 +869,17 @@ async fn native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstr
         )
         .await;
         let base = endpoint.trim_end_matches("/v1/responses");
+        let model = if recover { "router-test" } else { "test.test" };
         let (path, request) = if provider == "openai_chat" {
             (
                 "/v1/chat/completions",
-                json!({"model":"test.test","stream":false,
+                json!({"model":model,"stream":false,
                 "messages":[{"role":"user","content":"native Direct JSON Frame recovery"}]}),
             )
         } else {
             (
                 "/v1/responses",
-                json!({"model":"test.test","stream":false,
+                json!({"model":model,"stream":false,
                 "input":"native Direct JSON Frame recovery"}),
             )
         };
@@ -868,10 +892,7 @@ async fn native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstr
         )
         .await;
         stop_entry(handle, shutdown).await;
-        let mut attempts = 0;
-        while captures.recv().await.is_some() {
-            attempts += 1;
-        }
+        let attempts = drain_attempt_models(&mut captures);
         let observed = std::fs::read_to_string(&log).unwrap_or_default();
         if log.exists() {
             std::fs::remove_file(log).unwrap();
@@ -897,14 +918,14 @@ async fn native_direct_json_frame_recovery_uses_the_typed_failure_and_real_upstr
             "{provider}: {observed}"
         );
         if recover {
-            assert_eq!(attempts, 2);
+            assert_eq!(attempts, ["wire-test", "wire-recovery"]);
             assert!(consumed.transport_error.is_none(), "{consumed:?}");
             assert!(
                 consumed.body.contains("accepted native replacement JSON"),
                 "{consumed:?}"
             );
         } else {
-            assert_eq!(attempts, 3);
+            assert_eq!(attempts, ["wire-test"]);
             assert!(consumed.transport_error.is_some(), "{consumed:?}");
             assert!(consumed.body.is_empty(), "{consumed:?}");
         }
@@ -1431,8 +1452,8 @@ async fn complete_final_provider_http_502_preserves_status_and_body() {
         }
     }
     assert_eq!(
-        attempts, 3,
-        "a complete upstream HTTP error retries up to 3 attempts on the last candidate before projecting"
+        attempts, 1,
+        "the only Provider's complete HTTP error projects after one attempt"
     );
     std::env::remove_var(KEY_ENV);
 }
@@ -2820,7 +2841,7 @@ async fn issuee63d2f2_chat_provider_reasoning_only_never_completes_empty() {
             !consumed.body.contains("PRIVATE_REASONING_E63"),
             "{consumed:?}"
         );
-        assert_three_attempts(&mut captures, "wire-test").await;
+        assert_one_attempt(&mut captures, "wire-test").await;
     }
     std::env::remove_var(KEY_ENV);
 }
@@ -2852,14 +2873,7 @@ async fn issue0ff6700_run_body(
         } else {
             Vec::new()
         },
-        auth_entries: if recover {
-            vec![
-                ("first".into(), KEY_ENV.into()),
-                ("second".into(), KEY_ENV.into()),
-            ]
-        } else {
-            Vec::new()
-        },
+        same_protocol_recovery_key_env: recover.then(|| KEY_ENV.into()),
         ..EntryOptions::default()
     };
     let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
@@ -2877,11 +2891,11 @@ async fn issue0ff6700_run_body(
     .await;
     let response = client()
         .post(&endpoint)
-        .json(&json!({"model":"test.test","input":"controlled blank final","stream":stream}))
+        .json(&json!({"model":if recover { "router-test" } else { "test.test" },"input":"controlled blank final","stream":stream}))
         .send()
         .await;
     let consumed = consume_response(response).await;
-    let attempts = std::iter::from_fn(|| captures.try_recv().ok()).count();
+    let attempts = drain_attempt_models(&mut captures);
     if !recover {
         let base = endpoint.trim_end_matches("/v1/responses");
         let health: Value = client()
@@ -2910,16 +2924,20 @@ async fn issue0ff6700_run_body(
         );
         assert_eq!(
             std::iter::from_fn(|| captures.try_recv().ok()).count(),
-            3,
-            "new request must reach the same uncooled candidate's failure floor"
+            1,
+            "new request must make its own attempt on the same uncooled Provider"
         );
     }
     stop_entry(handle, shutdown).await;
     std::env::remove_var(KEY_ENV);
     assert_eq!(
-        attempts,
-        if recover { 2 } else { 3 },
-        "whole-attempt candidate count: {consumed:?}"
+        attempts.as_slice(),
+        if recover {
+            &["wire-test", "wire-recovery"][..]
+        } else {
+            &["wire-test"][..]
+        },
+        "whole-attempt Provider order: {consumed:?}"
     );
     assert!(
         !consumed.body.contains("PRIVATE_THOUGHT_0FF"),
@@ -3260,7 +3278,13 @@ async fn issue0ff6700_independent_business_controls_survive() {
     std::env::remove_var(KEY_ENV);
 }
 
+struct CapturedUpstreamHead {
+    auth: String,
+    path: String,
+}
+
 struct ProviderState {
+    final_error_gate: Option<Arc<tokio::sync::Semaphore>>,
     kind: String,
     health_enabled: bool,
     status_override: Option<StatusCode>,
@@ -3272,7 +3296,7 @@ struct ProviderState {
     attempt_bodies: Vec<String>,
     attempts: std::sync::atomic::AtomicUsize,
     attempt_statuses: Vec<StatusCode>,
-    header_captures: Option<mpsc::UnboundedSender<String>>,
+    header_captures: Option<mpsc::UnboundedSender<CapturedUpstreamHead>>,
     live_forward: Option<LiveForward>,
     hold_attempt_open: bool,
 }
@@ -3374,7 +3398,7 @@ async fn anthropic_relay_explicit_error_and_missing_stop_break_transport_without
         .await;
         let client = client();
         assert_incomplete_transport(post_request(&client, &endpoint, "test.test").await).await;
-        assert_three_attempts(&mut captures, "wire-test").await;
+        assert_one_attempt(&mut captures, "wire-test").await;
         let independent =
             successful_body(post_request(&client, &endpoint, "independent.test").await).await;
         let independent_events = events(&independent);
@@ -3478,7 +3502,7 @@ mod empty_attempt_adjudication_blackbox {
             .await;
             assert_incomplete_transport(post_request(&client(), &endpoint, "test.test").await)
                 .await;
-            assert_three_attempts(&mut captures, "wire-test").await;
+            assert_one_attempt(&mut captures, "wire-test").await;
             let body =
                 successful_body(post_request(&client(), &endpoint, "independent.test").await).await;
             stop_entry(handle, shutdown).await;
@@ -3504,10 +3528,7 @@ mod empty_attempt_adjudication_blackbox {
         let recovered = text_response("second candidate after null");
         let options = EntryOptions {
             attempt_bodies: vec!["null".to_owned(), recovered.to_string()],
-            auth_entries: vec![
-                ("first-key".to_owned(), KEY_ENV.to_owned()),
-                ("second-key".to_owned(), RECOVERY_KEY_ENV.to_owned()),
-            ],
+            same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
             capture_headers: true,
             ..EntryOptions::default()
         };
@@ -3523,7 +3544,7 @@ mod empty_attempt_adjudication_blackbox {
         let consumed = consume_response(
             client()
                 .post(endpoint)
-                .json(&json!({"model":"test.test","input":"continue","stream":false}))
+                .json(&json!({"model":"router-test","input":"continue","stream":false}))
                 .send()
                 .await,
         )
@@ -3535,14 +3556,16 @@ mod empty_attempt_adjudication_blackbox {
         let mut headers = headers.unwrap();
         let first_key = headers
             .try_recv()
-            .expect("first candidate received the request");
+            .expect("first candidate received the request")
+            .auth;
         let second_key = headers
             .try_recv()
-            .expect("next candidate received the request");
+            .expect("next candidate received the request")
+            .auth;
         assert_ne!(first_key, second_key);
         assert!(headers.try_recv().is_err());
         assert_eq!(captures.try_recv().unwrap()["model"], "wire-test");
-        assert_eq!(captures.try_recv().unwrap()["model"], "wire-test");
+        assert_eq!(captures.try_recv().unwrap()["model"], "wire-recovery");
         assert!(captures.try_recv().is_err());
         assert!(consumed.transport_error.is_none(), "{consumed:?}");
         let payload: Value = serde_json::from_str(&consumed.body).unwrap();
@@ -3634,7 +3657,7 @@ async fn anthropic_relay_empty_success_is_internal_502_not_normal_completion() {
         "EMPTY_SUCCESS client status={:?} version={:?} transport_error={:?} body={:?}",
         consumed.status, consumed.version, consumed.transport_error, consumed.body
     );
-    assert_three_attempts(&mut captures, "wire-test").await;
+    assert_one_attempt(&mut captures, "wire-test").await;
     stop_entry(handle, shutdown).await;
     assert!(
         consumed.transport_error.is_some(),
@@ -3655,9 +3678,8 @@ async fn anthropic_relay_empty_success_is_internal_502_not_normal_completion() {
     std::env::remove_var(KEY_ENV);
 }
 
-/// Stable RED ID: one selected target expands its two auth aliases into two
-/// candidates. An empty first attempt must enter the internal 502 path and the
-/// healthy second candidate must deliver its business content to the client.
+/// An empty first attempt must enter the internal 502 path. The next Provider
+/// in the same route must deliver its business content to the client.
 #[tokio::test]
 async fn anthropic_relay_empty_attempt_reselects_healthy_within_target_candidate() {
     let _guard = TEST_LOCK.lock().await;
@@ -3669,10 +3691,8 @@ async fn anthropic_relay_empty_attempt_reselects_healthy_within_target_candidate
             anthropic_empty_success_sse("msg_empty_first"),
             anthropic_text_sse("msg_healthy_second", "healthy candidate recovered"),
         ],
-        auth_entries: vec![
-            ("key-a".to_string(), "V3_NO_RESPONSE_TEST_KEY_A".to_string()),
-            ("key-b".to_string(), "V3_NO_RESPONSE_TEST_KEY_B".to_string()),
-        ],
+        auth_entries: vec![("key-a".to_string(), "V3_NO_RESPONSE_TEST_KEY_A".to_string())],
+        same_protocol_recovery_key_env: Some("V3_NO_RESPONSE_TEST_KEY_B".into()),
         pin_key: None,
         capture_headers: true,
         ..EntryOptions::default()
@@ -3687,12 +3707,13 @@ async fn anthropic_relay_empty_attempt_reselects_healthy_within_target_candidate
     )
     .await;
     let mut headers = headers.expect("recovery fixture must capture provider auth headers");
-    let consumed = consume_response(post_request(&client(), &endpoint, "test.test").await).await;
+    let consumed = consume_response(post_request(&client(), &endpoint, "router-test").await).await;
     let capture_count = captures.len();
     let first_auth = headers
         .try_recv()
-        .expect("first provider auth header captured");
-    let second_auth = headers.try_recv().ok();
+        .expect("first provider auth header captured")
+        .auth;
+    let second_auth = headers.try_recv().ok().map(|head| head.auth);
     let first_request = captures.try_recv().ok();
     let second_request = captures.try_recv().ok();
     let extra_request = captures.try_recv().ok();
@@ -3714,18 +3735,18 @@ async fn anthropic_relay_empty_attempt_reselects_healthy_within_target_candidate
         "the recovered request must not end in a transport error: {:?}",
         consumed.body
     );
-    let second_auth = second_auth.expect("a second within-target candidate attempt must occur");
+    let second_auth = second_auth.expect("the healthy Provider must receive an attempt");
     assert_ne!(
         first_auth, second_auth,
-        "recovery must use the other auth key of the same selected target"
+        "recovery must use the second Provider's credentials"
     );
     let first_request = first_request.expect("first provider request captured");
     let second_request = second_request.expect("second provider request captured");
     assert_eq!(first_request["model"], "wire-test");
-    assert_eq!(second_request["model"], "wire-test");
+    assert_eq!(second_request["model"], "wire-recovery");
     assert!(
         extra_request.is_none(),
-        "exactly two within-target attempts are expected"
+        "each Provider must receive exactly one attempt"
     );
     std::env::remove_var("V3_NO_RESPONSE_TEST_KEY_A");
     std::env::remove_var("V3_NO_RESPONSE_TEST_KEY_B");
@@ -3881,7 +3902,7 @@ async fn gemini_relay_json_projection_preserves_opaque_fields_and_tool_arguments
 }
 
 /// 5338ac6: the first complete attempt becomes empty only after memory stripping.
-/// A legal closeout must not commit that attempt instead of trying the next key.
+/// A legal closeout must not commit that attempt before trying the next Provider.
 #[tokio::test]
 async fn direct_sse_memory_only_reselects_before_client_commit() {
     let _guard = TEST_LOCK.lock().await;
@@ -3897,10 +3918,7 @@ async fn direct_sse_memory_only_reselects_before_client_commit() {
             ),
             response_sse(&text_response("Recovered visible answer.")),
         ],
-        auth_entries: vec![
-            ("first".into(), KEY_ENV.into()),
-            ("second".into(), KEY_ENV.into()),
-        ],
+        same_protocol_recovery_key_env: Some(KEY_ENV.into()),
         ..EntryOptions::default()
     };
     let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
@@ -3912,7 +3930,7 @@ async fn direct_sse_memory_only_reselects_before_client_commit() {
         options,
     )
     .await;
-    let consumed = consume_response(post_request(&client(), &endpoint, "test.test").await).await;
+    let consumed = consume_response(post_request(&client(), &endpoint, "router-test").await).await;
     let attempts = std::iter::from_fn(|| captures.try_recv().ok()).collect::<Vec<_>>();
     stop_entry(handle, shutdown).await;
     assert!(
@@ -3924,9 +3942,8 @@ async fn direct_sse_memory_only_reselects_before_client_commit() {
         "recovered transport must complete: {consumed:?}"
     );
     assert_eq!(attempts.len(), 2, "must try the second eligible candidate");
-    assert!(attempts
-        .iter()
-        .all(|request| request["model"] == "wire-test"));
+    assert_eq!(attempts[0]["model"], "wire-test");
+    assert_eq!(attempts[1]["model"], "wire-recovery");
     assert!(
         !consumed.body.contains("\"memory\"") && !consumed.body.contains("provider_response_empty"),
         "internal content must not reach client: {consumed:?}"
@@ -3955,7 +3972,7 @@ async fn direct_sse_memory_only_exhaustion_interrupts_transport() {
     )
     .await;
     let consumed = consume_response(post_request(&client(), &endpoint, "test.test").await).await;
-    assert_three_attempts(&mut captures, "wire-test").await;
+    assert_one_attempt(&mut captures, "wire-test").await;
     stop_entry(handle, shutdown).await;
     assert!(
         consumed.transport_error.is_some(),
@@ -4157,14 +4174,7 @@ async fn direct_sse_memory_item_part_sequences_never_authorize_completion() {
             } else {
                 Vec::new()
             },
-            auth_entries: if recover {
-                vec![
-                    ("first".into(), KEY_ENV.into()),
-                    ("second".into(), KEY_ENV.into()),
-                ]
-            } else {
-                Vec::new()
-            },
+            same_protocol_recovery_key_env: recover.then(|| KEY_ENV.into()),
             ..EntryOptions::default()
         };
         let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
@@ -4176,10 +4186,10 @@ async fn direct_sse_memory_item_part_sequences_never_authorize_completion() {
             options,
         )
         .await;
-        let consumed =
-            consume_response(post_request(&client(), &endpoint, "test.test").await).await;
+        let model = if recover { "router-test" } else { "test.test" };
+        let consumed = consume_response(post_request(&client(), &endpoint, model).await).await;
         if recover {
-            let attempts = std::iter::from_fn(|| captures.try_recv().ok()).collect::<Vec<_>>();
+            let attempts = drain_attempt_models(&mut captures);
             stop_entry(handle, shutdown).await;
             assert!(
                 consumed.body.contains("Recovered visible answer."),
@@ -4190,16 +4200,16 @@ async fn direct_sse_memory_item_part_sequences_never_authorize_completion() {
                 "{exit}: recovered transport must complete: {consumed:?}"
             );
             assert_eq!(
-                attempts.len(),
-                2,
-                "{exit}: second eligible candidate must be tried"
+                attempts,
+                ["wire-test", "wire-recovery"],
+                "{exit}: each of the two Providers must receive one ordered attempt"
             );
             assert!(
                 !consumed.body.contains("msg_memory_item_guard"),
                 "{exit}: memory-only attempt must not commit: {consumed:?}"
             );
         } else {
-            assert_three_attempts(&mut captures, "wire-test").await;
+            assert_one_attempt(&mut captures, "wire-test").await;
             stop_entry(handle, shutdown).await;
             assert!(
                 consumed.transport_error.is_some(),
@@ -6135,7 +6145,10 @@ async fn controlled_upstream(
             })
             .collect::<Vec<_>>()
             .join("; ");
-        let _ = header_captures.send(auth);
+        let _ = header_captures.send(CapturedUpstreamHead {
+            auth,
+            path: parts.uri.path().to_owned(),
+        });
     }
     if !state.attempt_bodies.is_empty() {
         let attempt = state
@@ -6279,6 +6292,9 @@ async fn controlled_upstream(
             .header("content-type", "text/event-stream")
             .body(Body::from(response_sse(&text_response("independent ok"))))
             .unwrap();
+    }
+    if let Some(gate) = &state.final_error_gate {
+        drop(gate.acquire().await);
     }
     Response::builder()
         .status(state.status)
@@ -6433,6 +6449,8 @@ async fn consume_response(result: Result<reqwest::Response, reqwest::Error>) -> 
 }
 
 struct EntryOptions {
+    final_error_gate: Option<Arc<tokio::sync::Semaphore>>,
+    same_protocol_recovery_key_env: Option<String>,
     capture_client_response: bool,
     memory_project_root: Option<std::path::PathBuf>,
     health_enabled: bool,
@@ -6463,6 +6481,8 @@ struct EntryOptions {
 impl Default for EntryOptions {
     fn default() -> Self {
         Self {
+            final_error_gate: None,
+            same_protocol_recovery_key_env: None,
             capture_client_response: false,
             memory_project_root: None,
             health_enabled: false,
@@ -6579,10 +6599,12 @@ async fn start_entry_configured(
     String,
     V3ServerAggregateHandle,
     mpsc::UnboundedReceiver<Value>,
-    Option<mpsc::UnboundedReceiver<String>>,
+    Option<mpsc::UnboundedReceiver<CapturedUpstreamHead>>,
     oneshot::Sender<()>,
 ) {
     let EntryOptions {
+        final_error_gate,
+        same_protocol_recovery_key_env,
         capture_client_response,
         memory_project_root,
         health_enabled,
@@ -6608,7 +6630,7 @@ async fn start_entry_configured(
         .expect("public regression requires loopback sockets");
     let upstream_addr = upstream.local_addr().unwrap();
     let (captures_tx, captures_rx) = mpsc::unbounded_channel();
-    let (header_tx, header_rx) = mpsc::unbounded_channel::<String>();
+    let (header_tx, header_rx) = mpsc::unbounded_channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let app = Router::new()
         .route("/v1/responses", post(controlled_upstream))
@@ -6616,6 +6638,7 @@ async fn start_entry_configured(
         .route("/v1/messages", post(controlled_upstream))
         .fallback(post(controlled_upstream))
         .with_state(Arc::new(ProviderState {
+            final_error_gate,
             kind: kind.to_string(),
             health_enabled,
             status_override,
@@ -6689,6 +6712,29 @@ async fn start_entry_configured(
     } else {
         format!("http://{upstream_addr}/v1")
     };
+    let recovery = same_protocol_recovery_key_env
+        .as_deref()
+        .map(|key_env| {
+            format!(
+                r#"
+[providers.recovery]
+type = "{kind}"
+base_url = "{provider_base_url}"
+default_model = "{model_key}"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "{key_env}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+responses = {{ process = "{process}", streaming = "always" }}
+{compatibility}
+[providers.recovery.models."{model_key}"]
+wire_name = "wire-recovery"
+capabilities = ["text", "tools", "vision"]
+supports_streaming = true
+max_tokens = 4096
+max_context_tokens = 128000
+"#
+            )
+        })
+        .unwrap_or_default();
     let source = format!(
         r#"
 version = 3
@@ -6726,6 +6772,7 @@ responses = {{ process = "direct", streaming = "always" }}
 wire_name = "wire-independent"
 capabilities = ["text", "tools"]
 supports_streaming = true
+{recovery}
 [route_groups.default.pools.default]
 selection = {{ strategy = "priority" }}
 targets = [{{ kind = "provider_model", provider = "test", model = "{model_key}"{target_key}, priority = 1 }}]
@@ -6743,7 +6790,7 @@ targets = [{{ kind = "provider_model", provider = "test", model = "{model_key}"{
                 .attempt_max_frames = limit;
         }
     }
-    if two_provider_route {
+    if two_provider_route || same_protocol_recovery_key_env.is_some() {
         let pool = manifest
             .route_groups
             .get_mut("default")
@@ -6753,7 +6800,14 @@ targets = [{{ kind = "provider_model", provider = "test", model = "{model_key}"{
             .unwrap();
         pool.targets[0].priority = Some(10);
         let mut second = pool.targets[0].clone();
-        second.provider = Some("independent".into());
+        second.provider = Some(
+            if same_protocol_recovery_key_env.is_some() {
+                "recovery"
+            } else {
+                "independent"
+            }
+            .into(),
+        );
         second.key = Some("key".into());
         second.priority = Some(1);
         pool.targets.push(second);
@@ -7033,7 +7087,7 @@ async fn b878f6c_gemini_filtering_json_sse_preserves_terminal_without_reselectio
                     business_attempts += 1;
                 }
             }
-            assert_eq!(business_attempts, if reason == "STOP" { 3 } else { 1 });
+            assert_eq!(business_attempts, 1);
         }
     }
     for feedback in [
@@ -7217,7 +7271,7 @@ async fn b878f6c_gemini_relay_filtering_candidate_without_content_preserves_term
                 business_attempts += 1;
             }
         }
-        assert_eq!(business_attempts, 3);
+        assert_eq!(business_attempts, 1);
     }
     std::env::remove_var(KEY_ENV);
 }
@@ -7342,7 +7396,7 @@ async fn b878f6c_compact_responses_message_fields_are_business_content() {
                 attempts += 1;
             }
         }
-        assert_eq!(attempts, 3);
+        assert_eq!(attempts, 1);
     }
     std::env::remove_var(KEY_ENV);
 }
@@ -7604,33 +7658,25 @@ async fn duplicate_tool_ids_preserve_both_calls_across_public_entries() {
     std::env::remove_var(KEY_ENV);
 }
 
-async fn assert_n_attempts(
-    captures: &mut mpsc::UnboundedReceiver<Value>,
-    wire_model: &str,
-    expected: usize,
-) {
-    for _ in 0..expected {
-        let request = tokio::time::timeout(Duration::from_secs(2), captures.recv())
-            .await
-            .expect("real upstream attempt")
-            .unwrap();
-        assert_eq!(request["model"], wire_model);
-    }
+async fn assert_one_attempt(captures: &mut mpsc::UnboundedReceiver<Value>, wire_model: &str) {
+    let request = tokio::time::timeout(Duration::from_secs(2), captures.recv())
+        .await
+        .expect("real upstream attempt")
+        .unwrap();
+    assert_eq!(request["model"], wire_model);
     assert!(
         matches!(
             captures.try_recv(),
             Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
         ),
-        "expected exactly {expected} upstream attempt(s) per request"
+        "expected exactly one upstream attempt per request"
     );
 }
 
-async fn assert_one_attempt(captures: &mut mpsc::UnboundedReceiver<Value>, wire_model: &str) {
-    assert_n_attempts(captures, wire_model, 1).await;
-}
-
-async fn assert_three_attempts(captures: &mut mpsc::UnboundedReceiver<Value>, wire_model: &str) {
-    assert_n_attempts(captures, wire_model, 3).await;
+fn drain_attempt_models(captures: &mut mpsc::UnboundedReceiver<Value>) -> Vec<String> {
+    std::iter::from_fn(|| captures.try_recv().ok())
+        .map(|request| request["model"].as_str().unwrap_or_default().to_owned())
+        .collect()
 }
 
 /// Stable public regression: both mixed calls sharing an ID must survive
@@ -8079,7 +8125,7 @@ async fn responses_wire_representation_survives_chat_and_anthropic_entries() {
                         )
                         .await;
                         stop_entry(handle, shutdown).await;
-                        assert_three_attempts(&mut captures, "wire-test").await;
+                        assert_one_attempt(&mut captures, "wire-test").await;
                         continue;
                     }
                     let (content_type, body) =
@@ -8641,7 +8687,7 @@ async fn anthropic_refusal_details_survive_json_and_sse_public_entries() {
                                 )
                                 .await;
                                 stop_entry(handle, shutdown).await;
-                                assert_three_attempts(&mut captures, "wire-test").await;
+                                assert_one_attempt(&mut captures, "wire-test").await;
                                 continue;
                             }
                             let (content_type, body) = successful_transfer(
@@ -10849,14 +10895,36 @@ async fn final_http_errors_project_and_native_sse_errors_break_transport() {
             ));
         }
         for (status, content_type, upstream) in failures {
-            let (endpoint, handle, mut captures, shutdown) =
-                start_entry(kind, process, status, content_type, upstream.clone()).await;
+            let final_error_gate =
+                (!status.is_success()).then(|| Arc::new(tokio::sync::Semaphore::new(0)));
+            let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+                kind,
+                process,
+                status,
+                content_type,
+                upstream.clone(),
+                EntryOptions {
+                    final_error_gate: final_error_gate.clone(),
+                    ..EntryOptions::default()
+                },
+            )
+            .await;
             let client = client();
-            let outcome = post_request(&client, &endpoint, "test.test").await;
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                post_request(&client, &endpoint, "test.test"),
+            )
+            .await;
+            // Release the complete upstream error after the streaming client accepts its head.
+            if let Some(gate) = final_error_gate {
+                gate.close();
+            }
+            let outcome = outcome.expect("the admitted request must receive its SSE head promptly");
             if status.is_success() {
                 assert_incomplete_transport(outcome).await;
             } else {
                 let consumed = consume_response(outcome).await;
+                assert_eq!(consumed.status, Some(StatusCode::OK), "{consumed:?}");
                 assert!(consumed.transport_error.is_none(), "{consumed:?}");
                 let expected: Value = serde_json::from_str(&upstream).unwrap();
                 let payloads = events(&consumed.body);
@@ -10867,7 +10935,7 @@ async fn final_http_errors_project_and_native_sse_errors_break_transport() {
                     "{consumed:?}"
                 );
             }
-            assert_three_attempts(&mut captures, "wire-test").await;
+            assert_one_attempt(&mut captures, "wire-test").await;
             let body =
                 successful_body(post_request(&client, &endpoint, "independent.test").await).await;
             stop_entry(handle, shutdown).await;
@@ -10934,8 +11002,8 @@ fn attempt_wire(content_type: &str, text: &str, closeout: bool) -> String {
     }
 }
 
-fn assert_provider_declares_exec_command(request: &Value) {
-    assert_eq!(request["model"], "wire-test", "{request}");
+fn assert_provider_declares_exec_command(request: &Value, model: &str) {
+    assert_eq!(request["model"], model, "{request}");
     let tools = request["tools"]
         .as_array()
         .expect("provider-bound Responses request must carry tools");
@@ -11032,21 +11100,16 @@ async fn assert_markup_recovery(
     forbidden: &[&str],
     red_id: &str,
 ) {
-    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret-b");
     for (content_type, closeout) in [("application/json", false), ("text/event-stream", true)] {
         let options = EntryOptions {
             attempt_bodies: vec![
                 attempt_wire(content_type, first_text, closeout),
                 attempt_wire(content_type, recovered_text, closeout),
             ],
-            auth_entries: vec![
-                ("first-key".to_string(), KEY_ENV.to_string()),
-                ("second-key".to_string(), RECOVERY_KEY_ENV.to_string()),
-            ],
-            capture_headers: true,
+            two_provider_route: true,
             ..EntryOptions::default()
         };
-        let (endpoint, handle, mut captures, headers, shutdown) = start_entry_configured(
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
             "responses",
             mode,
             StatusCode::OK,
@@ -11055,26 +11118,19 @@ async fn assert_markup_recovery(
             options,
         )
         .await;
-        let mut headers = headers.expect("recovery fixture must capture provider auth headers");
         let consumed =
-            consume_response(post_exec_command_request(&client(), &endpoint, "test.test").await)
+            consume_response(post_exec_command_request(&client(), &endpoint, "router-test").await)
                 .await;
         let first = recv_attempt(&mut captures).await;
         let second = recv_attempt(&mut captures).await;
         let third = captures.try_recv().ok();
-        let first_auth = headers.try_recv().expect("first candidate auth captured");
-        let second_auth = headers.try_recv().expect("second candidate auth captured");
         stop_entry(handle, shutdown).await;
 
-        assert_provider_declares_exec_command(&first);
-        assert_provider_declares_exec_command(&second);
+        assert_provider_declares_exec_command(&first, "wire-test");
+        assert_provider_declares_exec_command(&second, "wire-independent");
         assert!(
             third.is_none(),
             "{red_id} {content_type}: exactly two eligible attempts: {third:?}"
-        );
-        assert_ne!(
-            first_auth, second_auth,
-            "{red_id} {content_type}: the second attempt must use the next eligible key"
         );
         assert!(
             consumed.transport_error.is_none(),
@@ -11093,7 +11149,6 @@ async fn assert_markup_recovery(
         assert_no_native_or_attempted_tool(&consumed.body);
         assert_no_error_payload(&consumed.body);
     }
-    std::env::remove_var(RECOVERY_KEY_ENV);
 }
 
 /// Stable RED public ID (JSON + SSE upstream): recognized unharvestable tool
@@ -11143,10 +11198,7 @@ async fn assert_chat_json_governance_failure(
             ..EntryOptions::default()
         };
         if recovery {
-            options.auth_entries = vec![
-                ("first".into(), KEY_ENV.into()),
-                ("second".into(), RECOVERY_KEY_ENV.into()),
-            ];
+            options.same_protocol_recovery_key_env = Some(RECOVERY_KEY_ENV.into());
             options.attempt_bodies.push(if streaming {
                 response_sse(&text_response("CHAT_GOVERNANCE_RECOVERED"))
             } else {
@@ -11167,18 +11219,23 @@ async fn assert_chat_json_governance_failure(
         )
         .await;
         let base = endpoint.trim_end_matches("/v1/responses");
+        let model = if recovery { "router-test" } else { "test.test" };
         let (path, request) = match entry {
             "anthropic" => (
                 "/v1/messages",
-                json!({"model":"test.test","max_tokens":64,"messages":[{"role":"user","content":"Chat review fixture"}],"stream":false}),
+                json!({"model":model,"max_tokens":64,"messages":[{"role":"user","content":"Chat review fixture"}],"stream":false}),
             ),
             "gemini" => (
-                "/v1beta/models/test.test/generateContent",
+                if recovery {
+                    "/v1beta/models/router-test/generateContent"
+                } else {
+                    "/v1beta/models/test.test/generateContent"
+                },
                 json!({"contents":[{"role":"user","parts":[{"text":"Chat review fixture"}]}]}),
             ),
             _ => (
                 "/v1/chat/completions",
-                json!({"model":"test.test","messages":[{"role":"user","content":"Chat review fixture"}],"stream":streaming}),
+                json!({"model":model,"messages":[{"role":"user","content":"Chat review fixture"}],"stream":streaming}),
             ),
         };
         let consumed = consume_response(
@@ -11218,13 +11275,22 @@ async fn assert_chat_json_governance_failure(
                 "markup failure must be health neutral: {health}"
             );
         }
-        let mut attempts = 0;
+        let mut models = Vec::new();
         while let Some(capture) = captures.recv().await {
-            if capture.to_string().contains("Chat review fixture") {
-                attempts += 1;
-            }
+            assert!(
+                capture.to_string().contains("Chat review fixture"),
+                "{capture}"
+            );
+            models.push(capture["model"].clone());
         }
-        assert_eq!(attempts, if recovery { 2 } else { 3 });
+        assert_eq!(
+            models,
+            if recovery {
+                vec![json!("wire-test"), json!("wire-recovery")]
+            } else {
+                vec![json!("wire-test")]
+            }
+        );
         if markup && recovery {
             let observed = std::fs::read_to_string(&log).unwrap();
             assert!(
@@ -11336,10 +11402,7 @@ async fn relay_chat_frame_fault_keeps_upstream_status_and_hides_failed_attempt()
         EntryOptions {
             health_enabled: true,
             execution_mode: Some("relay".into()),
-            auth_entries: vec![
-                ("first".into(), KEY_ENV.into()),
-                ("second".into(), RECOVERY_KEY_ENV.into()),
-            ],
+            same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
             attempt_bodies: vec![
                 attempt(first_id, "private staged Relay frame"),
                 attempt(
@@ -11354,7 +11417,7 @@ async fn relay_chat_frame_fault_keeps_upstream_status_and_hides_failed_attempt()
     let base = endpoint.trim_end_matches("/v1/responses");
     let response = client()
         .post(format!("{base}/v1/chat/completions"))
-        .json(&json!({"model":"test.test","stream":true,
+        .json(&json!({"model":"router-test","stream":true,
             "messages":[{"role":"user","content":"controlled Relay Frame fault"}]}))
         .send()
         .await;
@@ -11369,16 +11432,13 @@ async fn relay_chat_frame_fault_keeps_upstream_status_and_hides_failed_attempt()
         .await
         .unwrap();
     stop_entry(handle, shutdown).await;
-    let mut attempts = 0;
-    while captures.recv().await.is_some() {
-        attempts += 1;
-    }
+    let models = drain_attempt_models(&mut captures);
     let observed = std::fs::read_to_string(&log).unwrap();
     std::fs::remove_file(log).unwrap();
     std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
     std::env::remove_var(KEY_ENV);
     std::env::remove_var(RECOVERY_KEY_ENV);
-    assert_eq!(attempts, 2);
+    assert_eq!(models, ["wire-test", "wire-recovery"]);
     assert!(body.contains("visible replacement Relay frame"), "{body}");
     assert!(!body.contains("private staged Relay frame"), "{body}");
     assert_eq!(body.matches("[DONE]").count(), 1, "{body}");
@@ -11433,10 +11493,7 @@ async fn relay_anthropic_frame_budget_recovers_without_committing_failed_attempt
             },
             String::new(),
             EntryOptions {
-                auth_entries: vec![
-                    ("first".into(), KEY_ENV.into()),
-                    ("second".into(), RECOVERY_KEY_ENV.into()),
-                ],
+                same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
                 attempt_bodies: vec![
                     body(rejected),
                     body(text_response("visible replacement Anthropic text")),
@@ -11450,7 +11507,7 @@ async fn relay_anthropic_frame_budget_recovers_without_committing_failed_attempt
         let response = client()
             .post(format!("{base}/v1/messages"))
             .json(&json!({
-                "model": "test.test",
+                "model": "router-test",
                 "max_tokens": 64,
                 "stream": true,
                 "messages": [{"role": "user", "content": "controlled Anthropic Frame budget"}],
@@ -11475,16 +11532,17 @@ async fn relay_anthropic_frame_budget_recovers_without_committing_failed_attempt
             .expect("client response sample for the isolated Anthropic Relay request");
         let sample: Value = serde_json::from_slice(&std::fs::read(sample_path).unwrap()).unwrap();
         stop_entry(handle, shutdown).await;
-        let mut attempts = 0;
-        while captures.recv().await.is_some() {
-            attempts += 1;
-        }
+        let models = drain_attempt_models(&mut captures);
         let observed = std::fs::read_to_string(&log).unwrap_or_default();
         if log.exists() {
             std::fs::remove_file(log).unwrap();
         }
         std::env::remove_var("V3_NO_RESPONSE_TEST_LOG_FILE");
-        assert_eq!(attempts, 2, "{consumed:?}\n{observed}");
+        assert_eq!(
+            models,
+            ["wire-test", "wire-recovery"],
+            "{consumed:?}\n{observed}"
+        );
         assert!(consumed.transport_error.is_none(), "{consumed:?}");
         let body = consumed.body;
         assert!(
@@ -11769,10 +11827,7 @@ async fn assert_direct_chat_folded_json_recovers(
         "text/event-stream",
         String::new(),
         EntryOptions {
-            auth_entries: vec![
-                ("first".into(), KEY_ENV.into()),
-                ("second".into(), RECOVERY_KEY_ENV.into()),
-            ],
+            same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
             attempt_bodies: vec![
                 attempt(first_id, rejected, terminal),
                 attempt(
@@ -11789,7 +11844,7 @@ async fn assert_direct_chat_folded_json_recovers(
     let base = endpoint.trim_end_matches("/v1/responses");
     let response = client()
         .post(format!("{base}/v1/chat/completions"))
-        .json(&json!({"model":"test.test","stream":false,
+        .json(&json!({"model":"router-test","stream":false,
             "messages":[{"role":"user","content":"recover folded JSON"}]}))
         .send()
         .await;
@@ -11817,9 +11872,10 @@ async fn assert_direct_chat_folded_json_recovers(
         consumed.transport_error
     );
     let body = consumed.body;
-    for _ in 0..2 {
+    for model in ["wire-test", "wire-recovery"] {
         let wire = captures.recv().await.expect("routed provider attempt");
         assert_eq!(wire["stream"], true, "{wire}");
+        assert_eq!(wire["model"], model, "{wire}");
     }
     assert!(captures.recv().await.is_none());
     assert!(media.contains("application/json"), "{media}");
@@ -11866,10 +11922,7 @@ async fn issuee63d2f2_chat_sse_fragmented_orphan_recovers_or_terminates() {
             ..EntryOptions::default()
         };
         if recovery {
-            options.auth_entries = vec![
-                ("first".into(), KEY_ENV.into()),
-                ("second".into(), RECOVERY_KEY_ENV.into()),
-            ];
+            options.same_protocol_recovery_key_env = Some(RECOVERY_KEY_ENV.into());
             options
                 .attempt_bodies
                 .push(response_sse(&text_response("CHAT_FRAGMENTED_RECOVERED")));
@@ -11888,7 +11941,7 @@ async fn issuee63d2f2_chat_sse_fragmented_orphan_recovers_or_terminates() {
             client()
                 .post(format!("{base}/v1/chat/completions"))
                 .json(&json!({
-                    "model": "test.test",
+                    "model": if recovery { "router-test" } else { "test.test" },
                     "messages": [{"role": "user", "content": "fragmented orphan"}],
                     "stream": true
                 }))
@@ -11931,13 +11984,22 @@ async fn issuee63d2f2_chat_sse_fragmented_orphan_recovers_or_terminates() {
             health["entries"].as_array().unwrap().is_empty(),
             "the fragmented orphan is a health-neutral response-governance failure: {health}"
         );
-        let mut attempts = 0;
+        let mut models = Vec::new();
         while let Some(capture) = captures.recv().await {
-            if capture.to_string().contains("fragmented orphan") {
-                attempts += 1;
-            }
+            assert!(
+                capture.to_string().contains("fragmented orphan"),
+                "{capture}"
+            );
+            models.push(capture["model"].clone());
         }
-        assert_eq!(attempts, if recovery { 2 } else { 3 });
+        assert_eq!(
+            models,
+            if recovery {
+                vec![json!("wire-test"), json!("wire-recovery")]
+            } else {
+                vec![json!("wire-test")]
+            }
+        );
         if recovery {
             let observed = std::fs::read_to_string(&log).unwrap();
             assert!(
@@ -12520,47 +12582,34 @@ async fn responses_direct_sole_dsml_label_recovers_empty_attempt_json_and_sse() 
 async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
     let _guard = TEST_LOCK.lock().await;
     std::env::set_var(KEY_ENV, "controlled-secret");
-    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret-b");
     const MARKUP: &str = "must-never-be-delivered\n<|DSML|tool_calls>\n<|exec_command\">";
     for (content_type, closeout) in [("application/json", false), ("text/event-stream", false)] {
+        let failed_wire = attempt_wire(content_type, MARKUP, closeout);
         let options = EntryOptions {
-            auth_entries: vec![
-                ("first-key".to_string(), KEY_ENV.to_string()),
-                ("second-key".to_string(), RECOVERY_KEY_ENV.to_string()),
-            ],
-            capture_headers: true,
+            two_provider_route: true,
+            attempt_bodies: vec![failed_wire.clone(), failed_wire],
             ..EntryOptions::default()
         };
-        let (endpoint, handle, mut captures, headers, shutdown) = start_entry_configured(
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
             "responses",
             "direct",
             StatusCode::OK,
             content_type,
-            attempt_wire(content_type, MARKUP, closeout),
+            attempt_wire(content_type, "independent ok", true),
             options,
         )
         .await;
-        let mut headers = headers.expect("exhaustion fixture must capture provider auth headers");
         let consumed =
-            consume_response(post_exec_command_request(&client(), &endpoint, "test.test").await)
+            consume_response(post_exec_command_request(&client(), &endpoint, "router-test").await)
                 .await;
         let first = recv_attempt(&mut captures).await;
         let second = recv_attempt(&mut captures).await;
-        for _ in 0..4 {
-            assert_provider_declares_exec_command(&recv_attempt(&mut captures).await);
-        }
         let extra = captures.try_recv().ok();
-        let first_auth = headers.try_recv().expect("first candidate auth captured");
-        let second_auth = headers.try_recv().expect("second candidate auth captured");
-        assert_provider_declares_exec_command(&first);
-        assert_provider_declares_exec_command(&second);
+        assert_provider_declares_exec_command(&first, "wire-test");
+        assert_provider_declares_exec_command(&second, "wire-independent");
         assert!(
             extra.is_none(),
-            "{content_type}: exactly three failures per candidate: {extra:?}"
-        );
-        assert_ne!(
-            first_auth, second_auth,
-            "{content_type}: the first two attempts use distinct candidate identities"
+            "{content_type}: exactly one failure per Provider: {extra:?}"
         );
         assert!(
             consumed.transport_error.is_some(),
@@ -12587,21 +12636,25 @@ async fn responses_direct_unharvestable_tool_markup_exhaustion_json_and_sse() {
 
         // The listener and an unrelated pinned identity remain healthy after
         // the exhausted request.
-        let independent =
-            successful_body(post_request(&client(), &endpoint, "independent.test").await).await;
+        let (independent_type, independent) =
+            successful_transfer(post_request(&client(), &endpoint, "independent.test").await).await;
         assert_one_attempt(&mut captures, "wire-independent").await;
-        let payloads = events(&independent);
-        let terminal = payloads
-            .iter()
-            .find(|event| event["type"] == "response.completed")
-            .expect("independent request completes after exhaustion");
+        stop_entry(handle, shutdown).await;
+        let terminal = if independent_type.starts_with("text/event-stream") {
+            events(&independent)
+                .into_iter()
+                .find(|event| event["type"] == "response.completed")
+                .expect("independent request completes after exhaustion")["response"]
+                .clone()
+        } else {
+            serde_json::from_str(&independent).unwrap()
+        };
+        assert_eq!(terminal["status"], "completed");
         assert_eq!(
-            terminal["response"]["output"],
+            terminal["output"],
             text_response("independent ok")["output"]
         );
-        stop_entry(handle, shutdown).await;
     }
-    std::env::remove_var(RECOVERY_KEY_ENV);
     std::env::remove_var(KEY_ENV);
 }
 
@@ -13183,7 +13236,7 @@ async fn db1f482_truncated_openai_chat_sse_public_case(execution_mode: &str, con
         partial.clone(),
         EntryOptions {
             health_enabled: true,
-            attempt_bodies: vec![partial.clone(), partial.clone(), partial],
+            attempt_bodies: vec![partial],
             auth_entries: vec![("key1".into(), KEY_ENV.into())],
             pin_key: Some("key1".into()),
             execution_mode: Some(execution_mode.to_string()),
@@ -13246,8 +13299,8 @@ async fn db1f482_truncated_openai_chat_sse_public_case(execution_mode: &str, con
         }
     }
     assert_eq!(
-        attempts, 3,
-        "{execution_mode}: the single candidate must reach the three-failure floor"
+        attempts, 1,
+        "{execution_mode}: the failed Provider must only receive one request"
     );
     std::env::remove_var(KEY_ENV);
 }

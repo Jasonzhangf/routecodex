@@ -79,7 +79,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
     );
 }
 
-async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
+async fn assert_first_byte_timeout_excludes_failed_provider(
     source_stage: &'static str,
     code: &'static str,
 ) {
@@ -182,17 +182,12 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
         .and_then(|event| event.next_provider_key.clone())
         .expect("first-byte timeout must publish the concrete next candidate");
     assert_eq!(
-        retry_key, sibling_key,
-        "{code} must continue to the same provider's untried sibling auth key"
+        retry_key, other_provider_key,
+        "{code} must select another Provider before any sibling auth key"
     );
-    assert!(
-        failed_candidates.contains_key(&selected_key),
-        "the failed exact key stays request-local excluded"
-    );
-    assert!(
-        !failed_candidates.contains_key(&sibling_key),
-        "the same provider's untried sibling auth key stays eligible for this request"
-    );
+    let excluded = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
+    assert_eq!(failed_candidates.get(&selected_key), Some(&excluded));
+    assert_eq!(failed_candidates.get(&sibling_key), Some(&excluded));
     assert!(
         !failed_candidates.contains_key(&other_provider_key),
         "another provider stays eligible for this request"
@@ -200,8 +195,8 @@ async fn assert_first_byte_timeout_preserves_same_provider_sibling_keys(
 }
 
 #[tokio::test]
-async fn transport_hang_preserves_same_provider_sibling_keys_for_the_request() {
-    assert_first_byte_timeout_preserves_same_provider_sibling_keys(
+async fn transport_hang_excludes_failed_provider_for_the_request() {
+    assert_first_byte_timeout_excludes_failed_provider(
         "V3Transport13ResponsesHttpRequest",
         routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE,
     )
@@ -209,8 +204,8 @@ async fn transport_hang_preserves_same_provider_sibling_keys_for_the_request() {
 }
 
 #[tokio::test]
-async fn sse_first_event_timeout_preserves_same_provider_sibling_keys_for_the_request() {
-    assert_first_byte_timeout_preserves_same_provider_sibling_keys(
+async fn sse_first_event_timeout_excludes_failed_provider_for_the_request() {
+    assert_first_byte_timeout_excludes_failed_provider(
         "V3ProviderResp14Raw",
         "provider_response_sse_first_event_timeout",
     )
@@ -296,7 +291,13 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
     let V3Error05ExecutionAction::Reselect = result.decision.action else {
         panic!("expected reselection")
     };
-    assert_eq!(failed, std::collections::BTreeMap::from([(key, 1)]));
+    assert_eq!(
+        failed,
+        std::collections::BTreeMap::from([(
+            key,
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        )])
+    );
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     assert_eq!(
         result.event.diagnostic_source.source_kind,
@@ -405,7 +406,10 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     };
     assert_eq!(
         failed_candidates,
-        std::collections::BTreeMap::from([(candidate_key(&selected.candidate), 1)])
+        std::collections::BTreeMap::from([(
+            candidate_key(&selected.candidate),
+            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+        )])
     );
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));

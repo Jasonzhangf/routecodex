@@ -42,7 +42,7 @@ async fn real_admin_status_and_exact_release_follow_the_selected_listener_contro
     }
     for bind in binds {
         let fixture = Fixture::start(bind, false).await;
-        let business = fixture.business().await;
+        let business = fixture.hold_a_and_request().await;
         let status = fixture.status().await;
         let companion = fixture.control.unwrap();
         let calls_before_rejections = fixture.calls.calls.lock().unwrap().len();
@@ -154,7 +154,7 @@ async fn real_admin_status_and_exact_release_follow_the_selected_listener_contro
 async fn bracketed_ipv6_bind_keeps_legacy_business_and_real_admin_controls() {
     let _home = LOCK.lock().await;
     let fixture = Fixture::start_with_bind_text("::1".parse().unwrap(), "[::1]", false).await;
-    let business = fixture.business().await;
+    let business = fixture.hold_a_and_request().await;
     let status = fixture.status().await;
     let released = fixture.release("default").await;
     let after = fixture.status().await;
@@ -175,8 +175,8 @@ async fn colliding_config_listener_components_keep_independent_real_admin_contro
     for reverse in [false, true] {
         let a = Fixture::start_named(bind, &bind.to_string(), false, "a-b.toml", "c").await;
         let b = Fixture::start_named(bind, &bind.to_string(), false, "a", "b.toml-c").await;
-        let business_a = a.business().await;
-        let business_b = b.business().await;
+        let business_a = a.hold_a_and_request().await;
+        let business_b = b.hold_a_and_request().await;
         let status_a = a.status().await;
         let status_b = b.status().await;
         let have_both = a.control.is_some() && b.control.is_some();
@@ -259,7 +259,7 @@ async fn long_canonical_config_name_keeps_real_admin_status_release_and_cleanup(
             .as_encoded_bytes()
             .len()
             <= 255));
-        let business = fixture.business().await;
+        let business = fixture.hold_a_and_request().await;
         let status = fixture.status().await;
         let control = fixture.control;
         fixture.reload().await;
@@ -327,8 +327,8 @@ async fn shared_canonical_config_keeps_chunked_listener_owners_independent() {
             .record_path
             .starts_with(first.record_path.parent().unwrap()));
         let root = first.record_root.clone();
-        let first_business = first.business().await;
-        let second_business = second.business().await;
+        let first_business = first.hold_a_and_request().await;
+        let second_business = second.hold_a_and_request().await;
         let (closing, survivor) = if reverse {
             (second, first)
         } else {
@@ -401,7 +401,7 @@ async fn failed_chunked_publication_preserves_live_sibling_and_foreign_leaf() {
         Some((&first_id, first.business.port())),
     )
     .await;
-    let first_business = first.business().await;
+    let first_business = first.hold_a_and_request().await;
     let failed_business = failed.business().await;
     let foreign = failed.record_path.clone();
     let root = failed.record_root.clone();
@@ -463,8 +463,8 @@ async fn case_distinct_listener_ids_keep_independent_real_admin_controls() {
             Some(("edge", first.business.port())),
         )
         .await;
-        let first_business = first.business().await;
-        let second_business = second.business().await;
+        let first_business = first.hold_a_and_request().await;
+        let second_business = second.hold_a_and_request().await;
         let first_status = first.status().await;
         let second_status = second.status().await;
         let both = first.control.is_some() && second.control.is_some();
@@ -526,7 +526,7 @@ async fn record_path_above_syscall_limit_keeps_real_admin_controls() {
     let mut fixture =
         Fixture::start_named(bind, &bind.to_string(), false, &config_name, &server_id).await;
     assert!(fixture.record_path.as_os_str().as_encoded_bytes().len() > limit);
-    let business = fixture.business().await;
+    let business = fixture.hold_a_and_request().await;
     let status = fixture.status().await;
     let control = fixture.control;
     fixture.reload().await;
@@ -613,7 +613,7 @@ async fn drop_revokes_record_only_controls_on_retained_connection() {
 
     let _home = LOCK.lock().await;
     let mut fixture = Fixture::start("127.0.0.1".parse().unwrap(), false).await;
-    let business = fixture.business().await;
+    let business = fixture.hold_a_and_request().await;
     let before = fixture.status().await;
     assert_eq!(fixture.control, Some(fixture.business));
     let mut retained = tokio::net::TcpStream::connect(fixture.business)

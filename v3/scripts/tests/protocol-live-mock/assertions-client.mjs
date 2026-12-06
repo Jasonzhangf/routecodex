@@ -36,7 +36,7 @@ import { countSemanticTerminals, parseSse } from './protocol-semantics.mjs';
  *   The transport receipt is authoritative for completion: `error`, `aborted`,
  *   `truncated`, `complete`, `response_ended` and `closed`. Buffered bytes and
  *   a semantic terminal never prove a completed transport.
- * @param {object} expected `{transport, status, body_must, body_must_not,
+ * @param {object} expected `{transport, status, body_exact, body_must, body_must_not,
  *   semantic_terminal_required, committed_business_stream?}`.
  * @param {string} entryProtocol one of responses|anthropic|openai_chat|gemini.
  * @param {{parseClientBody?: Function, findSemanticTerminal?: Function}} [deps]
@@ -107,6 +107,16 @@ export function assertClientResult(clientResult, expected, entryProtocol, deps =
 
   if (!hasBytes && !hasBody && roots.length === 0) {
     diagnostics.push('client body missing for completed response');
+  }
+
+  if (expected?.body_exact !== undefined) {
+    try {
+      if (!deepEqual(JSON.parse(bodyText), expected.body_exact)) {
+        diagnostics.push('client JSON body differs from body_exact');
+      }
+    } catch {
+      diagnostics.push('client body_exact requires a complete JSON body');
+    }
   }
 
   for (const [key, value] of Object.entries(expected?.body_must ?? {})) {

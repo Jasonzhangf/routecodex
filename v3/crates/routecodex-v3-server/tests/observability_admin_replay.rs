@@ -317,13 +317,13 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
         );
         assert_eq!(
             upstream_calls.load(Ordering::SeqCst),
-            (index + 1) * 3,
-            "the primary receives three failures per independent client request"
+            index + 1,
+            "the primary receives one attempt per request"
         );
         assert_eq!(
             fallback_calls.load(Ordering::SeqCst),
-            (index + 1) * 3,
-            "the fallback reaches the three-failure floor"
+            index + 1,
+            "the fallback receives one attempt per request"
         );
 
         if index == 0 {
@@ -367,7 +367,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     let (request_key, list_row) = captured_first_record
         .expect("the first replay request must produce the captured observability row");
     assert_eq!(list_row["result"], "error");
-    assert_eq!(list_row["failed_attempts"], 6);
+    assert_eq!(list_row["failed_attempts"], 2);
     // The merged row preserves the real provider status. The internal 502 stays
     // on the projected Error06 node, while the provider 503 remains visible on
     // both the attempt rows and the terminal evidence asserted below.
@@ -426,11 +426,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     // snapshot: the attempt row's own chain is empty. This is the negative
     // control for the assertion above — a constant chain could not differ.
     let attempts = detail["attempts"].as_array().expect("attempts is an array");
-    assert_eq!(
-        attempts.len(),
-        6,
-        "both eligible candidates failed three times"
-    );
+    assert_eq!(attempts.len(), 2, "both eligible Providers failed once");
     assert_eq!(attempts[0]["meta"]["provider_status"], 503);
     assert_eq!(attempts[1]["meta"]["provider_status"], 503);
     assert_eq!(
@@ -469,7 +465,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     assert_eq!(observed["health_state"], "last_candidate_terminal");
     assert_eq!(observed["action"], "terminal_route_and_default_exhausted");
     // This field follows row.attempts.max(1), not the buffered wire ordinal.
-    // The six actual attempts are checked above.
+    // The two actual attempts are checked above.
     assert_eq!(observed["attempt_index"], 1);
     assert!(
         observed["cooldown_until_ms"].is_null(),
@@ -554,7 +550,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
         assert_eq!(artifacts_status, reqwest::StatusCode::OK);
         assert_eq!(artifacts["dir_exists"], true);
         let files = artifact_files(&artifacts).clone();
-        if files.is_empty() {
+        if !files.iter().any(|entry| entry["file"] == "error.json") {
             assert!(
                 Instant::now() < artifacts_deadline,
                 "a captured failure must leave real artifacts"
@@ -575,8 +571,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
                 }
             };
             assert!(on_disk.is_file());
-            assert!(reported > 0, "{name} must have a real non-zero size");
-            if on_disk.len() != reported {
+            if reported == 0 || on_disk.len() != reported {
                 stable = false;
                 break;
             }
@@ -596,19 +591,18 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
         "the failure evidence must include error.json"
     );
 
-    for index in 1..5 {
+    for index in 1..10 {
         let response = client
             .post(format!("http://{server_addr}/v1/responses"))
             .json(&json!({"model":"client-test", "input":format!("observability replay probe {index}"), "stream":false}))
             .send().await.expect("complete final provider HTTP witness");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let _ = response.bytes().await.unwrap();
-        assert_eq!(upstream_calls.load(Ordering::SeqCst), (index + 1) * 3);
-        assert_eq!(fallback_calls.load(Ordering::SeqCst), (index + 1) * 3);
+        assert_eq!(upstream_calls.load(Ordering::SeqCst), index + 1);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), index + 1);
     }
 
-    // 7. Both identities have non-final retry failures. Their counted streaks
-    //    can enter cooldown; only the terminal attempt is health-neutral.
+    // 7. Only the non-final Provider accumulated a health failure streak.
     let pool_deadline = Instant::now() + Duration::from_secs(20);
     let (_, pool) = loop {
         let (pool_status, pool) = get_json(
@@ -620,16 +614,15 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
         let entries = pool["listeners"][0]["entries"]
             .as_array()
             .expect("cooldown pool entries");
-        if ["mock", "fallback"].iter().all(|provider| {
-            entries
-                .iter()
-                .any(|entry| entry["provider_id"] == *provider && entry["state"] == "blocked")
-        }) {
+        if entries
+            .iter()
+            .any(|entry| entry["provider_id"] == "mock" && entry["state"] == "blocked")
+        {
             break (pool_status, pool);
         }
         assert!(
             Instant::now() < pool_deadline,
-            "both non-final failure streaks must commit cooldown: {pool}"
+            "the non-final failure streak must commit cooldown: {pool}"
         );
         sleep(Duration::from_millis(50)).await;
     };
@@ -638,11 +631,11 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
         .expect("cooldown pool entries");
     assert_eq!(
         entries.len(),
-        2,
-        "both complete identities are recorded: {pool}"
+        1,
+        "terminal failures do not cool the fallback Provider: {pool}"
     );
 
-    // 8. A later request rotates through the cooldown pool to the retry floor.
+    // 8. A later request can still try the healthy fallback.
     let upstream_calls_after_cooldown = upstream_calls.load(Ordering::SeqCst);
     let response = client
         .post(format!("http://{server_addr}/v1/responses"))
@@ -659,13 +652,13 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     );
     assert_eq!(
         upstream_calls.load(Ordering::SeqCst),
-        upstream_calls_after_cooldown + 3,
-        "the cooled primary reaches the same request-local failure floor"
+        upstream_calls_after_cooldown,
+        "the cooled Provider must wait for its business recovery trial"
     );
     assert_eq!(
         fallback_calls.load(Ordering::SeqCst),
-        18,
-        "the fallback also reaches the retry floor through cooldown rotation"
+        11,
+        "the fallback is attempted once per request"
     );
 
     let (pool_status, pool) = get_json(
@@ -693,8 +686,8 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     assert!(
         entries
             .iter()
-            .any(|entry| entry["provider_id"] == "fallback" && entry["state"] == "blocked"),
-        "fallback cooldown remains visible: {pool}"
+            .all(|entry| entry["provider_id"] != "fallback"),
+        "the fallback's final failure remains health-neutral: {pool}"
     );
 
     // 9. Negative control: an unrelated request key is honestly absent.

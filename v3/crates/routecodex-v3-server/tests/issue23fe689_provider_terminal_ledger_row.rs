@@ -374,8 +374,8 @@ async fn assert_entry_writes_one_failed_terminal(entry: Entry, mode: Mode) {
 
     assert_eq!(
         calls.0.load(Ordering::SeqCst),
-        3,
-        "the sole candidate must reach the three-failure retry floor"
+        1,
+        "the sole Provider must receive exactly one attempt"
     );
     let debug = client
         .get(format!("{base}/_routecodex/debug/logs"))
@@ -435,7 +435,7 @@ async fn assert_entry_writes_one_failed_terminal(entry: Entry, mode: Mode) {
     assert_eq!(
         terminal_rows.len(),
         1,
-        "the provider-terminal transport break must write exactly one terminal row: {rows:#?}"
+        "the final Provider HTTP response must write exactly one terminal row: {rows:#?}"
     );
     let terminal_row = terminal_rows[0];
     assert_eq!(
@@ -885,11 +885,7 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
     let client_wire = client_capture.diagnostic();
 
     let mut captures = Vec::new();
-    let failed_attempts = match variant {
-        C8bc12fResponseVariant::Completed => 1,
-        C8bc12fResponseVariant::MalformedJson => 3,
-    };
-    for _ in 0..(failed_attempts * 2) {
+    for _ in 0..2 {
         captures.push(
             tokio::time::timeout(Duration::from_secs(5), captures_rx.recv())
                 .await
@@ -898,9 +894,16 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
         );
     }
     assert_eq!(
-        captures.iter().map(|capture| capture.provider).collect::<Vec<_>>(),
-        [C8BC12F_PROVIDER_A, C8BC12F_PROVIDER_B].repeat(failed_attempts),
-        "the public Responses Relay request must try the 429 candidate before the HTTP 200 candidate"
+        captures
+            .iter()
+            .map(|capture| capture.provider)
+            .collect::<Vec<_>>(),
+        [C8BC12F_PROVIDER_A, C8BC12F_PROVIDER_B],
+        "the public Responses Relay request must try each Provider once in order"
+    );
+    assert!(
+        captures_rx.try_recv().is_err(),
+        "the public Responses Relay request must not send another attempt"
     );
     for capture in &captures {
         assert_eq!(
@@ -952,8 +955,8 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
     );
     assert_eq!(
         a_attempt_rows.len(),
-        failed_attempts,
-        "candidate A must retain every failed attempt row: {rows:#?}"
+        1,
+        "candidate A must retain its failed attempt row: {rows:#?}"
     );
     assert_eq!(
         a_attempt_rows[0]["meta"]["provider_status"], 429,
@@ -994,8 +997,8 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
         C8bc12fResponseVariant::MalformedJson => {
             assert_eq!(
                 b_attempt_rows.len(),
-                3,
-                "candidate B must reach the three-failure floor: {rows:#?}"
+                1,
+                "candidate B must retain its failed attempt row: {rows:#?}"
             );
             let b_attempt = b_attempt_rows[0];
             assert_eq!(
@@ -1190,9 +1193,12 @@ async fn assert_dd1de7e_responses_relay_provider_http_400(recovers: bool) {
     };
     let client_wire = client_capture.diagnostic();
 
-    let expected_attempts = if recovers { 2 } else { 3 };
+    let mut expected_providers = vec![C8BC12F_PROVIDER_A];
+    if recovers {
+        expected_providers.push(C8BC12F_PROVIDER_B);
+    }
     let mut captures = Vec::new();
-    for _ in 0..expected_attempts {
+    for _ in &expected_providers {
         captures.push(
             tokio::time::timeout(Duration::from_secs(5), captures_rx.recv())
                 .await
@@ -1204,15 +1210,9 @@ async fn assert_dd1de7e_responses_relay_provider_http_400(recovers: bool) {
         tokio::time::timeout(Duration::from_millis(200), captures_rx.recv())
             .await
             .is_err(),
-        "no attempts beyond recovery or the three-failure floor are allowed"
+        "each eligible Provider must receive at most one attempt"
     );
 
-    let mut expected_providers = vec![C8BC12F_PROVIDER_A];
-    if recovers {
-        expected_providers.push(C8BC12F_PROVIDER_B);
-    } else {
-        expected_providers = vec![C8BC12F_PROVIDER_A; 3];
-    }
     assert_eq!(
         captures
             .iter()
@@ -1265,8 +1265,8 @@ async fn assert_dd1de7e_responses_relay_provider_http_400(recovers: bool) {
     );
     assert_eq!(
         provider_a_attempts.len(),
-        if recovers { 1 } else { 3 },
-        "the HTTP 400 identity must retain every failed attempt row: {rows:#?}"
+        1,
+        "the HTTP 400 identity must retain its failed attempt row: {rows:#?}"
     );
     assert_eq!(
         provider_a_attempts[0]["meta"]["provider_status"], 400,
@@ -1298,18 +1298,23 @@ async fn assert_dd1de7e_responses_relay_provider_http_400(recovers: bool) {
         );
         assert_eq!(terminal_rows[0]["result"], "success");
     } else {
-        assert_eq!(client_capture.status, Some(StatusCode::OK));
         assert!(!client_capture.transport_failed(), "{client_wire}");
         let projected = client_capture.body_lossy();
-        let error = projected
-            .lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .map(|data| serde_json::from_str::<Value>(data).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(error.len(), 1, "{client_wire}");
-        assert_eq!(error[0]["type"], "error");
+        let error = if client_capture.status == Some(StatusCode::OK) {
+            let frames = projected
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .map(|data| serde_json::from_str::<Value>(data).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(frames.len(), 1, "{client_wire}");
+            assert_eq!(frames[0]["type"], "error");
+            frames.into_iter().next().unwrap()
+        } else {
+            assert_eq!(client_capture.status, Some(StatusCode::BAD_REQUEST));
+            serde_json::from_str::<Value>(&projected).unwrap()
+        };
         assert_eq!(
-            error[0]["error"],
+            error["error"],
             json!({
                 "type": "private_http_400",
                 "message": "private A sentinel must not reach the client"
@@ -1351,10 +1356,9 @@ async fn assert_dd1de7e_responses_relay_provider_http_400(recovers: bool) {
             terminal_rows[0]["meta"]["wire_model"], C8BC12F_WIRE_MODEL,
             "the terminal row must preserve the failed wire model: {rows:#?}"
         );
-        assert_eq!(
-            terminal_rows[0]["meta"]["observed_error"]["next_provider_key"],
-            "c8bc12f_a:default:a:c8bc12f-wire",
-            "the exhausted retry chain must retain the actual selected identity: {rows:#?}"
+        assert!(
+            terminal_rows[0]["meta"]["observed_error"]["next_provider_key"].is_null(),
+            "the exhausted request must have no next Provider: {rows:#?}"
         );
         let error_chain = terminal_rows[0]["meta"]["observed_error"]["chain"]
             .as_array()

@@ -11,13 +11,7 @@ use axum::{
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_server::{spawn_v3_server_aggregate, V3ServerAggregateHandle};
 use serde_json::{json, Value};
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
-};
+use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
 #[path = "../../../crates/routecodex-v3-runtime/tests/support/hub_v1_fixture.rs"]
@@ -32,7 +26,6 @@ static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 #[derive(Clone)]
 struct Upstream {
     seen: mpsc::UnboundedSender<(HeaderMap, Value)>,
-    calls: Arc<AtomicUsize>,
 }
 
 async fn upstream(
@@ -41,8 +34,7 @@ async fn upstream(
     Json(body): Json<Value>,
 ) -> Response<Body> {
     state.seen.send((headers, body.clone())).unwrap();
-    let call = state.calls.fetch_add(1, Ordering::SeqCst);
-    if body["input"] == "recover" && call == 0 {
+    if body["input"] == "recover" && body["model"] == "main-wire" {
         return Response::builder()
             .status(StatusCode::BAD_GATEWAY)
             .header("content-type", "application/json")
@@ -122,10 +114,7 @@ async fn start(home: test_home::TestHomeGuard) -> Fixture {
     let (upstream_stop, stop) = oneshot::channel();
     let upstream_app = Router::new()
         .route("/v1/responses", post(upstream))
-        .with_state(Upstream {
-            seen,
-            calls: Arc::new(AtomicUsize::new(0)),
-        });
+        .with_state(Upstream { seen });
     let upstream_task = tokio::spawn(async move {
         axum::serve(listener, upstream_app)
             .with_graceful_shutdown(async {
@@ -162,7 +151,7 @@ default_model = "main"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "P5_WS3_FLIGHT_KEY" }}] }}
 health = {{ enabled = false, failure_threshold = 3, cooldown_ms = 60000 }}
 [providers.backup.models.main]
-wire_name = "main-wire"
+wire_name = "backup-wire"
 capabilities = ["text"]
 supports_streaming = true
 [debug]
@@ -171,8 +160,8 @@ snapshots = false
 codex_samples = false
 [route_groups.default.pools.default]
 targets = [
-  {{ kind = "provider_model", provider = "main", model = "main", key = "key", priority = 1 }},
-  {{ kind = "provider_model", provider = "backup", model = "main", key = "key", priority = 2 }},
+  {{ kind = "provider_model", provider = "main", model = "main", key = "key", priority = 2 }},
+  {{ kind = "provider_model", provider = "backup", model = "main", key = "key", priority = 1 }},
 ]
 "#,
         hub_v1_fixture::hub_v1_test_declaration(),
@@ -272,15 +261,18 @@ async fn explicit_debug_creates_bundle_and_strips_header_upstream() {
 async fn recovered_2xx_creates_one_bundle() {
     let (home, _lock) = TEST_LOCK.lock().await;
     let mut fixture = start(home).await;
-    let response = post_response(
-        &fixture,
-        json!({"model":"main.main","input":"recover","stream":false}),
-        false,
-    )
-    .await;
+    let response = post_response(&fixture, json!({"input":"recover","stream":false}), false).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(fixture.seen.recv().await.unwrap().1["input"], "recover");
-    assert_eq!(fixture.seen.recv().await.unwrap().1["input"], "recover");
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["status"], "completed");
+    assert_eq!(body["output"][0]["content"][0]["text"], "flight-ok");
+    let main = fixture.seen.try_recv().unwrap().1;
+    let backup = fixture.seen.try_recv().unwrap().1;
+    assert_eq!(main["input"], "recover");
+    assert_eq!(main["model"], "main-wire");
+    assert_eq!(backup["input"], "recover");
+    assert_eq!(backup["model"], "backup-wire");
+    assert!(fixture.seen.try_recv().is_err());
     fixture
         .handle
         .wait_for_codex_sample_persistence()
@@ -288,6 +280,12 @@ async fn recovered_2xx_creates_one_bundle() {
         .unwrap();
     let records = bundles(&fixture.samples());
     assert_eq!(records.len(), 1, "{records:?}");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(records[0].join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["record"]["final_outcome"]["kind"],
+        "business_success"
+    );
     fixture.stop().await;
 }
 

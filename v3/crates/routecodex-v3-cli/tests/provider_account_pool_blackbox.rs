@@ -25,12 +25,12 @@ use tokio::sync::{mpsc, Mutex};
 mod hub_v1_fixture;
 
 static TEST_LOCK: Mutex<()> = Mutex::const_new(());
-const POOL_FAILURE_BODY: &str = r#"{"error":{"type":"server_error","message":"Upstream request failed: Endpoint is unavailable."}}"#;
+const POOL_FAILURE_MESSAGE: &str = "Upstream request failed: Endpoint is unavailable.";
 
 #[derive(Clone)]
 struct RecoveryPeer {
     business: Arc<AtomicUsize>,
-    sibling_business: Arc<AtomicUsize>,
+    fallback_business: Arc<AtomicUsize>,
     receipts: mpsc::UnboundedSender<Value>,
 }
 
@@ -49,7 +49,7 @@ async fn recovery_peer(
     Json(body): Json<Value>,
 ) -> Response {
     if headers.get("authorization").unwrap() == "Bearer pool-key-02" {
-        peer.sibling_business
+        peer.fallback_business
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         return success_response(Mode::Relay, body["stream"] == true);
     }
@@ -72,8 +72,8 @@ async fn recovery_peer(
     let attempt = peer
         .business
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    // The first business attempt is refused with a real rate limit. A healthy
-    // sibling serves the request; later attempts on the recovered key succeed.
+    // A real rate limit sends the first request to the fallback Provider.
+    // A later business request succeeds on the recovered identity.
     if attempt == 0 {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -90,10 +90,10 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
     let _counter = CounterEnvironment::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let business = Arc::new(AtomicUsize::new(0));
-    let sibling_business = Arc::new(AtomicUsize::new(0));
+    let fallback_business = Arc::new(AtomicUsize::new(0));
     let peer = RecoveryPeer {
         business: business.clone(),
-        sibling_business: sibling_business.clone(),
+        fallback_business: fallback_business.clone(),
         receipts: tx,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -108,25 +108,7 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
         .await
         .unwrap();
     });
-    let mut config = manifest(free_port(), port, 11, Mode::Relay);
-    config
-        .providers
-        .get_mut("poolpeer")
-        .unwrap()
-        .auth
-        .entries
-        .truncate(2);
-    for pool in config
-        .route_groups
-        .get_mut("default")
-        .unwrap()
-        .pools
-        .values_mut()
-    {
-        pool.targets.truncate(2);
-        pool.targets[0].priority = Some(10);
-        pool.targets[1].priority = Some(1);
-    }
+    let config = manifest(free_port(), port, &ACCOUNTS[..2], 11, Mode::Relay);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -140,8 +122,7 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
         .timeout(Duration::from_secs(30))
         .build()
         .unwrap();
-    let mut routed_request = request(false);
-    routed_request["model"] = json!("router");
+    let routed_request = request(false);
 
     let reply = client
         .post(format!("{base}/v1/responses"))
@@ -166,14 +147,16 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
     );
     assert_eq!(business.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
-        sibling_business.load(std::sync::atomic::Ordering::SeqCst),
+        fallback_business.load(std::sync::atomic::Ordering::SeqCst),
         1
     );
     // Seed a separate manual hold and exercise exact-account recovery.
     let seed = client
         .post(format!("{base}/_routecodex/health/cooldown-pool/add"))
-        .json(&json!({"provider_id":"poolpeer","interface_id":"default",
-            "auth_alias":"pool-key-01","model_id":"model","kind":"probe","duration_ms":60000}))
+        .json(
+            &json!({"provider_id":"pool-key-01","interface_id":"default",
+            "auth_alias":"pool-key-01","model_id":"model","kind":"probe","duration_ms":60000}),
+        )
         .send()
         .await
         .unwrap();
@@ -203,16 +186,16 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
         "a held exact identity must not receive another business attempt"
     );
     assert_eq!(
-        sibling_business.load(std::sync::atomic::Ordering::SeqCst),
+        fallback_business.load(std::sync::atomic::Ordering::SeqCst),
         2,
-        "the retry must reselect the sibling account instead of the held key"
+        "the independent request must use the healthy fallback Provider"
     );
     assert!(
         pool["entries"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["provider_id"] == "poolpeer"
+            .any(|entry| entry["provider_id"] == "pool-key-01"
                 && entry["auth_alias"] == "pool-key-01"
                 && entry["model_id"] == "model"),
         "the hold must remain until a governed business success: {pool:?}"
@@ -224,7 +207,7 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
     let diagnostic = client
         .post(format!("{base}/_routecodex/health/cooldown-pool/probe"))
         .json(&json!({
-            "provider_id":"poolpeer","interface_id":"default","auth_alias":"pool-key-01",
+            "provider_id":"pool-key-01","interface_id":"default","auth_alias":"pool-key-01",
             "model_id":"model","allow_paid_diagnostic":true
         }))
         .send()
@@ -281,9 +264,9 @@ async fn early_429_fallback_and_manual_business_recovery_public() {
         "the released identity must serve the business request itself"
     );
     assert_eq!(
-        sibling_business.load(std::sync::atomic::Ordering::SeqCst),
+        fallback_business.load(std::sync::atomic::Ordering::SeqCst),
         2,
-        "the released identity must win over the lower-priority sibling"
+        "the released identity must win over the lower-priority Provider"
     );
     server.shutdown().await;
     peer_task.abort();
@@ -329,20 +312,31 @@ enum Scenario {
 }
 
 struct CounterEnvironment {
-    previous: Option<OsString>,
+    previous_counter: Option<OsString>,
+    previous_home: Option<OsString>,
+    previous_cooldown_state: Option<OsString>,
     _directory: tempfile::TempDir,
 }
 
 impl CounterEnvironment {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("ROUTECODEX_REQUEST_ID_COUNTER_FILE");
+        let previous_counter = std::env::var_os("ROUTECODEX_REQUEST_ID_COUNTER_FILE");
+        let previous_home = std::env::var_os("HOME");
+        let previous_cooldown_state = std::env::var_os("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE");
+        std::env::set_var("HOME", directory.path());
         std::env::set_var(
             "ROUTECODEX_REQUEST_ID_COUNTER_FILE",
             directory.path().join("request-id-counter.json"),
         );
+        std::env::set_var(
+            "ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE",
+            directory.path().join("cooldown-state.json"),
+        );
         Self {
-            previous,
+            previous_counter,
+            previous_home,
+            previous_cooldown_state,
             _directory: directory,
         }
     }
@@ -350,10 +344,20 @@ impl CounterEnvironment {
 
 impl Drop for CounterEnvironment {
     fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
+        if let Some(previous) = &self.previous_counter {
             std::env::set_var("ROUTECODEX_REQUEST_ID_COUNTER_FILE", previous);
         } else {
             std::env::remove_var("ROUTECODEX_REQUEST_ID_COUNTER_FILE");
+        }
+        if let Some(previous) = &self.previous_home {
+            std::env::set_var("HOME", previous);
+        } else {
+            std::env::remove_var("HOME");
+        }
+        if let Some(previous) = &self.previous_cooldown_state {
+            std::env::set_var("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE", previous);
+        } else {
+            std::env::remove_var("ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE");
         }
     }
 }
@@ -366,22 +370,38 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn auth_entries() -> String {
-    ACCOUNTS
+fn provider_blocks(accounts: &[&str], provider_block: &str) -> String {
+    accounts
         .iter()
-        .map(|account| format!("{{ alias = \"{account}\", apiKey = \"{account}\" }}"))
+        .map(|account| {
+            format!(
+                r#"
+[providers.{account}]
+{provider_block}
+health = {{ enabled = true, failure_threshold = 1, cooldown_ms = 5000 }}
+auth = {{ type = "api_key", entries = [{{ alias = "{account}", apiKey = "{account}" }}] }}
+
+[providers.{account}.models.model]
+wire_name = "wire-pool-model"
+capabilities = ["text", "tools"]
+supports_streaming = true
+max_tokens = 4096
+max_context_tokens = 128000
+"#
+            )
+        })
         .collect::<Vec<_>>()
-        .join(",\n  ")
+        .join("\n")
 }
 
-fn pool_targets() -> String {
-    ACCOUNTS
+fn pool_targets(accounts: &[&str]) -> String {
+    accounts
         .iter()
         .enumerate()
         .map(|(index, account)| {
             format!(
-                "  {{ kind = \"provider_model\", provider = \"poolpeer\", model = \"model\", key = \"{account}\", priority = {} }}",
-                index + 1
+                "  {{ kind = \"provider_model\", provider = \"{account}\", model = \"model\", key = \"{account}\", priority = {} }}",
+                accounts.len() - index
             )
         })
         .collect::<Vec<_>>()
@@ -560,7 +580,7 @@ async fn peer_provider(
     peer.receipts
         .send(SendReceipt {
             index,
-            identity: format!("poolpeer:model:{account}"),
+            identity: format!("{account}:model:{account}"),
             authorization: authorization.clone(),
             model: body["model"].as_str().unwrap_or_default().to_string(),
             body: body.clone(),
@@ -581,8 +601,10 @@ async fn peer_provider(
     if should_fail {
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            [("content-type", "application/json")],
-            POOL_FAILURE_BODY,
+            Json(json!({"error":{
+                "type":"server_error",
+                "message":format!("{POOL_FAILURE_MESSAGE} {account}")
+            }})),
         )
             .into_response();
     }
@@ -592,6 +614,7 @@ async fn peer_provider(
 fn manifest(
     server_port: u16,
     peer_port: u16,
+    accounts: &[&str],
     request_max_attempts: u16,
     mode: Mode,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
@@ -640,19 +663,7 @@ endpoints = ["responses"]
 {execution}
 attempt_store = {{ request_max_attempts = {request_max_attempts}, attempt_max_bytes = 67108864, attempt_max_frames = 262144, request_max_bytes = 67108864, process_max_bytes = 536870912, residence_timeout_ms = 600000 }}
 
-[providers.poolpeer]
-{provider_block}
-health = {{ enabled = true, failure_threshold = 1, cooldown_ms = 5000 }}
-auth = {{ type = "api_key", entries = [
-  {auth_entries}
-] }}
-
-[providers.poolpeer.models.model]
-wire_name = "wire-pool-model"
-capabilities = ["text", "tools"]
-supports_streaming = true
-max_tokens = 4096
-max_context_tokens = 128000
+{providers}
 
 [route_groups.default.pools.default]
 selection = {{ strategy = "priority" }}
@@ -667,9 +678,8 @@ action = "terminate_transport"
 action = "terminate_transport"
 "#,
         declaration = declaration,
-        auth_entries = auth_entries(),
-        pool_targets = pool_targets(),
-        provider_block = provider_block,
+        providers = provider_blocks(accounts, &provider_block),
+        pool_targets = pool_targets(accounts),
     );
     compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
 }
@@ -678,7 +688,7 @@ fn request(stream: bool) -> Value {
     let mut input = Vec::new();
     input.push(declarations());
     input.push(json!({"role":"user","content":"exercise independent provider account pool"}));
-    json!({"model":"poolpeer.model","stream":stream,"input":input})
+    json!({"model":"router","stream":stream,"input":input})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -703,9 +713,10 @@ async fn run_json_sse_success(scenario: Scenario, mode: Mode) {
                 mode,
             });
         let peer_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let server = spawn_v3_server_aggregate(manifest(free_port(), peer_port, 11, mode))
-            .await
-            .unwrap();
+        let server =
+            spawn_v3_server_aggregate(manifest(free_port(), peer_port, &ACCOUNTS, 11, mode))
+                .await
+                .unwrap();
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
             .build()
@@ -719,8 +730,9 @@ async fn run_json_sse_success(scenario: Scenario, mode: Mode) {
             .await
             .unwrap_or_else(|error| {
                 let receipts: Vec<_> = std::iter::from_fn(|| receipts_rx.try_recv().ok()).collect();
-                panic!("public request must reach account eleven: {error}; captured {receipts:?}")
+                panic!("public request must reach Provider eleven: {error}; captured {receipts:?}")
             });
+        assert_eq!(reply.status(), StatusCode::OK);
         let raw = reply.text().await.expect("successful public response body");
         let response = if stream {
             let event = raw
@@ -757,107 +769,30 @@ async fn run_json_sse_success(scenario: Scenario, mode: Mode) {
             "exact business text: {response}"
         );
 
-        let expected_identities = ACCOUNTS
-            .iter()
-            .map(|account| format!("poolpeer:model:{account}"))
-            .collect::<Vec<_>>();
-        let mut received = Vec::new();
-        for _ in 0..11 {
-            received.push(
-                receipts_rx
-                    .recv()
-                    .await
-                    .expect("eleventh success must complete"),
-            );
-        }
-        assert_eq!(received.len(), 11, "exactly eleven business sends");
-        assert!(received.iter().all(|receipt| receipt.valid_payload));
-        assert!(receipts_rx.try_recv().is_err(), "no duplicate send");
-        assert_eq!(
-            received
-                .iter()
-                .map(|receipt| receipt.identity.clone())
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected_identities.into_iter().collect()
-        );
-        assert_eq!(
-            received
-                .iter()
-                .map(|receipt| receipt.index)
-                .collect::<Vec<_>>(),
-            (1..=11).collect::<Vec<_>>()
-        );
-        // The relay provider declares chat:opencode-zen-tcm, whose contract forces the
-        // upstream request to SSE regardless of the client intent. The client response
-        // is still projected with the client's own intent by the assertions above.
-        let expected_provider_stream = matches!(mode, Mode::Relay) || stream;
-        for receipt in &received {
-            assert!(ACCOUNTS
-                .iter()
-                .any(|account| receipt.authorization == bearer(account)));
-            assert_eq!(receipt.model, "wire-pool-model");
-            assert!(receipt.body["stream"] == json!(expected_provider_stream));
-        }
+        assert_distinct_provider_sends(&mut receipts_rx, mode == Mode::Relay || stream);
         server.shutdown().await;
         peer_task.abort();
+        let _ = peer_task.await;
     }
 }
 
-async fn run_all_fail(mode: Mode) {
-    let _test_guard = TEST_LOCK.lock().await;
-    let _counter = CounterEnvironment::new();
-    let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let peer_port = listener.local_addr().unwrap().port();
-    let app = Router::new()
-        .route(peer_route(mode), post(peer_provider))
-        .with_state(Peer {
-            receipts: receipts_tx,
-            scenario: Scenario::AllFail,
-            send_count: Arc::new(AtomicUsize::new(0)),
-            mode,
-        });
-    let peer_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = spawn_v3_server_aggregate(manifest(free_port(), peer_port, 11, mode))
-        .await
-        .unwrap();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .unwrap();
-    let endpoint = format!("http://{}/v1/responses", server.listeners[0].addr);
-
-    client
-        .post(&endpoint)
-        .json(&request(false))
-        .send()
-        .await
-        .expect_err(
-            "the final real Provider HTTP error must break transport without reaching the client",
-        );
-
+fn assert_distinct_provider_sends(
+    receipts_rx: &mut mpsc::UnboundedReceiver<SendReceipt>,
+    expected_provider_stream: bool,
+) {
     let received: Vec<_> = std::iter::from_fn(|| receipts_rx.try_recv().ok()).collect();
-    assert!(
-        received.len() >= 11,
-        "all eleven keys must be tried (got {})",
-        received.len()
-    );
-    assert!(received.iter().all(|receipt| receipt.valid_payload));
-    assert_eq!(
-        received
-            .iter()
-            .map(|receipt| receipt.identity.clone())
-            .collect::<std::collections::BTreeSet<_>>(),
-        ACCOUNTS
-            .iter()
-            .map(|account| format!("poolpeer:model:{account}"))
-            .collect::<std::collections::BTreeSet<_>>()
-    );
-    server.shutdown().await;
-    peer_task.abort();
+    assert_eq!(received.len(), ACCOUNTS.len(), "{received:?}");
+    for (index, (receipt, account)) in received.iter().zip(ACCOUNTS).enumerate() {
+        assert!(receipt.valid_payload, "{receipt:?}");
+        assert_eq!(receipt.index, index + 1);
+        assert_eq!(receipt.identity, format!("{account}:model:{account}"));
+        assert_eq!(receipt.authorization, bearer(account));
+        assert_eq!(receipt.model, "wire-pool-model");
+        assert_eq!(receipt.body["stream"], expected_provider_stream);
+    }
 }
 
-async fn run_legacy_declared_budget_ignored(mode: Mode) {
+async fn run_all_fail(mode: Mode, request_max_attempts: u16) {
     let _test_guard = TEST_LOCK.lock().await;
     let _counter = CounterEnvironment::new();
     let (receipts_tx, mut receipts_rx) = mpsc::unbounded_channel();
@@ -872,42 +807,42 @@ async fn run_legacy_declared_budget_ignored(mode: Mode) {
             mode,
         });
     let peer_task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = spawn_v3_server_aggregate(manifest(free_port(), peer_port, 8, mode))
-        .await
-        .unwrap();
+    let server = spawn_v3_server_aggregate(manifest(
+        free_port(),
+        peer_port,
+        &ACCOUNTS,
+        request_max_attempts,
+        mode,
+    ))
+    .await
+    .unwrap();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()
         .unwrap();
     let endpoint = format!("http://{}/v1/responses", server.listeners[0].addr);
 
-    client
+    let reply = client
         .post(&endpoint)
         .json(&request(false))
         .send()
         .await
-        .expect_err(
-            "the final real Provider HTTP error must break transport without reaching the client",
-        );
-
-    let received: Vec<_> = std::iter::from_fn(|| receipts_rx.try_recv().ok()).collect();
-    assert!(
-        received.len() >= 11,
-        "the retired declared attempt ceiling must not stop eligible keys (got {})",
-        received.len()
-    );
-    assert!(received.iter().all(|receipt| receipt.valid_payload));
+        .unwrap();
+    assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.headers()["content-type"], "application/json");
+    let body: Value = reply.json().await.unwrap();
     assert_eq!(
-        received
-            .iter()
-            .map(|receipt| &receipt.identity)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len(),
-        11,
-        "all declared independent identities must be attempted"
+        body,
+        json!({"error": {
+            "type": "server_error",
+            "message": format!("{POOL_FAILURE_MESSAGE} {}", ACCOUNTS.last().unwrap())
+        }}),
+        "only the final complete Provider HTTP error may reach the client"
     );
+    assert_distinct_provider_sends(&mut receipts_rx, mode == Mode::Relay);
     server.shutdown().await;
     peer_task.abort();
+    let _ = peer_task.await;
 }
 
 #[tokio::test]
@@ -922,20 +857,20 @@ async fn pool_11_first_10_fail_11_succeeds_relay() {
 
 #[tokio::test]
 async fn pool_11_all_fail_real_exhaustion_direct() {
-    run_all_fail(Mode::Direct).await
+    run_all_fail(Mode::Direct, 11).await
 }
 
 #[tokio::test]
 async fn pool_11_all_fail_real_exhaustion_relay() {
-    run_all_fail(Mode::Relay).await
+    run_all_fail(Mode::Relay, 11).await
 }
 
 #[tokio::test]
 async fn pool_legacy_declared_budget_does_not_ceiling_candidates_direct() {
-    run_legacy_declared_budget_ignored(Mode::Direct).await
+    run_all_fail(Mode::Direct, 8).await
 }
 
 #[tokio::test]
 async fn pool_legacy_declared_budget_does_not_ceiling_candidates_relay() {
-    run_legacy_declared_budget_ignored(Mode::Relay).await
+    run_all_fail(Mode::Relay, 8).await
 }

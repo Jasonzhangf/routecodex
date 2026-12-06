@@ -592,12 +592,16 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
         Some("Bearer h2-failure-a-secret")
     );
     assert_eq!(first_failure.body["model"], "wire-failure-a");
+    assert_eq!(first_failure.body["input"], "target local reselection");
     let reselect_success = next_capture(&mut success.captures, "reselect success").await;
     assert_eq!(
         reselect_success.authorization.as_deref(),
         Some("Bearer h2-success-secret")
     );
     assert_eq!(reselect_success.body["model"], "wire-success");
+    assert_eq!(reselect_success.body["input"], "target local reselection");
+    assert_no_extra_capture(&mut failure_a.captures, "reselect failed Provider");
+    assert_no_extra_capture(&mut success.captures, "reselect successor");
 
     // The exhausted lane has no eligible candidate left, so the final complete
     // Provider 503 is projected with its real status and body.
@@ -611,16 +615,12 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
     .await;
     let exhausted_first = next_capture(&mut failure_a.captures, "exhaustion first").await;
     assert_eq!(exhausted_first.body["model"], "wire-failure-a");
+    assert_eq!(exhausted_first.body["input"], "final provider error");
     let exhausted_second = next_capture(&mut failure_b.captures, "exhaustion second").await;
     assert_eq!(exhausted_second.body["model"], "wire-failure-b");
-    for attempt in 2..=3 {
-        let retry_a = next_capture(&mut failure_a.captures, "exhaustion retry-a").await;
-        assert_eq!(retry_a.body["model"], "wire-failure-a", "attempt {attempt}");
-        let retry_b = next_capture(&mut failure_b.captures, "exhaustion retry-b").await;
-        assert_eq!(retry_b.body["model"], "wire-failure-b", "attempt {attempt}");
-    }
-    assert_no_extra_capture(&mut failure_a.captures, "exhaustion first floor");
-    assert_no_extra_capture(&mut failure_b.captures, "exhaustion final floor");
+    assert_eq!(exhausted_second.body["input"], "final provider error");
+    assert_no_extra_capture(&mut failure_a.captures, "exhaustion first Provider");
+    assert_no_extra_capture(&mut failure_b.captures, "exhaustion final Provider");
 
     let dry_run_response = client
         .post(format!(

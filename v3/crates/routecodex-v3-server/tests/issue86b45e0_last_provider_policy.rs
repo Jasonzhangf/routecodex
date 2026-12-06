@@ -254,12 +254,12 @@ async fn i86_single_stale_cooldown_bypass() {
     let second = entry.a.calls.load(Ordering::SeqCst);
     entry.stop().await;
     assert_eq!(
-        first, 3,
-        "single candidate's old automatic cooldown must not block real business send"
+        first, 1,
+        "the legacy broad restriction still permits one real singleton attempt"
     );
     assert_eq!(
-        second, 6,
-        "each new request must exhaust the three-failure floor independently"
+        second, 2,
+        "the independent request must reach the singleton once again"
     );
     for reply in [one, two] {
         assert_final_http_error(reply);
@@ -317,8 +317,8 @@ async fn i86_single_active_exact_cooldown_requires_release() {
         after["entries"][0]["until_ms"]
     );
     assert_eq!(
-        calls, 3,
-        "operator release must restore the next real request"
+        calls, 1,
+        "operator release must restore one attempt on the next real request"
     );
     assert_final_http_error(reply);
     assert!(
@@ -353,8 +353,8 @@ async fn i86_last_eligible_failure_is_terminal() {
     let pool = entry.cooldown().await;
     entry.stop().await;
     assert_eq!(
-        calls, 9,
-        "each new request reaches the retry floor without health exclusion"
+        calls, 3,
+        "each new request must reach the singleton once without health exclusion"
     );
     assert!(
         pool["entries"].as_array().unwrap().is_empty(),
@@ -381,19 +381,15 @@ async fn i86_multi_last_eligible_stays_routable() {
     entry.stop().await;
     assert_eq!(
         calls,
-        (6, 6),
-        "B remains routable and cooled A joins recovery rotation until both reach the retry floor"
+        (0, 2),
+        "each request must reach B once while A has an active exact hold"
     );
     assert_final_http_error(one);
     assert_final_http_error(two);
-    assert!(
-        pool["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|item| item["provider_id"] != "b"),
-        "B failure cannot create cooldown: {pool}"
-    );
+    let entries = pool["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "only A's exact hold must remain: {pool}");
+    assert_eq!(entries[0]["provider_id"], "a");
+    assert_eq!(entries[0]["auth_alias"], "key");
 }
 
 #[tokio::test]
@@ -415,8 +411,8 @@ async fn i86_exhaustion_is_request_local() {
         sibling.stop().await;
         assert_eq!(
             calls,
-            (3, 3),
-            "each failed candidate reaches the retry floor"
+            (1, 1),
+            "each distinct failed Provider receives one attempt"
         );
         assert_final_http_error(failed);
         assert!(
@@ -454,8 +450,8 @@ async fn i86_relay_switch_and_last_terminal() {
     let pool = single.cooldown().await;
     single.stop().await;
     assert_eq!(
-        calls, 6,
-        "Relay must reach the retry floor for each new request"
+        calls, 2,
+        "each independent Relay request must reach the singleton once"
     );
     assert_final_http_error(one);
     assert_final_http_error(two);

@@ -243,6 +243,7 @@ struct Entry {
 #[derive(Default)]
 struct FixtureOptions<'a> {
     provider: &'a str,
+    fallback_provider: bool,
     snapshots: bool,
     direct_samples: bool,
     dry_run: bool,
@@ -259,6 +260,39 @@ impl Drop for Entry {
     }
 }
 impl Entry {
+    async fn start_with_fallback(
+        strategy: &str,
+        disposition: &str,
+        protocol: &'static str,
+        force_responses_relay: bool,
+    ) -> Self {
+        let pools = format!(
+            r#"
+[route_groups.active_public.pools.default]
+selection = {{ strategy = "{strategy}" }}
+active_keys = {{ members = [{{provider="controlled",alias="A"}},{{provider="controlled",alias="B"}},{{provider="fallback",alias="C"}}], on_failure = "{disposition}" }}
+targets = [
+  {{kind="provider_model",provider="controlled",model="wire",priority=2}},
+  {{kind="provider_model",provider="fallback",model="wire",priority=1}},
+]
+"#
+        );
+        Self::start_with_protocol_and_pools_mode(
+            strategy,
+            3,
+            disposition,
+            protocol,
+            &["A", "B"],
+            Some(&pools),
+            force_responses_relay,
+            FixtureOptions {
+                fallback_provider: true,
+                ..FixtureOptions::default()
+            },
+        )
+        .await
+    }
+
     async fn start(strategy: &str, retries: u32, disposition: &str, chat: bool) -> Self {
         Self::start_with_members(strategy, retries, disposition, chat, &["A", "B"]).await
     }
@@ -378,6 +412,7 @@ auth = {{ type = "api_key", entries = [{{alias="A",env="ACTIVE_PUBLIC_A"}},{{ali
 [providers.controlled.models.wire]
 wire_name = "wire"
 capabilities = ["text", "tools"]
+{fallback}
 {pools}
 "#,
             declaration = hub_v1_fixture::hub_v1_test_declaration(),
@@ -391,6 +426,21 @@ capabilities = ["text", "tools"]
                 ""
             },
             provider_options = options.provider,
+            fallback = if options.fallback_provider {
+                format!(
+                    r#"[providers.fallback]
+type = "{protocol}"
+base_url = "http://127.0.0.1:{upstream_port}/v1"
+default_model = "wire"
+auth = {{ type = "api_key", entries = [{{alias="C",env="ACTIVE_PUBLIC_C"}}] }}
+[providers.fallback.models.wire]
+wire_name = "wire"
+capabilities = ["text", "tools"]
+"#
+                )
+            } else {
+                String::new()
+            },
             execution = hub_v1_fixture::hub_v1_server_execution("active_public"),
             protocol = protocol,
             responses = if force_responses_relay {
@@ -627,20 +677,26 @@ async fn confirmed_quota_switches_early_and_queue_release_does_not_clear_health(
     let pools = r#"
 [route_groups.active_public.pools.default]
 selection = {strategy="active_queue"}
-active_keys = {members=[{provider="controlled",alias="A"},{provider="controlled",alias="B"}],retries=3,on_failure="hold"}
+active_keys = {members=[{provider="controlled",alias="A"},{provider="controlled",alias="B"},{provider="fallback",alias="C"}],retries=3,on_failure="hold"}
 targets = [
   {kind="provider_model",provider="controlled",model="wire",key="A",priority=2},
   {kind="provider_model",provider="controlled",model="wire",key="B",priority=1},
+  {kind="provider_model",provider="fallback",model="wire",key="C",priority=0},
 ]
 "#;
     for chat in paths() {
-        let entry = Entry::start_with_protocol_and_pools(
+        let entry = Entry::start_with_protocol_and_pools_mode(
             "active_queue",
             3,
             "hold",
             if chat { "openai_chat" } else { "responses" },
             &["A", "B"],
             Some(pools),
+            false,
+            FixtureOptions {
+                fallback_provider: true,
+                ..FixtureOptions::default()
+            },
         )
         .await;
         entry.script("A", &[Outcome::Account(429, "insufficient_quota"); 5]);
@@ -657,11 +713,11 @@ targets = [
         let second = text(&entry.request("quota-next").await);
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(early, ["B", "B", "B", "B"]);
-        assert_eq!((fifth.as_str(), second.as_str()), ("B", "B"));
+        assert_eq!(early, ["C", "C", "C", "C"]);
+        assert_eq!((fifth.as_str(), second.as_str()), ("C", "B"));
         assert_eq!(
             calls,
-            ["A", "B", "A", "B", "A", "B", "A", "B", "A", "B", "B"],
+            ["A", "C", "A", "C", "A", "C", "A", "C", "A", "C", "B"],
             "confirmed quota is not repeated unchanged and fifth cools A"
         );
         assert_eq!(before["pools"][0]["strategy"], "active_queue");
@@ -698,7 +754,7 @@ async fn final_only_account_errors_project_until_fourth_failure_hold() {
             let entry = Entry::start_with_members("active_queue", 3, "hold", chat, &["A"]).await;
             entry.script("A", &[Outcome::Account(status, code); 4]);
             let mut responses = Vec::new();
-            for request in 0..2 {
+            for request in 0..4 {
                 responses.push(
                     entry
                         .send(&format!("single-{request}"), json!("controlled input"))
@@ -740,7 +796,13 @@ async fn held_key_survives_fixture_reconstruction_and_release_rejoins_tail() {
     for chat in paths() {
         let mut entry = Entry::start("active_queue", 3, "hold", chat).await;
         entry.script("A", &[Outcome::Http(500); 4]);
-        let first = text(&entry.request("durable-first").await);
+        for request in 0..4 {
+            let (status, _) = entry
+                .send(&format!("durable-failure-{request}"), json!("failure"))
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
         let calls_before = entry.calls();
         entry.restart_fixture().await;
         let queue = entry.queue().await;
@@ -749,7 +811,7 @@ async fn held_key_survives_fixture_reconstruction_and_release_rejoins_tail() {
         let released = entry.queue().await;
         let next = text(&entry.request("durable-next").await);
         entry.stop().await;
-        assert_eq!((first.as_str(), next.as_str()), ("B", "B"));
+        assert_eq!(next, "B");
         assert_eq!(
             calls_before, calls_after,
             "status after reconstruction must not probe or dispatch"
@@ -767,7 +829,13 @@ async fn corrupt_hold_state_fails_startup_without_releasing_or_leaking_listener(
     let _home = LOCK.lock().await;
     let mut entry = Entry::start("active_queue", 3, "hold", false).await;
     entry.script("A", &[Outcome::Http(500); 4]);
-    entry.request("corrupt-hold").await;
+    for request in 0..4 {
+        let (status, _) = entry
+            .send(&format!("corrupt-hold-{request}"), json!("failure"))
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
     entry.handle.take().unwrap().shutdown().await;
     wait_for_listener_close(entry.ports[0]).await;
     let config = routecodex_v3_config::default_v3_config_path(std::path::PathBuf::from(
@@ -816,16 +884,18 @@ async fn fourth_recoverable_failure_reselects_and_next_request_keeps_b() {
         for disposition in ["hold", "tail"] {
             let entry = Entry::start("active_queue", 3, disposition, chat).await;
             entry.script("A", &[Outcome::Http(500); 4]);
-            let first = text(&entry.request("failure").await);
+            for request in 0..4 {
+                let (status, _) = entry
+                    .send(&format!("failure-{request}"), json!("failure"))
+                    .await
+                    .unwrap();
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            }
             let next = text(&entry.request("next").await);
             let calls = entry.calls();
             entry.stop().await;
-            assert_eq!(
-                (first.as_str(), next.as_str()),
-                ("B", "B"),
-                "chat={chat} disposition={disposition}"
-            );
-            assert_eq!(calls, ["A", "A", "A", "A", "B", "B"]);
+            assert_eq!(next, "B", "chat={chat} disposition={disposition}");
+            assert_eq!(calls, ["A", "A", "A", "A", "B"]);
         }
     }
 }
@@ -836,6 +906,13 @@ async fn third_failure_then_success_does_not_dispose_active_head() {
     for chat in paths() {
         let entry = Entry::start("active_queue", 3, "tail", chat).await;
         entry.script("A", &[Outcome::Http(500); 3]);
+        for request in 0..3 {
+            let (status, _) = entry
+                .send(&format!("before-success-{request}"), json!("failure"))
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
         let first = text(&entry.request("third").await);
         let next = text(&entry.request("next").await);
         let calls = entry.calls();
@@ -851,14 +928,16 @@ async fn round_robin_uses_only_active_aliases_and_retries_do_not_consume_turns()
     for chat in paths() {
         let entry = Entry::start("round_robin", 3, "tail", chat).await;
         entry.script("A", &[Outcome::Http(500), Outcome::Ok]);
+        let failed = entry.send("r1", json!("failure")).await;
         let mut results = Vec::new();
-        for session in ["r1", "r2", "r3", "r4"] {
+        for session in ["r2", "r3", "r4"] {
             results.push(text(&entry.request(session).await));
         }
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(results, ["A", "B", "A", "B"], "chat={chat}");
-        assert_eq!(calls, ["A", "A", "B", "A", "B"]);
+        assert_eq!(failed.unwrap().0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(results, ["B", "A", "B"], "chat={chat}");
+        assert_eq!(calls, ["A", "B", "A", "B"]);
     }
 }
 
@@ -884,17 +963,27 @@ async fn sticky_failed_attempt_does_not_create_a_successful_preference() {
     for chat in paths() {
         let entry = Entry::start("sticky", 0, "tail", chat).await;
         entry.script("A", &[Outcome::Http(500)]);
-        let first = text(&entry.request("failed-before-binding").await);
+        let first = entry.send("failed-before-binding", json!("failure")).await;
         let followup = text(&entry.request("failed-before-binding").await);
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!((first.as_str(), followup.as_str()), ("B", "B"));
-        assert_eq!(calls, ["A", "B", "B"], "failed selection must not pin A");
+        assert_eq!(first.unwrap().0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(followup, "B");
+        assert_eq!(calls, ["A", "B"], "failed selection must not pin A");
     }
 }
 
 #[tokio::test]
 async fn sticky_tail_fourth_failure_clears_old_binding_and_allows_later_fresh_a() {
+    let pools = r#"
+[route_groups.active_public.pools.primary]
+selection = {strategy="sticky"}
+match = {precedence=10,required_capabilities=["thinking"],min_input_tokens=30}
+active_keys = {members=[{provider="controlled",alias="A"},{provider="controlled",alias="B"}],on_failure="tail"}
+targets = [{kind="provider_model",provider="controlled",model="wire",priority=1}]
+[route_groups.active_public.pools.default]
+targets = [{kind="provider_model",provider="fallback",model="wire",key="C",priority=1}]
+"#;
     fn identity(session: &str, request: &str) -> Vec<(&'static str, String)> {
         vec![
             ("user-agent", "active-key-client/1".into()),
@@ -912,7 +1001,7 @@ async fn sticky_tail_fourth_failure_clears_old_binding_and_allows_later_fresh_a(
             .send_model_with_headers(
                 session,
                 "client",
-                json!("controlled input"),
+                json!("ordinary paragraph ".repeat(35)),
                 &identity(session, request),
             )
             .await
@@ -926,21 +1015,20 @@ async fn sticky_tail_fourth_failure_clears_old_binding_and_allows_later_fresh_a(
         modes.push((false, true));
     }
     for (chat, relay) in modes {
-        let mut entry = if relay {
-            Entry::start_with_protocol_and_pools_mode(
-                "sticky",
-                3,
-                "tail",
-                "responses",
-                &["A", "B"],
-                None,
-                true,
-                FixtureOptions::default(),
-            )
-            .await
-        } else {
-            Entry::start("sticky", 3, "tail", chat).await
-        };
+        let mut entry = Entry::start_with_protocol_and_pools_mode(
+            "sticky",
+            3,
+            "tail",
+            if chat { "openai_chat" } else { "responses" },
+            &["A", "B"],
+            Some(pools),
+            relay,
+            FixtureOptions {
+                fallback_provider: true,
+                ..FixtureOptions::default()
+            },
+        )
+        .await;
         if relay {
             let binding = entry
                 .manifest
@@ -964,7 +1052,12 @@ async fn sticky_tail_fourth_failure_clears_old_binding_and_allows_later_fresh_a(
         entry.state.script.lock().unwrap().identity_headers = Some(Vec::new());
         let initial = request(&entry, "S1", "initial").await;
         entry.script("A", &[Outcome::Http(500); 4]);
-        let replacement = request(&entry, "S1", "replace").await;
+        for index in 0..4 {
+            assert_eq!(
+                request(&entry, "S1", &format!("replace-{index}")).await,
+                "C"
+            );
+        }
         let retained = request(&entry, "S1", "retained").await;
         // Fresh sessions use queue/cursor assignment, so A must remain eligible
         // after tail disposition without reviving S1's obsolete preference.
@@ -993,17 +1086,26 @@ async fn sticky_tail_fourth_failure_clears_old_binding_and_allows_later_fresh_a(
             .map(|record| record["row"]["meta"]["execution_mode"].clone())
             .collect();
         let expected_mode = if chat || relay { "relay" } else { "direct" };
-        assert_eq!(completed_modes, vec![json!(expected_mode); 5]);
+        let mut expected_modes = vec![json!(expected_mode); 8];
+        if relay {
+            // The failed primary was explicitly Relay. The fallback provider
+            // uses its own native Responses Direct binding.
+            expected_modes[1..5].fill(json!("direct"));
+        }
+        assert_eq!(completed_modes, expected_modes);
         eprintln!("active-public actual modes: chat={chat} forced_relay={relay} completed={completed_modes:?}");
         assert_eq!(initial, "A");
-        assert_eq!(replacement, "B");
         assert_eq!(retained, "B");
         assert!([fresh1.as_str(), fresh2.as_str()].contains(&"A"));
-        assert_eq!(&calls[..7], ["A", "A", "A", "A", "A", "B", "B"]);
-        assert!(!calls.iter().any(|a| a == "C"));
+        assert_eq!(
+            &calls[..10],
+            ["A", "A", "C", "A", "C", "A", "C", "A", "C", "B"]
+        );
         let expected: Vec<_> = [identity("S1", "initial")]
             .into_iter()
-            .chain(std::iter::repeat_n(identity("S1", "replace"), 5))
+            .chain((0..4).flat_map(|index| {
+                std::iter::repeat_n(identity("S1", &format!("replace-{index}")), 2)
+            }))
             .chain([
                 identity("S1", "retained"),
                 identity("fresh1", "fresh-request-1"),
@@ -1041,14 +1143,17 @@ async fn failure_streak_accumulates_across_requests_without_retry_budget_reset()
         entry.script("A", &[Outcome::Http(500); 4]);
         let mut results = Vec::new();
         for session in ["f1", "f2", "f3", "f4", "f5"] {
-            results.push(text(&entry.request(session).await));
+            results.push(entry.send(session, json!("failure streak")).await.unwrap());
         }
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(results, ["B", "B", "B", "B", "B"]);
+        for (status, _) in &results[..4] {
+            assert_eq!(*status, StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        assert_eq!(text(&results[4].1), "B");
         assert_eq!(
             calls,
-            ["A", "B", "A", "B", "A", "B", "A", "B", "B"],
+            ["A", "A", "A", "A", "B"],
             "chat={chat}: exactly fourth failure moves A to tail"
         );
     }
@@ -1065,18 +1170,17 @@ async fn nonretryable_http_failures_accumulate_without_unchanged_same_key_retrie
             entry.script("A", &[Outcome::Http(status); 4]);
             let mut results = Vec::new();
             for session in ["reject1", "reject2", "reject3", "reject4", "after"] {
-                results.push(text(&entry.request(session).await));
+                results.push(entry.send(session, json!("reject")).await.unwrap());
             }
             let calls = entry.calls();
             entry.stop().await;
-            assert_eq!(
-                results,
-                ["B", "B", "B", "B", "B"],
-                "HTTP{status} chat={chat}"
-            );
+            for (observed, _) in &results[..4] {
+                assert_eq!(observed.as_u16(), status, "chat={chat}");
+            }
+            assert_eq!(text(&results[4].1), "B");
             assert_eq!(
                 calls,
-                ["A", "B", "A", "B", "A", "B", "A", "B", "B"],
+                ["A", "A", "A", "A", "B"],
                 "HTTP{status} chat={chat}: retry budget is not the shared failure streak"
             );
         }
@@ -1087,9 +1191,15 @@ async fn nonretryable_http_failures_accumulate_without_unchanged_same_key_retrie
 async fn exhausted_final_complete_http_error_preserves_actual_status_and_body() {
     let _home = LOCK.lock().await;
     for chat in paths() {
-        let entry = Entry::start("active_queue", 3, "hold", chat).await;
-        entry.script("A", &[Outcome::Http(500); 4]);
-        entry.script("B", &[Outcome::Http(503); 4]);
+        let entry = Entry::start_with_fallback(
+            "active_queue",
+            "hold",
+            if chat { "openai_chat" } else { "responses" },
+            false,
+        )
+        .await;
+        entry.script("A", &[Outcome::Http(500)]);
+        entry.script("C", &[Outcome::Http(503)]);
         let response = entry.send("final-http", json!("controlled input")).await;
         let calls = entry.calls();
         entry.stop().await;
@@ -1098,9 +1208,9 @@ async fn exhausted_final_complete_http_error_preserves_actual_status_and_body() 
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             serde_json::from_str::<Value>(&body).unwrap(),
-            json!({"error":{"message":"ordinary controlled upstream failure alias=B status=503","type":"server_error"}})
+            json!({"error":{"message":"ordinary controlled upstream failure alias=C status=503","type":"server_error"}})
         );
-        assert_eq!(calls, ["A", "A", "A", "A", "B", "B", "B", "B"]);
+        assert_eq!(calls, ["A", "C"]);
     }
 }
 
@@ -1108,23 +1218,20 @@ async fn exhausted_final_complete_http_error_preserves_actual_status_and_body() 
 async fn actual_final_truncation_never_projects_an_earlier_http_error_or_cycles() {
     let _home = LOCK.lock().await;
     for chat in paths() {
-        let entry = Entry::start("active_queue", 3, "hold", chat).await;
-        entry.script("A", &[Outcome::Http(500); 4]);
-        entry.script("B", &[Outcome::Truncated; 4]);
+        let entry = Entry::start_with_fallback(
+            "active_queue",
+            "hold",
+            if chat { "openai_chat" } else { "responses" },
+            false,
+        )
+        .await;
+        entry.script("A", &[Outcome::Http(500)]);
+        entry.script("C", &[Outcome::Truncated]);
         let response = entry.send("terminal", json!("controlled input")).await;
         let calls = entry.calls();
         entry.stop().await;
         assert!(response.is_err(),"final transport failure must be detectable, never stale 500 or normal completion: {response:?}");
-        assert!(
-            calls.len() >= 5,
-            "four A failures must precede final B transport failure: {calls:?}"
-        );
-        assert_eq!(&calls[..4], ["A", "A", "A", "A"]);
-        assert!(calls[4..].iter().all(|a| a == "B"));
-        assert!(
-            !calls[4..].is_empty() && calls.len() <= 8,
-            "no closed-episode retry or inactive fallback: {calls:?}"
-        );
+        assert_eq!(calls, ["A", "C"]);
     }
 }
 
@@ -1191,18 +1298,24 @@ async fn decode_and_empty_response_failures_reselect_without_unchanged_retry() {
     let _home = LOCK.lock().await;
     for chat in paths() {
         for failure in [Outcome::InvalidJson, Outcome::Empty] {
-            let entry = Entry::start("active_queue", 3, "tail", chat).await;
+            let entry = Entry::start_with_fallback(
+                "active_queue",
+                "tail",
+                if chat { "openai_chat" } else { "responses" },
+                false,
+            )
+            .await;
             entry.script("A", &[failure; 4]);
             for attempt in 0..4 {
                 assert_eq!(
                     text(&entry.request(&format!("processing-{attempt}")).await),
-                    "B"
+                    "C"
                 );
             }
             assert_eq!(text(&entry.request("processing-next").await), "B");
             let calls = entry.calls();
             entry.stop().await;
-            assert_eq!(calls, ["A","B","A","B","A","B","A","B","B"],
+            assert_eq!(calls, ["A","C","A","C","A","C","A","C","B"],
                 "{failure:?}: dispatched response failures count across requests and the fourth invalidates A");
         }
     }
@@ -1212,7 +1325,7 @@ async fn decode_and_empty_response_failures_reselect_without_unchanged_retry() {
 async fn cross_protocol_fourth_failure_and_round_robin_retry_keep_actual_turns() {
     let _home = LOCK.lock().await;
     for protocol in ["openai_chat", "anthropic", "gemini"] {
-        let entry = Entry::start("round_robin", 3, "tail", false).await;
+        let entry = Entry::start_with_fallback("round_robin", "tail", "responses", false).await;
         let (path, body) = match protocol {
             "openai_chat" => (
                 "/v1/chat/completions",
@@ -1228,10 +1341,10 @@ async fn cross_protocol_fourth_failure_and_round_robin_retry_keep_actual_turns()
             ),
         };
         entry.script("A", &[Outcome::Http(500); 4]);
-        for session in ["cross-old", "cross-next", "cross-old"] {
+        for turn in 0..8 {
             let response = reqwest::Client::new()
                 .post(format!("{}{path}", entry.base))
-                .header("x-session-id", session)
+                .header("x-session-id", format!("cross-{turn}"))
                 .header("anthropic-version", "2023-06-01")
                 .json(&body)
                 .send()
@@ -1243,8 +1356,11 @@ async fn cross_protocol_fourth_failure_and_round_robin_retry_keep_actual_turns()
         }
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(calls, ["A","A","A","A","B","A","B"],
-            "{protocol}: lookahead cannot consume a round-robin turn; fourth failure sends A to tail");
+        assert_eq!(
+            calls,
+            ["A", "C", "A", "C", "A", "C", "A", "C", "A", "B", "A", "B"],
+            "{protocol}: each failed request tries A and C once, followed by fresh A/B turns"
+        );
     }
 }
 
@@ -1252,8 +1368,7 @@ async fn cross_protocol_fourth_failure_and_round_robin_retry_keep_actual_turns()
 async fn same_protocol_generic_direct_retries_then_holds_and_releases_the_key() {
     let _home = LOCK.lock().await;
     for protocol in ["openai_chat", "anthropic", "gemini"] {
-        let entry =
-            Entry::start_with_protocol("active_queue", 3, "hold", protocol, &["A", "B"]).await;
+        let entry = Entry::start_with_fallback("active_queue", "hold", protocol, false).await;
         let (path, body) = match protocol {
             "openai_chat" => (
                 "/v1/chat/completions",
@@ -1269,10 +1384,10 @@ async fn same_protocol_generic_direct_retries_then_holds_and_releases_the_key() 
             ),
         };
         entry.script("A", &[Outcome::Http(500); 4]);
-        for _ in 0..2 {
+        for turn in 0..5 {
             let response = reqwest::Client::new()
                 .post(format!("{}{path}", entry.base))
-                .header("x-session-id", "generic-direct")
+                .header("x-session-id", format!("generic-direct-{turn}"))
                 .header("anthropic-version", "2023-06-01")
                 .json(&body)
                 .send()
@@ -1281,7 +1396,10 @@ async fn same_protocol_generic_direct_retries_then_holds_and_releases_the_key() 
             let status = response.status();
             let text = response.text().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{protocol}: {text}");
-            assert!(text.contains('B'), "{protocol}: {text}");
+            assert!(
+                text.contains(if turn < 4 { 'C' } else { 'B' }),
+                "{protocol}: {text}"
+            );
         }
         let held = entry.queue().await;
         assert_eq!(held["pools"][0]["held"][0]["auth_alias"], "A");
@@ -1290,7 +1408,7 @@ async fn same_protocol_generic_direct_retries_then_holds_and_releases_the_key() 
         entry.stop().await;
         assert_eq!(
             calls,
-            ["A", "A", "A", "A", "B", "B"],
+            ["A", "C", "A", "C", "A", "C", "A", "C", "B"],
             "{protocol}: same-protocol Direct must apply the shared policy"
         );
     }
@@ -1386,6 +1504,13 @@ async fn accepted_refusal_and_content_filter_reset_the_failure_streak() {
                     accepted,
                 ],
             );
+            for turn in 0..3 {
+                let (status, _) = entry
+                    .send(&format!("before-terminal-{turn}"), json!("failure"))
+                    .await
+                    .unwrap();
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            }
             let (status, body) = entry
                 .send("terminal-success", json!("hello"))
                 .await
@@ -1400,6 +1525,11 @@ async fn accepted_refusal_and_content_filter_reset_the_failure_streak() {
                 "{body}"
             );
             entry.script("A", &[Outcome::Http(500), Outcome::Ok]);
+            let (status, _) = entry
+                .send("after-terminal-failure", json!("failure"))
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(text(&entry.request("terminal-success").await), "A");
             assert_eq!(entry.queue().await["pools"][0]["held"], json!([]));
             let calls = entry.calls();
@@ -1414,8 +1544,14 @@ async fn streaming_failure_recovery_commits_only_the_accepted_keys_business_fram
     let _home = LOCK.lock().await;
     for chat in paths() {
         for strategy in ["active_queue", "round_robin", "sticky"] {
-            let entry = Entry::start(strategy, 3, "hold", chat).await;
-            entry.script("A", &[Outcome::Http(500); 4]);
+            let entry = Entry::start_with_fallback(
+                strategy,
+                "hold",
+                if chat { "openai_chat" } else { "responses" },
+                false,
+            )
+            .await;
+            entry.script("A", &[Outcome::Http(500)]);
             let response = reqwest::Client::new()
                 .post(format!("{}/v1/responses", entry.base))
                 .header("x-session-id", "streaming-session")
@@ -1433,14 +1569,14 @@ async fn streaming_failure_recovery_commits_only_the_accepted_keys_business_fram
             let queue = entry.queue().await;
             entry.stop().await;
             assert!(body.contains("response.completed"), "{strategy}: {body}");
-            assert!(body.contains("\"text\":\"B\""), "{strategy}: {body}");
+            assert!(body.contains("\"text\":\"C\""), "{strategy}: {body}");
             assert!(
                 !body.contains("ordinary controlled upstream failure"),
                 "{body}"
             );
             assert!(!body.contains("\"text\":\"A\""), "{body}");
-            assert_eq!(calls, ["A", "A", "A", "A", "B"]);
-            assert_eq!(queue["pools"][0]["held"][0]["auth_alias"], "A");
+            assert_eq!(calls, ["A", "C"]);
+            assert_eq!(queue["pools"][0]["held"], json!([]));
         }
     }
 }

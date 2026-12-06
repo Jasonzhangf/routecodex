@@ -608,10 +608,6 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
                 );
             } else {
                 assert_eq!(compact.unwrap().status(), StatusCode::BAD_REQUEST);
-                // Compact failures retry to the floor before projecting.
-                for _ in 1..3 {
-                    compact_upstream.try_recv().expect("compact retry capture");
-                }
             }
             let compact_capture = compact_upstream
                 .try_recv()
@@ -972,14 +968,13 @@ async fn responses_active_key_turn_limit_preserves_failure_and_compact_boundarie
                 assert_eq!(pool["held"][0]["auth_alias"], "key");
             }
         }
-        // One exhausted request contributes three failures. Compact success
-        // must reset that streak before the fourth failure holds the key.
-        let response = compact("compact-failure").send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        // Prime three independent failures, then let success reset the streak.
         for _ in 0..3 {
+            let response = compact("compact-failure").send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert!(compact_upstream.try_recv().is_ok());
+            assert!(compact_upstream.try_recv().is_err());
         }
-        assert!(compact_upstream.try_recv().is_err());
         let completed: Value = compact("compact-success")
             .send()
             .await
@@ -1033,9 +1028,7 @@ async fn responses_active_key_turn_limit_preserves_failure_and_compact_boundarie
         assert!(fallback.try_recv().is_ok());
         let response = compact("compact-failure").send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        for _ in 0..3 {
-            assert!(compact_upstream.try_recv().is_ok());
-        }
+        assert!(compact_upstream.try_recv().is_ok());
         assert!(compact_upstream.try_recv().is_err());
         let status: Value = client
             .get(format!("{base}/_routecodex/selection/active-keys"))
@@ -4194,7 +4187,7 @@ async fn oauth_refresh_rejection_never_reaches_client_or_model_endpoint() {
         !error.is_status(),
         "the client must not receive a projected provider/proxy HTTP status: {error}"
     );
-    assert_eq!(token_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(token_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(
         captures.try_recv().is_err(),
         "the OAuth model endpoint must not be called after refresh rejection"
@@ -4966,9 +4959,17 @@ async fn p6_real_upstream_502_is_recorded_as_provider_private_evidence() {
         .send()
         .await
         .expect("complete final HTTP 502 must be projected");
-    assert_eq!(reply.status(), StatusCode::OK);
-    let wire = reply.text().await.expect("projected error SSE must finish");
-    assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+    let sse_committed = reply.status() == StatusCode::OK;
+    if sse_committed {
+        assert_eq!(reply.headers()["content-type"], "text/event-stream");
+    } else {
+        assert_eq!(reply.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(reply.headers()["content-type"], "application/json");
+    }
+    let wire = reply.text().await.expect("projected error must finish");
+    if sse_committed {
+        assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+    }
     assert!(wire.contains("controlled_bad_gateway"), "{wire}");
     assert!(!wire.contains("response.completed"), "{wire}");
 
@@ -5328,9 +5329,8 @@ async fn responses_websocket_provider_429_is_recorded_as_provider_private_eviden
         .await
         .unwrap();
     assert_websocket_provider_error(&mut socket, 429, "slow down").await;
-    for _ in 0..3 {
-        assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
-    }
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     let evidence =
         wait_for_v3_provider_terminal_evidence(&home_guard.codex_samples_root(port)).await;
@@ -6176,15 +6176,9 @@ async fn issue4a0b3aa_responses_relay_forwards_orphan_and_projects_actual_final_
         "first Provider item must stay exact"
     );
     assert!(capture.body["input"][0].get("id").is_none());
-    for _ in 1..3 {
-        let retry = captures
-            .try_recv()
-            .expect("three provider failures before exhaustion");
-        assert_eq!(retry.body["input"], input);
-    }
     assert!(
         captures.try_recv().is_err(),
-        "exactly three provider attempts"
+        "the Provider must receive exactly one attempt"
     );
     let response = response.expect("actual final Provider HTTP 400 projection");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -6199,7 +6193,7 @@ async fn issue4a0b3aa_responses_relay_forwards_orphan_and_projects_actual_final_
     );
     let failures = wait_for_concurrency_failure_source(&samples).await;
     let attempts = failures["attempts"].as_array().unwrap();
-    assert_eq!(attempts.len(), 3, "{failures}");
+    assert_eq!(attempts.len(), 1, "{failures}");
     assert_eq!(attempts[0]["provider_id"], "test", "{failures}");
     assert_eq!(
         attempts[0]["provider_key"], "test:default:key:test",
@@ -12550,9 +12544,8 @@ async fn responses_inbound_websocket_provider_429_reaches_the_client() {
         .await
         .unwrap();
     assert_websocket_provider_error(&mut socket, 429, "slow down").await;
-    for _ in 0..3 {
-        assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
-    }
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     let _ = socket.close(None).await;
     handle.shutdown().await;
@@ -12588,9 +12581,8 @@ async fn responses_inbound_websocket_upstream_502_uses_the_error_protocol() {
         .await
         .unwrap();
     assert_websocket_provider_error(&mut socket, 502, "slow down").await;
-    for _ in 0..3 {
-        assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
-    }
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     handle.shutdown().await;
     let _ = shutdown.send(());
@@ -12630,7 +12622,8 @@ async fn responses_inbound_websocket_binary_provider_error_body_never_reaches_th
         .await
         .unwrap();
     assert_websocket_closes_without_data(&mut socket).await;
-    assert_eq!(captures.recv().await.unwrap().body["model"], "wire-test");
+    assert_eq!(captures.try_recv().unwrap().body["model"], "wire-test");
+    assert!(captures.try_recv().is_err());
 
     handle.shutdown().await;
     let _ = shutdown.send(());
@@ -13286,28 +13279,7 @@ targets = [
         .collect();
     assert_eq!(
         models,
-        if exhausted {
-            vec![
-                "wire-first",
-                "wire-second",
-                "wire-first",
-                "wire-second",
-                "wire-last",
-                "wire-second",
-                "wire-last",
-                "wire-first",
-                "wire-second",
-                "wire-last",
-            ]
-        } else {
-            vec![
-                "wire-first",
-                "wire-second",
-                "wire-first",
-                "wire-second",
-                "wire-last",
-            ]
-        },
+        ["wire-first", "wire-second", "wire-second", "wire-last"],
         "actual execution/recovery sequence: {calls:?}"
     );
     if let Some(body) = business {
@@ -13365,7 +13337,7 @@ targets = [
     }
     assert_eq!(
         sends,
-        if exhausted { 10 } else { 5 },
+        models.len(),
         "all actual round transport nodes must be published once: {logs}"
     );
     let attempts = evidence["attempts"].as_array().unwrap();
@@ -13376,11 +13348,9 @@ targets = [
     assert_eq!(
         ids,
         if exhausted {
-            vec![
-                "first", "first", "second", "last", "second", "last", "first", "second", "last",
-            ]
+            vec!["first", "second", "last"]
         } else {
-            vec!["first", "first", "second"]
+            vec!["first", "second"]
         },
         "all real round failures must survive: {evidence}"
     );
@@ -13604,7 +13574,7 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
                 .iter()
                 .filter(|node| **node == "V3TargetLocalReselected")
                 .count(),
-            if exhausted { 11 } else if final_relay { 4 } else { 3 },
+            3,
             "the four candidates have exactly three successful selection transitions: {nodes:?}; failure attempts: {}",
             evidence["attempts"]
                 .as_array()
@@ -13637,15 +13607,7 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
         } else {
             "V3Transport13ResponsesHttpRequest"
         });
-        if exhausted {
-            let round = expected_sends.clone();
-            expected_sends.extend(round.iter().copied());
-            expected_sends.extend(round);
-        }
         if !exhausted {
-            if final_relay {
-                expected_sends.push("V3ProviderReqOutbound09TransportRequest");
-            }
             expected_sends.push(if final_relay {
                 "V3ProviderReqOutbound09TransportRequest"
             } else {
@@ -13664,14 +13626,8 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
             .map(|attempt| attempt["provider_id"].as_str().unwrap())
             .collect();
         let mut expected = vec!["relay_first", "direct_second", "relay_third"];
-        if final_relay {
-            expected.push("relay_third");
-        }
         if exhausted {
             expected.push("direct_final");
-            let round = expected.clone();
-            expected.extend(round.iter().copied());
-            expected.extend(round);
         }
         assert_eq!(
             identities, expected,
@@ -13927,31 +13883,26 @@ async fn responses_direct_projects_final_real_provider_http_error() {
             .unwrap();
     let client = reqwest::Client::new();
 
-    // Retry to the floor, then project the final complete upstream response.
-    let started = std::time::Instant::now();
-    let response = client
-        .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
-        .header("session-id", "direct-terminal-provider-error-no-wait")
-        .header("thread-id", "direct-terminal-provider-error-no-wait")
-        .json(&json!({"model":"test.test","input":"preserve provider HTTP error"}))
-        .send()
-        .await
-        .expect("complete final provider error projection");
+    let response = timeout(
+        Duration::from_secs(2),
+        client
+            .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
+            .header("session-id", "direct-terminal-provider-error-no-wait")
+            .header("thread-id", "direct-terminal-provider-error-no-wait")
+            .json(&json!({"model":"test.test","input":"preserve provider HTTP error"}))
+            .send(),
+    )
+    .await
+    .expect("the sole failed Provider must exhaust immediately")
+    .expect("complete final provider error projection");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(response
         .text()
         .await
         .unwrap()
         .contains("controlled_unavailable"));
-    assert!(
-        started.elapsed() >= Duration::from_secs(3),
-        "the retry floor includes 1 s and 2 s backoff: {:?}",
-        started.elapsed()
-    );
-    for _ in 0..3 {
-        let capture = captures.recv().await.unwrap();
-        assert_eq!(capture.body["model"], "wire-test");
-    }
+    let capture = captures.try_recv().expect("one actual Provider attempt");
+    assert_eq!(capture.body["model"], "wire-test");
     assert!(
         timeout(Duration::from_millis(100), captures.recv())
             .await
@@ -14118,9 +14069,13 @@ async fn model_entries_never_deliver_provider_or_sse_decode_errors_blackbox() {
                 );
                 let text = String::from_utf8_lossy(&wire);
                 if !status.is_success() {
-                    let sse = streaming;
-                    let expected_head = format!("HTTP/1.1 {}", if sse { 200 } else { status.as_u16() });
-                    assert!(text.starts_with(&expected_head), "{endpoint}: {text}");
+                    if streaming && text.starts_with("HTTP/1.1 200 ") {
+                        assert!(text.contains("text/event-stream"), "{endpoint}: {text}");
+                    } else {
+                        let expected_head = format!("HTTP/1.1 {} ", status.as_u16());
+                        assert!(text.starts_with(&expected_head), "{endpoint}: {text}");
+                        assert!(text.contains("retry-after: 17"), "{endpoint}: {text}");
+                    }
                     assert!(text.contains("controlled_unavailable"), "{endpoint}: {text}");
                     assert!(!text.contains("response.completed"), "{endpoint}: {text}");
                     continue;
@@ -14259,10 +14214,17 @@ async fn p6_provider_503_reaches_a_streaming_client() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let sse_committed = response.status() == StatusCode::OK;
+    if sse_committed {
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+    } else {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["content-type"], "application/json");
+    }
     let wire_text = response.text().await.unwrap();
-    assert_eq!(wire_text.matches("event: error").count(), 1, "{wire_text}");
+    if sse_committed {
+        assert_eq!(wire_text.matches("event: error").count(), 1, "{wire_text}");
+    }
     assert!(wire_text.contains("controlled_unavailable"), "{wire_text}");
     assert!(!wire_text.contains("response.completed"), "{wire_text}");
 
@@ -15137,17 +15099,27 @@ async fn anthropic_messages_provider_failure_uses_the_client_error_protocol() {
         .await;
     {
         let response = response.expect("complete final HTTP error SSE projection");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()["content-type"], "text/event-stream");
-        let wire = response.text().await.expect("projected SSE must finish");
-        assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+        let sse_committed = response.status() == StatusCode::OK;
+        if sse_committed {
+            assert_eq!(response.headers()["content-type"], "text/event-stream");
+        } else {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()["content-type"], "application/json");
+        }
+        let wire = response.text().await.expect("projected error must finish");
         assert!(!wire.contains("event: message_start"), "{wire}");
-        let payload = wire
-            .lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .expect("Anthropic error payload");
+        let payload = if sse_committed {
+            assert_eq!(wire.matches("event: error\n").count(), 1, "{wire}");
+            wire.lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .expect("Anthropic error payload")
+        } else {
+            wire.as_str()
+        };
         let error: Value = serde_json::from_str(payload).unwrap();
-        assert_eq!(error["type"], "error");
+        if sse_committed {
+            assert_eq!(error["type"], "error");
+        }
         assert!(
             error.to_string().contains("controlled_unavailable"),
             "{error}"
@@ -15179,7 +15151,7 @@ async fn anthropic_messages_provider_failure_uses_the_client_error_protocol() {
             .send(),
     )
     .await
-    .expect("fresh JSON request must finish after retry backoff");
+    .expect("fresh JSON request must finish after its only Provider attempt");
     let response = json_response.expect("complete final HTTP error projection");
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let error: Value = response.json().await.unwrap();

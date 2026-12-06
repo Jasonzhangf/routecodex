@@ -232,13 +232,15 @@ async fn run(stream: bool, only_labels: bool) {
     let first_message = json!({"role":"user","content":"Run the safe fixture calculation."});
     let response = client.post(&url).json(&json!({"model":"client-test","stream":stream,"tools":tools,"input":[first_message.clone()]})).send().await;
     if only_labels {
-        if let Ok(response) = response {
-            assert!(
-                response.bytes().await.is_err(),
-                "sole labels must terminate transport, never complete normally"
-            );
-        }
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let error = match response {
+            Ok(response) => response
+                .bytes()
+                .await
+                .expect_err("sole labels must terminate transport"),
+            Err(error) => error,
+        };
+        assert!(!error.is_timeout(), "expected transport closure: {error}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     } else {
         let response = response.unwrap();
         assert_eq!(response.status(), 200);

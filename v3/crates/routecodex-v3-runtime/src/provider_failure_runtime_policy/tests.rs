@@ -1034,7 +1034,7 @@ async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_heal
 }
 
 #[test]
-fn target_resolution_does_not_expose_default_floor_error_while_global_pool_is_alive() {
+fn target_resolution_exhausts_until_a_provider_is_trial_ready() {
     let scope = "global_pool_alive";
     let manifest = global_pool_alive_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
@@ -1050,12 +1050,12 @@ fn target_resolution_does_not_expose_default_floor_error_while_global_pool_is_al
                 Some("gpt-test"),
                 "seed exact global cooldown for target selection",
                 now,
-                now + 60 * 60_000,
+                60 * 60_000,
             )
             .expect("target selection must use the real global cooldown owner");
     }
 
-    let resolution = resolve_target_for_scope(
+    let pending = resolve_target_for_scope(
         &manifest,
         scope,
         &BTreeMap::new(),
@@ -1063,10 +1063,20 @@ fn target_resolution_does_not_expose_default_floor_error_while_global_pool_is_al
         &session,
         now + 10,
     );
-    let V3RelayProviderTargetResolution::Selected(selected) = resolution else {
-        panic!(
-            "cooled multi-candidate pool must fall back to an untried candidate before exhausting"
-        );
+    assert!(matches!(
+        pending,
+        V3RelayProviderTargetResolution::Exhausted { .. }
+    ));
+    let ready = resolve_target_for_scope(
+        &manifest,
+        scope,
+        &BTreeMap::new(),
+        &health,
+        &session,
+        now + 60 * 60_000,
+    );
+    let V3RelayProviderTargetResolution::Selected(selected) = ready else {
+        panic!("once both deadlines pass, Target can select a Provider for a trial");
     };
     assert!(
         ["first", "second"].contains(&selected.candidate.provider_id.as_str()),
@@ -1528,7 +1538,7 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
     let resolution = reselect_from_captured_target_plan(
         &context,
         &selected,
-        &BTreeMap::from([(
+        &mut BTreeMap::from([(
             selected_key.clone(),
             routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
         )]),
@@ -1675,7 +1685,7 @@ targets = [
 }
 
 #[tokio::test]
-async fn transport_error_selects_untried_same_provider_sibling_key() {
+async fn transport_error_switches_provider_family() {
     let manifest = transport_thrash_manifest("transport_thrash");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let selected = match resolve_target(&manifest, "transport_thrash", &BTreeMap::new(), &health) {
@@ -1729,20 +1739,19 @@ async fn transport_error_selects_untried_same_provider_sibling_key() {
     let reselected = result
         .retry_selected
         .expect("transport failure must reselect");
-    assert_eq!(reselected.candidate.provider_id, "first");
-    assert_eq!(reselected.candidate.auth_alias, "key2");
-    // The failed exact identity is excluded for this request while typed
-    // observation and health still own the recovery policy.
+    assert_eq!(reselected.candidate.provider_id, "second");
+    assert_eq!(reselected.candidate.auth_alias, "key1");
+    let excluded = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
     assert_eq!(
         *state.failed_candidates,
-        BTreeMap::from([("first:default:key1:gpt-test".to_string(), 1)])
+        BTreeMap::from([
+            ("first:default:key1:gpt-test".to_string(), excluded),
+            ("first:default:key2:gpt-test".to_string(), excluded),
+        ])
     );
     assert!(!state
         .failed_candidates
         .contains_key(&"second:default:key1:gpt-test".to_string()));
-    assert!(!state
-        .failed_candidates
-        .contains_key(&"first:default:key2:gpt-test".to_string()));
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"

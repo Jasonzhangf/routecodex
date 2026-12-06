@@ -55,6 +55,110 @@ pub(super) async fn wait_for_business_gate() {
     gate.released.acquire().await.unwrap().forget();
 }
 
+#[tokio::test]
+async fn failover_requires_ready_unowned_recovery_trial() {
+    let _home = LOCK.lock().await;
+    let pools = r#"
+[route_groups.active_public.pools.default]
+selection = {strategy="priority"}
+targets = [
+  {kind="provider_model",provider="controlled",model="wire",key="A",priority=3},
+  {kind="provider_model",provider="controlled",model="wire",key="B",priority=2},
+  {kind="provider_model",provider="fallback",model="wire",key="C",priority=1},
+]
+"#;
+    let mut entry = Entry::start_with_protocol_and_pools_mode(
+        "priority",
+        3,
+        "hold",
+        "responses",
+        &["A", "B"],
+        Some(pools),
+        false,
+        FixtureOptions {
+            fallback_provider: true,
+            ..FixtureOptions::default()
+        },
+    )
+    .await;
+    entry.handle.take().unwrap().shutdown().await;
+    wait_for_listener_close(entry.ports[0]).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let clock = Arc::new(Clock(AtomicU64::new(now)));
+    entry.handle = Some(
+        routecodex_v3_server::spawn_v3_server_aggregate_with_health_observation_clock(
+            entry.manifest.clone(),
+            clock.clone(),
+        )
+        .await
+        .unwrap(),
+    );
+    let cooldown = reqwest::Client::new()
+        .post(format!(
+            "{}/_routecodex/health/cooldown-pool/add",
+            entry.base
+        ))
+        .json(
+            &json!({"provider_id":"fallback","interface_id":"default","auth_alias":"C",
+            "model_id":"wire","kind":"probe","duration_ms":3600000}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    entry.script("A", &[Outcome::Http(500); 12]);
+    let mut responses = Vec::new();
+    for index in 0..10 {
+        responses.push(
+            entry
+                .send(&format!("pre-expiry-{index}"), json!("probe"))
+                .await,
+        );
+    }
+    let early_calls = entry.calls();
+    let pool = reqwest::get(format!("{}/_routecodex/health/cooldown-pool", entry.base))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    clock
+        .0
+        .store(cooldown["until_ms"].as_u64().unwrap(), Ordering::SeqCst);
+    let gate = GateOwner::new();
+    entry.script("C", &[Outcome::GatedOk]);
+    let (owner, contended) = tokio::join!(entry.send("ready-owner", json!("probe")), async {
+        gate.entered().await;
+        let response = entry.send("contended-trial", json!("probe")).await;
+        gate.release();
+        response
+    },);
+    let calls = entry.calls();
+    entry.stop().await;
+    assert_eq!(early_calls, ["A"; 10]);
+    assert!(responses.into_iter().all(|response| {
+        let (status, body) = response.unwrap();
+        status == StatusCode::INTERNAL_SERVER_ERROR && body.contains("alias=A")
+    }));
+    let cooldown_entries = pool["entries"].as_array().unwrap();
+    assert_eq!(cooldown_entries.len(), 1, "{pool}");
+    assert_eq!(cooldown_entries[0]["provider_id"], "fallback");
+    assert_eq!(calls[10..], ["A", "C", "A"]);
+    let (status, body) = owner.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text(&body), "C");
+    let (status, body) = contended.unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains("alias=A"));
+}
+
 #[derive(Debug)]
 struct Clock(AtomicU64);
 impl routecodex_v3_runtime::V3ProviderHealthObservationClock for Clock {
@@ -86,12 +190,37 @@ const PATHS: [Path; 5] = [
 ];
 impl Path {
     async fn entry(self, strategy: &str) -> (Entry, Arc<Clock>) {
+        self.entry_with_fallback(strategy, false).await
+    }
+
+    async fn entry_with_fallback(self, strategy: &str, fallback: bool) -> (Entry, Arc<Clock>) {
         let protocol = match self {
             Self::ChatDirect | Self::ResponsesRelay => "openai_chat",
             _ => "responses",
         };
-        let mut entry =
-            Entry::start_with_protocol(strategy, 3, "hold", protocol, &["A", "B"]).await;
+        let pools = r#"
+[route_groups.active_public.pools.default]
+selection = {strategy="active_queue"}
+active_keys = {members=[{provider="controlled",alias="A"},{provider="controlled",alias="B"},{provider="fallback",alias="C"}],on_failure="hold"}
+targets = [
+  {kind="provider_model",provider="controlled",model="wire",priority=2},
+  {kind="provider_model",provider="fallback",model="wire",priority=1},
+]
+"#;
+        let mut entry = Entry::start_with_protocol_and_pools_mode(
+            strategy,
+            3,
+            "hold",
+            protocol,
+            &["A", "B"],
+            fallback.then_some(pools),
+            false,
+            FixtureOptions {
+                fallback_provider: fallback,
+                ..FixtureOptions::default()
+            },
+        )
+        .await;
         entry.handle.take().unwrap().shutdown().await;
         wait_for_listener_close(entry.ports[0]).await;
         let now = std::time::SystemTime::now()
@@ -223,7 +352,16 @@ async fn held_active_member_cannot_acquire_trial_and_release_keeps_health() {
     for path in PATHS {
         let (entry, clock) = path.entry("round_robin").await;
         entry.script("A", &[Outcome::Http(500); 4]);
-        let failed = path.send(&entry.base, "hold-A").await;
+        // Independent round-robin turns alternate A and B until A's fourth failure.
+        let mut failures = Vec::new();
+        for index in 0..7 {
+            let result = path.send(&entry.base, &format!("hold-A-{index}")).await;
+            if index % 2 == 0 {
+                failures.push(result);
+            } else {
+                assert_eq!(path.alias(&result.unwrap()), "B", "{path:?}");
+            }
+        }
         make_due(&entry, &clock).await;
         let before = cooldown(&entry.base).await;
         let held = path.send(&entry.base, "held-due").await;
@@ -236,10 +374,13 @@ async fn held_active_member_cannot_acquire_trial_and_release_keeps_health() {
         let after = cooldown(&entry.base).await;
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(path.alias(&failed.unwrap()), "B", "{path:?}");
+        for failed in failures {
+            let error = failed.expect_err("failed Provider must not send its sibling B");
+            assert!(error.contains("alias=A status=500"), "{path:?}: {error}");
+        }
         assert_eq!(path.alias(&held.unwrap()), "B", "{path:?}");
         assert_eq!(queue["pools"][0]["held"][0]["auth_alias"], "A");
-        assert_eq!(held_calls, ["A", "A", "A", "A", "B", "B"]);
+        assert_eq!(held_calls, ["A", "B", "A", "B", "A", "B", "A", "B"]);
         assert_eq!(release["released"], true);
         let before = before.as_ref().unwrap();
         let released_health = released_health
@@ -254,7 +395,11 @@ async fn held_active_member_cannot_acquire_trial_and_release_keeps_health() {
         assert_eq!(path.alias(&one.unwrap()), "B");
         assert_eq!(path.alias(&two.unwrap()), "A");
         assert!(after.is_none(), "{path:?}: {after:?}");
-        assert_eq!(calls, ["A", "A", "A", "A", "B", "B", "B", "A"], "{path:?}");
+        assert_eq!(
+            calls,
+            ["A", "B", "A", "B", "A", "B", "A", "B", "B", "A"],
+            "{path:?}"
+        );
     }
 }
 
@@ -264,7 +409,7 @@ async fn failed_owned_trial_defers_without_spending_active_retry_budget() {
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
     let _refill = Refill;
     for path in PATHS {
-        let (entry, clock) = path.entry("active_queue").await;
+        let (entry, clock) = path.entry_with_fallback("active_queue", true).await;
         make_due(&entry, &clock).await;
         entry.script("A", &[Outcome::Http(500)]);
         let first = path.send(&entry.base, "trial-failed").await;
@@ -273,10 +418,10 @@ async fn failed_owned_trial_defers_without_spending_active_retry_budget() {
         let calls = entry.calls();
         let queue = entry.queue().await;
         entry.stop().await;
-        assert_eq!(path.alias(&first.unwrap()), "B", "{path:?}");
+        assert_eq!(path.alias(&first.unwrap()), "C", "{path:?}");
         assert_eq!(path.alias(&next.unwrap()), "B", "{path:?}");
         assert!(health.is_some(), "failed trial keeps cooldown");
-        assert_eq!(calls, ["A", "B", "B"], "{path:?}");
+        assert_eq!(calls, ["A", "C", "B"], "{path:?}");
         assert!(
             queue["pools"][0]["held"].as_array().unwrap().is_empty(),
             "one dispatched failure is below fourth threshold"

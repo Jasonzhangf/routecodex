@@ -375,10 +375,7 @@ async fn partial_mode(stream: bool, recover: bool, mode: Mode) {
             "timeout is not terminal transport evidence"
         );
     }
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        if recover { 1 } else { 3 }
-    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(
         fallback_calls.load(std::sync::atomic::Ordering::SeqCst),
         usize::from(recover)

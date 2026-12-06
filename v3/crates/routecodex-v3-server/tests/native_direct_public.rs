@@ -675,16 +675,14 @@ async fn native_direct_exhaustion_projects_only_the_final_provider_error() {
         body["error"]["message"],
         "ANTHROPIC_EXHAUSTION_PRIVATE_MARKER"
     );
-    for _ in 0..3 {
-        let capture = recv_capture(&mut captures_rx).await;
-        assert_eq!(capture.provider, "anthropic-exhausted");
-        assert_eq!(capture.path, "/exhausted/v1/messages");
-        assert_eq!(capture.query.as_deref(), Some("beta=true"));
-        assert_eq!(capture.body["model"], "anthropic-exhaust-wire");
-    }
+    let capture = recv_capture(&mut captures_rx).await;
+    assert_eq!(capture.provider, "anthropic-exhausted");
+    assert_eq!(capture.path, "/exhausted/v1/messages");
+    assert_eq!(capture.query.as_deref(), Some("beta=true"));
+    assert_eq!(capture.body["model"], "anthropic-exhaust-wire");
     assert!(
         captures_rx.try_recv().is_err(),
-        "exactly three failed attempts"
+        "the failed Provider must receive only one attempt"
     );
 
     let logs = client

@@ -859,16 +859,9 @@ async fn req03_provider_exhaustion_projects_only_final_typed_error_blackbox() {
         .expect("the second failed provider must be reached before the deadline")
         .expect("provider capture channel remains live");
     assert_eq!(second_failure_capture.provider, "beta");
-    for provider in ["alpha", "beta", "alpha", "beta"] {
-        let capture = captures_rx
-            .recv()
-            .await
-            .expect("retry-floor provider capture");
-        assert_eq!(capture.provider, provider);
-    }
     assert!(
         captures_rx.try_recv().is_err(),
-        "provider exhaustion must contact each declared candidate exactly three times"
+        "this request must contact each failed Provider exactly once"
     );
 
     // The same request must keep its typed artifact and original attempt evidence.

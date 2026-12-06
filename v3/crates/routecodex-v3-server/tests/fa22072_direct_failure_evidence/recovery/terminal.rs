@@ -1,6 +1,9 @@
 //! P6 seeded Relay terminal-failure public-entry case.
 
 use super::*;
+use futures_util::StreamExt;
+use reqwest::StatusCode;
+use std::time::Duration;
 
 /// P6: seeded Relay A(503) -> B(503) exhaustion. The artifact still records the
 /// ordered [A, B] and carries B's original terminal source; the client receives
@@ -9,10 +12,11 @@ use super::*;
 async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
     let (home, _lock) = LOCK.lock().await;
     std::env::set_var(KEY_ENV, KEY);
+    let client = recovery_client();
     let mut controls = Vec::new();
     let mut diagnostics = Vec::new();
     for stream in [false, true] {
-        let case = start_http_case(
+        let mut case = start_http_case_with_held_peer(
             "relay_recovery_terminal",
             &[
                 CasePeer {
@@ -46,86 +50,109 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
                     },
                 },
             ],
+            stream.then_some("beta"),
         )
         .await;
         let label = format!("seeded-relay-terminal stream={stream}");
         let marker = format!("OWNED_RECOVERY_P6_STREAM_{stream}");
-        let raw = raw_post_chat(case.port, &recovery_chat_request(&marker, stream)).await;
-        let text = String::from_utf8_lossy(&raw);
-        let expected_body = owned_b_503_body().to_string();
+        let response = client
+            .post(format!(
+                "http://127.0.0.1:{}/v1/chat/completions",
+                case.port
+            ))
+            .json(&recovery_chat_request(&marker, stream))
+            .send()
+            .await;
         if stream {
-            if !raw.is_empty() {
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let head_lower = head.to_ascii_lowercase();
-                    if !head_lower.starts_with("http/1.1 200")
-                        || !head_lower.contains("content-type: text/event-stream")
-                        || !head_lower.contains("transfer-encoding: chunked")
-                    {
-                        controls.push(format!(
-                            "{label}: streaming exhaustion wrote unexpected HTTP head: {head}"
-                        ));
-                    }
-                    let mut rest = body;
-                    let mut decoded = String::new();
-                    let mut chunk_error = None;
-                    while !rest.is_empty() {
-                        let Some((len_line, after_len)) = rest.split_once("\r\n") else {
-                            chunk_error = Some(format!("incomplete chunk header: {rest:?}"));
-                            break;
-                        };
-                        let hex = len_line.split(';').next().unwrap_or("").trim();
-                        let Ok(len) = usize::from_str_radix(hex, 16) else {
-                            chunk_error = Some(format!("invalid chunk size {len_line:?}"));
-                            break;
-                        };
-                        if len == 0 {
-                            break;
-                        }
-                        if after_len.len() < len + 2
-                            || &after_len.as_bytes()[len..len + 2] != b"\r\n"
-                        {
-                            chunk_error = Some(format!(
-                                "incomplete or malformed chunk payload for len={len}"
-                            ));
-                            break;
-                        }
-                        decoded.push_str(&after_len[..len]);
-                        rest = &after_len[len + 2..];
-                    }
-                    if let Some(err) = chunk_error {
-                        controls.push(format!(
-                            "{label}: streaming exhaustion invalid chunk framing ({err}): {text}"
-                        ));
-                    } else if decoded.contains("[DONE]") || decoded.contains("chat.completion") {
-                        controls.push(format!(
-                            "{label}: streaming exhaustion must emit only keepalives without terminal/business/error frames: {decoded:?}"
-                        ));
-                    }
-                } else {
+            // Keep Beta's terminal response pending until the client has
+            // received its head. Beta's arrival proves the real fallback ran.
+            let beta = &mut case.peers[1];
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(3), beta.arrived.take().unwrap()).await,
+                Ok(Ok(_))
+            ) {
+                controls.push(format!("{label}: held Beta never received the fallback"));
+            }
+            if beta.release.take().unwrap().send(()).is_err() {
+                controls.push(format!("{label}: failed to release the held Beta response"));
+            }
+        }
+        let expected_body = owned_b_503_body().to_string();
+        match response {
+            Ok(response) if stream => {
+                let status = response.status();
+                let content_type = response.headers().get("content-type");
+                if status != StatusCode::OK
+                    || !content_type.is_some_and(|header| header == "text/event-stream")
+                {
                     controls.push(format!(
-                        "{label}: streaming exhaustion wrote partial non-HTTP bytes: {text}"
+                        "{label}: expected a committed SSE head, got {status} {content_type:?}"
+                    ));
+                }
+                let mut wire = Vec::new();
+                let mut body = response.bytes_stream();
+                while let Some(chunk) = body.next().await {
+                    match chunk {
+                        Ok(bytes) => wire.extend_from_slice(&bytes),
+                        Err(error) => {
+                            if error.is_timeout() {
+                                controls.push(format!("{label}: SSE did not settle: {error}"));
+                            }
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&wire);
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                let frames: Vec<_> = normalized
+                    .split("\n\n")
+                    .map(|frame| {
+                        frame
+                            .lines()
+                            .filter(|line| !line.starts_with(':'))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .filter(|frame| !frame.is_empty())
+                    .collect();
+                let expected_frame = format!("data: {expected_body}");
+                if frames != [expected_frame]
+                    || !normalized.ends_with("\n\n")
+                    || text.contains(KEY)
+                    || text.contains("OWNED_A_503_PRIVATE")
+                    || text.contains("[DONE]")
+                {
+                    controls.push(format!(
+                        "{label}: SSE must carry only Beta's exact error frame: {text:?}"
                     ));
                 }
             }
-        } else if !raw.starts_with(b"HTTP/1.1 503 ")
-            || !text.contains("content-type: application/json")
-            || !text.contains("connection: close")
-            || !text.contains(&expected_body)
-        {
-            controls.push(format!(
-                "{label}: final B provider 503 lost status, framing, or body: {text}"
-            ));
-        }
-        if text.contains(KEY) || text.contains("OWNED_A_503_PRIVATE") {
-            controls.push(format!(
-                "{label}: final B projection leaked the key or non-final A error: {text}"
-            ));
+            Ok(response) => {
+                let status = response.status();
+                let content_type = response.headers().get("content-type");
+                let source = response.headers().get("x-owned-provider");
+                if status != StatusCode::SERVICE_UNAVAILABLE
+                    || !content_type.is_some_and(|header| header == "application/json")
+                    || !source.is_some_and(|header| header == "beta")
+                {
+                    controls.push(format!(
+                        "{label}: Beta 503 lost status or headers: {status} {content_type:?} {source:?}"
+                    ));
+                }
+                match response.bytes().await {
+                    Ok(body) if body.as_ref() == expected_body.as_bytes() => {}
+                    actual => controls.push(format!(
+                        "{label}: expected Beta's complete 503 body, got {actual:?}"
+                    )),
+                }
+            }
+            Err(error) => controls.push(format!("{label}: client received no head: {error}")),
         }
         let counts = case.counts().await;
         let order = case.order.lock().await.clone();
-        if counts != [3, 3, 0] || order != ["alpha", "beta", "alpha", "beta", "alpha", "beta"] {
+        if counts != [1, 1, 0] || order != ["alpha", "beta"] {
             controls.push(format!(
-                "{label}: expected A and B three times each with decoy zero: counts={counts:?} order={order:?}"
+                "{label}: expected one send each to A and B with decoy zero: counts={counts:?} order={order:?}"
             ));
         }
         if let Err(error) = case.barrier().await {
@@ -135,7 +162,7 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
         match artifact {
             Some(artifact) => {
                 check_failed_wire_pair(&artifact, &marker, &mut diagnostics);
-                if artifact_sources(&artifact) != expected_terminal_sources()
+                if artifact_sources(&artifact) != expected_pair()
                     || artifact["attempts"][0]["provider_status"] != 503
                     || artifact["attempts"][1]["provider_status"] != 503
                     || artifact["terminal_source"]

@@ -27,7 +27,7 @@ RouteCodex 的业务目标是透明代理：在不同客户端和上游协议之
 | Runtime | 持有单次请求及 provider 尝试生命周期、选择 Direct/Relay、缓冲尝试结果；不把错误伪装成成功。 |
 | Router / Target | 分类、选中一个不透明目标、展开和重选该目标内候选；不改 payload。 |
 | Chat Process / Direct hook | 分别在 Relay / Direct 模式拥有声明的 payload 改写；互不代写。 |
-| Provider / Error | Provider 负责 wire、鉴权、传输和健康；Error 负责内部来源分类、恢复动作与耗尽决策，禁止客户端错误投影；所有模型入口遵守 AGENTS.md 的无错误响应硬约束。 |
+| Provider / Error | Provider 负责 wire、鉴权、传输和健康。Error 负责来源分类、跨 Provider 恢复与耗尽决策，终点按 AGENTS.md 交付具备证据的实际 HTTP 响应或结束传输。 |
 
 一个图执行的关联键是请求 ID 与尝试 ID。客户端请求、上游成功响应、来源失败是三个独立对象源；分别建图，不能把三者伪装成一个多入口 DAG。以下是**业务目标图**，尚非 DAGPipe `CompiledGraph`。
 
@@ -37,7 +37,7 @@ RouteCodex 的业务目标是透明代理：在不同客户端和上游协议之
 
 准入不做限制。请求按捕获的声明路由计划选路，先遍历选中池的全部 tier，再遍历声明的 default 后继。显式 provider.model 和专用路由保持各自声明边界。空 tier 和暂不可用的池立即进入声明后继。
 
-选定候选后立即进入上游尝试，不申请业务容量、lease 或 permit，不进入并发、session、能力或 Deferred 准入队列。错误交给独立 typed Error 图，选择声明的可用后继，不等待冷却、探测或恢复。当前请求和后续请求各自独立执行，能力标签只影响路由池选择，不过滤池内已声明的 Provider。请求没有人为尝试次数上限，也没有耗尽后睡到 residence deadline 的分支。Provider 和 key 都沿声明路径继续；最后 provider 的最后一个可尝试 key 也失败时，真实错误仍留在内部 typed Error 链，只可检测地结束该请求的 transport，不向客户端投影 Provider 错误状态、错误 payload、SSE 错误帧或空成功。真实取消、网络超时和字节内存记账保持。静态请求图和错误图各自保持单源单汇，下一尝试不添加回边。
+选定候选后立即进入上游尝试，不申请业务容量、lease 或 permit，也不进入准入队列。错误交给独立 typed Error 图。本次请求排除失败 Provider 的所有接口、模型和 key，沿声明路径选择其他可用 Provider。冷却身份须满足恢复的最短时间、节奏和独占条件。不同请求各自选路和执行，能力标签只影响路由池选择。最后一家失败且有完整真实 HTTP 证据时，在业务帧提交前按客户端协议投影该证据。内部故障、响应截断和传输失败耗尽时可检测地结束请求。真实取消、网络超时和字节内存记账保持。静态请求图和错误图各自保持单源单汇，下一尝试在图外发起。
 
 本条采用 2026-11-10 用户明确的请求准入要求，覆盖旧容量、并发上限、许可排队及 Deferred 等待描述。精确身份健康隔离和真实响应语义继续由原 owner 保持。
 
@@ -120,12 +120,12 @@ Provider 尝试在提交客户端响应前完整缓冲。SSE 是客户端传输�
 flowchart TD
   A([收到一次类型化来源失败]):::boundary --> B[记录原始来源并分类阶段与真实状态]:::action
   B --> C{是否为已绑定身份的 Provider 失败}:::decision
-  C -->|是| D[按精确身份更新候选动作或本地排除]:::action
+  C -->|是| D[按 Provider 排除本次请求候选，按实际身份记录适用健康结果]:::action
   C -->|否| E[只形成本次请求的恢复动作]:::action
   D --> F[判断目标内候选与恢复边界]:::action
   E --> F
   F --> G{Error05 执行决策}:::decision
-  G -->|可恢复重试或重选| H[在 Error05 形成恢复决策并交回 Runtime]:::action
+  G -->|另有合规 Provider| H[在 Error05 形成跨 Provider 恢复决策并交回 Runtime]:::action
   G -->|恢复耗尽或不可恢复| I[Error06 记录唯一内部终态证据]:::failure
   I --> J([交付唯一内部错误结论]):::failure
   H --> J
@@ -137,7 +137,7 @@ flowchart TD
   classDef failure fill:#FDECEC,stroke:#DC2626,color:#0F172A,stroke-width:1.5px
 ```
 
-入口 ARC 是类型化来源失败；provider/模型/鉴权身份仅在来源确属该 provider 尝试时存在。唯一出口 ARC 是内部类型化错误决策，不存在到客户端业务响应的边。`新尝试请求事件` 由生命周期 owner 消费并创建新的尝试 ID，不是指向请求图内部节点的回边。仅在当前策略允许时发起新尝试。Provider 状态、SSE 解码错误及 Server/请求/响应阶段错误均只供内部分类和管理，禁止 HTTP 错误状态、错误体或协议错误事件；池空/耗尽也只能无响应或未完成传输。请求局部兼容失败只排除本次候选，不冷却 provider。调试日志、snapshot 和样本只记录证据，不承载决策真相。
+入口 ARC 是类型化来源失败。来源确属 Provider 尝试时携带完整身份。唯一出口 ARC 是类型化错误决策。`新尝试请求事件` 由生命周期 owner 消费，使用声明的其他 Provider 并分配新的尝试 ID。耗尽时，符合投影条件的最后一个真实完整 HTTP 证据由客户端协议边界交付。内部故障、截断和传输失败终止该次请求的传输。请求局部兼容失败排除本次请求中的 Provider，同时保持健康中立。调试日志、snapshot 和样本只记录证据。
 
 错误图的六个规范阶段依次是 `error_err01_source_raised`、`error_err02_classified`、`error_err03_target_local_action`、`error_err04_target_exhaustion`、`error_err05_execution_decision`、`error_err06_client_projected`。前五个节点在可恢复路径上形成 `Err01 -> Err02 -> Err03 -> Err04 -> Err05`；`Err05` 是唯一执行决策点，可恢复结果从 `error-execution-decision` 退出。`Err06` 只接收终端决策，不参与重试，也不产生客户端错误候选。静态图保留六节点终端结构路径，但 Runtime 必须让可恢复决策停在 Err05，释放失败尝试后在图外启动新尝试；只有 `terminal_client_error` 才执行 Err06 并记录内部终态证据。
 

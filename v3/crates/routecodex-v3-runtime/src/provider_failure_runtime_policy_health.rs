@@ -19,8 +19,7 @@ fn classify_v3_provider_health_source_via_err02(
 }
 
 impl V3ProviderFailureRuntimeHealth {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn acquire_business_recovery_trial_with_options(
+    pub(crate) fn acquire_business_recovery_trial(
         &self,
         request_control: &crate::execution_control::V3RequestExecutionControl,
         provider_id: &str,
@@ -28,17 +27,15 @@ impl V3ProviderFailureRuntimeHealth {
         auth_alias: &str,
         model_id: &str,
         now_ms: u64,
-        allow_before_expiry: bool,
     ) -> Result<bool, String> {
         request_control
-            .acquire_business_recovery_trial_with_options(
+            .acquire_business_recovery_trial(
                 &self.store,
                 provider_id,
                 interface_id,
                 auth_alias,
                 model_id,
                 self.observation_now_ms(now_ms),
-                allow_before_expiry,
             )
             .map_err(|error| error.to_string())
     }

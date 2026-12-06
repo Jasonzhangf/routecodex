@@ -451,7 +451,6 @@ pub(crate) struct V3RelayProviderFailurePolicyEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct V3RelayProviderFailurePolicyResult {
-    pub(crate) business_trial_failed: bool,
     pub(crate) decision: V3Error05ExecutionDecision,
     pub(crate) retry_selected: Option<Box<V3Target10ConcreteProviderSelected>>,
     pub(crate) terminal_projection: Option<V3Error06ClientProjected>,
@@ -471,6 +470,7 @@ pub(crate) struct V3RelayProviderFailurePolicyContext<'ctx> {
 pub(crate) const V3_RETRY_BACKOFF_SCHEDULE_MS: [u64; 6] =
     [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 
+#[cfg(test)]
 pub(crate) fn record_candidate_attempt_failure(
     failed_candidates: &mut BTreeMap<String, u8>,
     candidate_key: String,
@@ -478,6 +478,23 @@ pub(crate) fn record_candidate_attempt_failure(
     let count = failed_candidates.entry(candidate_key).or_insert(0);
     *count = count.saturating_add(1);
     *count
+}
+
+pub(crate) fn exclude_failed_provider(
+    expanded: &V3Target09CandidateSetExpanded,
+    provider_id: &str,
+    exclusions: &mut BTreeMap<String, u8>,
+) {
+    // Carry all occurrences across protocol handoffs in the existing
+    // request-local exclusions. Provider health still records the actual identity.
+    for candidate in &expanded.candidates {
+        if candidate.provider_id == provider_id {
+            exclusions.insert(
+                v3_relay_provider_candidate_key(candidate),
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
+        }
+    }
 }
 
 pub(crate) fn candidate_attempt_counts_for_target(
@@ -788,55 +805,13 @@ pub(crate) fn prepare_selected_dispatch(
         return Ok(false);
     }
     let selected_key = v3_relay_provider_candidate_key(candidate);
-    let account_now = std::time::Instant::now();
-    let account_available = |other: &V3TargetCandidate| {
-        keys.is_none_or(|keys| {
-            keys.provider_account_available(&other.provider_id, &other.auth_alias, account_now)
-        })
-    };
-    let session_alternative_available = expanded.is_some_and(|expanded| {
-        let reader = health.session_bound_availability(session);
-        expanded.candidates.iter().any(|other| {
-            let key = v3_relay_provider_candidate_key(other);
-            key != selected_key
-                && exclusions.get(&key).copied().unwrap_or(0)
-                    < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                && V3TargetInterpreter::candidate_admitted(other, now_ms)
-                && account_available(other)
-                && reader
-                    .availability_for_interface(
-                        &other.provider_id,
-                        &other.interface_id,
-                        Some(&other.auth_alias),
-                        Some(&other.model_id),
-                        now_ms,
-                    )
-                    .available
-        })
-    });
-    let allow_cooled_fallback_probe = !session_alternative_available
-        && exclusions.get(&selected_key).copied().unwrap_or(0)
-            < routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-        && expanded.is_some_and(|expanded| {
-            expanded
-                .candidates
-                .iter()
-                .filter(|candidate| {
-                    V3TargetInterpreter::candidate_admitted(candidate, now_ms)
-                        && account_available(candidate)
-                })
-                .take(2)
-                .count()
-                > 1
-        });
-    if !health.acquire_business_recovery_trial_with_options(
+    if !health.acquire_business_recovery_trial(
         control,
         &candidate.provider_id,
         &candidate.interface_id,
         &candidate.auth_alias,
         &candidate.model_id,
         now_ms,
-        allow_cooled_fallback_probe,
     )? {
         exclusions.insert(
             selected_key,
@@ -1401,13 +1376,27 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
         model_id: Option<&str>,
         now_ms: u64,
     ) -> V3ProviderAvailabilityProjection {
-        self.store.availability_for_interface(
+        let mut projection = self.store.availability_for_interface(
             provider_id,
             interface_id,
             auth_alias,
             model_id,
             self.observation_now_ms(now_ms),
-        )
+        );
+        if projection.blocked_scopes.iter().any(|scope| {
+            matches!(
+                scope.as_str(),
+                "provider_cooldown_probe_pending" | "provider_key_health_cooldown"
+            )
+        }) {
+            // The health store already admits trial-ready identities. A
+            // pending minimum, cadence, or owner must also exclude this
+            // identity from Target's legacy automatic-cooldown fallback.
+            projection
+                .blocked_scopes
+                .push("provider_business_recovery_unavailable".into());
+        }
+        projection
     }
 
     fn availability(
@@ -1424,7 +1413,7 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
 async fn reselect_from_captured_target_plan(
     context: &V3RelayProviderFailurePolicyContext<'_>,
     selected: &V3Target10ConcreteProviderSelected,
-    request_local_excluded_candidates: &BTreeMap<String, u8>,
+    request_local_excluded_candidates: &mut BTreeMap<String, u8>,
     now_ms: u64,
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
 ) -> V3RelayProviderSuccessorObservation {
@@ -1454,6 +1443,11 @@ async fn reselect_from_captured_target_plan(
             }
         }
     };
+    exclude_failed_provider(
+        &expanded,
+        &selected.candidate.provider_id,
+        request_local_excluded_candidates,
+    );
     // Error policy observes whether an eligible successor exists. It must not
     // consume an active queue turn or assign a provisional session choice.
     if !expanded.active_pools.is_empty() || !expanded.account_rotation_initial_aliases.is_empty() {
@@ -1712,29 +1706,10 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         &attempt_source,
         state.failed_candidates,
     );
-    let mut excluded_with_failed = state.failed_candidates.clone();
-    record_candidate_attempt_failure(&mut excluded_with_failed, candidate_key.clone());
-    if session_turn_limit_rejected {
-        if let Some(expanded) = context.captured_target_09 {
-            for candidate in expanded
-                .candidates
-                .iter()
-                .filter(|candidate| candidate.provider_id == selected.candidate.provider_id)
-            {
-                excluded_with_failed.insert(
-                    v3_relay_provider_candidate_key(candidate),
-                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-                );
-            }
-        }
-        state
-            .failed_candidates
-            .extend(excluded_with_failed.iter().map(|(k, v)| (k.clone(), *v)));
-    }
     let resolution = reselect_from_captured_target_plan(
         context,
         &selected,
-        &excluded_with_failed,
+        state.failed_candidates,
         v3_relay_provider_policy_now_epoch_ms().map_err(v3_relay_provider_policy_ordinary_error)?,
         active_keys,
     )
@@ -1861,7 +1836,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             candidate,
             default_pool,
         } => {
-            record_candidate_attempt_failure(state.failed_candidates, candidate_key.clone());
             let (projection, decision) = build_v3_relay_provider_error_05_decision(
                 &selected,
                 attempt_source_projection.clone(),
@@ -1875,7 +1849,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             .map_err(Err)?;
             state.trace.push("V3TargetLocalReselected");
             return Ok(V3RelayProviderFailurePolicyResult {
-                business_trial_failed: trial_failed,
                 terminal_projection: terminal_projection_for(projection, &decision, matched_policy)
                     .map_err(Err)?,
                 terminal_disposition: terminal_disposition_for(
@@ -1919,7 +1892,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 )));
             }
             {
-                record_candidate_attempt_failure(state.failed_candidates, candidate_key.clone());
                 let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
                     &selected,
                     attempt_source_projection.clone(),
@@ -1933,7 +1905,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 .map_err(Err)?;
                 state.trace.push("V3TargetLocalReselected");
                 return Ok(V3RelayProviderFailurePolicyResult {
-                    business_trial_failed: trial_failed,
                     terminal_projection: terminal_projection_for(
                         decision_projection,
                         &decision,
@@ -1991,7 +1962,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 terminal_projection_for(decision_projection, &decision, matched_policy)
                     .map_err(Err)?;
             return Ok(V3RelayProviderFailurePolicyResult {
-                business_trial_failed: trial_failed,
                 terminal_projection,
                 terminal_disposition: None,
                 decision,
@@ -2016,7 +1986,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         }
     };
     if is_request_local_compat_failure {
-        record_candidate_attempt_failure(state.failed_candidates, candidate_key);
         let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
             &selected,
             attempt_source_projection.clone(),
@@ -2029,7 +1998,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         )
         .map_err(Err)?;
         return Ok(V3RelayProviderFailurePolicyResult {
-            business_trial_failed: trial_failed,
             terminal_projection: terminal_projection_for(
                 decision_projection,
                 &decision,
@@ -2064,7 +2032,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
                 .to_string(),
         ));
     }
-    record_candidate_attempt_failure(state.failed_candidates, candidate_key);
     let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
         &selected,
         attempt_source_projection,
@@ -2081,7 +2048,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     let terminal_disposition =
         terminal_disposition_for(&decision, state, provider_body_read_failure);
     Ok(V3RelayProviderFailurePolicyResult {
-        business_trial_failed: trial_failed,
         terminal_projection,
         terminal_disposition,
         decision,

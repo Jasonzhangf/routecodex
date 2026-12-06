@@ -862,8 +862,8 @@ async fn zen_tcm_provider_403_never_projects_an_error_payload_to_the_client() {
     let captures = harness.peer.captures.lock().await;
     assert_eq!(
         captures.len(),
-        3,
-        "the only provider must satisfy the three-failure retry floor: {captures:?}"
+        1,
+        "the exhausted Provider must receive only one request: {captures:?}"
     );
     drop(captures);
     assert!(harness.peer.errors.lock().await.is_empty());

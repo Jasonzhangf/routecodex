@@ -227,13 +227,11 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         error_response.text().await.unwrap(),
         r#"{"error":{"code":429,"message":"controlled rate limit","status":"RESOURCE_EXHAUSTED"}}"#
     );
-    for _ in 0..3 {
-        let capture = captures_rx.recv().await.unwrap();
-        assert_eq!(capture.body["contents"][0]["parts"][0]["text"], "fail");
-    }
+    let capture = captures_rx.try_recv().expect("one Provider failure");
+    assert_eq!(capture.body["contents"][0]["parts"][0]["text"], "fail");
     assert!(
         captures_rx.try_recv().is_err(),
-        "exhaustion requires exactly three failed attempts"
+        "the failed Provider must receive only one attempt"
     );
 
     let opaque_business = json!({"route":"business-route","requiredCapabilities":["read"]});
