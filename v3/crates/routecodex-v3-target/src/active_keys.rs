@@ -158,7 +158,10 @@ impl V3ActiveKeySelectionState {
         session_id: &str,
         eligible: &BTreeSet<V3ActiveKeyIdentity>,
         now_ms: u64,
-    ) -> Option<(V3ActiveKeyIdentity, super::affinity::V3RouteAffinityDecision)> {
+    ) -> Option<(
+        V3ActiveKeyIdentity,
+        super::affinity::V3RouteAffinityDecision,
+    )> {
         self.store
             .lock()
             .expect("active key state lock")

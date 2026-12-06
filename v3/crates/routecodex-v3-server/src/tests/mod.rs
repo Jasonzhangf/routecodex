@@ -3481,7 +3481,9 @@ fn resolve_client_affinity_session_id_covers_four_primary_entry_points() {
     headers.insert("session-id", HeaderValue::from_static("sess-1"));
     headers.insert("conversation-id", HeaderValue::from_static("conv-2"));
     assert_eq!(
-        resolve_client_affinity_session_id(&headers, None).unwrap().as_deref(),
+        resolve_client_affinity_session_id(&headers, None)
+            .unwrap()
+            .as_deref(),
         Some("sess-1::conv-2")
     );
 

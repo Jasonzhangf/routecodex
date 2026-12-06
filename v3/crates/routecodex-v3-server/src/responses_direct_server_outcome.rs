@@ -249,26 +249,26 @@ async fn execute_responses_direct_server_outcome_inner(
         Some(&payload),
         &request_id,
     ) {
-            Ok(scope) => scope,
-            Err(message) => {
-                let frame = build_v3_server_16_http_frame_from_error_sdk_result(
+        Ok(scope) => scope,
+        Err(message) => {
+            let frame = build_v3_server_16_http_frame_from_error_sdk_result(
+                "V3Server03HttpRequestRaw",
+                project_v3_server_boundary_error_via_sdk(
+                    V3ErrorSourceKind::RuntimeFailure,
                     "V3Server03HttpRequestRaw",
-                    project_v3_server_boundary_error_via_sdk(
-                        V3ErrorSourceKind::RuntimeFailure,
-                        "V3Server03HttpRequestRaw",
-                        "provider_transport_handoff_scope_incomplete",
-                        message,
-                        Some(598),
-                    ),
-                );
-                return V3ResponsesDirectServerOutcome::DirectFrame(
-                    project_v3_responses_direct_stream_error_frame_if_requested(
-                        frame,
-                        requested_stream,
-                    ),
-                );
-            }
-        };
+                    "provider_transport_handoff_scope_incomplete",
+                    message,
+                    Some(598),
+                ),
+            );
+            return V3ResponsesDirectServerOutcome::DirectFrame(
+                project_v3_responses_direct_stream_error_frame_if_requested(
+                    frame,
+                    requested_stream,
+                ),
+            );
+        }
+    };
     let pipeline_id = match pipeline_id {
         Some(pipeline_id) if !pipeline_id.trim().is_empty() => pipeline_id,
         _ => {

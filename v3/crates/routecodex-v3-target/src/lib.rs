@@ -1120,7 +1120,9 @@ impl V3TargetInterpreter {
                         return None;
                     }
                     let context = active?;
-                    let session_id = context.session_id.filter(|value| !value.trim().is_empty())?;
+                    let session_id = context
+                        .session_id
+                        .filter(|value| !value.trim().is_empty())?;
                     if !context.state.route_affinity_enabled() {
                         return None;
                     }

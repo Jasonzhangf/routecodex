@@ -58,7 +58,9 @@ async fn mock_upstream(
         return Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"error":{"message":"injected upstream 500"}}"#))
+            .body(Body::from(
+                r#"{"error":{"message":"injected upstream 500"}}"#,
+            ))
             .unwrap();
     }
     let response_body = json!({

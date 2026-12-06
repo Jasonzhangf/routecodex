@@ -1942,8 +1942,8 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
-                let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(V3RelayCoreError::Target)?;
+                let success_now_ms =
+                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
                 crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
                     active_keys.as_deref(),
                     &failure_session_scope,
@@ -2164,8 +2164,8 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
-                let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(V3RelayCoreError::Target)?;
+                let success_now_ms =
+                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
                 crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
                     active_keys.as_deref(),
                     &failure_session_scope,
@@ -2812,8 +2812,8 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
-                let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(V3RelayCoreError::Target)?;
+                let success_now_ms =
+                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
                 crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
                     active_keys.as_deref(),
                     &failure_session_scope,

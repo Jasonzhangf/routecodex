@@ -366,16 +366,16 @@ pub(crate) async fn execute_responses_relay_websocket_output(
         Some(&payload),
         &request_id,
     ) {
-            Ok(scope) => scope,
-            Err(message) => {
-                return V3ResponsesDirectServerOutcome::RelayOutput(
-                    project_v3_responses_relay_runtime_failure(
-                        V3ResponsesRelayRuntimeError::ProviderWireEncoding(message),
-                        None,
-                    ),
-                );
-            }
-        };
+        Ok(scope) => scope,
+        Err(message) => {
+            return V3ResponsesDirectServerOutcome::RelayOutput(
+                project_v3_responses_relay_runtime_failure(
+                    V3ResponsesRelayRuntimeError::ProviderWireEncoding(message),
+                    None,
+                ),
+            );
+        }
+    };
     let input = V3ResponsesRelayRuntimeInput {
         server_id: state.server.id.clone(),
         failure_session_scope: provider_failure_session_scope.clone(),

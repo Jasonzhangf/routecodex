@@ -296,7 +296,14 @@ mod tests {
 
         let thinking_tier = BTreeSet::from([a_k1.clone(), a_k2.clone(), b_k1.clone()]);
         assert_eq!(
-            store.choose_preferred("s1", "g1", "thinking", "sess-1::conv-1", &thinking_tier, 2_000),
+            store.choose_preferred(
+                "s1",
+                "g1",
+                "thinking",
+                "sess-1::conv-1",
+                &thinking_tier,
+                2_000
+            ),
             Some((a_k2.clone(), V3RouteAffinityDecision::PoolHit))
         );
 
