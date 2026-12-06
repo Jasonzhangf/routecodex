@@ -199,9 +199,10 @@ jobs:
       - name: Prepare native previous-release migration fixture
         if: (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true') && steps.cache_prev_release.outputs.cache-hit != 'true'
         run: |
-          node v3/scripts/prepare-v3-previous-release-fixture.mjs
+          node v3/scripts/prepare-v3-previous-release-fixture.mjs | tee /tmp/prev-release.log
+          PREV_BIN="$(grep -E '^ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY=' /tmp/prev-release.log | tail -n1 | cut -d= -f2-)"
           mkdir -p "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753"
-          cp "$ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY" "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3"
+          cp "$PREV_BIN" "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3"
       - name: Export cached previous-release migration binary
         if: needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true'
         run: echo "ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY=$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3" >> "$GITHUB_ENV"
