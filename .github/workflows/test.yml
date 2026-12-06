@@ -160,6 +160,9 @@ jobs:
       - name: V3 red-fixture regression suite (gate/release scope)
         if: ${{ !cancelled() && (needs.scope.outputs.v3_red_fixtures == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: node v3/scripts/verify-red.mjs
+      - name: V3 full verification stack (pre-release / manual full_ci)
+        if: ${{ !cancelled() && needs.scope.outputs.full_ci == 'true' }}
+        run: npm --prefix v3 run verify:ci -- --skip-release-build
 
   test:
     needs: scope
