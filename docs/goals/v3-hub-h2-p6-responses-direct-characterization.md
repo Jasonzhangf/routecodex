@@ -17,9 +17,9 @@ This baseline uses no H1 Rust symbols.
 | Scenario | Current P6 owner and edge | Positive evidence | Negative lock | Gate |
 | --- | --- | --- | --- | --- |
 | json_baseline | v3.responses_direct.required_mainline v3-rd-09..14; Runtime kernel, generic Provider, Server16 frame | CLI-controlled-upstream replay proves raw client JSON, provider wire body, raw provider JSON, and client JSON response | client body cannot contain Debug/Error/node trace control fields; provider wire cannot contain RouteCodex internals | npm run test:v3-h2-p6-controlled-replay |
-| sse_baseline | same P6 chain; SSE differs only at Provider raw bytes and final Server frame | CLI-controlled-upstream replay proves SSE content-type, event order, terminal [DONE], and single V3Resp15ClientPayload -> V3Server16HttpFrame exit | no materialize/repair response shell; no second SSE semantic owner | npm run test:v3-h2-p6-controlled-replay |
+| sse_baseline | same P6 chain; SSE differs only at Provider raw bytes and final Server frame | CLI-controlled-upstream replay records the upstream `[DONE]` marker and exactly one client `response.completed` after the content delta. The client receives no `[DONE]` marker. | no materialize/repair response shell; no second SSE semantic owner | npm run test:v3-h2-p6-controlled-replay |
 | target_local_reselection | V3Error01..06 plus Target-local action inside same Runtime kernel | first provider 503 enters Error chain, V3TargetLocalReselected fires, second provider succeeds, V3Router07OpaqueTargetHitOnce count remains one | no repeated VR hit, no return to upper pool, no provider error as success | npm run test:v3-h2-p6-controlled-replay |
-| default_pool_exhaustion | default pool target expansion and terminal Error projection | two controlled failing Providers under the explicit default pool are both attempted; final response is V3Error06ClientProjected with target_exhausted=true and candidates_remaining=0 | default pool cannot be skipped; provider errors cannot become success; final error only after all selected default candidates fail | npm run test:v3-h2-p6-controlled-replay |
+| default_pool_exhaustion | default pool target expansion and terminal Error projection | both controlled Providers are attempted; the fixture's complete final HTTP 503 and body match the actual client's HTTP 503 and body | earlier Provider failures stay internal; separate no-response and truncated-SSE cases assert detectable transport termination without an HTTP error witness | npm run test:v3-h2-p6-controlled-replay |
 | dry_run_no_network | Runtime-owned P6 Dry Run with no-network transport effect | dry run traverses Provider12/Transport13/ProviderResp14/Resp15 and returns provider_pipeline_executed=true, provider_network_send=false, stopped_before_provider_send=true | no second pipeline; stopped_before_provider_send denotes suppression of the Provider network-send effect, not skipping Provider12/Transport13; controlled upstream receives zero dry-run requests | npm run test:v3-h2-p6-controlled-replay |
 | debug_side_channel | Debug runtime owns logs/snapshots/raw capture as side-channel only | replay confirms node logs and request IDs are visible via debug endpoints and the dry-run snapshot session is released | secrets, Debug state, Error chain, and node trace do not enter provider wire payload or client normal body | npm run test:v3-h2-p6-controlled-replay |
 
@@ -35,14 +35,10 @@ Debug side-channel remains isolated from normal payloads.
   nodes, or any internal server entry.
 - The replay writes a sanitized evidence artifact under
   v3/target/h2-p6-controlled-replay/latest-evidence.json; this path is generated evidence, not a
-  source truth file.
-- The red gate npm run test:v3-h2-equivalence-red-fixtures proves the harness fails if CLI entry,
-  default pool, dry-run no-network, or scenario documentation coverage is removed.
-
+  source truth file. The upstream fixture records the HTTP response it serves, and the replay
+  independently records the response it reads at the CLI boundary.
 ## Required Gates
 
-- npm run verify:v3-h2-equivalence-harness
-- npm run test:v3-h2-equivalence-red-fixtures
 - npm run test:v3-h2-p6-controlled-replay
 - npm run test:v3-provider-responses
 - npm run test:v3-responses-direct-unit

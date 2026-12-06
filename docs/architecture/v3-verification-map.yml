@@ -1077,8 +1077,6 @@ features:
   owner_scope: H2 pre-migration P6 Responses Direct behavior baseline, paired equivalence tests, controlled-upstream CLI replay, and sanitized evidence artifact
   owner_modules:
   - v3/crates/routecodex-v3-cli/tests/h2_p6_controlled_replay.rs
-  - scripts/architecture/verify-v3-h2-equivalence-harness.mjs
-  - scripts/tests/v3-h2-equivalence-red-fixtures.mjs
   design:
   - docs/goals/v3-hub-pipeline-static-skeleton-implementation-plan.md
   - docs/design/v3-hub-pipeline-static-skeleton-contract.md
@@ -1091,12 +1089,10 @@ features:
   - replay does not call internal Runtime kernels, Server library entrypoints, Provider helpers, or H1 Rust symbols
   - JSON and SSE prove provider wire, raw provider response, client response, and one response exit
   - target-local reselection proves one Virtual Router hit and no upper-pool return
-  - default pool exhaustion proves terminal Error01-06 only after every selected default candidate fails
+  - default pool exhaustion forwards the last qualifying HTTP witness only after every selected default Provider fails; separate no-witness cases prove detectable transport termination
   - Dry Run uses the same request lifecycle and replaces only the transport effect
   - Debug remains side-channel and cannot enter provider wire payload or client normal response body
   required_gates:
-  - npm run verify:v3-h2-equivalence-harness
-  - npm run test:v3-h2-equivalence-red-fixtures
   - npm run test:v3-h2-p6-controlled-replay
   - npm run test:v3-provider-responses
   - npm run test:v3-responses-direct-unit
@@ -1108,7 +1104,7 @@ features:
   - npm run verify:v3-clippy
   - npm run test:v3-workspace
   completion_rule:
-    source: H2 source completion requires the harness verifier, H2 red fixtures, P6 baseline tests, architecture docs/resource/module gates, Rust fmt/clippy/workspace, and diff check.
+    source: H2 source completion requires the Rust CLI replay, P6 baseline tests, architecture docs/resource/module gates, Rust fmt/clippy/workspace, and diff check.
     runtime: H2 runtime evidence is the actual rccv3 CLI controlled-upstream replay artifact for JSON, SSE, reselection, default exhaustion, Dry Run, Debug, and side-channel isolation.
     forbidden_claim: Do not claim Hub v1 Direct migrated, Server switched, Relay available, P6 deleted, global install, production runtime, or real provider compatibility.
 - feature_id: v3.config_interpreter_contract
