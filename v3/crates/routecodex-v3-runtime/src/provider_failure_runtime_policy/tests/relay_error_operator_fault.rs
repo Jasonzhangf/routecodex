@@ -379,12 +379,15 @@ fn omitted_terminal_projection_is_a_typed_contract_fault() {
 #[test]
 fn health_error02_sdk_rejection_preserves_external_source_witness() {
     let (_, source) = real_provider_failure_source();
-    let classified = classify_v3_provider_health_source_via_err02(json!(null), source.clone())
-        .expect("typed Error02 classification must not depend on a serialized projection");
-    assert_eq!(classified.source, source.clone());
+    let fault = classify_v3_provider_health_source_via_err02(json!(null), source.clone())
+        .expect_err("the Error02 SDK must reject a non-object source projection");
+    assert!(fault
+        .policy_failure
+        .message
+        .contains("graph input ARC `error-source` violates schema"));
+    assert_eq!(fault.original_source.as_deref(), Some(&source));
     assert_eq!(
-        classified
-            .source
+        source
             .external_error
             .as_ref()
             .and_then(|error| error.status),
@@ -480,8 +483,11 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
     .expect("real Error02..05 SDK chain must produce a terminal decision");
     assert!(terminal_decision.clone().try_into_terminal().is_ok());
 
-    let projected = terminal_projection_for(json!(null), &terminal_decision, None)
-        .expect("typed Error06 projection must not depend on a serialized decision")
-        .expect("terminal decision must project");
-    assert_eq!(projected.diagnostic_source, source);
+    let fault = terminal_projection_for(json!(null), &terminal_decision, None)
+        .expect_err("the Error06 SDK must reject a non-object decision projection");
+    assert!(fault
+        .policy_failure
+        .message
+        .contains("graph input ARC `error-execution-decision` violates schema"));
+    assert_eq!(fault.original_source.as_deref(), Some(&source));
 }

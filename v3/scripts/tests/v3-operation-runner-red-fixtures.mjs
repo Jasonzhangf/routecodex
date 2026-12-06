@@ -31,9 +31,26 @@ const files = [
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_anthropic_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs',
 ];
 
 const mutations = [
+  {
+    name: 'required-error-graph-missing',
+    mutate(tmp) {
+      fs.rmSync(path.join(tmp, 'docs/architecture/dagpipe/v3.operation_runner.error.graph.json'));
+    },
+    expect: /missing required operation graph .*v3\.operation_runner\.error\.graph\.json/u,
+  },
+  {
+    name: 'error-decisions-bypass-the-compiled-slice',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('run_precompiled_error_02_to_05(', 'direct_error_decision('));
+    },
+    expect: /production decisions must execute the compiled Err02–Err05 slice/u,
+  },
   {
     name: 'external-direct-codec-can-skip-the-shared-outbound-runner',
     mutate(tmp) {
@@ -1620,31 +1637,6 @@ try {
   }
 } finally {
   fs.rmSync(canonicalOutboundTmp, { recursive: true, force: true });
-}
-
-// Positive fixture: the deferred error graph can be absent.
-const noDeferredTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'v3-operation-runner-no-deferred-graphs-'));
-try {
-  for (const rel of files) {
-    const src = path.join(repo, rel);
-    const dest = path.join(noDeferredTmp, rel);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.cpSync(src, dest);
-  }
-  fs.rmSync(path.join(noDeferredTmp, 'docs/architecture/dagpipe/v3.operation_runner.error.graph.json'));
-  const result = spawnSync(process.execPath, [verifyScript], {
-    cwd: noDeferredTmp,
-    env: { ...process.env, ROUTECODEX_V3_SOURCE_ROOT: noDeferredTmp },
-    encoding: 'utf8',
-  });
-  if (result.status !== 0) {
-    failed += 1;
-    console.error(`[v3-operation-runner-red] no-deferred-graphs: expected verifier PASS, got:\n${result.stdout}\n${result.stderr}`);
-  } else {
-    console.log('[v3-operation-runner-red] no-deferred-graphs: PASS');
-  }
-} finally {
-  fs.rmSync(noDeferredTmp, { recursive: true, force: true });
 }
 
 for (const mutation of mutations) {

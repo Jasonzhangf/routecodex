@@ -2301,9 +2301,13 @@ mod target_exhaustion_disposition_tests {
         let fault = output
             .diagnostic_source
             .as_ref()
-            .expect("typed Error06 projection must retain the original source");
-        assert_eq!(fault, &original_source);
-        assert_eq!(output.diagnostic_cause, None);
+            .expect("the SDK schema rejection must be recorded");
+        assert_eq!(fault.source_kind, V3ErrorSourceKind::RuntimeFailure);
+        assert_eq!(fault.source_stage, "V3Error06ClientProjected");
+        assert!(fault
+            .message
+            .contains("graph input ARC `error-execution-decision` violates schema"));
+        assert_eq!(output.diagnostic_cause.as_ref(), Some(&original_source));
         assert_eq!(
             output.terminal_disposition,
             Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
@@ -2317,16 +2321,13 @@ mod target_exhaustion_disposition_tests {
             Some(&response_snapshot)
         );
         assert_eq!(output.observability, Some(observability));
-        assert_eq!(
-            output.node_trace,
-            vec!["V3ProviderResp14Raw", "V3Error04TargetPoolExhaustion"]
-        );
-        assert!(output.error_chain.is_some());
+        assert_eq!(output.node_trace, vec!["V3ProviderResp14Raw"]);
+        assert!(output.error_chain.is_none());
         assert!(output.stream_observation.is_none());
         assert!(output.protocol_relay_handoff.is_none());
-        assert_eq!(output.client_payload.status, 502);
+        assert_eq!(output.client_payload.status, 599);
         assert!(
-            matches!(&output.client_payload.body, V3ClientBody::Json(value) if value["error"]["code"] == "network_error")
+            matches!(&output.client_payload.body, V3ClientBody::Json(value) if value.is_null())
         );
 
         let no_response_decision = provider_terminal_decision();
@@ -2355,9 +2356,12 @@ mod target_exhaustion_disposition_tests {
         let no_response_fault = no_response
             .diagnostic_source
             .as_ref()
-            .expect("typed Error06 projection must retain the original source");
-        assert_eq!(no_response_fault, &no_response_source);
-        assert_eq!(no_response.diagnostic_cause, None);
+            .expect("the SDK schema rejection must be recorded");
+        assert_eq!(no_response_fault.source_stage, "V3Error06ClientProjected");
+        assert_eq!(
+            no_response.diagnostic_cause.as_ref(),
+            Some(&no_response_source)
+        );
         assert_eq!(
             no_response.terminal_disposition,
             Some(V3ProviderTerminalDisposition::NoResponse)
@@ -2371,12 +2375,9 @@ mod target_exhaustion_disposition_tests {
             Some(response_snapshot)
         );
         assert_eq!(no_response.observability, Some(no_response_observability));
-        assert_eq!(
-            no_response.node_trace,
-            vec!["V3ProviderResp14Raw", "V3Error04TargetPoolExhaustion"]
-        );
-        assert!(no_response.error_chain.is_some());
-        assert_eq!(no_response.client_payload.status, 502);
+        assert_eq!(no_response.node_trace, vec!["V3ProviderResp14Raw"]);
+        assert!(no_response.error_chain.is_none());
+        assert_eq!(no_response.client_payload.status, 599);
     }
 
     fn client_disconnect_decision() -> (V3Error01SourceRaised, V3Error05ExecutionDecision) {
@@ -2436,11 +2437,14 @@ mod target_exhaustion_disposition_tests {
         let fault = output
             .diagnostic_source
             .as_ref()
-            .expect("typed Error06 projection must retain the original source");
-        assert_eq!(fault, &source);
-        assert_eq!(output.diagnostic_cause, None);
-        assert_eq!(output.terminal_disposition, None);
-        assert!(output.error_chain.is_some());
+            .expect("the SDK schema rejection must be recorded");
+        assert_eq!(fault.source_stage, "V3Error06ClientProjected");
+        assert_eq!(output.diagnostic_cause.as_ref(), Some(&source));
+        assert_eq!(
+            output.terminal_disposition,
+            Some(V3ProviderTerminalDisposition::NoResponse)
+        );
+        assert!(output.error_chain.is_none());
     }
 }
 

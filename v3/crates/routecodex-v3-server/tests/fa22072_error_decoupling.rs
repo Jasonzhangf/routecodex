@@ -930,7 +930,16 @@ async fn websocket_three_sources_close_without_business_or_error_frames_and_rele
 #[tokio::test]
 async fn provider_http_failure_recovers_before_client_business_commit() {
     let _guard = TEST_LOCK.lock().await;
-    let mut entry = start("chat", true).await;
+    for process in ["direct", "chat"] {
+        provider_http_recovery_runs_error_decision_slice(process).await;
+    }
+}
+
+async fn provider_http_recovery_runs_error_decision_slice(process: &str) {
+    let mut entry = start(process, true).await;
+    // TEST_LOCK excludes this binary's other public fixtures. The runtime hook
+    // counts only SDK journal NodeCompleted events, not diagnostic node labels.
+    let before = routecodex_v3_runtime::operation_runner::v3_test_error_operator_executions();
     let response = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -954,15 +963,33 @@ async fn provider_http_failure_recovers_before_client_business_commit() {
     );
     assert!(entry.captures.try_recv().is_err());
     eprintln!("public-recovery attempts=2 client={bytes}");
+    let after = routecodex_v3_runtime::operation_runner::v3_test_error_operator_executions();
+    let executed: [u64; 6] = std::array::from_fn(|index| after[index] - before[index]);
     drained(&entry).await;
     entry.stop().await;
+    eprintln!("public-recovery process={process} SDK NodeCompleted Err01..06={executed:?}");
+    assert!(
+        executed[..5].iter().all(|count| *count > 0),
+        "{process} public recovery must execute Err01–05 through the SDK: {executed:?}"
+    );
+    assert_eq!(
+        executed[5], 0,
+        "recovered business success must not execute terminal Err06: {executed:?}"
+    );
 }
 
 #[tokio::test]
 async fn final_provider_error_projects_native_responses_sse_error_event() {
     let _guard = TEST_LOCK.lock().await;
+    for process in ["direct", "chat"] {
+        final_provider_error_runs_error_terminal_slice(process).await;
+    }
+}
+
+async fn final_provider_error_runs_error_terminal_slice(process: &str) {
     let gate = Arc::new(Semaphore::new(0));
-    let mut entry = start_with_final_error_gate("chat", false, Some(gate.clone())).await;
+    let mut entry = start_with_final_error_gate(process, false, Some(gate.clone())).await;
+    let before = routecodex_v3_runtime::operation_runner::v3_test_error_operator_executions();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -1003,8 +1030,15 @@ async fn final_provider_error_projects_native_responses_sse_error_event() {
     );
     assert_eq!(entry.captures.try_recv().unwrap()["model"], "wire-owned");
     assert!(entry.captures.try_recv().is_err());
+    let after = routecodex_v3_runtime::operation_runner::v3_test_error_operator_executions();
+    let executed: [u64; 6] = std::array::from_fn(|index| after[index] - before[index]);
     drained(&entry).await;
     entry.stop().await;
+    eprintln!("public-exhaustion process={process} SDK NodeCompleted Err01..06={executed:?}");
+    assert!(
+        executed.iter().all(|count| *count > 0),
+        "{process} exhausted real HTTP witness must execute Err01–06 through the SDK: {executed:?}"
+    );
 }
 
 #[tokio::test]

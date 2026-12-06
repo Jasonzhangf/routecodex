@@ -5542,7 +5542,7 @@ flowchart TD
         <span class="summary-sub">5 edges · <code>v3.operation_runner.dagpipe.error</code> · ErrorErr01SourceRaised → ErrorErr06ClientProjected</span>
       </summary>
       <div class="branch-body">
-        <p class="chain-summary">Canonical DAGpipe ErrorErr01-06 graph has source, classification, target-local action, exhaustion, execution decision, and one terminal outcome. The runtime precompiles the complete error graph once and executes three canonical SESE slices: Error01, Error02-05, and Error06. Relay and health consumers use those compiled slices; remaining global callers are pending. Error06 records internal evidence and, only for the current exhausted final identity's complete genuine non-2xx HTTP response, emits typed projection eligibility. Runtime consumes Error05; Server alone performs the qualified protocol projection, while every other terminal remains a detectable transport break. Retry launches a new attempt after typed attempt_cleanup; terminal failure releases attempt scope before RuntimeRequestFinalizer.</p>
+        <p class="chain-summary">Direct and Relay execute the Error graph through compiled Err01, Err02–05, and Err06 slices. Health classification and Direct deadline decisions reuse individual Error stages. Runtime consumes Error05 to launch a new attempt after attempt cleanup, and Err06 consumes only terminal decisions. Runtime retains the original HTTP witness and Server owns client protocol projection.</p>
         <div class="branch-meta">
           <span>owner: <code>v3.unified_operation_runner_design</code></span>
           <span>modules: <code>v3-runtime</code></span>
