@@ -96,6 +96,50 @@ pub(crate) fn responses_control_scope_headers(
     Ok((session_id, conversation_id))
 }
 
+pub(crate) const BODY_PROMPT_CACHE_KEY_PATHS: &[&[&str]] = &[
+    &["prompt_cache_key"],
+    &["client_metadata", "prompt_cache_key"],
+    &["clientMetadata", "prompt_cache_key"],
+    &["metadata", "prompt_cache_key"],
+];
+
+pub(crate) fn extract_claude_code_session_id(payload: Option<&Value>) -> Option<String> {
+    let user_id = read_scope_value_at_path(payload?, &["metadata", "user_id"])?;
+    if let Some((_, suffix)) = user_id.rsplit_once("_session_") {
+        let trimmed = suffix.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if user_id.starts_with('{') {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&user_id) {
+            if let Some(session_id) = read_first_scope_value(Some(&parsed), BODY_SESSION_PATHS) {
+                return Some(session_id);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the stable client session/conversation identity across all primary
+/// entry points (codex, dsh, claude code, humanagent) without mutating the
+/// business payload.
+pub(crate) fn resolve_client_affinity_session_id(
+    headers: &HeaderMap,
+    payload: Option<&Value>,
+) -> Result<Option<String>, String> {
+    let (session_id, conversation_id) = responses_control_scope_headers(headers, payload)?;
+    let combined = match (session_id, conversation_id) {
+        (Some(session), Some(conversation)) if session == conversation => Some(session),
+        (Some(session), Some(conversation)) => Some(format!("{session}::{conversation}")),
+        (Some(session), None) => Some(session),
+        (None, Some(conversation)) => Some(conversation),
+        (None, None) => read_first_scope_value(payload, BODY_PROMPT_CACHE_KEY_PATHS)
+            .or_else(|| extract_claude_code_session_id(payload)),
+    };
+    Ok(combined)
+}
+
 pub(crate) fn payload_input_has_function_call_output(input: Option<&Value>) -> bool {
     match input {
         Some(Value::Array(items)) => items

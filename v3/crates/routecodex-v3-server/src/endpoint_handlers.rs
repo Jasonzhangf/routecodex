@@ -175,8 +175,12 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             error,
         ));
     }
-    let provider_failure_session_scope =
-        match get_failure_session_scope(&state.server, &request_headers, &request_id) {
+    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+        &state.server,
+        &request_headers,
+        Some(&payload),
+        &request_id,
+    ) {
             Ok(scope) => scope,
             Err(message) => {
                 return error_output_response_for_server_with_project_path(

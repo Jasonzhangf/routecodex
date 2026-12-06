@@ -1243,6 +1243,12 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
                         })?;
                     }
+                    crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                        active_keys.as_deref(),
+                        &failure_context.failure_session_scope,
+                        &selected,
+                        v3_responses_relay_now_epoch_ms()?,
+                    );
                     commit_route_policy_if_present!();
                     if disposition == V3ChatProcessRefillDisposition::RequestRefill {
                         request_execution_control
@@ -1560,6 +1566,12 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
                         })?;
                     }
+                    crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                        active_keys.as_deref(),
+                        &failure_context.failure_session_scope,
+                        &selected,
+                        v3_responses_relay_now_epoch_ms()?,
+                    );
                     commit_route_policy_if_present!();
                     if disposition == V3ChatProcessRefillDisposition::RequestRefill {
                         request_execution_control

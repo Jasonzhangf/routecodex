@@ -3475,6 +3475,68 @@ fn responses_control_scope_prefers_explicit_headers_over_codex_turn_metadata() {
 }
 
 #[test]
+fn resolve_client_affinity_session_id_covers_four_primary_entry_points() {
+    // 1. Codex / DSH / HumanAgent: session_id + distinct conversation_id -> composite key.
+    let mut headers = HeaderMap::new();
+    headers.insert("session-id", HeaderValue::from_static("sess-1"));
+    headers.insert("conversation-id", HeaderValue::from_static("conv-2"));
+    assert_eq!(
+        resolve_client_affinity_session_id(&headers, None).unwrap().as_deref(),
+        Some("sess-1::conv-2")
+    );
+
+    // 2. Codex / DSH body prompt_cache_key when headers are absent.
+    let responses_body = json!({
+        "model": "gpt-6.1-sol",
+        "prompt_cache_key": "pck-codex-99",
+        "input": "hello"
+    });
+    assert_eq!(
+        resolve_client_affinity_session_id(&HeaderMap::new(), Some(&responses_body))
+            .unwrap()
+            .as_deref(),
+        Some("pck-codex-99")
+    );
+
+    // 3. Claude Code /v1/messages metadata.user_id with _session_<uuid>.
+    let claude_body = json!({
+        "model": "claude-sonnet",
+        "metadata": {
+            "user_id": "user_deadbeef_account_1111_session_cc-sess-42"
+        },
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    assert_eq!(
+        resolve_client_affinity_session_id(&HeaderMap::new(), Some(&claude_body))
+            .unwrap()
+            .as_deref(),
+        Some("cc-sess-42")
+    );
+
+    // 4. HumanAgent body conversation_id when headers are absent.
+    let humanagent_body = json!({
+        "model": "gpt-6.1-sol",
+        "client_metadata": {
+            "conversation_id": "ha-conv-77"
+        },
+        "input": "hello"
+    });
+    assert_eq!(
+        resolve_client_affinity_session_id(&HeaderMap::new(), Some(&humanagent_body))
+            .unwrap()
+            .as_deref(),
+        Some("ha-conv-77")
+    );
+
+    // 5. Anonymous request with no identity stays None (request-local).
+    let anon_body = json!({"model": "gpt-6.1-sol", "input": "hello"});
+    assert_eq!(
+        resolve_client_affinity_session_id(&HeaderMap::new(), Some(&anon_body)).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn responses_paired_function_outputs_allow_fresh_protocol_plan() {
     let payload = json!({
         "input": [

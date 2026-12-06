@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 mod active_keys;
 pub use active_keys::*;
+mod affinity;
+pub use affinity::*;
 mod account_rotation;
 pub use account_rotation::V3ProviderAccountSelection;
 
@@ -1112,6 +1114,48 @@ impl V3TargetInterpreter {
                 .and_then(|selection| {
                     tier.iter()
                         .position(|item| item.candidate.active_key_identity() == selection.identity)
+                })
+                .or_else(|| {
+                    if is_active {
+                        return None;
+                    }
+                    let context = active?;
+                    let session_id = context.session_id.filter(|value| !value.trim().is_empty())?;
+                    if !context.state.route_affinity_enabled() {
+                        return None;
+                    }
+                    let eligible_identities: BTreeSet<_> = tier
+                        .iter()
+                        .map(|item| item.candidate.active_key_identity())
+                        .collect();
+                    if let Some((preferred, _decision)) = context.state.choose_route_affinity(
+                        context.listener_id,
+                        &expanded.route.routing_group_id,
+                        &pool_id,
+                        session_id,
+                        &eligible_identities,
+                        now_ms,
+                    ) {
+                        if let Some(position) = tier
+                            .iter()
+                            .position(|item| item.candidate.active_key_identity() == preferred)
+                        {
+                            return Some(position);
+                        }
+                    }
+                    let weighted_identities: Vec<_> = tier
+                        .iter()
+                        .map(|item| {
+                            (
+                                item.candidate.active_key_identity(),
+                                item.projection.effective_weight_milli,
+                            )
+                        })
+                        .collect();
+                    Some(affinity::choose_hrw_weighted(
+                        session_id,
+                        &weighted_identities,
+                    ))
                 })
                 .unwrap_or_else(|| {
                     let total_weight = tier

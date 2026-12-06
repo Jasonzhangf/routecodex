@@ -1942,6 +1942,14 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
+                let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
+                    .map_err(V3RelayCoreError::Target)?;
+                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                    active_keys.as_deref(),
+                    &failure_session_scope,
+                    &selected,
+                    success_now_ms,
+                );
                 failed_candidates
                     .settle_success(
                         &attempt_success_receipt,
@@ -1949,8 +1957,7 @@ where
                         &request_execution_control,
                         &failure_session_scope,
                         &selected,
-                        v3_relay_provider_policy_now_epoch_ms()
-                            .map_err(V3RelayCoreError::Target)?,
+                        success_now_ms,
                     )
                     .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 let mut observability = build_v3_relay_observability(
@@ -2157,6 +2164,14 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
+                let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
+                    .map_err(V3RelayCoreError::Target)?;
+                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                    active_keys.as_deref(),
+                    &failure_session_scope,
+                    &selected,
+                    success_now_ms,
+                );
                 failed_candidates
                     .settle_success(
                         &attempt_success_receipt,
@@ -2164,8 +2179,7 @@ where
                         &request_execution_control,
                         &failure_session_scope,
                         &selected,
-                        v3_relay_provider_policy_now_epoch_ms()
-                            .map_err(V3RelayCoreError::Target)?,
+                        success_now_ms,
                     )
                     .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 let mut observability = build_v3_relay_observability(
@@ -2432,6 +2446,14 @@ where
                         keys.accepted_success(episode)
                             .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                     }
+                    let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
+                        .map_err(V3RelayCoreError::Target)?;
+                    crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                        active_keys.as_deref(),
+                        &failure_session_scope,
+                        &selected,
+                        success_now_ms,
+                    );
                     failed_candidates
                         .settle_success(
                             &receipt,
@@ -2439,8 +2461,7 @@ where
                             &request_execution_control,
                             &failure_session_scope,
                             &selected,
-                            v3_relay_provider_policy_now_epoch_ms()
-                                .map_err(V3RelayCoreError::Target)?,
+                            success_now_ms,
                         )
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                     let mut observability =
@@ -2791,6 +2812,14 @@ where
                     keys.accepted_success(episode)
                         .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 }
+                let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
+                    .map_err(V3RelayCoreError::Target)?;
+                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                    active_keys.as_deref(),
+                    &failure_session_scope,
+                    &selected,
+                    success_now_ms,
+                );
                 failed_candidates
                     .settle_success(
                         &attempt_success_receipt,
@@ -2798,8 +2827,7 @@ where
                         &request_execution_control,
                         &failure_session_scope,
                         &selected,
-                        v3_relay_provider_policy_now_epoch_ms()
-                            .map_err(V3RelayCoreError::Target)?,
+                        success_now_ms,
                     )
                     .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 let mut observability =

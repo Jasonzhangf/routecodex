@@ -243,8 +243,12 @@ async fn execute_responses_direct_server_outcome_inner(
             );
         }
     };
-    let provider_failure_session_scope =
-        match get_failure_session_scope(&state.server, request_headers, &request_id) {
+    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+        &state.server,
+        request_headers,
+        Some(&payload),
+        &request_id,
+    ) {
             Ok(scope) => scope,
             Err(message) => {
                 let frame = build_v3_server_16_http_frame_from_error_sdk_result(

@@ -130,11 +130,76 @@ struct Store {
     pools: BTreeMap<V3ActiveKeyScope, Pool>,
     provider_accounts: BTreeMap<String, super::account_rotation::ProviderAccount>,
     retained: BTreeMap<V3ActiveKeyScope, BTreeSet<V3ActiveKeyIdentity>>,
+    route_affinity: Option<super::affinity::V3RouteAffinityStore>,
     tick: u64,
     persistence_error: Option<String>,
 }
 
 impl V3ActiveKeySelectionState {
+    pub fn enable_route_affinity(&self, config: super::affinity::V3RouteAffinityConfig) {
+        let mut store = self.store.lock().expect("active key state lock");
+        store.route_affinity = Some(super::affinity::V3RouteAffinityStore::new(config));
+    }
+
+    pub fn route_affinity_enabled(&self) -> bool {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_ref()
+            .is_some_and(super::affinity::V3RouteAffinityStore::is_enabled)
+    }
+
+    pub(crate) fn choose_route_affinity(
+        &self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        now_ms: u64,
+    ) -> Option<(V3ActiveKeyIdentity, super::affinity::V3RouteAffinityDecision)> {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_mut()?
+            .choose_preferred(
+                listener_id,
+                routing_group_id,
+                pool_id,
+                session_id,
+                eligible,
+                now_ms,
+            )
+    }
+
+    pub fn record_route_affinity_success(
+        &self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        identity: &V3ActiveKeyIdentity,
+        now_ms: u64,
+    ) {
+        if let Some(affinity) = self
+            .store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_mut()
+        {
+            affinity.record_success(
+                listener_id,
+                routing_group_id,
+                pool_id,
+                session_id,
+                identity,
+                now_ms,
+            );
+        }
+    }
     pub fn configure_provider_accounts(
         &self,
         providers: &BTreeMap<String, routecodex_v3_config::V3ProviderManifest>,

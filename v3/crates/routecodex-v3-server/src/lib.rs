@@ -1001,13 +1001,13 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         .values()
         .any(|provider| provider.enabled && provider.account_rotation.is_some());
     for (server, _, addr) in &bound {
+        if server.id == "admin_webui" {
+            continue;
+        }
         let has_active_keys = manifest
             .route_groups
             .get(&server.routing_group)
             .is_some_and(|group| group.pools.values().any(|pool| pool.active_keys.is_some()));
-        if !has_active_keys && !has_account_rotation {
-            continue;
-        }
         let state = if has_active_keys {
             let config_path = canonical_admin_config_path.as_ref().ok_or_else(|| {
                 std::io::Error::new(
@@ -1023,6 +1023,7 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         } else {
             V3ActiveKeySelectionState::default()
         };
+        state.enable_route_affinity(routecodex_v3_target::V3RouteAffinityConfig::default());
         if has_account_rotation {
             state.configure_provider_accounts(&manifest.providers);
         }
@@ -2397,11 +2398,12 @@ fn v3_entry_request_wants_sse(headers: &HeaderMap, payload: &Value) -> bool {
     v3_request_wants_sse(headers, payload)
 }
 
-fn build_v3_provider_failure_session_scope_for_request(
+fn build_v3_provider_failure_session_scope_for_request_with_payload(
     server: &V3ServerManifest,
     headers: &HeaderMap,
+    payload: Option<&Value>,
 ) -> Result<Option<V3ProviderFailureSessionScope>, String> {
-    let (session_id, _) = responses_control_scope_headers(headers, None)?;
+    let session_id = resolve_client_affinity_session_id(headers, payload)?;
     session_id
         .map(|session_id| {
             V3ProviderFailureSessionScope::new(&server.id, &server.routing_group, &session_id)
@@ -2415,12 +2417,15 @@ fn build_v3_provider_failure_session_scope_for_request(
 /// It is useful when present, but it is not a prerequisite for an ordinary
 /// request. Requests without one use their already allocated internal request
 /// id as a request-local control-scope key.
-fn get_failure_session_scope(
+fn get_failure_session_scope_with_payload(
     server: &V3ServerManifest,
     headers: &HeaderMap,
+    payload: Option<&Value>,
     request_id: &str,
 ) -> Result<V3ProviderFailureSessionScope, String> {
-    if let Some(scope) = build_v3_provider_failure_session_scope_for_request(server, headers)? {
+    if let Some(scope) =
+        build_v3_provider_failure_session_scope_for_request_with_payload(server, headers, payload)?
+    {
         return Ok(scope);
     }
     Ok(V3ProviderFailureSessionScope::new(
@@ -2429,6 +2434,23 @@ fn get_failure_session_scope(
         format!("request-local-{request_id}"),
     )?
     .as_request_local())
+}
+
+#[cfg(test)]
+fn build_v3_provider_failure_session_scope_for_request(
+    server: &V3ServerManifest,
+    headers: &HeaderMap,
+) -> Result<Option<V3ProviderFailureSessionScope>, String> {
+    build_v3_provider_failure_session_scope_for_request_with_payload(server, headers, None)
+}
+
+#[cfg(test)]
+fn get_failure_session_scope(
+    server: &V3ServerManifest,
+    headers: &HeaderMap,
+    request_id: &str,
+) -> Result<V3ProviderFailureSessionScope, String> {
+    get_failure_session_scope_with_payload(server, headers, None, request_id)
 }
 
 /// Record private Chat Relay failure evidence through the shared serializer.

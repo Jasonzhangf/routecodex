@@ -360,8 +360,12 @@ pub(crate) async fn execute_responses_relay_websocket_output(
     payload: Value,
     protocol_plan: Option<&V3ResponsesProtocolExecutionPlan>,
 ) -> V3ResponsesDirectServerOutcome {
-    let provider_failure_session_scope =
-        match get_failure_session_scope(&state.server, headers, &request_id) {
+    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+        &state.server,
+        headers,
+        Some(&payload),
+        &request_id,
+    ) {
             Ok(scope) => scope,
             Err(message) => {
                 return V3ResponsesDirectServerOutcome::RelayOutput(
