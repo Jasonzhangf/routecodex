@@ -279,7 +279,7 @@ targets = [
     // evidence: it is recorded, never projected to the client.
     assert_eq!(
         result.terminal_disposition,
-        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(upstream))
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(upstream))
     );
 }
 
@@ -324,7 +324,7 @@ fn final_provider_http_projection_requires_a_complete_matching_exhausted_respons
             false,
             Some(witness.clone())
         ),
-        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_)
+        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
     ));
     let different_status =
         routecodex_v3_error::V3ExternalHttpWitness::new(502, vec![], b"bad gateway".to_vec());
@@ -334,7 +334,7 @@ fn final_provider_http_projection_requires_a_complete_matching_exhausted_respons
             true,
             Some(different_status)
         ),
-        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_)
+        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
     ));
     let incomplete = witness.clone().with_body_read_failure("body read failed");
     assert!(matches!(

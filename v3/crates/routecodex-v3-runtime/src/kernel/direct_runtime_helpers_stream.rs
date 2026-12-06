@@ -1551,8 +1551,12 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition =
-                Some(terminal_disposition_from_witness(last_external_http));
+            output.terminal_disposition = Some(
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    None,
+                    last_external_http,
+                ),
+            );
             output
         }
         Err(fault) => {
@@ -1563,23 +1567,18 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition =
-                Some(terminal_disposition_from_witness(last_external_http));
+            output.terminal_disposition = Some(provider_terminal_disposition_for_sdk_fault(
+                last_external_http,
+            ));
             output
         }
     }
 }
 
-fn terminal_disposition_from_witness(
+fn provider_terminal_disposition_for_sdk_fault(
     witness: Option<V3ExternalHttpWitness>,
 ) -> V3ProviderTerminalDisposition {
-    match witness {
-        Some(witness) if witness.status() >= 400 && witness.body_read_failure().is_none() => {
-            V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
-        }
-        Some(witness) => V3ProviderTerminalDisposition::ExternalHttp(witness),
-        None => V3ProviderTerminalDisposition::NoResponse,
-    }
+    crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness)
 }
 
 pub(crate) fn error_output(
@@ -1735,12 +1734,7 @@ pub(crate) fn target_exhausted_output_with_observability(
     hook_registry: &V3HookRegistry,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesDirectRuntimeOutput {
-    let disposition = match &source {
-        Ok(actual) => {
-            V3ErrorHandlingCenter::provider_terminal_disposition_for_source(actual, true, witness)
-        }
-        Err(_) => terminal_disposition_from_witness(witness),
-    };
+    let source_operator_failed = source.is_err();
     let mut output = match source {
         Ok(source) => {
             error_output_with_observability(source, node_trace, hook_registry, observability)
@@ -1753,7 +1747,20 @@ pub(crate) fn target_exhausted_output_with_observability(
             None,
         ),
     };
-    output.terminal_disposition = Some(disposition);
+    output.terminal_disposition = Some(
+        if source_operator_failed || output.diagnostic_cause.is_some() {
+            provider_terminal_disposition_for_sdk_fault(witness)
+        } else {
+            V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
+                output
+                    .diagnostic_source
+                    .as_ref()
+                    .expect("a successful terminal projection must carry its source"),
+                true,
+                witness,
+            )
+        },
+    );
     output
 }
 
@@ -1811,7 +1818,7 @@ pub(crate) fn provider_terminal_output(
     };
     let disposition = match decision.clone().try_into_terminal() {
         Ok(terminal) => V3ErrorHandlingCenter::provider_terminal_disposition(terminal, witness),
-        Err(_) => terminal_disposition_from_witness(witness),
+        Err(_) => provider_terminal_disposition_for_sdk_fault(witness),
     };
     provider_terminal_output_with_decision_projection(
         decision,
@@ -1968,7 +1975,7 @@ fn sdk_runtime_fault_output_with_observability_and_snapshots(
 ) -> V3ResponsesDirectRuntimeOutput {
     V3ResponsesDirectRuntimeOutput {
         observability,
-        terminal_disposition: Some(terminal_disposition_from_witness(witness)),
+        terminal_disposition: Some(provider_terminal_disposition_for_sdk_fault(witness)),
         diagnostic_source: Some(sdk_fault),
         diagnostic_cause: Some(original_source),
         stream_observation: None,
@@ -2025,7 +2032,7 @@ mod target_exhaustion_disposition_tests {
         assert_eq!(output.diagnostic_cause, Some(original));
         assert_eq!(
             output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
         );
         assert!(output.error_chain.is_none());
         assert!(matches!(
@@ -2055,7 +2062,7 @@ mod target_exhaustion_disposition_tests {
     }
 
     #[test]
-    fn direct_target_exhaustion_keeps_prior_real_upstream_http_response() {
+    fn direct_target_exhaustion_keeps_prior_upstream_http_response_private() {
         let witness = V3ExternalHttpWitness::new(
             429,
             vec![("content-type".into(), b"application/json".to_vec())],
@@ -2076,7 +2083,7 @@ mod target_exhaustion_disposition_tests {
         );
         assert_eq!(
             output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
         );
     }
 
@@ -2116,12 +2123,12 @@ mod target_exhaustion_disposition_tests {
         assert_eq!(output.diagnostic_cause, Some(original));
         assert_eq!(
             output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
         );
     }
 
     #[test]
-    fn direct_provider_terminal_uses_witness_or_no_response() {
+    fn direct_transport_terminal_keeps_prior_witness_private_or_records_no_response() {
         let decision = V3ErrorHandlingCenter::decide_provider(
             V3ErrorHandlingCenterInput {
                 source: routecodex_v3_error::build_v3_error_01_source_raised(
@@ -2160,7 +2167,7 @@ mod target_exhaustion_disposition_tests {
         );
         assert_eq!(
             external.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
+            Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
         );
     }
 

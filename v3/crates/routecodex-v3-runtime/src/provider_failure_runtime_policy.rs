@@ -9,7 +9,8 @@ use routecodex_v3_error::{
     build_v3_provider_global_failure_policy, is_v3_provider_pool_exhausted, V3Error01SourceRaised,
     V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness, V3Error06ClientProjected,
     V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind,
-    V3ExternalErrorLink, V3ProviderFailureSessionScope, V3ProviderHealthScope,
+    V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
+    V3ProviderHealthScope, V3ProviderTerminalDisposition,
 };
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderError,
@@ -252,6 +253,21 @@ fn relay_error_operator_fault(
         )),
         original_source: original_source.map(Box::new),
     }
+}
+
+pub(crate) fn sdk_fault_terminal_evidence(
+    disposition: Option<V3ProviderTerminalDisposition>,
+    last_http: Option<V3ExternalHttpWitness>,
+) -> V3ProviderTerminalDisposition {
+    let witness = match disposition {
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+        | Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness)) => Some(witness),
+        Some(V3ProviderTerminalDisposition::NoResponse) | None => last_http,
+    };
+    witness.map_or(
+        V3ProviderTerminalDisposition::NoResponse,
+        V3ProviderTerminalDisposition::ExternalHttp,
+    )
 }
 
 pub(crate) fn relay_error_operator_fault_from_err01_source(
@@ -906,6 +922,33 @@ pub(crate) fn active_key_durability_diagnostic(
             ..Default::default()
         },
     )
+}
+
+pub(crate) fn settle_relay_fault_delivery(
+    fault: &V3RelayErrorOperatorFault,
+    selected: &V3Target10ConcreteProviderSelected,
+    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+    episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+    dispatched: bool,
+) -> Option<crate::hub_v1::V3RuntimeProviderFailureObservation> {
+    use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
+
+    let (Some(active_keys), Some(episode)) = (active_keys, episode) else {
+        return None;
+    };
+    if !fault.original_source.as_deref().is_some_and(|source| {
+        classify_v3_active_key_failure(source, dispatched) != V3ActiveKeyFailureClass::Neutral
+    }) {
+        episode.cancel();
+        return None;
+    }
+    let feedback = active_keys.record_delivery_failure(episode);
+    let closed = active_keys.close_failure(episode);
+    let error = match (feedback, closed) {
+        (Ok(feedback), Ok(_)) => feedback.durability_error,
+        (Err(error), _) | (_, Err(error)) => Some(error.to_string()),
+    };
+    active_key_durability_diagnostic(selected, error)
 }
 
 pub(crate) fn select_v3_target_with_session_then_global(

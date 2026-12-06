@@ -536,7 +536,7 @@ fn direct_source_fault_preserves_http_witness_observability_and_snapshots() {
     assert_eq!(output.observability, Some(observability));
     assert_eq!(
         output.terminal_disposition,
-        Some(V3ProviderTerminalDisposition::ProjectExternalHttp(witness))
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
     );
     assert_eq!(output.provider_request_snapshot, Some(request_snapshot));
     assert!(output.error_chain.is_none());
@@ -548,6 +548,178 @@ fn direct_source_fault_preserves_http_witness_observability_and_snapshots() {
         &output.client_payload.body,
         crate::nodes::V3ClientBody::Json(value) if value.is_null()
     ));
+}
+
+#[test]
+fn direct_local_terminal_cannot_restore_prior_http_to_the_client() {
+    let source = routecodex_v3_error::build_v3_error_01_source_raised(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3AttemptBudget",
+        "residence_deadline_exceeded",
+        "attempt budget elapsed before the next send",
+    );
+    let witness = routecodex_v3_error::V3ExternalHttpWitness::new(
+        429,
+        vec![("retry-after".to_string(), b"7".to_vec())],
+        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
+    );
+    let output = source_failure_output_with_observability_and_snapshots(
+        Ok(source.clone()),
+        Some(witness.clone()),
+        Vec::new(),
+        &crate::hooks::register_responses_direct_hooks(),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(output.diagnostic_source, Some(source));
+    assert!(output.error_chain.is_some(), "local Error06 can complete");
+    assert_eq!(
+        output.terminal_disposition,
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness))
+    );
+}
+
+#[test]
+fn direct_ok_source_sdk_rejection_does_not_restore_prior_http_terminal() {
+    let original = V3Error01SourceRaised {
+        source_kind: V3ErrorSourceKind::ProviderFailure,
+        source_stage: "V3ProviderResp14Raw",
+        code: "provider_response_projection_failed".to_string(),
+        message: "the original response projection failure".to_string(),
+        internal_error: Some(Box::new(
+            routecodex_v3_error::build_v3_internal_error_envelope(
+                routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw,
+                "V3ProviderResp14Raw",
+            ),
+        )),
+        external_error: None,
+    };
+    let witness = routecodex_v3_error::V3ExternalHttpWitness::new(
+        429,
+        vec![("retry-after".to_string(), b"7".to_vec())],
+        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
+    );
+    let registry = crate::hooks::register_responses_direct_hooks();
+    let error = registry
+        .run_error(
+            original.clone(),
+            V3ErrorActionScope::None,
+            0,
+            false,
+            false,
+            None,
+        )
+        .expect_err("the real Error02 SDK rejects the invalid internal/provider pairing");
+    let output = source_failure_output_with_observability_and_snapshots(
+        Ok(original.clone()),
+        Some(witness.clone()),
+        vec!["V3ProviderResp14Raw"],
+        &registry,
+        None,
+        None,
+        None,
+    );
+
+    assert_eq!(output.diagnostic_cause, Some(original));
+    assert_eq!(
+        output.diagnostic_source,
+        Some(sdk_fault_leaf_source("V3Error05ExecutionDecision", error))
+    );
+    assert_eq!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+    );
+    assert!(output.error_chain.is_none());
+}
+
+#[test]
+fn direct_target_ok_source_sdk_rejection_does_not_restore_prior_http_terminal() {
+    let original = V3Error01SourceRaised {
+        source_kind: V3ErrorSourceKind::ProviderFailure,
+        source_stage: "V3ProviderResp14Raw",
+        code: "provider_response_projection_failed".to_string(),
+        message: "the original endpoint failure".to_string(),
+        internal_error: Some(Box::new(
+            routecodex_v3_error::build_v3_internal_error_envelope(
+                routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw,
+                "V3ProviderResp14Raw",
+            ),
+        )),
+        external_error: None,
+    };
+    let witness = routecodex_v3_error::V3ExternalHttpWitness::new(
+        429,
+        vec![("retry-after".to_string(), b"7".to_vec())],
+        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
+    );
+    let output = target_exhausted_output_with_observability(
+        Ok(original.clone()),
+        Some(witness.clone()),
+        vec!["V3Target10ConcreteProviderSelected"],
+        &crate::hooks::register_responses_direct_hooks(),
+        None,
+    );
+
+    assert_eq!(output.diagnostic_cause, Some(original));
+    assert_eq!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+    );
+    assert!(output.error_chain.is_none());
+}
+
+#[test]
+fn relay_ok_source_sdk_rejection_cannot_reach_prior_http_terminal() {
+    let original = V3Error01SourceRaised {
+        source_kind: V3ErrorSourceKind::ProviderFailure,
+        source_stage: "V3ProviderResp14Raw",
+        code: "provider_response_projection_failed".to_string(),
+        message: "the original Relay failure".to_string(),
+        internal_error: Some(Box::new(
+            routecodex_v3_error::build_v3_internal_error_envelope(
+                routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw,
+                "V3ProviderResp14Raw",
+            ),
+        )),
+        external_error: None,
+    };
+    let witness = routecodex_v3_error::V3ExternalHttpWitness::new(
+        429,
+        vec![("retry-after".to_string(), b"7".to_vec())],
+        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
+    );
+    let fault = crate::provider_failure_runtime_policy::finish_v3_relay_error_projection(
+        original.clone(),
+        Err(crate::operation_runner::OperationRunnerError::new(
+            "seeded Error02 rejection",
+        )),
+    )
+    .expect_err("a missing SDK projection must remain a typed fault");
+    let failure = crate::hub_v1::terminalize_provider_failure(
+        crate::hub_v1::V3RelayProviderFailure {
+            status: 502,
+            provider_status: None,
+            provider_body_read_failure: None,
+            client_response: Value::Null,
+            source_stage: "V3ProviderResp14Raw",
+            attempt_source: None,
+            terminal_projection: None,
+            terminal_disposition: None,
+            error_operator_fault: Some(fault),
+            failed_attempt_evidence: None,
+            error_type_fn: |_| None,
+            error_message_fn: |_| "unused".to_string(),
+        },
+        Some(witness.clone()),
+    );
+
+    assert_eq!(
+        failure.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+    );
+    assert!(failure.error_operator_fault.is_some());
+    assert!(failure.terminal_projection.is_none());
 }
 
 #[test]

@@ -868,6 +868,112 @@ async fn responses_direct_policy_failure_consumer_preserves_cause_and_transport_
     fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn direct_sdk_fault_consumer_keeps_witness_private_and_breaks_transport() {
+    let _home_lock = TEST_HOME_LOCK.lock().await;
+    let root = std::env::temp_dir().join(format!(
+        "routecodex-v3-direct-sdk-fault-consumer-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let _home = TestHomeGuard::set(&root);
+    let state =
+        test_v3_listener_state_with_debug(&root.join("server.log"), 5555, true, true, None, true);
+    let mut sample_worker = state.codex_sample_store.start_persist_worker().unwrap();
+    let original = routecodex_v3_error::build_v3_error_01_source_raised(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderResp14Raw",
+        "provider_http_429",
+        "earlier provider attempt limited",
+    );
+    let sdk_fault = routecodex_v3_error::build_v3_error_01_source_raised(
+        V3ErrorSourceKind::RuntimeFailure,
+        "V3Error06ClientProjected",
+        "v3_route_target_runtime_failure",
+        "Error06 SDK rejected the terminal projection",
+    );
+    let witness = routecodex_v3_error::V3ExternalHttpWitness::new(
+        429,
+        vec![("retry-after".to_string(), b"7".to_vec())],
+        br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
+    );
+    let mut output = routecodex_v3_runtime::V3ResponsesDirectRuntimeOutput {
+        request_execution_control: None,
+        client_payload: V3Resp15ClientPayload {
+            status: 599,
+            headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
+            body: V3ClientBody::Json(Value::Null),
+        },
+        terminal_disposition: Some(
+            routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness.clone()),
+        ),
+        diagnostic_source: Some(sdk_fault.clone()),
+        diagnostic_cause: Some(original.clone()),
+        provider_request_snapshot: None,
+        provider_response_snapshot: None,
+        node_trace: Vec::new(),
+        error_chain: None,
+        observability: None,
+        stream_observation: None,
+        protocol_relay_handoff: None,
+    };
+    let terminal =
+        responses_direct_server_outcome::take_responses_direct_terminal_outcome(&mut output)
+            .expect("the fault output must reach the typed Server terminal consumer");
+    terminal.publish_observations(
+        &state,
+        None,
+        "responses",
+        "/v1/responses",
+        "direct-sdk-fault-consumer",
+    );
+    let responses_direct_server_outcome::V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) =
+        terminal
+    else {
+        panic!("an SDK fault must use the provider terminal transport owner");
+    };
+    let response = provider_terminal_response(
+        &state,
+        None,
+        terminal.disposition,
+        true,
+        V3ProviderTerminalEvidence {
+            entry_protocol: "responses",
+            endpoint: "/v1/responses",
+            request_id: "direct-sdk-fault-consumer",
+        },
+    );
+    sample_worker.wait_until_idle().await.unwrap();
+    let sample_dir =
+        root.join(".rcc/codex-samples/openai-responses/ports/5555/direct-sdk-fault-consumer");
+    let evidence: Value = serde_json::from_str(
+        &fs::read_to_string(sample_dir.join("provider-failed-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(evidence["terminal_source"], json!(sdk_fault));
+    assert_eq!(evidence["terminal_cause"], json!(original));
+    let terminal: Value = serde_json::from_str(
+        &fs::read_to_string(sample_dir.join("provider-terminal.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(terminal["kind"], "external_http");
+    assert_eq!(terminal["status"], 429);
+    assert_eq!(terminal["body"], json!(witness.body()));
+    let error = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect_err("the SDK fault cannot project the earlier provider error");
+    assert!(!error.to_string().contains("rate_limit_error"), "{error}");
+    assert!(
+        !error
+            .to_string()
+            .contains("earlier provider attempt limited"),
+        "{error}"
+    );
+    sample_worker.shutdown().await;
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Build a Responses Direct provider terminal outcome whose client status is the
 /// projected Error06 status while the typed provider terminal facts stay
 /// explicit. The ledger projection must derive `provider_status` and

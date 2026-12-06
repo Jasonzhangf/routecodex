@@ -14,28 +14,29 @@ fn prepare_direct_json_response_frame(
     provider_id: String,
     provider_status: u16,
 ) -> crate::shared_parts::V3DirectSourceResult<serde_json::Value> {
-    crate::operation_runner::response::ResponseStage::Frame.run(
-        body,
-        move |body| {
-            crate::shared_parts::enforce_v3_provider_json_attempt_admission(
-                provider_protocol,
-                &body,
-                &provider_id,
-                provider_status,
-            )?;
-            Ok((body, ()))
-        },
-        |reason| {
-            crate::shared_parts::direct_internal_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3DirectResp15ClientPayloadReady",
-                "direct_json_frame_operator_failed",
-                reason,
-                routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
-            )
-        },
-    )
-    .map(|(body, ())| body)
+    crate::operation_runner::response::ResponseStage::Frame
+        .run(
+            body,
+            move |body| {
+                crate::shared_parts::enforce_v3_provider_json_attempt_admission(
+                    provider_protocol,
+                    &body,
+                    &provider_id,
+                    provider_status,
+                )?;
+                Ok((body, ()))
+            },
+            |reason| {
+                crate::shared_parts::direct_internal_error(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3DirectResp15ClientPayloadReady",
+                    "direct_json_frame_operator_failed",
+                    reason,
+                    routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
+                )
+            },
+        )
+        .map(|(body, ())| body)
 }
 
 fn direct_json_frame_failure_status(source: &V3Error01SourceRaised, provider_status: u16) -> u16 {
@@ -209,11 +210,13 @@ where
             )
             .map_err(|error| error.to_string())?;
             let failure_session_scope = C::failure_session_scope(&control, standardized);
-            let compaction_turn_limit_generation = request_is_compaction.then(|| {
-                request_execution_control.retain_compaction_generation(
-                    ingress_health.compaction_turn_limit_generation(&failure_session_scope),
-                )
-            }).flatten();
+            let compaction_turn_limit_generation = request_is_compaction
+                .then(|| {
+                    request_execution_control.retain_compaction_generation(
+                        ingress_health.compaction_turn_limit_generation(&failure_session_scope),
+                    )
+                })
+                .flatten();
             Ok(DirectIngressPreparation {
                 control,
                 request_execution_control,
@@ -371,10 +374,14 @@ where
                 );
             }
             Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::OperatorFault(fault)) => {
-                return direct_runtime_helpers_stream::operator_fault_output(
-                    fault,
+                return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                    Err(fault),
+                    last_external_http,
                     trace,
                     &crate::hooks::register_responses_direct_hooks(),
+                    None,
+                    None,
+                    None,
                 );
             }
             Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Exhausted { exhaustion: error, source, .. }) => {
@@ -707,8 +714,8 @@ where
         // 客户端声明的响应 transport intent（wire 构建后即固定）。provider 契约
         // 可能强制上游走 SSE（如 OpenCode Zen 免费层），但客户端响应格式仍由
         // 该 intent 决定：JSON 客户端必须拿到缓冲后的 JSON，而不是泄漏的 SSE。
-        let client_response_wants_json =
-            request.stream_intent == routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json;
+        let client_response_wants_json = request.stream_intent
+            == routecodex_v3_provider_responses::V3ResponsesStreamIntent::Json;
         // 只有声明了“上游必须 SSE”的 provider 契约（如 OpenCode Zen 免费层）才会把
         // JSON 客户端的上游请求强制成 SSE，因此也只有该契约下的 JSON 客户端需要把
         // 上游 SSE 折叠回 JSON。其他 provider 保持既有直通行为不变。
@@ -1525,7 +1532,8 @@ where
                     attempt_budget.clone(),
                     Some(manifest),
                     Some(C::request_id(&standardized)),
-                    (C::ENTRY_PROTOCOL == "responses").then_some((&response_hooks, &direct_dsml_context)),
+                    (C::ENTRY_PROTOCOL == "responses")
+                        .then_some((&response_hooks, &direct_dsml_context)),
                     !fold_upstream_sse_to_json,
                 )
                 .await
@@ -1705,12 +1713,14 @@ where
                 } else {
                     Ok(())
                 };
-                let frame = normalization.and_then(|()| prepare_direct_json_response_frame(
-                    body,
-                    response_projection.compat_plan.provider_protocol,
-                    C::policy_target(&policy).candidate.provider_id.clone(),
-                    provider_status,
-                ));
+                let frame = normalization.and_then(|()| {
+                    prepare_direct_json_response_frame(
+                        body,
+                        response_projection.compat_plan.provider_protocol,
+                        C::policy_target(&policy).candidate.provider_id.clone(),
+                        provider_status,
+                    )
+                });
                 let body = match frame {
                     Ok(framed) => framed,
                     Err(source) => {

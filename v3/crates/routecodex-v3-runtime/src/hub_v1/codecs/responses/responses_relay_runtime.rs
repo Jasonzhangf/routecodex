@@ -483,7 +483,10 @@ async fn handle_v3_responses_relay_provider_failure(
     mut failure: V3ResponsesRelayProviderFailure,
     state: &mut V3ResponsesRelayProviderRetryState<'_>,
 ) -> Result<Option<V3ResponsesRelayProviderFailure>, V3ResponsesRelayRuntimeError> {
-    if failure.terminal_projection.is_some() || failure.error_operator_fault.is_some() {
+    if let Some(fault) = failure.error_operator_fault.take() {
+        return Ok(Some(responses_policy_fault_output(failure, fault, &selected, state)));
+    }
+    if failure.terminal_projection.is_some() {
         return Ok(Some(failure));
     }
     let attempt_source = failure.attempt_source.clone();
@@ -516,8 +519,7 @@ async fn handle_v3_responses_relay_provider_failure(
         Ok(result) => result,
         Err(Ok(error)) => return Err(V3ResponsesRelayRuntimeError::ProviderHealth(error)),
         Err(Err(fault)) => {
-            failure.error_operator_fault = Some(fault);
-            return Ok(Some(failure));
+            return Ok(Some(responses_policy_fault_output(failure, fault, &selected, state)));
         }
     };
     if let Some(control) = context.recovery_control {
@@ -599,6 +601,36 @@ async fn handle_v3_responses_relay_provider_failure(
             ))
         }
     }
+}
+
+fn responses_policy_fault_output(
+    mut failure: V3ResponsesRelayProviderFailure,
+    fault: crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
+    state: &mut V3ResponsesRelayProviderRetryState<'_>,
+) -> V3ResponsesRelayProviderFailure {
+    if let Some(diagnostic) = crate::provider_failure_runtime_policy::settle_relay_fault_delivery(
+        &fault,
+        selected,
+        state.active_keys,
+        state.active_episode.as_deref_mut(),
+        state.active_attempt_dispatched,
+    ) {
+        state.provider_failure_events.push(diagnostic.clone());
+        if let Some(sink) = state.provider_failure_event_sink {
+            let mut observability = state.selected_observability.clone();
+            observability.provider_failure_events = state.provider_failure_events.clone();
+            sink(&observability, &diagnostic);
+        }
+    }
+    failure.error_operator_fault = Some(fault);
+    failure.terminal_disposition = Some(
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+            failure.terminal_disposition.take(),
+            state.last_external_http.take(),
+        ),
+    );
+    attach_v3_provider_failure_events_to_failure(failure, state.provider_failure_events)
 }
 
 fn v3_responses_relay_provider_failure_reason(
