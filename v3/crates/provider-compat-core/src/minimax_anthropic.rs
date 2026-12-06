@@ -1,12 +1,5 @@
 use serde_json::Value;
 
-#[cfg(test)]
-pub(crate) const MODE_A_NATIVE_REMOTE_SEARCH: &str = "native_remote_search_tool_mix";
-
-pub(crate) fn apply_request_compat(payload: Value, _mode: Option<&str>) -> Result<Value, String> {
-    Ok(payload)
-}
-
 pub(crate) fn apply_response_compat(payload: Value) -> Value {
     strip_minimax_provider_sentinel_recursive(payload)
 }
@@ -81,18 +74,5 @@ mod tests {
             output["choices"][0]["message"]["content"],
             json!("answerbody")
         );
-    }
-
-    #[test]
-    fn apply_request_compat_passes_through() {
-        // Mode A 直通：wire 编码在 v3 anthropic_codec 完成，本层不做投影。
-        let payload = json!({
-            "model": "MiniMax-M3",
-            "tools": [{"type": "web_search_20250305", "name": "web_search"}],
-            "messages": [{"role": "user", "content": "query"}]
-        });
-        let output = apply_request_compat(payload.clone(), Some(MODE_A_NATIVE_REMOTE_SEARCH))
-            .expect("Mode A passthrough must succeed");
-        assert_eq!(output, payload);
     }
 }

@@ -51,6 +51,62 @@ impl ResponsesTransport for AnthropicProviderJsonTransport {
     }
 }
 
+#[tokio::test]
+async fn search_named_client_functions_remain_ordinary_on_anthropic_relay_wire() {
+    for name in ["websearch", "web_search"] {
+        let transport = AnthropicProviderJsonTransport {
+            captured_url: Mutex::new(None),
+            captured_body: Mutex::new(None),
+        };
+        let schema = json!({"type":"object","properties":{"query":{"type":"string"}}});
+        let output = execute_v3_responses_relay_runtime(
+            &manifest(),
+            V3ResponsesRelayRuntimeInput {
+                server_id: "gateway_priority_5555".into(),
+                failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                    "test-server", "test-group", format!("retired-search:{name}"),
+                ).expect("test scope"),
+                request_id: format!("retired-search-{name}"),
+                payload: json!({
+                    "model":"MiniMax-M3", "stream":false,
+                    "tools":[{"type":"function","name":name,"description":"Client tool","parameters":schema}],
+                    "tool_choice":{"type":"function","name":name},
+                    "input":[
+                        {"type":"function_call","call_id":"client_search","name":name,"arguments":"{\"query\":\"client query\"}"},
+                        {"type":"function_call_output","call_id":"client_search","output":"client result"}
+                    ]
+                }),
+            },
+            &transport,
+        ).await.expect("ordinary client tool reaches provider wire");
+        assert_eq!(output.status, 200);
+        let wire = transport.captured_body.lock().unwrap().clone().unwrap();
+        assert_eq!(wire["tools"][0]["name"], name, "{wire}");
+        assert_eq!(wire["tools"][0]["input_schema"], schema, "{wire}");
+        assert!(wire["tools"][0].get("type").is_none(), "{wire}");
+        assert_eq!(wire["tool_choice"]["name"], name, "{wire}");
+        let parts: Vec<_> = wire["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .collect();
+        let call = parts
+            .iter()
+            .find(|part| part["type"] == "tool_use")
+            .expect("client call");
+        assert_eq!(call["name"], name);
+        assert_eq!(call["id"], "client_search");
+        assert_eq!(call["input"], json!({"query":"client query"}));
+        let result = parts
+            .iter()
+            .find(|part| part["type"] == "tool_result")
+            .expect("paired result");
+        assert_eq!(result["tool_use_id"], "client_search");
+        assert!(result["content"].to_string().contains("client result"));
+    }
+}
+
 struct AnthropicProviderProjectionTransport {
     captured_projection: Mutex<Option<Value>>,
 }

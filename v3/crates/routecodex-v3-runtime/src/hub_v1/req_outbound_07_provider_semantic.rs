@@ -4,7 +4,7 @@ use super::request_outbound_format::{
 };
 use super::{
     build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops,
-    build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording,
+    build_v3_openai_chat_standard_request_from_chat_canonical_recording,
     build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options,
     classify_v3_provider_compat_error,
     encode_v3_responses_semantic_as_anthropic_request_with_drops, provider_protocol_compat_id,
@@ -122,13 +122,8 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
     let mut provider_protocol_payload = match provider_protocol {
         V3HubProviderWireProtocol::OpenAiChat => {
             let (payload, openai_chat_drops) =
-                build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+                build_v3_openai_chat_standard_request_from_chat_canonical_recording(
                     governed_payload,
-                    selected.web_search_execution_mode,
-                    selected
-                        .model_capabilities
-                        .iter()
-                        .any(|capability| capability == "web_search"),
                     &V3ProjectionDropContext::disabled(),
                 )?;
             drops.extend(openai_chat_drops);
@@ -145,10 +140,6 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
             let (payload, responses_drops) =
                 build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options(
                     governed_payload,
-                    selected
-                        .model_capabilities
-                        .iter()
-                        .any(|capability| capability == "web_search"),
                     preserve_responses_custom_tools,
                 )?;
             drops.extend(responses_drops);

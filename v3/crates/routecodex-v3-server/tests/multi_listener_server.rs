@@ -76,6 +76,266 @@ impl Drop for TestLockGuard<'_> {
 static TEST_LOCK: TestLock = TestLock::new();
 
 #[tokio::test]
+async fn responses_relay_preserves_native_search_history_and_a_paired_function_result() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var("V3_P6_TEST_KEY", "native-search-history-fixture");
+    let completion = serde_json::to_vec(&json!({
+        "id":"resp_history",
+        "object":"response",
+        "status":"completed",
+        "model":"wire-test",
+        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"history accepted"}]}]
+    })).unwrap();
+    let (provider, mut requests, shutdown) = start_controlled_terminal_upstream_with_body(
+        StatusCode::OK,
+        "application/json",
+        completion,
+    )
+    .await;
+    let manifest = responses_relay_provider_protocol_manifest(
+        free_port(),
+        free_port(),
+        &provider,
+        "responses",
+        None,
+    );
+    let server = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let search = json!({
+        "type":"web_search_call",
+        "id":"web_search_ws_native",
+        "status":"completed",
+        "action":{"type":"search","query":"latest news"},
+        "result_items":[{"url":"https://example.test","title":"One"}],
+        "provider_extension":{"kept":true}
+    });
+    let native_result = json!({
+        "type":"function_call_output",
+        "call_id":"ws_native",
+        "output":{"type":"web_search_tool_result","results":[{"url":"https://example.test"}]}
+    });
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/v1/responses", server.listeners[0].addr))
+        .json(&json!({
+            "model":"client-test",
+            "stream":false,
+            "input":[
+                {"role":"user","content":"Review the available evidence"},
+                search,
+                {"type":"function_call","name":"local_lookup","call_id":"call_local","arguments":"{}"},
+                native_result,
+                {"type":"function_call_output","call_id":"call_local","output":"local result"}
+            ],
+            "tools":[{"type":"function","name":"local_lookup","parameters":{"type":"object"}}]
+        }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => {
+            let status = response.status();
+            response.text().await.map(|body| (status, body))
+        }
+        Err(error) => Err(error),
+    };
+    server.shutdown().await;
+    let _ = shutdown.send(());
+    std::env::remove_var("V3_P6_TEST_KEY");
+
+    let (status, body) = response.expect("the proxy must return a complete response");
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("history accepted"));
+    let wire = requests
+        .try_recv()
+        .expect("the first attempt must reach the provider")
+        .body;
+    let items = wire["input"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "{wire}");
+    assert_eq!(items[1], search);
+    assert_eq!(items[2]["type"], "function_call");
+    assert_eq!(items[2]["call_id"], "call_local");
+    assert_eq!(items[3], native_result);
+    assert_eq!(items[4]["type"], "function_call_output");
+    assert_eq!(items[4]["call_id"], "call_local");
+    assert_eq!(items[4]["output"], "local result");
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn responses_search_prompt_bypasses_legacy_hosted_search_pool() {
+    let _guard = TEST_LOCK.lock().await;
+    let home_guard = TestHomeGuard::new("hosted-projection");
+    let _env = TargetOriginEnvGuard::new(Some("hosted-search-retirement-fixture"), None);
+    let completion = serde_json::to_vec(&json!({
+        "id":"ordinary_response", "object":"chat.completion", "model":"test",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"ordinary request accepted"},"finish_reason":"stop"}]
+    })).unwrap();
+    let (ordinary_tx, mut ordinary_requests) = mpsc::unbounded_channel();
+    let ordinary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ordinary_addr = ordinary_listener.local_addr().unwrap();
+    let ordinary_url = format!("http://{ordinary_addr}/v1");
+    let (ordinary_shutdown, ordinary_stop) = oneshot::channel();
+    let ordinary_task = tokio::spawn(async move {
+        let app = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+            let tx = ordinary_tx.clone();
+            async move {
+                tx.send(ProviderCapture::from_http(&HeaderMap::new(), body.clone())).unwrap();
+                let tools = json!([{"type":"function","function":{"name":"local_lookup","parameters":{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}}}]);
+                if body["tools"] != tools || body.get("tool_choice").is_some() || body.get("web_search_options").is_some() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error":"incompatible Chat tool wire"})));
+                }
+                let messages = body["messages"].as_array().unwrap();
+                let followup = messages.iter().any(|m| m["tool_call_id"] == "call_live");
+                if followup {
+                    let call = messages.iter().find_map(|m| m["tool_calls"].as_array().and_then(|calls| calls.iter().find(|c| c["id"] == "call_live")));
+                    if call != Some(&json!({"id":"call_live","type":"function","function":{"name":"local_lookup","arguments":"{\"limit\":3}"}}))
+                        || !messages.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_live" && m["content"] == "42") {
+                        return (StatusCode::BAD_REQUEST, Json(json!({"error":"unpaired ordinary followup"})));
+                    }
+                }
+                let (message, finish) = if followup {
+                    (json!({"role":"assistant","content":"ordinary request accepted: 42"}), "stop")
+                } else {
+                    (json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_live","type":"function","function":{"name":"local_lookup","arguments":"{\"limit\":3}"}}]}), "tool_calls")
+                };
+                (StatusCode::OK, Json(json!({"id":"ordinary_response","object":"chat.completion","model":"test","choices":[{"index":0,"message":message,"finish_reason":finish}]})))
+            }
+        }));
+        axum::serve(ordinary_listener, app)
+            .with_graceful_shutdown(async {
+                let _ = ordinary_stop.await;
+            })
+            .await
+            .unwrap();
+    });
+    let (legacy_url, mut legacy_requests, legacy_shutdown) =
+        start_controlled_terminal_upstream_with_body(
+            StatusCode::OK,
+            "application/json",
+            completion,
+        )
+        .await;
+    let mut manifest = responses_relay_provider_protocol_manifest(
+        free_port(),
+        free_port(),
+        &ordinary_url,
+        "openai_chat",
+        Some(&legacy_url),
+    );
+    let legacy_provider = manifest.providers.get_mut("fallback").unwrap();
+    legacy_provider.provider_type = "openai_chat".into();
+    legacy_provider
+        .interfaces
+        .get_mut("default")
+        .unwrap()
+        .provider_type = "openai_chat".into();
+    legacy_provider
+        .models
+        .get_mut("test")
+        .unwrap()
+        .capabilities
+        .push("web_search".into());
+    let group = manifest.route_groups.get_mut("default").unwrap();
+    group.pools.remove("client_test");
+    let default = group.pools.get_mut("default").unwrap();
+    let mut legacy = default.clone();
+    default
+        .targets
+        .retain(|target| target.provider.as_deref() == Some("test"));
+    legacy.id = "web_search".into();
+    legacy
+        .targets
+        .retain(|target| target.provider.as_deref() == Some("fallback"));
+    legacy.match_rule = Some(routecodex_v3_config::V3RoutePoolMatchManifest {
+        precedence: 10,
+        entry_protocol: None,
+        models: Vec::new(),
+        required_capabilities: vec!["web_search".into()],
+        min_input_tokens: None,
+        max_input_tokens: None,
+    });
+    group.pools.insert(legacy.id.clone(), legacy);
+    let drop_log = home_guard.path.join("projection-drops.jsonl");
+    manifest.debug.projection_drop_log_file = Some(drop_log.display().to_string());
+    let server = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let addresses = server.listeners.iter().map(|l| l.addr).collect::<Vec<_>>();
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let prompt = "Search the web for today's headlines";
+        let tools = json!([
+            {"type":"web_search_preview_2025_03_11"},
+            {"type":"function","name":"local_lookup","parameters":{"type":"object","properties":{"limit":{"type":"integer"}},"required":["limit"]}}
+        ]);
+        let input = json!([
+            {"type":"web_search_call","id":"web_search_ws_previous","status":"completed","action":{"type":"search","query":"previous news"}},
+            {"type":"function_call","name":"local_lookup","call_id":"call_local","arguments":"{}"},
+            {"type":"function_call_output","call_id":"ws_previous","output":{"type":"web_search_tool_result","results":[]}},
+            {"type":"function_call_output","call_id":"call_local","output":"local result"},
+            {"role":"user","content":prompt}
+        ]);
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap();
+        let endpoint = format!("http://{}/v1/responses", server.listeners[0].addr);
+        let first = client.post(&endpoint).json(&json!({"model":"auto","input":input,"tools":tools,"tool_choice":{"type":"web_search_preview_2025_03_11"},"stream":false})).send().await.unwrap();
+        let status = first.status();
+        let text = first.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "first provider attempt rejected: {text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        let call = body["output"].as_array().unwrap().iter().find(|i| i["type"] == "function_call").expect("ordinary call must reach client").clone();
+        assert_eq!(call["name"], "local_lookup");
+        assert_eq!(call["call_id"], "call_live");
+        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(args, json!({"limit":3}));
+        let result = (args["limit"].as_u64().unwrap() * 14).to_string();
+        let wire = ordinary_requests.try_recv().expect("first attempt must reach ordinary provider").body;
+        assert_eq!(wire["model"], "wire-test");
+        let messages = wire["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "{wire}");
+        assert_eq!(messages[0]["tool_calls"][0]["id"], "call_local");
+        assert_eq!(messages[1]["tool_call_id"], "call_local");
+        assert_eq!(messages[1]["content"], "local result");
+        assert_eq!(messages[2]["content"], prompt);
+        assert!(ordinary_requests.try_recv().is_err());
+        assert!(legacy_requests.try_recv().is_err());
+        let mut replay = input.as_array().unwrap().clone();
+        replay.push(call);
+        replay.push(json!({"type":"function_call_output","call_id":"call_live","output":result}));
+        let second = client.post(&endpoint).json(&json!({"model":"auto","input":replay,"tools":tools,"tool_choice":{"type":"web_search_preview_2025_03_11"},"stream":false})).send().await.unwrap();
+        let status = second.status();
+        let text = second.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "paired followup rejected: {text}");
+        assert!(text.contains("ordinary request accepted: 42"), "{text}");
+        ordinary_requests.try_recv().expect("paired followup must reach same provider");
+        assert!(ordinary_requests.try_recv().is_err(), "one attempt per public request");
+        assert!(legacy_requests.try_recv().is_err(), "legacy search pool must stay unused");
+        let drops = fs::read_to_string(&drop_log).expect("scoped projection diagnostics");
+        let records = drops.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        for (path, value) in [("$.tools[0]", json!({"type":"web_search_preview_2025_03_11"})), ("$.tool_choice", json!({"type":"web_search_preview_2025_03_11"}))] {
+            assert!(records.iter().any(|record| record["target_protocol"] == "openai_chat" && record["json_path"] == path && record["canonical_value"] == value && record["request_id"].as_str().is_some_and(|id| !id.is_empty())), "missing scoped omission {path}: {records:?}");
+        }
+
+    }).catch_unwind().await;
+    server.shutdown().await;
+    let _ = ordinary_shutdown.send(());
+    let _ = legacy_shutdown.send(());
+    timeout(Duration::from_secs(5), ordinary_task)
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        while legacy_requests.recv().await.is_some() {}
+    })
+    .await
+    .unwrap();
+    for address in addresses.into_iter().chain([ordinary_addr]) {
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .expect("owned listener released");
+        drop(listener);
+    }
+    if let Err(failure) = outcome {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[tokio::test]
 async fn responses_latest_tool_batch_selects_tools_instead_of_stale_search() {
     let _guard = TEST_LOCK.lock().await;
     std::env::set_var("V3_P6_TEST_KEY", "latest-tool-batch-fixture");
@@ -5816,6 +6076,15 @@ async fn p6_models_endpoint_lists_gpt55_without_gpt56_catalog() {
     let _test_guard = TEST_LOCK.lock().await;
     let (provider_base_url, _captures, shutdown) = start_controlled_upstream().await;
     let mut manifest = p6_manifest(free_port(), free_port(), &provider_base_url);
+    manifest
+        .providers
+        .get_mut("test")
+        .unwrap()
+        .models
+        .get_mut("test")
+        .unwrap()
+        .capabilities
+        .push("web_search".to_string());
     let mut gpt55_model = manifest.providers["test"].models["test"].clone();
     gpt55_model.id = "gpt-5.5".to_string();
     gpt55_model.wire_name = "gpt-5.5".to_string();
@@ -5861,7 +6130,33 @@ async fn p6_models_endpoint_lists_gpt55_without_gpt56_catalog() {
         .json()
         .await
         .unwrap();
+    handle.shutdown().await;
+    shutdown.send(()).unwrap();
     let data = response["data"].as_array().unwrap();
+    for id in ["gpt-5.5", "client-test", "test.test", "test.gpt-5.5"] {
+        let row = data
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(row["supports_search_tool"], false, "{row}");
+        if let Some(capabilities) = row["capabilities"].as_array() {
+            assert!(
+                !capabilities.contains(&json!("web_search")),
+                "retired capability: {row}"
+            );
+            let expected = if id == "test.gpt-5.5" {
+                json!(["text", "reasoning", "tools", "multimodal"])
+            } else {
+                json!(["text", "tools", "vision"])
+            };
+            assert_eq!(
+                row["capabilities"], expected,
+                "ordinary capabilities: {row}"
+            );
+        } else {
+            assert_eq!(id, "gpt-5.5", "configured rows retain capabilities");
+        }
+    }
     let gpt55 = data
         .iter()
         .find(|model| model["id"] == "gpt-5.5")
@@ -5871,7 +6166,7 @@ async fn p6_models_endpoint_lists_gpt55_without_gpt56_catalog() {
     assert_eq!(gpt55["supports_parallel_tool_calls"], true);
     assert_eq!(gpt55["context_window"], 272000);
     assert_eq!(gpt55["max_context_window"], 272000);
-    assert_eq!(gpt55["supports_search_tool"], true);
+    assert_eq!(gpt55["supports_search_tool"], false);
     assert_eq!(gpt55["experimental_supported_tools"], json!([]));
     assert!(
         gpt55.get("use_responses_lite").is_none(),
@@ -5901,8 +6196,6 @@ async fn p6_models_endpoint_lists_gpt55_without_gpt56_catalog() {
         .expect("configured alias must remain listed");
     assert_eq!(client_test["minimal_client_version"], "0.98.0");
     assert_eq!(response["models"], response["data"]);
-    handle.shutdown().await;
-    shutdown.send(()).unwrap();
 }
 
 #[tokio::test]
@@ -6791,13 +7084,6 @@ fn execute_reasoning_lookup_tool(call: &Value) -> String {
     (limit * 14).to_string()
 }
 
-fn reasoning_lookup_hosted_web_search_declaration() -> Value {
-    json!({
-        "type": "web_search_20250305",
-        "name": "web_search"
-    })
-}
-
 fn reasoning_lookup_tool_declaration() -> Value {
     json!({
         "name":REASONING_LOOKUP_TOOL,
@@ -6813,10 +7099,7 @@ fn reasoning_lookup_tool_declaration() -> Value {
 }
 
 fn reasoning_lookup_expected_tools() -> Vec<Value> {
-    vec![
-        reasoning_lookup_hosted_web_search_declaration(),
-        reasoning_lookup_tool_declaration(),
-    ]
+    vec![reasoning_lookup_tool_declaration()]
 }
 
 fn validate_reasoning_lookup_tool_declaration(body: &Value) -> Result<(), String> {
@@ -6826,7 +7109,7 @@ fn validate_reasoning_lookup_tool_declaration(body: &Value) -> Result<(), String
     let expected_tools = reasoning_lookup_expected_tools();
     if tools != expected_tools.as_slice() {
         return Err(format!(
-            "reasoning lookup tool declarations changed (expected exact hosted web_search + lookup): {body}"
+            "reasoning lookup tool declarations changed (expected exact lookup declaration): {body}"
         ));
     }
     Ok(())
@@ -7057,7 +7340,7 @@ fn validate_reasoning_lookup_followup_rejects_invalid_tool_order_and_roles() {
     assert!(
         validate_reasoning_lookup_followup(&malformed_hosted_envelope)
             .unwrap_err()
-            .contains("hosted web_search + lookup")
+            .contains("expected exact lookup declaration")
     );
 }
 
@@ -7234,7 +7517,7 @@ async fn controlled_reasoning_lookup_fixture_rejects_invalid_opening_declaration
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     let invalid_body = invalid.text().await.unwrap();
     assert!(
-        invalid_body.contains("hosted web_search + lookup"),
+        invalid_body.contains("expected exact lookup declaration"),
         "expected declaration rejection at request_index=0: {invalid_body}"
     );
     shutdown.send(()).unwrap();
@@ -7256,8 +7539,8 @@ async fn controlled_reasoning_lookup_fixture_rejects_invalid_opening_declaration
     assert_eq!(malformed_hosted.status(), StatusCode::BAD_REQUEST);
     let malformed_hosted_body = malformed_hosted.text().await.unwrap();
     assert!(
-        malformed_hosted_body.contains("hosted web_search + lookup"),
-        "expected hosted declaration rejection at request_index=0: {malformed_hosted_body}"
+        malformed_hosted_body.contains("expected exact lookup declaration"),
+        "expected rejection of an extra undeclared tool at request_index=0: {malformed_hosted_body}"
     );
     fresh_shutdown.send(()).unwrap();
 }
@@ -7822,13 +8105,13 @@ async fn responses_client_anthropic_null_or_empty_encrypted_content_preserves_re
         .unwrap();
     let declared_tool = "mcp__codex_apps__codex_security_cloud__lookup";
     let tools = json!([
-        {"type":"web_search"},
+        {"type":"web_search_preview_2025_03_11"},
         {"type":"function","name":declared_tool,"parameters":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}}
     ]);
 
     let first = client
         .post(format!("{base}/v1/responses"))
-        .json(&json!({"model":"client-test","input":REASONING_LOOKUP_CONTROL,"stream":true,"tools":tools}))
+        .json(&json!({"model":"client-test","input":REASONING_LOOKUP_CONTROL,"stream":true,"tools":tools,"tool_choice":{"type":"web_search_preview_2025_03_11"}}))
         .send()
         .await
         .unwrap();
@@ -7875,9 +8158,10 @@ async fn responses_client_anthropic_null_or_empty_encrypted_content_preserves_re
     assert_eq!(
         first_capture.body["tools"],
         json!(reasoning_lookup_expected_tools()),
-        "both exact hosted web_search and declared lookup tool must reach the first provider attempt: {}",
+        "the declared lookup tool must reach the first attempt without a synthesized server tool: {}",
         first_capture.body
     );
+    assert!(first_capture.body.get("tool_choice").is_none());
 
     // Replay the exact Turn-1 provider-emitted items in their returned order.
     let mut emitted_replay_input = vec![json!({"role":"user","content":REASONING_LOOKUP_CONTROL})];
@@ -7901,7 +8185,7 @@ async fn responses_client_anthropic_null_or_empty_encrypted_content_preserves_re
     assert_eq!(
         emitted_capture.body["tools"],
         json!(reasoning_lookup_expected_tools()),
-        "emitted-turn1-replay: exact hosted web_search + lookup tools must survive: {}",
+        "emitted-turn1-replay: the exact lookup declaration must survive: {}",
         emitted_capture.body
     );
     let emitted_assistant_content = emitted_capture.body["messages"][1]["content"]
@@ -7997,11 +8281,11 @@ async fn responses_client_anthropic_null_or_empty_encrypted_content_preserves_re
             .unwrap()
             .unwrap();
         assert_eq!(
-                capture.body["tools"],
-                json!(reasoning_lookup_expected_tools()),
-                "{label}: both exact hosted web_search and declared lookup tool must survive followup: {}",
-                capture.body
-            );
+            capture.body["tools"],
+            json!(reasoning_lookup_expected_tools()),
+            "{label}: the exact lookup declaration must survive followup: {}",
+            capture.body
+        );
         let history = capture.body["messages"]
             .as_array()
             .unwrap_or_else(|| panic!("{label}: missing provider messages: {}", capture.body));
@@ -8143,7 +8427,7 @@ async fn responses_client_anthropic_null_or_empty_encrypted_content_preserves_re
     assert_eq!(
         native_capture.body["tools"],
         json!(reasoning_lookup_expected_tools()),
-        "native-thinking-key-empty: exact hosted web_search + lookup tools must survive: {}",
+        "native-thinking-key-empty: the exact lookup declaration must survive: {}",
         native_capture.body
     );
     let native_thinking_block = native_capture.body["messages"]

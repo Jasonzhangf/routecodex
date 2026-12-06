@@ -2,7 +2,7 @@
 
 ## 覆盖范围
 
-适用于普通客户端工具、Provider hosted search、tool-call hooks 与通用多轮处理。
+适用于普通客户端工具、Provider 原生工具字段、tool-call hooks 与通用多轮处理。
 当前 `routecodex-v3-no-rcc-servertool` 在设计上移除 RCC 专用 servertool、CLI
 descriptor projection、本地搜索和搜索专用 followup。旧源码不是恢复旧设计的依据；
 实现与运行状态仍以当前候选和验收为准。
@@ -17,7 +17,10 @@ required gates。这里只补工具专属边界，不重复执行入口查询。
 
 1. 保留普通工具、ToolThinking、custom、原生/freeform `apply_patch`、namespace、
    完整工具身份、参数、结果及历史配对。不再把工具改写为 RCC servertool CLI descriptor。
-2. Provider 执行的 hosted search 与 citations 仍是业务能力。RCC 不增加本地搜索兜底；
+2. Hosted Search 属于已退役 server tool：移除 RCC 特有启用、调度、分类与转换，
+   不再作为 RCC 业务能力保留。Provider 原生合法 payload 按透明代理规则处理，
+   不新增拒绝，不按本地搜索能力声明删除可传递字段。保留 opaque 已有工具历史、
+   普通链接与引用。RCC 不增加本地搜索兜底；
    `metadata_center_local_search` 和 `servertool_search_backend` 按当前需求在配置编译期显式拒绝。
 3. 请求/响应工具治理分别留在对应 Chat Process；Direct 改写只在注册 Direct hooks。
 4. 通用多轮执行沿当前 Chat Process 有界 refill 契约；disposition 为
@@ -62,6 +65,9 @@ required gates。这里只补工具专属边界，不重复执行入口查询。
   当前 checkout 缺该文件时，只读 `git show origin/main:docs/goals/66301e2-servertool-refill-integrated-plan.md`；不因此恢复旧 R2 或新建重复实施任务。
 - 当前有效需求 `routecodex-v3-no-rcc-servertool` 与 `routecodex-v3-chat-process-bounded-refill`；
   候选内旧 requirements 不能覆盖用户新授权。
+- 2026-12-05 用户授权将 Hosted Search 纳入退役，替换此前保留 Provider native
+  Hosted Search 的条款。这是目标合同；剩余启用、路由、转换与专项测试须逐 owner
+  删除并验证，不能由需求更新推断实现完成。
 - `docs/architecture/v3-function-map.yml`
 - `docs/architecture/v3-mainline-call-map.yml`
 - `docs/architecture/v3-verification-map.yml`

@@ -1219,7 +1219,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             v3_chat_process_refill_max_consecutive();
                     let disposition =
                         super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-                            &governed_facts.tool_calls,
+                            governed_facts.has_tool_calls,
                             governed_facts.has_source_summary,
                             response_completed,
                             request_execution_control.refill_used(),
@@ -1542,7 +1542,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             v3_chat_process_refill_max_consecutive();
                     let disposition =
                         super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-                            &governed_facts.tool_calls,
+                            governed_facts.has_tool_calls,
                             governed_facts.has_source_summary,
                             response_completed,
                             request_execution_control.refill_used(),

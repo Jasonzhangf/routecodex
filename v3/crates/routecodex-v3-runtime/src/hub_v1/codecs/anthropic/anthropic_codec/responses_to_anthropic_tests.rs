@@ -1,6 +1,218 @@
 use super::*;
 
 #[test]
+fn input_only_anthropic_projection_omits_unmappable_native_search_history() {
+    let search = json!({"type":"web_search_call","id":"ws_native","status":"completed",
+        "action":{"type":"search","query":"test"}});
+    let (wire, drops) = encode_v3_responses_semantic_as_anthropic_request_with_drops(json!({
+        "model":"claude","max_output_tokens":128,
+        "input":[
+            search.clone(),
+            {"type":"message","role":"user","content":"Look it up."},
+            {"type":"function_call","call_id":"toolu_lookup","name":"lookup","arguments":"{}"},
+            search,
+            {"type":"function_call_output","call_id":"ws_native","output":{"type":"web_search_tool_result","content":[]}},
+            {"type":"function_call_output","call_id":"toolu_lookup","output":"kept"}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role":"user","content":[{"type":"text","text":"Look it up."}]},
+            {"role":"assistant","content":[{"type":"tool_use","id":"toolu_lookup","name":"lookup","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_lookup","content":"kept"}]}
+        ])
+    );
+    let omitted: Vec<_> = drops
+        .iter()
+        .filter(|drop| drop.target_protocol == "anthropic")
+        .map(|drop| drop.json_path.as_str())
+        .collect();
+    assert_eq!(omitted, ["$.input[0]", "$.input[3]", "$.input[4]"]);
+    assert!(encode_v3_responses_semantic_as_anthropic_request(json!({
+        "input":[{"type":"function_call_output","call_id":"orphan","output":{"type":"web_search_tool_result"}}]
+    })).is_err());
+}
+
+#[test]
+fn anthropic_native_and_ordinary_history_remains_ordered() {
+    let native_search = json!({
+        "type": "server_tool_use", "id": "srvtoolu_history", "name": "web_search",
+        "input": {"query": "opaque history"}, "opaque_server_field": {"keep": true}
+    });
+    let native_result = json!({
+        "type": "web_search_tool_result", "tool_use_id": "srvtoolu_history",
+        "content": [{"type": "web_search_result", "title": "Native", "url": "https://example.test", "encrypted_content": "opaque-result", "opaque_result_field": [7] }],
+        "opaque_result_block_field": false
+    });
+    let ordinary_call = json!({
+        "type": "tool_use", "id": "toolu_history", "name": "lookup", "input": {"id": 7}
+    });
+    let ordinary_result = json!({
+        "type": "tool_result", "tool_use_id": "toolu_history", "content": "ok", "is_error": false
+    });
+    let client = json!({
+        "model": "claude", "max_tokens": 128,
+        "tools": [{"name": "lookup", "input_schema": {"type": "object"}}],
+        "messages": [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": [native_search, native_result, ordinary_call]},
+            {"role": "user", "content": [ordinary_result]},
+            {"role": "user", "content": "second"}
+        ]
+    });
+    let canonical = encode_v3_anthropic_request_as_responses_semantic(client).unwrap();
+    let chat = crate::hub_v1::responses_openai_codec::build_v3_chat_canonical_request_from_responses_semantic(
+        &canonical, V3HubEntryProtocol::Anthropic,
+    ).unwrap();
+    let wire = encode_v3_responses_semantic_as_anthropic_request(chat).unwrap();
+    let blocks = wire["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message.get("content").and_then(Value::as_array))
+        .flatten()
+        .collect::<Vec<_>>();
+    let expected = [
+        &native_search,
+        &native_result,
+        &ordinary_call,
+        &ordinary_result,
+    ];
+    let positions =
+        expected.map(|block| blocks.iter().position(|actual| *actual == block).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{wire}");
+}
+
+#[test]
+fn anthropic_interleaved_native_history_keeps_source_positions() {
+    let first_native = json!({"type":"server_tool_use","id":"srvtoolu_first","name":"web_search","input":{"query":"first"}});
+    let first_result = json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_first","content":[{"type":"web_search_result","encrypted_content":"opaque-first"}]});
+    let ordinary_call =
+        json!({"type":"tool_use","id":"toolu_between","name":"lookup","input":{"id":1}});
+    let second_native = json!({"type":"server_tool_use","id":"srvtoolu_second","name":"web_search","input":{"query":"second"}});
+    let second_result = json!({"type":"web_search_tool_result","tool_use_id":"srvtoolu_second","content":[{"type":"web_search_result","encrypted_content":"opaque-second"}]});
+    let ordinary_result =
+        json!({"type":"tool_result","tool_use_id":"toolu_between","content":"ok"});
+    let client = json!({
+        "model":"claude", "max_tokens":128,
+        "tools":[{"name":"lookup","input_schema":{"type":"object"}}],
+        "messages":[
+            {"role":"user","content":"history"},
+            {"role":"assistant","content":[first_native, first_result, ordinary_call, second_native, second_result]},
+            {"role":"user","content":[ordinary_result]},
+            {"role":"user","content":"continue"}
+        ]
+    });
+    let canonical = encode_v3_anthropic_request_as_responses_semantic(client).unwrap();
+    let chat = crate::hub_v1::responses_openai_codec::build_v3_chat_canonical_request_from_responses_semantic(&canonical, V3HubEntryProtocol::Anthropic).unwrap();
+    let wire = encode_v3_responses_semantic_as_anthropic_request(chat).unwrap();
+    let blocks = wire["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .collect::<Vec<_>>();
+    for expected in [
+        first_native,
+        first_result,
+        ordinary_call,
+        second_native,
+        second_result,
+        ordinary_result,
+    ] {
+        assert!(
+            blocks.contains(&&expected),
+            "{expected} missing from {wire}"
+        );
+    }
+    let positions = ["srvtoolu_first", "toolu_between", "srvtoolu_second"].map(|id| {
+        blocks
+            .iter()
+            .position(|block| {
+                block["id"].as_str() == Some(id) || block["tool_use_id"].as_str() == Some(id)
+            })
+            .unwrap()
+    });
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}: {wire}"
+    );
+}
+
+#[test]
+fn anthropic_native_encrypted_result_round_trips_without_text_and_keeps_visible_answer() {
+    let response = json!({
+        "id": "msg_native", "type": "message", "role": "assistant", "model": "claude",
+        "content": [
+            {"type": "server_tool_use", "id": "srvtoolu_response", "name": "web_search", "input": {"query": "opaque"}},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_response", "content": [{"type": "web_search_result", "title": "Opaque", "url": "https://example.test", "encrypted_content": "opaque-response-result"}]},
+            {"type": "text", "text": "visible answer"}
+        ],
+        "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 2}
+    });
+    let context = V3AnthropicResponsesProjectionContext::default().with_native_search_blocks();
+    let canonical =
+        project_v3_anthropic_message_as_responses_response_with_context(&response, &context)
+            .unwrap();
+    let projected = crate::hub_v1::project_v3_anthropic_client_response_for_provider(
+        &canonical,
+        V3HubProviderWireProtocol::Anthropic,
+        V3HubTransportIntent::Json,
+    )
+    .unwrap();
+    assert_eq!(projected["content"], response["content"]);
+}
+
+#[test]
+fn anthropic_response_decoder_does_not_inherit_a_provider_supplied_search_carrier() {
+    let native = json!({"id":"msg_foreign","type":"message","role":"assistant","model":"claude",
+    "content":[{"type":"text","text":"visible source text"}], "stop_reason":"end_turn",
+    "routecodex_chat_extension":{
+        "anthropic_native_search_blocks_response":"opaque provider value",
+        "ordinary_provider_field":"keep"
+    }});
+    let context = V3AnthropicResponsesProjectionContext::default().with_native_search_blocks();
+    let canonical =
+        project_v3_anthropic_message_as_responses_response_with_context(&native, &context).unwrap();
+    assert!(!crate::hub_v1::anthropic_response_has_native_search_result(
+        &canonical
+    ));
+    assert_eq!(
+        canonical["routecodex_chat_extension"]["ordinary_provider_field"],
+        "keep"
+    );
+    let projected = crate::hub_v1::project_v3_anthropic_client_response_for_provider(
+        &canonical,
+        V3HubProviderWireProtocol::Anthropic,
+        V3HubTransportIntent::Json,
+    )
+    .unwrap();
+    assert_eq!(projected["content"], native["content"]);
+}
+
+#[test]
+fn unsupported_responses_projection_records_native_search_omission() {
+    let response = json!({
+        "id": "msg_omit", "type": "message", "role": "assistant", "model": "claude",
+        "content": [
+            {"type": "server_tool_use", "id": "srvtoolu_omit", "name": "web_search", "input": {"query": "opaque"}},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_omit", "content": [{"type": "web_search_result", "encrypted_content": "opaque"}]},
+            {"type": "text", "text": "ordinary answer"}
+        ],
+        "stop_reason": "end_turn"
+    });
+    let canonical = project_v3_anthropic_message_as_responses_response(&response).unwrap();
+    assert_eq!(
+        canonical["output"][0]["content"],
+        json!([{"type":"output_text","text":"ordinary answer"}])
+    );
+    assert!(canonical.get("routecodex_chat_extension").is_none());
+}
+
+#[test]
 fn chat_canonical_redacted_reasoning_with_tool_history_restores_provider_block() {
     let canonical =
         crate::hub_v1::responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload(
@@ -293,33 +505,58 @@ fn responses_function_call_malformed_arguments_project_reversible_anthropic_inpu
 }
 
 #[test]
-fn websearch_function_tool_maps_to_anthropic_hosted_web_search_server_tool() {
-    // chat 入口 client 声明 `{"type":"function","function":{"name":"websearch"}}`，
-    // Anthropic wire 必须以官方 hosted server tool（web_search_20250305）编码，
-    // 否则 MiniMax 等 provider 收不到搜索工具。
-    let tool = json!({
-        "type": "function",
-        "function": {
-            "name": "websearch",
-            "description": "Search the web",
-            "parameters": {"type":"object","properties":{"query":{"type":"string"}}}
+fn search_named_functions_preserve_declaration_choice_and_paired_history() {
+    for name in ["websearch", "web_search", "WebSearch", "WEBSEARCH"] {
+        let schema = json!({"type":"object","properties":{"query":{"type":"string"}}});
+        for tool in [
+            json!({"type":"function","function":{"name":name,"description":"Client search","parameters":schema}}),
+            json!({"type":"function","name":name,"description":"Client search","parameters":schema}),
+        ] {
+            let request = encode_v3_responses_semantic_as_anthropic_request(json!({
+                "model":"claude",
+                "tools":[tool],
+                "tool_choice":{"type":"function","name":name},
+                "input":[
+                    {"type":"function_call","call_id":"client_search","name":name,"arguments":"{\"query\":\"client query\"}"},
+                    {"type":"function_call_output","call_id":"client_search","output":"client result"}
+                ]
+            })).expect("client functions remain ordinary Anthropic tools");
+            assert_eq!(request["tools"][0]["name"], name);
+            assert_eq!(request["tools"][0]["description"], "Client search");
+            assert_eq!(request["tools"][0]["input_schema"], schema);
+            assert!(request["tools"][0].get("type").is_none());
+            assert_eq!(request["tool_choice"]["name"], name);
+            assert_eq!(request["messages"][0]["content"][0]["type"], "tool_use");
+            assert_eq!(request["messages"][0]["content"][0]["name"], name);
+            assert_eq!(request["messages"][0]["content"][0]["id"], "client_search");
+            assert_eq!(
+                request["messages"][0]["content"][0]["input"],
+                json!({"query":"client query"})
+            );
+            assert_eq!(
+                request["messages"][1]["content"][0]["tool_use_id"],
+                "client_search"
+            );
+            assert_eq!(
+                request["messages"][1]["content"][0]["content"],
+                "client result"
+            );
         }
+    }
+}
+
+#[test]
+fn native_anthropic_search_declaration_is_preserved_without_synthesis() {
+    let tool = json!({
+        "type":"web_search_20260209", "name":"web_search",
+        "max_uses":2, "allowed_domains":["example.com"],
+        "cache_control":{"type":"ephemeral"},
+        "user_location":{"type":"approximate","city":"Paris"},
+        "opaque":{"nested":[1,2]}
     });
-    let anthropic =
-        responses_tool_as_anthropic_tool(tool.as_object().unwrap()).expect("map must succeed");
-    assert_eq!(anthropic["type"], "web_search_20250305");
-    assert_eq!(anthropic["name"], "web_search");
-    // 大小写不敏感：WebSearch / WEBSEARCH 同样映射。
-    let upper = json!({"type":"function","function":{"name":"WEBSEARCH"}});
-    let mapped =
-        responses_tool_as_anthropic_tool(upper.as_object().unwrap()).expect("map must succeed");
-    assert_eq!(mapped["name"], "web_search");
-    // web_search 名（hosted 语义）保持官方 server tool。
-    let hosted = json!({"type":"web_search"});
-    let mapped =
-        responses_tool_as_anthropic_tool(hosted.as_object().unwrap()).expect("map must succeed");
-    assert_eq!(mapped["name"], "web_search");
-    assert_eq!(mapped["type"], "web_search_20250305");
+    let mapped = responses_tool_as_anthropic_tool(tool.as_object().unwrap())
+        .expect("native declaration must pass through mechanically");
+    assert_eq!(mapped, tool);
 }
 
 fn bug4beffbf_legal_anthropic_alias(name: &str) -> bool {

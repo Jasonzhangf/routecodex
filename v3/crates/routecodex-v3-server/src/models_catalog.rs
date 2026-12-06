@@ -101,7 +101,11 @@ pub fn build_v3_models_catalog(
         item.insert("aliases".to_string(), json!(model.aliases));
         item.insert(
             "capabilities".to_string(),
-            json!(model_ref.capabilities.iter().cloned().collect::<Vec<_>>()),
+            json!(model_ref
+                .capabilities
+                .iter()
+                .filter(|capability| capability.as_str() != "web_search")
+                .collect::<Vec<_>>()),
         );
         item.insert(
             "supports_streaming".to_string(),
@@ -153,7 +157,11 @@ pub fn build_v3_models_catalog(
             item.insert("direct_route".to_string(), json!(true));
             item.insert(
                 "capabilities".to_string(),
-                json!(model.capabilities.clone()),
+                json!(model
+                    .capabilities
+                    .iter()
+                    .filter(|capability| capability.as_str() != "web_search")
+                    .collect::<Vec<_>>()),
             );
             item.insert(
                 "supports_streaming".to_string(),
@@ -199,8 +207,6 @@ pub fn build_v3_models_catalog(
 struct V3ModelCapabilityProjection {
     input_modalities: Vec<&'static str>,
     supports_image_detail_original: bool,
-    supports_search_tool: bool,
-    web_search_tool_type: &'static str,
 }
 
 /// 内置目录模型默认能力（内部配置真源：internal.toml [builtin_catalog_models.defaults]），
@@ -271,7 +277,6 @@ fn build_v3_model_capability_projection(
         }
     };
     let image_capable = capabilities.contains("multimodal") || capabilities.contains("vision");
-    let supports_search_tool = capabilities.contains("web_search");
     let mut input_modalities = vec!["text"];
     if image_capable {
         input_modalities.push("image");
@@ -279,12 +284,6 @@ fn build_v3_model_capability_projection(
     V3ModelCapabilityProjection {
         input_modalities,
         supports_image_detail_original: image_capable,
-        supports_search_tool,
-        web_search_tool_type: if image_capable {
-            "text_and_image"
-        } else {
-            "text"
-        },
     }
 }
 
@@ -337,14 +336,8 @@ fn build_v3_codex_model_metadata(
             json!(if single_provider { "low" } else { "none" }),
         ),
         ("apply_patch_tool_type".to_string(), json!("freeform")),
-        (
-            "web_search_tool_type".to_string(),
-            json!(capability_projection.web_search_tool_type),
-        ),
-        (
-            "supports_search_tool".to_string(),
-            json!(capability_projection.supports_search_tool),
-        ),
+        ("web_search_tool_type".to_string(), json!("text")),
+        ("supports_search_tool".to_string(), json!(false)),
         (
             "input_modalities".to_string(),
             json!(capability_projection.input_modalities),

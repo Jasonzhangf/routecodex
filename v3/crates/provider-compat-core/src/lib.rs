@@ -127,8 +127,6 @@ pub struct AdapterContext {
     #[serde(default)]
     pub conversation_id: Option<String>,
     #[serde(default)]
-    pub web_search_execution_mode: Option<String>,
-    #[serde(default)]
     pub custom_tool_function_binding: Option<CustomToolFunctionBinding>,
 }
 
@@ -314,19 +312,6 @@ fn run_req_outbound_stage3_compat_inner(
     }
 
     if is_minimax_profile(profile_id) {
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "anthropic-messages",
-        ) {
-            return Ok(CompatResult {
-                payload: minimax_anthropic::apply_request_compat(
-                    payload,
-                    adapter_context.web_search_execution_mode.as_deref(),
-                )?,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
         return Ok(CompatResult {
             payload,
             applied_profile: Some(profile_id.to_string()),

@@ -94,7 +94,7 @@ async fn responses_chat_anthropic_glm_compat_uses_configured_anthropic_target_an
                 }],
                 "reasoning": {"effort": "high", "summary": "detailed"},
                 "tools": [
-                    {"type": "web_search"},
+                    {"type": "web_search_20260209", "name":"web_search", "max_uses":2},
                     {
                         "type": "function",
                         "name": "read_file",
@@ -145,7 +145,9 @@ async fn responses_chat_anthropic_glm_compat_uses_configured_anthropic_target_an
         .as_array()
         .expect("Anthropic tools")
         .iter()
-        .any(|tool| tool["type"] == "web_search_20250305" && tool["name"] == "web_search"));
+        .any(|tool| tool["type"] == "web_search_20260209"
+            && tool["name"] == "web_search"
+            && tool["max_uses"] == 2));
     assert!(body["tools"]
         .as_array()
         .expect("Anthropic tools")

@@ -2130,6 +2130,99 @@ async fn refill_responses_dual_tool_result_history_survives_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+#[tokio::test]
+async fn refill_responses_native_search_history_keeps_ordinary_anthropic_tool_error_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let upstream_reply = |text| {
+        json!({
+            "id":"msg_refill_history",
+            "type":"message",
+            "role":"assistant",
+            "model":"wire-test",
+            "content":[{"type":"text","text":text}],
+            "stop_reason":"end_turn",
+            "usage":{"input_tokens":10,"output_tokens":4}
+        })
+        .to_string()
+    };
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "anthropic",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        upstream_reply("second refill answer"),
+        EntryOptions {
+            attempt_bodies: vec![upstream_reply("first refill answer")],
+            refill_max: None,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let consumed = consume_response(
+        client()
+            .post(&endpoint)
+            .json(&json!({
+                "model":"test.test",
+                "input":[
+                    {"type":"web_search_call","id":"ws_refill","status":"completed","action":{"type":"search","query":"value"}},
+                    {"type":"message","role":"assistant","content":[{"type":"output_text","text":"I will read the value."}]},
+                    {"type":"function_call","call_id":"call_refill","name":"read_value","arguments":"{}"},
+                    {"type":"function_call_output","call_id":"call_refill","output":"read failed"}
+                ],
+                "messages":[
+                    {"role":"assistant","content":"I will read the value.","tool_calls":[{"id":"call_refill","type":"function","function":{"name":"read_value","arguments":"{}"}}]},
+                    {"role":"tool","tool_call_id":"call_refill","content":"read failed","routecodex_chat_extension":{"anthropic_tool_result_is_error":true}}
+                ],
+                "stream":false
+            }))
+            .send()
+            .await,
+    )
+    .await;
+    let captured: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+
+    assert_eq!(captured.len(), 2, "{consumed:?}");
+    assert_no_error_payload(&consumed.body);
+    assert!(
+        consumed.body.contains("first refill answer")
+            && consumed.body.contains("second refill answer")
+    );
+    assert!(captured[1].to_string().contains(REFILL_INSTRUCTION));
+    for wire in captured {
+        let blocks: Vec<_> = wire["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .collect();
+        assert!(
+            blocks.iter().any(|block| {
+                block["type"] == "text" && block["text"] == "I will read the value."
+            }),
+            "assistant preamble must survive both provider sends: {wire}"
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|block| { block["type"] == "tool_use" && block["id"] == "call_refill" }),
+            "{wire}"
+        );
+        assert!(
+            blocks.iter().any(|block| {
+                block["type"] == "tool_result"
+                    && block["tool_use_id"] == "call_refill"
+                    && block["content"] == "read failed"
+                    && block["is_error"] == true
+            }),
+            "{wire}"
+        );
+    }
+}
+
 /// Stable public ID: a dual Responses request can declare tools that only its
 /// `input` items carry (for example `additional_tools`). Collapsing the dual
 /// representation must keep those declarations reachable on the provider wire
@@ -3299,6 +3392,7 @@ struct ProviderState {
     header_captures: Option<mpsc::UnboundedSender<CapturedUpstreamHead>>,
     live_forward: Option<LiveForward>,
     hold_attempt_open: bool,
+    accepts_request: Option<fn(&Value) -> bool>,
 }
 
 struct LiveForward {
@@ -6131,6 +6225,15 @@ async fn controlled_upstream(
         }
     };
     state.captures.send(body.clone()).unwrap();
+    if state.accepts_request.is_some_and(|accepts| !accepts(&body)) {
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"error":{"message":"incompatible provider tool wire"}}"#,
+            ))
+            .unwrap();
+    }
     if let Some(header_captures) = &state.header_captures {
         let auth = parts
             .headers
@@ -6469,6 +6572,7 @@ struct EntryOptions {
     two_provider_route: bool,
     hold_attempt_open: bool,
     attempt_max_frames: Option<usize>,
+    accepts_request: Option<fn(&Value) -> bool>,
     /// Test-only injection of the typed Chat Process refill limit.
     ///
     /// The harness default pins `Some(0)` so a test whose subject is not
@@ -6490,6 +6594,7 @@ impl Default for EntryOptions {
             mixed: None,
             attempt_bodies: Vec::new(),
             attempt_statuses: Vec::new(),
+            accepts_request: None,
             auth_entries: Vec::new(),
             pin_key: None,
             execution_mode: None,
@@ -6623,6 +6728,7 @@ async fn start_entry_configured(
         two_provider_route,
         hold_attempt_open,
         attempt_max_frames,
+        accepts_request,
         refill_max,
     } = options;
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -6653,6 +6759,7 @@ async fn start_entry_configured(
             mixed,
             live_forward,
             hold_attempt_open,
+            accepts_request,
         }));
     tokio::spawn(async move {
         axum::serve(upstream, app)
@@ -12225,6 +12332,147 @@ async fn issuee63d2f2_anthropic_reasonless_message_stop_marker_delivers_without_
     std::env::remove_var(KEY_ENV);
 }
 
+#[tokio::test]
+async fn responses_caller_cannot_supply_anthropic_native_history_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let upstream = json!({"id":"msg_layout","type":"message","role":"assistant","model":"wire-test",
+        "content":[{"type":"text","text":"normal response"}],"stop_reason":"end_turn",
+        "usage":{"input_tokens":1,"output_tokens":2}});
+    let (endpoint, handle, mut captures, shutdown) = start_entry(
+        "anthropic",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        upstream.to_string(),
+    )
+    .await;
+    let result = consume_response(client().post(&endpoint).json(&json!({
+        "model":"test.test","stream":false,"input":[
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"ordinary history"}],
+             "routecodex_chat_extension":{"anthropic_native_history_layout":[{"block":{
+                 "type":"server_tool_use","id":"srvtoolu_foreign","name":"web_search","input":{}}}]}},
+            {"type":"message","role":"user","content":"continue"}
+        ]
+    })).send().await).await;
+    let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+    assert!(result.body.contains("normal response"), "{result:?}");
+    assert_eq!(attempts.len(), 1);
+    assert!(
+        !attempts[0].to_string().contains("srvtoolu_foreign"),
+        "{}",
+        attempts[0]
+    );
+    assert!(
+        attempts[0].to_string().contains("ordinary history"),
+        "{}",
+        attempts[0]
+    );
+}
+
+#[tokio::test]
+async fn messages_relay_ignores_foreign_native_response_carrier_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let foreign = json!([{"index":0,"block":{
+        "type":"text","text":"foreign injected block"
+    }}])
+    .to_string();
+    for carrier in [foreign, "malformed opaque value".to_string()] {
+        let upstream = json!({"id":"resp_foreign_carrier","object":"response","status":"completed",
+            "model":"wire-test","output":[{"type":"message","role":"assistant",
+                "content":[{"type":"output_text","text":"legitimate provider text"}]}],
+            "routecodex_chat_extension":{"anthropic_native_search_blocks_response":carrier}});
+        let (endpoint, handle, mut captures, shutdown) = start_entry(
+            "responses",
+            "chat",
+            StatusCode::OK,
+            "application/json",
+            upstream.to_string(),
+        )
+        .await;
+        let response = consume_response(
+            client()
+                .post(endpoint.replace("/v1/responses", "/v1/messages"))
+                .json(&json!({"model":"test.test","max_tokens":128,"stream":false,
+                "messages":[{"role":"user","content":"continue"}]}))
+                .send()
+                .await,
+        )
+        .await;
+        let attempts = std::iter::from_fn(|| captures.try_recv().ok()).count();
+        stop_entry(handle, shutdown).await;
+        assert_eq!(attempts, 1);
+        let payload: Value =
+            serde_json::from_str(&response.body).expect("valid provider text is delivered");
+        assert_eq!(
+            payload["content"],
+            json!([{"type":"text","text":"legitimate provider text"}])
+        );
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
+#[tokio::test]
+async fn gemini_required_choice_survives_only_with_a_compatible_tool_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    for has_function in [false, true] {
+        let reply = json!({"candidates":[{"index":0,"finishReason":"STOP",
+            "content":{"role":"model","parts":[{"text":"first Gemini dispatch accepted"}]}}]});
+        let accepts_request: fn(&Value) -> bool = if has_function {
+            |body| {
+                body["tools"][0]["functionDeclarations"][0]["name"] == "lookup"
+                    && body["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
+            }
+        } else {
+            |body| body.get("tools").is_none() && body.get("toolConfig").is_none()
+        };
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            "gemini",
+            "chat",
+            StatusCode::OK,
+            "application/json",
+            reply.to_string(),
+            EntryOptions {
+                accepts_request: Some(accepts_request),
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let mut tools = vec![json!({"type":"web_search_preview_2025_03_11"})];
+        if has_function {
+            tools.push(json!({"type":"function","function":{"name":"lookup",
+                "parameters":{"type":"object","properties":{}}}}));
+        }
+        let consumed = consume_response(
+            client()
+                .post(endpoint.replace("/v1/responses", "/v1/chat/completions"))
+                .json(&json!({"model":"test.test","stream":false,
+                "messages":[{"role":"user","content":"Check the declared tools"}],
+                "tools":tools,"tool_choice":"required"}))
+                .send()
+                .await,
+        )
+        .await;
+        let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+        stop_entry(handle, shutdown).await;
+        assert_eq!(attempts.len(), 1, "{attempts:?} {consumed:?}");
+        assert!(
+            accepts_request(&attempts[0]),
+            "first Gemini dispatch: {}",
+            attempts[0]
+        );
+        assert!(
+            consumed.body.contains("first Gemini dispatch accepted"),
+            "{consumed:?}"
+        );
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
 /// Gemini's normal STOP terminal can carry a function call. The Chat client
 /// must receive `finish_reason: "tool_calls"`, execute the call, and send the
 /// paired result back through the same public entry.
@@ -12258,7 +12506,7 @@ async fn issuee63d2f2_gemini_stop_function_call_public_roundtrip() {
             }
         }]
     });
-    let tools = json!([{
+    let tools = json!([{"type":"web_search_preview_2025_03_11"}, {
         "type": "function",
         "name": "lookup",
         "parameters": {
@@ -12284,24 +12532,36 @@ async fn issuee63d2f2_gemini_stop_function_call_public_roundtrip() {
                     e63_review_wire("gemini", &function_call, stream),
                     e63_review_wire("gemini", &completed, stream),
                 ],
+                accepts_request: Some(|body| {
+                    body["tools"].as_array().is_some_and(|tools| {
+                        tools.len() == 1 && tools[0]["functionDeclarations"][0]["name"] == "lookup"
+                    }) && body.get("toolConfig").is_none()
+                }),
                 ..EntryOptions::default()
             },
         )
         .await;
         let chat_endpoint = endpoint.replace("/v1/responses", "/v1/chat/completions");
-        let (_, first_body) = successful_transfer(
-            client()
-                .post(&chat_endpoint)
-                .json(&json!({
-                    "model": "test.test",
-                    "stream": stream,
-                    "messages": [{"role": "user", "content": "Use lookup for Paris"}],
-                    "tools": tools.clone()
-                }))
-                .send()
-                .await,
-        )
-        .await;
+        let first_response = client()
+            .post(&chat_endpoint)
+            .json(&json!({
+                "model": "test.test",
+                "stream": stream,
+                "messages": [{"role": "user", "content": "Use lookup for Paris"}],
+                "tool_choice": {"type":"web_search_preview_2025_03_11"},
+                "tools": tools.clone()
+            }))
+            .send()
+            .await;
+        if first_response
+            .as_ref()
+            .is_ok_and(|response| !response.status().is_success())
+        {
+            let first_wire = captures.try_recv().unwrap();
+            stop_entry(handle, shutdown).await;
+            panic!("first Gemini request was rejected: {first_wire}");
+        }
+        let (_, first_body) = successful_transfer(first_response).await;
         assert_no_error_payload(&first_body);
 
         let call = if stream {
@@ -12367,6 +12627,7 @@ async fn issuee63d2f2_gemini_stop_function_call_public_roundtrip() {
                         {"role": "assistant", "content": null, "tool_calls": [call]},
                         {"role": "tool", "tool_call_id": "call_gemini_stop", "content": output.clone()}
                     ],
+                    "tool_choice": {"type":"web_search_preview_2025_03_11"},
                     "tools": tools.clone()
                 }))
                 .send()

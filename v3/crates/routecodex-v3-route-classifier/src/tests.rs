@@ -102,7 +102,6 @@ fn chat_historical_web_search_does_not_activate_current_turn() {
     });
     let signals = build_v3_current_turn_route_facts_from_value(&request);
     assert!(signals.latest_message_from_user);
-    assert!(!signals.has_current_turn_web_search);
 }
 
 #[test]
@@ -121,7 +120,7 @@ fn chat_consecutive_user_messages_merge_current_turn_text() {
     );
     assert!(signals.current_user_text.contains("并结合这张图回答"));
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
+    assert_eq!(route.route_name, "thinking");
 }
 
 #[test]
@@ -138,7 +137,6 @@ fn chat_consecutive_user_run_stops_at_assistant_history_boundary() {
     }));
     assert!(signals.latest_message_from_user);
     assert_eq!(signals.current_user_text, "继续实现");
-    assert!(!signals.has_current_turn_web_search);
     assert!(
         !signals.has_current_turn_image,
         "image before the assistant boundary is history, not the current turn: {:?}",
@@ -157,7 +155,6 @@ fn responses_historical_web_search_does_not_activate_current_turn() {
     });
     let signals = build_v3_current_turn_route_facts_from_value(&request);
     assert!(signals.latest_message_from_user);
-    assert!(!signals.has_current_turn_web_search);
 }
 
 #[test]
@@ -228,7 +225,6 @@ fn route_facts_from_current_signals(signals: &V3CurrentTurnSignals) -> RouteClas
         latest_message_from_user: signals.latest_message_from_user,
         has_current_turn_tool_output: signals.has_current_turn_tool_output,
         has_current_turn_tool_execution_error: signals.has_current_turn_tool_execution_error,
-        has_current_turn_web_search: signals.has_current_turn_web_search,
         has_image_attachment: signals.has_current_turn_image,
         is_compaction: signals.is_compaction,
         current_user_text: signals.current_user_text.clone(),
@@ -563,7 +559,7 @@ fn responses_tool_type_matrix_uses_current_turn_call() {
 }
 
 #[test]
-fn current_turn_keyword_activates_web_search_but_declaration_does_not() {
+fn current_turn_search_text_and_declaration_do_not_activate_hosted_search() {
     let keyword = build_v3_current_turn_route_facts_from_value(&json!({
         "messages": [{"role": "user", "content": "请搜索今天的新闻"}],
         "tools": [{"type": "web_search"}]
@@ -577,7 +573,7 @@ fn current_turn_keyword_activates_web_search_but_declaration_does_not() {
             ..Default::default()
         })
         .route_name,
-        "web_search"
+        "thinking"
     );
 
     let declaration_only = build_v3_current_turn_route_facts_from_value(&json!({
@@ -597,7 +593,7 @@ fn current_turn_keyword_activates_web_search_but_declaration_does_not() {
 }
 
 #[test]
-fn responses_user_content_string_drives_current_user_text_and_hosted_search() {
+fn responses_user_content_string_preserves_text_without_hosted_search_intent() {
     let signals = build_v3_current_turn_route_facts_from_value(&json!({
         "input": [{"role": "user", "content": "请搜索今天的新闻"}],
         "tools": [{"type": "web_search"}]
@@ -605,10 +601,8 @@ fn responses_user_content_string_drives_current_user_text_and_hosted_search() {
     assert!(signals.latest_message_from_user);
     assert_eq!(signals.current_user_text, "请搜索今天的新闻");
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
-    assert!(route
-        .required_capabilities
-        .contains(&"web_search".to_string()));
+    assert_eq!(route.route_name, "thinking");
+    assert!(route.required_capabilities.is_empty());
 }
 
 #[test]
@@ -619,7 +613,6 @@ fn responses_tool_declaration_only_does_not_activate_hosted_search() {
     }));
     assert!(signals.latest_message_from_user);
     assert_eq!(signals.current_user_text, "修复这个路由问题");
-    assert!(!signals.has_current_turn_web_search);
     let route = classify_route(&route_facts_from_current_signals(&signals));
     assert_ne!(route.route_name, "web_search");
 }
@@ -639,7 +632,7 @@ fn responses_nested_content_parts_extract_user_text_and_keep_image() {
     assert_eq!(signals.current_user_text, "请搜索今天的新闻");
     assert!(signals.has_current_turn_image);
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
+    assert_eq!(route.route_name, "multimodal");
     assert!(route
         .candidates
         .iter()
@@ -674,7 +667,6 @@ fn responses_history_user_text_does_not_leak_into_current_turn() {
     }));
     assert!(signals.latest_message_from_user);
     assert_eq!(signals.current_user_text, "继续实现");
-    assert!(!signals.has_current_turn_web_search);
     let route = classify_route(&route_facts_from_current_signals(&signals));
     assert_ne!(route.route_name, "web_search");
 }
@@ -708,7 +700,7 @@ fn responses_consecutive_user_messages_merge_into_one_current_turn() {
         signals
     );
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
+    assert_eq!(route.route_name, "multimodal");
     assert!(route
         .candidates
         .iter()
@@ -739,7 +731,7 @@ fn responses_consecutive_user_messages_merge_also_when_image_precedes_search_tex
     );
     assert!(signals.has_current_turn_image);
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
+    assert_eq!(route.route_name, "multimodal");
     assert!(route
         .candidates
         .iter()
@@ -769,7 +761,7 @@ fn responses_consecutive_user_messages_merge_also_when_earlier_is_plain_text() {
     );
     assert!(signals.has_current_turn_image);
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
+    assert_eq!(route.route_name, "multimodal");
 }
 
 #[test]
@@ -789,7 +781,6 @@ fn responses_consecutive_user_run_stops_at_assistant_history_boundary() {
     }));
     assert!(signals.latest_message_from_user);
     assert_eq!(signals.current_user_text, "继续实现");
-    assert!(!signals.has_current_turn_web_search);
     assert!(
         !signals.has_current_turn_image,
         "image before the assistant boundary is history, not the current turn: {:?}",
@@ -816,7 +807,7 @@ fn responses_continuation_does_not_read_history_user_text() {
 }
 
 #[test]
-fn responses_nested_web_search_part_is_a_current_turn_route_fact() {
+fn responses_nested_web_search_part_does_not_classify_the_route() {
     let signals = build_v3_current_turn_route_facts_from_value(&json!({
         "input": [{
             "role": "user",
@@ -827,9 +818,9 @@ fn responses_nested_web_search_part_is_a_current_turn_route_fact() {
         }]
     }));
     assert!(signals.latest_message_from_user);
-    assert!(signals.has_current_turn_web_search);
     let route = classify_route(&route_facts_from_current_signals(&signals));
-    assert_eq!(route.route_name, "web_search");
+    assert_eq!(route.route_name, "thinking");
+    assert!(route.required_capabilities.is_empty());
 }
 
 #[test]
@@ -850,7 +841,7 @@ fn quoted_web_search_in_large_current_user_context_does_not_force_hosted_pool() 
 }
 
 #[test]
-fn explicit_search_after_long_quoted_context_activates_hosted_pool() {
+fn explicit_search_after_long_quoted_context_remains_ordinary_text() {
     let text = format!(
         "<conversation>\nweb search\n{}\n</conversation>\n请搜索今天的新闻",
         "x".repeat(5000)
@@ -860,7 +851,7 @@ fn explicit_search_after_long_quoted_context_activates_hosted_pool() {
         current_user_text: text,
         ..Default::default()
     });
-    assert_eq!(classification.route_name, "web_search");
+    assert_eq!(classification.route_name, "thinking");
 }
 
 #[test]
@@ -873,14 +864,25 @@ fn quoted_search_after_preface_is_not_current_user_intent() {
     });
     assert_ne!(classification.route_name, "web_search");
     let explicit = format!("{text}\n请搜索今天的新闻");
-    assert!(crate::tools::has_current_user_web_search_intent(&explicit));
+    assert_eq!(
+        classify_route(&RouteClassifierInput {
+            latest_message_from_user: true,
+            current_user_text: explicit,
+            ..Default::default()
+        })
+        .route_name,
+        "thinking"
+    );
 }
 
 #[test]
 fn explicit_no_lookup_does_not_activate_web_search() {
-    assert!(!crate::tools::has_current_user_web_search_intent(
-        "Do not look up 'web search'; summarize it"
-    ));
+    let classification = classify_route(&RouteClassifierInput {
+        latest_message_from_user: true,
+        current_user_text: "Do not look up 'web search'; summarize it".into(),
+        ..Default::default()
+    });
+    assert_eq!(classification.route_name, "thinking");
 }
 
 #[test]
@@ -892,13 +894,7 @@ fn assistant_web_search_call_does_not_activate_user_search_route() {
         ]
     });
     let signals = build_v3_current_turn_route_facts_from_value(&request);
-    assert_eq!(
-        signals
-            .last_assistant_tool
-            .as_ref()
-            .map(|tool| tool.category.as_str()),
-        Some("websearch")
-    );
+    assert!(signals.last_assistant_tool.is_none());
     assert_eq!(
         classify_route(&RouteClassifierInput {
             latest_message_from_user: signals.latest_message_from_user,
@@ -972,20 +968,6 @@ fn metadata_attachment_wins_and_web_search_tool_output_is_not_user_intent() {
 }
 
 #[test]
-fn explicit_web_search_does_not_get_shadowed_by_generic_user_thinking() {
-    let classified = classify_route(&RouteClassifierInput {
-        latest_message_from_user: true,
-        has_current_turn_web_search: true,
-        ..Default::default()
-    });
-    assert_eq!(classified.route_name, "web_search");
-    assert_eq!(
-        classified.candidates,
-        vec!["web_search", "thinking", "default"]
-    );
-}
-
-#[test]
 fn compaction_is_the_highest_priority_route_signal() {
     let classified = classify_route(&RouteClassifierInput {
         is_compaction: true,
@@ -993,7 +975,6 @@ fn compaction_is_the_highest_priority_route_signal() {
         has_image_attachment: true,
         latest_message_from_user: true,
         has_current_turn_tool_output: true,
-        has_current_turn_web_search: true,
         last_assistant_tool_category: Some("coding".into()),
         ..Default::default()
     });
@@ -1052,30 +1033,6 @@ fn longcontext_wins_when_longcontext_thinking_and_coding_conditions_hit() {
 
 #[test]
 fn candidates_list_all_matching_signals_in_route_priority_order() {
-    let web_search_then_multimodal = classify_route(&RouteClassifierInput {
-        latest_message_from_user: true,
-        has_current_turn_web_search: true,
-        has_image_attachment: true,
-        ..Default::default()
-    });
-    assert_eq!(web_search_then_multimodal.route_name, "web_search");
-    assert_eq!(
-        web_search_then_multimodal.candidates,
-        vec!["web_search", "multimodal", "thinking", "default"]
-    );
-
-    let web_search_then_longcontext = classify_route(&RouteClassifierInput {
-        latest_message_from_user: true,
-        has_current_turn_web_search: true,
-        reached_long_context: true,
-        ..Default::default()
-    });
-    assert_eq!(web_search_then_longcontext.route_name, "web_search");
-    assert_eq!(
-        web_search_then_longcontext.candidates,
-        vec!["web_search", "longcontext", "thinking", "default"]
-    );
-
     let multimodal_then_coding = classify_route(&RouteClassifierInput {
         has_image_attachment: true,
         has_current_turn_tool_output: true,
@@ -1103,23 +1060,6 @@ fn candidates_list_all_matching_signals_in_route_priority_order() {
         multimodal_then_longcontext_then_coding.candidates,
         vec!["multimodal", "longcontext", "coding", "default"]
     );
-}
-
-#[test]
-fn explicit_web_search_part_in_current_user_turn_is_routed_to_web_search() {
-    // 用户轮显式 web_search part（Responses input 数组 / chat content part）必须产生
-    // web_search 能力。此前只在 continuation（websearch 工具延续）判定——用户轮
-    // 显式 web_search 请求落 default（openai_chat）→ openai_chat encoding 不支持
-    // web_search part → 500（真实故障 20260808）。
-    let classified = classify_route(&RouteClassifierInput {
-        latest_message_from_user: true,
-        has_current_turn_web_search: true,
-        ..Default::default()
-    });
-    assert_eq!(classified.route_name, "web_search");
-    assert!(classified
-        .required_capabilities
-        .contains(&"web_search".to_string()));
 }
 
 #[test]
@@ -1528,7 +1468,6 @@ fn route_classifier_input_has_no_control_state_fields() {
         input.has_image_attachment,
         input.latest_message_from_user,
         input.has_current_turn_tool_output,
-        input.has_current_turn_web_search,
         input.last_assistant_tool_category,
         input.current_turn_tool_categories,
         input.has_background_keyword,
@@ -1545,7 +1484,6 @@ fn route_classifier_input_has_no_control_state_fields() {
         "has_image_attachment",
         "latest_message_from_user",
         "has_current_turn_tool_output",
-        "has_current_turn_web_search",
         "last_assistant_tool_category",
         "current_turn_tool_categories",
         "has_background_keyword",

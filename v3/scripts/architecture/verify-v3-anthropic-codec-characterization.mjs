@@ -6,6 +6,7 @@ const root = process.cwd();
 const sourcePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs';
 const source = [
   readFileSync(resolve(root, sourcePath), 'utf8'),
+  readFileSync(resolve(root, 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs'), 'utf8'),
   ...filesBelow('v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec')
     .filter((path) => !path.endsWith('_tests.rs'))
     .map((path) => readFileSync(path, 'utf8')),
@@ -59,10 +60,9 @@ requireAll(source, sourcePath, [
   'ChatImageUrlUrl',
   'ChatInlineMediaData',
   'ChatMediaMimeType',
-  'responses_web_search_tool_as_anthropic_tool',
-  'web_search_20250305',
+  'is_unmapped_responses_search_type',
+  'strip_prefix("web_search_")',
   'web_search_preview',
-  'allowed_domains',
 ]);
 
 requireNear(source, sourcePath, '"request.messages[].content[].image.source.url"', 'ChatImageUrlUrl');
@@ -78,6 +78,7 @@ forbidAll(source, sourcePath, [
   /Gemini/, /OpenAiChat/, /fallback/i, /provider[_-]?family/i,
   /metadata_center[\s\S]{0,120}payload\s*:/,
   /object_clone_without_internal_fields/,
+  /responses_web_search_tool_as_anthropic_tool/,
 ]);
 requireAll(tests, 'focused Anthropic codec tests', [
   'tool_result', 'tool_use', 'thinking', 'V3HubTransportIntent::Sse',
@@ -85,8 +86,9 @@ requireAll(tests, 'focused Anthropic codec tests', [
   'anthropic_image_source_url_maps_only_to_chat_image_url_url',
   'anthropic_image_base64_data_maps_to_chat_inline_media_data',
   'anthropic_image_base64_media_type_maps_to_chat_media_mime_type',
-  'responses_builtin_tool_types_encode_with_anthropic_native_web_search_and_object_tool_choice',
-  'web_search_20250305',
+  'responses_builtin_tools_preserve_native_anthropic_declaration_and_object_tool_choice',
+  'web_search_20260209',
+  'allowed_domains',
   'tools[1].get("input_schema").is_none()',
   'search_context_size',
   'anthropic_image_url_does_not_map_to_inline_media_data',

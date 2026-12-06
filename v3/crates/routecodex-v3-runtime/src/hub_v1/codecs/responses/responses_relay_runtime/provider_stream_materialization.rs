@@ -108,14 +108,21 @@ pub async fn materialize_v3_provider_sse_as_canonical_response(
 }
 
 pub(crate) async fn materialize_v3_provider_sse_as_canonical_response_with_observation(
+    entry_protocol: V3HubEntryProtocol,
     provider_protocol: V3HubProviderWireProtocol,
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     observation: &V3RuntimeStreamObservation,
 ) -> Result<Value, V3ResponsesRelayRuntimeError> {
-    build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
+    let mut anthropic_context = V3AnthropicResponsesProjectionContext::default()
+        .with_projection_drop_context(observation.projection_drop_context().clone());
+    if entry_protocol == V3HubEntryProtocol::Anthropic {
+        anthropic_context = anthropic_context.with_native_search_blocks();
+    }
+    build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context(
         provider_protocol,
         provider,
         observation,
+        &anthropic_context,
     )
     .await
 }
@@ -186,10 +193,13 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for
     // carries no deliverable business content is an internal 502 for the Error
     // chain, never a normal empty completion. The judgment is shared across
     // protocols and reads the whole accumulated response, not the last frame.
-    if !crate::hub_v1::v3_provider_attempt_has_deliverable_business_content(
+    let has_business_content = crate::hub_v1::v3_provider_attempt_has_deliverable_business_content(
         provider_protocol,
         &response,
-    ) {
+    ) || (provider_protocol == V3HubProviderWireProtocol::Anthropic
+        && anthropic_context.preserves_native_search_blocks()
+        && crate::hub_v1::anthropic_response_has_native_search_result(&response));
+    if !has_business_content {
         return Err(crate::hub_v1::empty_provider_attempt_failure(
             provider_protocol,
         ));

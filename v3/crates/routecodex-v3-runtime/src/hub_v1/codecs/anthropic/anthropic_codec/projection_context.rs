@@ -6,6 +6,7 @@ use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct V3AnthropicResponsesProjectionContext {
+    native_search_blocks: bool,
     metadata: Option<Value>,
     custom_tool_names: BTreeMap<String, String>,
     namespaced_custom_tool_identities: BTreeMap<String, (String, String)>,
@@ -63,6 +64,7 @@ impl V3AnthropicResponsesProjectionContext {
             })
             .collect();
         Ok(Self {
+            native_search_blocks: false,
             metadata,
             custom_tool_names,
             namespaced_custom_tool_identities,
@@ -76,6 +78,15 @@ impl V3AnthropicResponsesProjectionContext {
     pub fn with_projection_drop_context(mut self, context: V3ProjectionDropContext) -> Self {
         self.projection_drop_context = context;
         self
+    }
+
+    pub(crate) fn with_native_search_blocks(mut self) -> Self {
+        self.native_search_blocks = true;
+        self
+    }
+
+    pub(in crate::hub_v1) fn preserves_native_search_blocks(&self) -> bool {
+        self.native_search_blocks
     }
 
     pub(super) fn record_response_drops(&self, records: &mut [V3ProjectionDropRecord]) {

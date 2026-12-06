@@ -423,7 +423,7 @@ resources:
     owner_node: V3RouterRequestFacts
     identity: [serverId, entryProtocol, clientModel, capabilities, inputTokens]
     semantic_contract:
-      target_hard_capabilities: [multimodal, vision, search, web_search]
+      target_hard_capabilities: [multimodal, vision]
       route_signal_scope: current_turn_only
       route_signals: [text, tools, tool_outputs, reasoning, thinking, coding, local_materialization]
       historical_signal_scope: forbidden
@@ -445,7 +445,7 @@ resources:
     semantic_contract:
       classification_scope: current_turn_only
       pool_selection: fixed_order_first_configured_non_empty_match
-      classification_order: [web_search, multimodal, longcontext, coding, thinking, search, tools, default]
+      classification_order: [compact, multimodal, longcontext, coding, thinking, search, tools, default]
       longcontext_candidate: retained_current_turn_optional_pool
       single_pool_plan: false
       optional_pools: absent_or_empty_skipped

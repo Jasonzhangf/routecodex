@@ -9,7 +9,6 @@ pub struct V3CurrentTurnSignals {
     pub has_current_turn_tool_output: bool,
     pub has_current_turn_tool_execution_error: bool,
     pub is_compaction: bool,
-    pub has_current_turn_web_search: bool,
     pub has_current_turn_image: bool,
     pub last_assistant_tool: Option<RouteToolCallClassification>,
     /// Every independent tool category observed in the current turn. The
@@ -25,7 +24,7 @@ pub struct V3CurrentTurnSignals {
 // vr.current_turn_typed_route_facts forbids the route classifier from reading
 // raw request payload. This enum is the only input allowed into the typed
 // builder; it carries only the structured facts that classify_route consumes
-// (role, entry kind, image / web_search / tool flags, current user text). It
+// (role, entry kind, image / tool flags, current user text). It
 // must not expose raw payloads, history beyond the current-turn segment, or
 // response/SSE metadata carriers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,7 +65,6 @@ pub struct ResponsesTurnEntry {
     pub role: ResponsesTurnRole,
     pub kind: ResponsesTurnKind,
     pub has_image: bool,
-    pub has_web_search: bool,
     pub is_tool_output_error: bool,
     pub tool_call_category: Option<String>,
     pub tool_call_id: Option<String>,
@@ -115,7 +113,6 @@ pub enum GeminiTurnRole {
 pub struct TurnPart {
     pub kind: TurnPartKind,
     pub has_image: bool,
-    pub has_web_search: bool,
     pub text: String,
     pub tool_name: String,
     pub tool_arguments: Option<String>,
@@ -126,7 +123,6 @@ pub enum TurnPartKind {
     #[default]
     Text,
     Image,
-    WebSearch,
     ToolCall,
     ToolOutput,
     Other,
@@ -172,14 +168,8 @@ fn extract_chat_signals(entries: &[ChatTurnEntry]) -> V3CurrentTurnSignals {
     };
     let mut has_current_turn_tool_output = false;
     let mut has_current_turn_tool_execution_error = false;
-    let mut has_current_turn_web_search = false;
     let mut last_assistant_tool = None;
     let mut current_turn_tool_categories = Vec::new();
-    for entry in current_entries {
-        if entry.parts.iter().any(|part| part.has_web_search) {
-            has_current_turn_web_search = true;
-        }
-    }
     for entry in current_entries {
         for part in &entry.parts {
             if matches!(entry.role, ChatTurnRole::Assistant) && part.kind == TurnPartKind::ToolCall
@@ -238,7 +228,6 @@ fn extract_chat_signals(entries: &[ChatTurnEntry]) -> V3CurrentTurnSignals {
         has_current_turn_tool_output,
         has_current_turn_tool_execution_error,
         is_compaction: false,
-        has_current_turn_web_search,
         has_current_turn_image: current_entries
             .iter()
             .any(|entry| entry.parts.iter().any(|part| part.has_image)),
@@ -265,7 +254,6 @@ fn extract_responses_signals(entries: &[ResponsesTurnEntry]) -> V3CurrentTurnSig
     let mut has_current_turn_tool_output = false;
     let mut has_current_turn_tool_execution_error = false;
     let mut is_compaction = false;
-    let mut has_current_turn_web_search = false;
     let mut last_assistant_tool = None;
     let mut current_turn_tool_categories = Vec::new();
     let current_user_text = if latest_is_user {
@@ -285,18 +273,12 @@ fn extract_responses_signals(entries: &[ResponsesTurnEntry]) -> V3CurrentTurnSig
         String::new()
     };
     for entry in current_entries {
-        if entry.has_web_search {
-            has_current_turn_web_search = true;
-        }
         if entry.kind == ResponsesTurnKind::Compaction {
             is_compaction = true;
         }
     }
     for entry in current_entries {
-        if matches!(
-            entry.kind,
-            ResponsesTurnKind::ToolCall | ResponsesTurnKind::WebSearch
-        ) {
+        if matches!(entry.kind, ResponsesTurnKind::ToolCall) {
             has_current_turn_tool_output = true;
             if let Some(category) = &entry.tool_call_category {
                 if let Some(classification) = classify_category(category) {
@@ -330,7 +312,6 @@ fn extract_responses_signals(entries: &[ResponsesTurnEntry]) -> V3CurrentTurnSig
         has_current_turn_tool_output,
         has_current_turn_tool_execution_error,
         is_compaction,
-        has_current_turn_web_search,
         has_current_turn_image: current_entries.iter().any(|entry| entry.has_image),
         last_assistant_tool,
         current_turn_tool_categories,
@@ -408,15 +389,11 @@ fn extract_gemini_signals(entries: &[GeminiTurnEntry]) -> V3CurrentTurnSignals {
     };
     let mut has_current_turn_image = false;
     let mut has_current_turn_tool_output = false;
-    let mut has_current_turn_web_search = false;
     let mut last_assistant_tool = None;
     let mut current_turn_tool_categories = Vec::new();
     for entry in current_entries {
         for part in &entry.parts {
             has_current_turn_image |= part.has_image;
-            if part.has_web_search {
-                has_current_turn_web_search = true;
-            }
             if matches!(part.kind, TurnPartKind::ToolCall | TurnPartKind::ToolOutput) {
                 has_current_turn_tool_output = true;
             }
@@ -437,7 +414,6 @@ fn extract_gemini_signals(entries: &[GeminiTurnEntry]) -> V3CurrentTurnSignals {
     V3CurrentTurnSignals {
         latest_message_from_user: latest_is_user,
         has_current_turn_tool_output,
-        has_current_turn_web_search,
         has_current_turn_image,
         last_assistant_tool,
         current_turn_tool_categories,
@@ -674,10 +650,6 @@ fn project_chat_part(value: &Value) -> TurnPart {
             part.kind = TurnPartKind::Image;
             part.has_image = true;
         }
-        if type_value == "web_search" || type_value == "websearch" {
-            part.kind = TurnPartKind::WebSearch;
-            part.has_web_search = true;
-        }
         if matches!(
             type_value.as_str(),
             "tool_call" | "tool_use" | "function_call" | "functioncall"
@@ -750,23 +722,17 @@ fn project_responses_entry(value: &Value) -> ResponsesTurnEntry {
             .map(str::to_owned);
     }
     entry.has_image = value_contains_image(value);
-    entry.has_web_search = responses_entry_has_web_search(value);
     entry.is_tool_output_error =
         matches!(kind, ResponsesTurnKind::ToolOutput) && tool_output_is_error(value);
     if role == ResponsesTurnRole::User
         && !matches!(
             kind,
-            ResponsesTurnKind::ToolCall
-                | ResponsesTurnKind::ToolOutput
-                | ResponsesTurnKind::WebSearch
+            ResponsesTurnKind::ToolCall | ResponsesTurnKind::ToolOutput
         )
     {
         entry.text = responses_user_text(value);
     }
-    if matches!(
-        kind,
-        ResponsesTurnKind::ToolCall | ResponsesTurnKind::WebSearch
-    ) {
+    if matches!(kind, ResponsesTurnKind::ToolCall) {
         if let Some(category) = tool_category_from_call_value(value) {
             entry.tool_call_category = Some(category);
         }
@@ -795,9 +761,7 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
         return ResponsesTurnRole::Assistant;
     }
     match kind {
-        ResponsesTurnKind::WebSearch
-        | ResponsesTurnKind::ToolCall
-        | ResponsesTurnKind::Reasoning => ResponsesTurnRole::Assistant,
+        ResponsesTurnKind::ToolCall | ResponsesTurnKind::Reasoning => ResponsesTurnRole::Assistant,
         ResponsesTurnKind::ToolOutput => ResponsesTurnRole::Tool,
         _ => ResponsesTurnRole::Other,
     }
@@ -854,9 +818,6 @@ fn responses_kind_for_value(value: &Value) -> ResponsesTurnKind {
     if type_value == "input_text" || type_value == "output_text" || type_value == "text" {
         return ResponsesTurnKind::Text;
     }
-    if type_value == "web_search_call" || type_value == "websearch_call" {
-        return ResponsesTurnKind::WebSearch;
-    }
     if matches!(
         type_value.as_str(),
         "function_call" | "tool_call" | "custom_tool_call"
@@ -876,41 +837,6 @@ fn responses_kind_for_value(value: &Value) -> ResponsesTurnKind {
         return ResponsesTurnKind::Reasoning;
     }
     ResponsesTurnKind::Other
-}
-
-fn responses_entry_has_web_search(value: &Value) -> bool {
-    let type_value = value
-        .get("type")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    if matches!(type_value.as_str(), "web_search" | "websearch") {
-        return true;
-    }
-    // web_search_call is a tool-call type; a web_search part inside content[]
-    // is the user-level route fact.
-    value.get("content").is_some_and(contains_web_search_part)
-}
-
-fn contains_web_search_part(value: &Value) -> bool {
-    match value {
-        Value::Array(items) => items.iter().any(contains_web_search_part),
-        Value::Object(values) => {
-            let type_value = values
-                .get("type")
-                .and_then(Value::as_str)
-                .map(|value| value.trim().to_ascii_lowercase())
-                .unwrap_or_default();
-            if matches!(type_value.as_str(), "web_search" | "websearch") {
-                return true;
-            }
-            ["content", "parts"]
-                .into_iter()
-                .filter_map(|field| values.get(field))
-                .any(contains_web_search_part)
-        }
-        _ => false,
-    }
 }
 
 fn responses_user_text(value: &Value) -> String {

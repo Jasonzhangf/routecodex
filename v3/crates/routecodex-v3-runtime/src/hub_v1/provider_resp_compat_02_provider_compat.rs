@@ -62,6 +62,7 @@ pub async fn build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse_
     ));
     let payload =
         super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
+            input.entry_protocol,
             provider_protocol,
             provider,
             observation,

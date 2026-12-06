@@ -385,6 +385,12 @@ pub(crate) struct V3ResponsesRelayProviderRetryState<'state> {
 }
 
 impl V3RuntimeStreamObservation {
+    pub(super) fn projection_drop_context(
+        &self,
+    ) -> &crate::projection_drop_log::V3ProjectionDropContext {
+        &self.projection_drop_context
+    }
+
     pub(crate) fn with_projection_drop_context(
         mut self,
         context: crate::projection_drop_log::V3ProjectionDropContext,

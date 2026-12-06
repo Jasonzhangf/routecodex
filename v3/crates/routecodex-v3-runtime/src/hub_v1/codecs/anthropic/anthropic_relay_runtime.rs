@@ -1,3 +1,4 @@
+use super::anthropic_relay_runtime_codec::project_v3_anthropic_client_response_with_refill_prefix;
 use super::relay_runtime_shared::provider_response_governance_failure;
 use super::*;
 #[path = "anthropic_relay_runtime/response_closeout.rs"]
@@ -515,10 +516,13 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
     ) -> Result<Value, V3RelayCoreError> {
         let (hook_provider_value, hook_provider_protocol) =
             if provider_wire_protocol == V3HubProviderWireProtocol::Anthropic {
-                let converted = project_v3_anthropic_message_as_responses_response(&provider_value)
-                    .map_err(|error| {
-                        V3RelayCoreError::Target(format!("provider_response_error: {error}"))
-                    })?;
+                let converted = project_v3_anthropic_message_as_responses_response_with_context(
+                    &provider_value,
+                    &V3AnthropicResponsesProjectionContext::default().with_native_search_blocks(),
+                )
+                .map_err(|error| {
+                    V3RelayCoreError::Target(format!("provider_response_error: {error}"))
+                })?;
                 (converted, V3HubProviderWireProtocol::Responses)
             } else {
                 (provider_value, provider_wire_protocol)
@@ -543,20 +547,14 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 .with_tool_thinking_enabled(tool_thinking_enabled),
             trace,
             Some(refill),
-            move |finalized| {
-                if provider_wire_protocol == V3HubProviderWireProtocol::OpenAiChat {
-                    project_v3_anthropic_client_response_for_provider(
-                        finalized,
-                        provider_wire_protocol,
-                        transport_intent,
-                    )
-                    .map_err(V3AnthropicRelayRuntimeError::from)
-                } else if transport_intent == V3HubTransportIntent::Sse {
-                    let client_events = project_v3_responses_json_as_anthropic_events(finalized)?;
-                    Ok(project_v3_anthropic_client_events(client_events))
-                } else {
-                    Ok(project_v3_responses_json_as_anthropic_message(finalized)?)
-                }
+            move |finalized, prior_output_items| {
+                project_v3_anthropic_client_response_with_refill_prefix(
+                    finalized,
+                    provider_wire_protocol,
+                    transport_intent,
+                    prior_output_items,
+                )
+                .map_err(V3AnthropicRelayRuntimeError::from)
             },
         )
         .map_err(map_anthropic_closeout_error)?;
@@ -597,11 +595,12 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 transport_intent,
                 trace,
                 Some(refill),
-                move |finalized| {
-                    project_v3_anthropic_client_response_for_provider(
+                move |finalized, prior_output_items| {
+                    project_v3_anthropic_client_response_with_refill_prefix(
                         finalized,
                         provider_wire_protocol,
                         transport_intent,
+                        prior_output_items,
                     )
                     .map_err(V3AnthropicRelayRuntimeError::from)
                 },

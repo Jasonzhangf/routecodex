@@ -47,6 +47,7 @@ fn project_gemini_compatible_fields_inner(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<(), String> {
+    omit_incompatible_native_search_declarations(source, "gemini", drops);
     let native_request = take_gemini_native_request_record(source)?;
     let governed_tools = source.get("tools").cloned();
     project_gemini_chat_request_with_governed_tools(source)?;

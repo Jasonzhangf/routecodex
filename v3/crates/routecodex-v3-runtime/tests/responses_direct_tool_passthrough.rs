@@ -536,6 +536,44 @@ fn assert_control_truth_isolated(body: &Value) {
 }
 
 #[tokio::test]
+async fn native_responses_payload_survives_without_rcc_search_capability() {
+    let transport = PassthroughTransport::default();
+    // An existing native tool history is opaque business data. This candidate
+    // deliberately declares no RCC search capability.
+    let body = json!({
+        "model": "gpt-5.5",
+        "input": [
+            {"role": "user", "content": "continue"},
+            {"type": "function_call", "name": "lookup", "call_id": "call_lookup", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_lookup", "output": "https://example.com/source"}
+        ],
+        "tools": [
+            {"type": "web_search", "search_context_size": "low"},
+            {"type": "function", "name": "lookup", "parameters": {"type": "object"}}
+        ],
+        "tool_choice": {"type": "web_search"}
+    });
+    let output = execute_v3_responses_direct_runtime_kernel(
+        &manifest(),
+        request(body.clone()),
+        register_responses_direct_hooks(),
+        &transport,
+    )
+    .await;
+    assert_eq!(output.client_payload.status, 200, "{output:#?}");
+    let wire = transport
+        .request
+        .lock()
+        .unwrap()
+        .take()
+        .expect("provider request");
+    assert_eq!(wire["input"], body["input"]);
+    assert_eq!(wire["tools"], body["tools"]);
+    assert_eq!(wire["tool_choice"], body["tool_choice"]);
+    assert_control_truth_isolated(&wire);
+}
+
+#[tokio::test]
 async fn direct_kernel_preserves_named_unpaired_function_call_output_without_fabricated_call_id() {
     // Bug f29d7db on the Direct path: entry=responses and the selected provider is a
     // native Responses provider with process=direct (the live cc-sol shape). The

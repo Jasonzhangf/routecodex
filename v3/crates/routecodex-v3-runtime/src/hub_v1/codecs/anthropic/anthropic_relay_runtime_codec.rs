@@ -6,8 +6,42 @@ use super::{
 use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Value};
 
+fn native_search_response_blocks(response: &Value) -> Result<Vec<Value>, V3AnthropicCodecError> {
+    response
+        .get("routecodex_chat_extension")
+        .and_then(|extension| {
+            extension.get(super::anthropic_codec::ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION)
+        })
+        .and_then(Value::as_str)
+        .map(|blocks| {
+            serde_json::from_str(blocks).map_err(|_| V3AnthropicCodecError::MalformedField {
+                field: "native search blocks",
+            })
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+/// For a native Anthropic attempt projected back to Messages, the encoder has
+/// already checked pairing. A lone server tool call is not a completed result.
+pub(crate) fn anthropic_response_has_native_search_result(response: &Value) -> bool {
+    native_search_response_blocks(response).is_ok_and(|blocks| {
+        blocks
+            .iter()
+            .any(|record| record["block"]["type"] == "web_search_tool_result")
+    })
+}
+
 pub fn project_v3_responses_json_as_anthropic_message(
     response: &Value,
+) -> Result<Value, V3AnthropicCodecError> {
+    project_responses_message_to_anthropic(response, Vec::new(), 0)
+}
+
+fn project_responses_message_to_anthropic(
+    response: &Value,
+    native_blocks: Vec<Value>,
+    prior_output_items: usize,
 ) -> Result<Value, V3AnthropicCodecError> {
     let object = response
         .as_object()
@@ -17,8 +51,9 @@ pub fn project_v3_responses_json_as_anthropic_message(
         .and_then(Value::as_array)
         .ok_or(V3AnthropicCodecError::ContentNotArray)?;
     let mut content = Vec::new();
+    let mut prior_blocks: usize = 0;
     let mut has_tool = false;
-    for item in output {
+    for (index, item) in output.iter().enumerate() {
         match item.get("type").and_then(Value::as_str) {
             Some("reasoning") => {
                 content.push(project_v3_responses_reasoning_item_as_anthropic_content(
@@ -82,6 +117,15 @@ pub fn project_v3_responses_json_as_anthropic_message(
             }
             _ => {}
         }
+        if index + 1 == prior_output_items {
+            prior_blocks = content.len();
+        }
+    }
+    for record in native_blocks {
+        if let (Some(index), Some(block)) = (record["index"].as_u64(), record.get("block")) {
+            let position = prior_blocks.saturating_add(index as usize);
+            content.insert(position.min(content.len()), block.clone());
+        }
     }
     let response_id = object
         .get("id")
@@ -132,10 +176,30 @@ pub fn project_v3_anthropic_client_response_for_provider(
     provider_protocol: V3HubProviderWireProtocol,
     transport_intent: V3HubTransportIntent,
 ) -> Result<Value, V3AnthropicCodecError> {
-    let message = if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
-        project_v3_openai_chat_completion_as_anthropic_message(semantic)?
-    } else {
-        project_v3_responses_json_as_anthropic_message(semantic)?
+    project_v3_anthropic_client_response_with_refill_prefix(
+        semantic,
+        provider_protocol,
+        transport_intent,
+        0,
+    )
+}
+
+pub(super) fn project_v3_anthropic_client_response_with_refill_prefix(
+    semantic: &Value,
+    provider_protocol: V3HubProviderWireProtocol,
+    transport_intent: V3HubTransportIntent,
+    prior_output_items: usize,
+) -> Result<Value, V3AnthropicCodecError> {
+    let message = match provider_protocol {
+        V3HubProviderWireProtocol::OpenAiChat => {
+            project_v3_openai_chat_completion_as_anthropic_message(semantic)?
+        }
+        V3HubProviderWireProtocol::Anthropic => project_responses_message_to_anthropic(
+            semantic,
+            native_search_response_blocks(semantic)?,
+            prior_output_items,
+        )?,
+        _ => project_v3_responses_json_as_anthropic_message(semantic)?,
     };
     match transport_intent {
         V3HubTransportIntent::Sse => {
@@ -333,6 +397,16 @@ fn project_v3_anthropic_message_as_sse_events(
                 events.push(json!({
                     "event":"content_block_start",
                     "data":{"type":"content_block_start","index":index,"content_block":{"type":"redacted_thinking","data":data}}
+                }));
+                events.push(json!({
+                    "event":"content_block_stop",
+                    "data":{"type":"content_block_stop","index":index}
+                }));
+            }
+            Some("server_tool_use" | "web_search_tool_result") => {
+                events.push(json!({
+                    "event":"content_block_start",
+                    "data":{"type":"content_block_start","index":index,"content_block":part}
                 }));
                 events.push(json!({
                     "event":"content_block_stop",

@@ -1181,9 +1181,36 @@
         "version": 6
       },
       "version": 44
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "hosted search移除，属于server tool，已经不需要了",
+          "role": "user",
+          "source": "Hosted Search 退役执行合同，当前 Codex 会话，2026-12-05"
+        },
+        "base_version": 1,
+        "operation": "replace",
+        "project_id": "routecodex",
+        "request_id": "user-20261205-hosted-search-retirement",
+        "requirement_id": "routecodex-v3-no-rcc-servertool",
+        "text": "RouteCodex 不再持有 RCC 专用 servertool。退役 servertool-core crate、CLI servertool 子命令与 descriptor projection、hooks 的 ExecuteWebSearch 控制动作、web_search_hop/web_search_sidecar/web_search_hook_request、kernel direct_web_search，以及搜索专用的跨轮状态（Center、sidecar plan、servertool_followup 执行来源）。配置层的 metadata_center_local_search 与 servertool_search_backend 在编译期以显式 Validation 拒绝，不再有本地搜索后端。保留普通工具、ToolThinking、custom、apply_patch、namespace、工具身份与历史配对、多模态、真实 finish reason、原 Error 链、取消与清理边、独立的 hooks daemon，以及普通链接与引用。Hosted Search 同属 server tool，现退役 RCC 持有的 Hosted Search 特有启用、调度、路由分类、能力约束、协议转换与专项测试合同；不再保留 Provider native Hosted Search 作为 RCC 功能。Provider 原生合法 payload 按透明代理规则处理，不新增拒绝、不按本地搜索能力声明删除可传递字段；opaque 已有工具历史、调用与结果配对继续保留。RCC 内不增加任何搜索兜底。通用 execution_disposition 收敛为 client_commit 与 refill_requested，请求来源为 client、dry_run、refill。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "hosted search移除，属于server tool，已经不需要了",
+          "role": "user",
+          "source": "Hosted Search 退役执行合同，当前 Codex 会话，2026-12-05"
+        },
+        "requirement_id": "routecodex-v3-no-rcc-servertool",
+        "status": "active",
+        "text": "RouteCodex 不再持有 RCC 专用 servertool。退役 servertool-core crate、CLI servertool 子命令与 descriptor projection、hooks 的 ExecuteWebSearch 控制动作、web_search_hop/web_search_sidecar/web_search_hook_request、kernel direct_web_search，以及搜索专用的跨轮状态（Center、sidecar plan、servertool_followup 执行来源）。配置层的 metadata_center_local_search 与 servertool_search_backend 在编译期以显式 Validation 拒绝，不再有本地搜索后端。保留普通工具、ToolThinking、custom、apply_patch、namespace、工具身份与历史配对、多模态、真实 finish reason、原 Error 链、取消与清理边、独立的 hooks daemon，以及普通链接与引用。Hosted Search 同属 server tool，现退役 RCC 持有的 Hosted Search 特有启用、调度、路由分类、能力约束、协议转换与专项测试合同；不再保留 Provider native Hosted Search 作为 RCC 功能。Provider 原生合法 payload 按透明代理规则处理，不新增拒绝、不按本地搜索能力声明删除可传递字段；opaque 已有工具历史、调用与结果配对继续保留。RCC 内不增加任何搜索兜底。通用 execution_disposition 收敛为 client_commit 与 refill_requested，请求来源为 client、dry_run、refill。",
+        "version": 2
+      },
+      "version": 45
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 44
+  "version": 45
 }

@@ -8,7 +8,6 @@ pub struct V3CurrentTurnRouteFacts {
     pub latest_message_from_user: bool,
     pub has_current_turn_tool_output: bool,
     pub has_current_turn_tool_execution_error: bool,
-    pub has_current_turn_web_search: bool,
     pub last_assistant_tool_category: Option<String>,
     /// Every independent tool category observed in the current turn. A turn
     /// can contain several calls; route classification must keep all real
@@ -24,9 +23,8 @@ pub type RouteClassifierInput = V3CurrentTurnRouteFacts;
 
 pub const DEFAULT_ROUTE: &str = "default";
 
-pub const ROUTE_PRIORITY: [&str; 9] = [
+pub const ROUTE_PRIORITY: [&str; 8] = [
     "compact",
-    "web_search",
     "multimodal",
     "longcontext",
     "coding",
@@ -77,23 +75,10 @@ pub fn classify_route(input: &V3CurrentTurnRouteFacts) -> RouteClassification {
     let search_continuation = continuation && has_category("search");
     let other_tool_continuation = continuation && has_category("other");
     let unknown_tool_continuation = continuation && categories.is_empty();
-    let current_user_web_search_intent = input.latest_message_from_user
-        && crate::tools::has_current_user_web_search_intent(&input.current_user_text);
-    let web_search = input.latest_message_from_user
-        && (input.has_current_turn_web_search || current_user_web_search_intent);
 
     let evaluation = vec![
         ("compact", input.is_compaction, "compact:registered-ingress"),
         ("compact", input.is_compaction, "compact:request-purpose"),
-        (
-            "web_search",
-            web_search,
-            if current_user_web_search_intent {
-                "web_search:user-text-intent"
-            } else {
-                "web_search:explicit-or-intent"
-            },
-        ),
         (
             "multimodal",
             input.has_image_attachment,
@@ -166,16 +151,11 @@ pub fn classify_route(input: &V3CurrentTurnRouteFacts) -> RouteClassification {
             reasoning.push((*reason).to_string());
         }
     }
-    let mut required_capabilities = Vec::new();
-    if web_search && !input.is_compaction {
-        required_capabilities.push("web_search".to_string());
-    }
-
     RouteClassification {
         route_name,
         reasoning: reasoning.join("|"),
         candidates,
-        required_capabilities,
+        required_capabilities: Vec::new(),
     }
 }
 
@@ -189,7 +169,6 @@ mod tests {
             ROUTE_PRIORITY,
             [
                 "compact",
-                "web_search",
                 "multimodal",
                 "longcontext",
                 "coding",

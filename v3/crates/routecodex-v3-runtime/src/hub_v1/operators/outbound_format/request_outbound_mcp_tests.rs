@@ -1,5 +1,5 @@
 #[test]
-fn openai_chat_wire_projects_responses_web_search_tool_to_options() {
+fn openai_chat_wire_omits_incompatible_hosted_tool_without_synthesizing_options() {
     let payload = json!({
         "model":"gpt-test", "messages":[{"role":"user", "content":"search"}],
         "tools":[
@@ -12,8 +12,11 @@ fn openai_chat_wire_projects_responses_web_search_tool_to_options() {
                            "required":["query"], "additionalProperties":false}}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("Responses web search must project to Chat web_search_options");
+    let (request, drops) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &V3ProjectionDropContext::disabled(),
+    )
+    .expect("incompatible declaration must not block ordinary tools");
     let tools = request["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
     // Tool availability is keyed by name. Hosted declarations can precede
@@ -30,12 +33,12 @@ fn openai_chat_wire_projects_responses_web_search_tool_to_options() {
         assert_eq!(tool["function"]["description"], source["description"]);
         assert_eq!(tool["function"]["parameters"], source["parameters"]);
     }
-    assert_eq!(
-        request["web_search_options"],
-        json!({
-            "search_context_size":"medium",
-            "user_location":{"type":"approximate", "country":"CN", "city":"Shanghai"}
-        })
+    assert!(request.get("web_search_options").is_none(), "{request}");
+    assert!(
+        drops
+            .iter()
+            .any(|drop| drop.canonical_value == payload["tools"][1]),
+        "{drops:?}"
     );
 }
 
@@ -753,10 +756,8 @@ fn responses_standard_projection_qualifies_leaf_only_history() {
             }]
         }]
     });
-    let responses = project_namespace_history(
-        governed.clone(),
-        super::V3HubEntryProtocol::Responses,
-    );
+    let responses =
+        project_namespace_history(governed.clone(), super::V3HubEntryProtocol::Responses);
     assert_eq!(
         responses["messages"][0]["tool_calls"][0]["function"]["name"],
         "functions__exec_command"
@@ -765,15 +766,11 @@ fn responses_standard_projection_qualifies_leaf_only_history() {
         responses["messages"][0]["tool_calls"][0]["function"]["arguments"],
         "{ \"cmd\" : \"pwd\" }"
     );
-    assert_eq!(
-        responses["messages"][1]["tool_call_id"],
-        "call_exec"
-    );
+    assert_eq!(responses["messages"][1]["tool_call_id"], "call_exec");
 
     let native_chat = project_namespace_history(governed, super::V3HubEntryProtocol::OpenAiChat);
     assert_eq!(
-        native_chat["messages"][0]["tool_calls"][0]["function"]["name"],
-        "exec_command",
+        native_chat["messages"][0]["tool_calls"][0]["function"]["name"], "exec_command",
         "native Chat history must remain exact-only"
     );
 }
@@ -812,8 +809,7 @@ fn responses_history_unique_leaf_association_respects_plain_kind_and_ambiguity()
         super::V3HubEntryProtocol::Responses,
     );
     assert_eq!(
-        plain_collision["messages"][0]["tool_calls"][0]["function"]["name"],
-        "exec_command",
+        plain_collision["messages"][0]["tool_calls"][0]["function"]["name"], "exec_command",
         "same-kind plain declaration must keep its bare name"
     );
 
@@ -845,8 +841,7 @@ fn responses_history_unique_leaf_association_respects_plain_kind_and_ambiguity()
         super::V3HubEntryProtocol::Responses,
     );
     assert_eq!(
-        ambiguous["messages"][0]["tool_calls"][0]["function"]["name"],
-        "exec_command",
+        ambiguous["messages"][0]["tool_calls"][0]["function"]["name"], "exec_command",
         "multiple namespace leaves must remain unbound"
     );
 
@@ -867,8 +862,7 @@ fn responses_history_unique_leaf_association_respects_plain_kind_and_ambiguity()
         super::V3HubEntryProtocol::Responses,
     );
     assert_eq!(
-        wrong_kind["messages"][0]["tool_calls"][0]["function"]["name"],
-        "exec_command",
+        wrong_kind["messages"][0]["tool_calls"][0]["function"]["name"], "exec_command",
         "function history must not borrow a custom identity"
     );
 }
@@ -903,8 +897,7 @@ fn responses_custom_history_keeps_kind_after_chat_projection() {
         super::V3HubEntryProtocol::Responses,
     );
     assert_eq!(
-        unique_custom["messages"][0]["tool_calls"][0]["function"]["name"],
-        "functions__apply_patch",
+        unique_custom["messages"][0]["tool_calls"][0]["function"]["name"], "functions__apply_patch",
         "custom history must retain its kind after the Chat extension is consumed"
     );
 
@@ -925,8 +918,7 @@ fn responses_custom_history_keeps_kind_after_chat_projection() {
         super::V3HubEntryProtocol::Responses,
     );
     assert_eq!(
-        wrong_kind["messages"][0]["tool_calls"][0]["function"]["name"],
-        "apply_patch",
+        wrong_kind["messages"][0]["tool_calls"][0]["function"]["name"], "apply_patch",
         "custom history must not borrow a function identity"
     );
 }
@@ -1046,8 +1038,7 @@ fn responses_history_explicit_namespace_not_rebound_by_leaf_collision() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0]["id"], "call_exact_exec");
     assert_eq!(
-        calls[0]["function"]["name"],
-        "functions__exec",
+        calls[0]["function"]["name"], "functions__exec",
         "an exact declared wire name must not be reinterpreted as another declaration's leaf"
     );
     assert_eq!(calls[0]["function"]["arguments"], "{\"cmd\":\"pwd\"}");
@@ -1055,10 +1046,7 @@ fn responses_history_explicit_namespace_not_rebound_by_leaf_collision() {
     assert_eq!(projected["messages"][1]["content"], "pwd-output");
 }
 
-fn project_namespace_history(
-    governed: Value,
-    entry_protocol: super::V3HubEntryProtocol,
-) -> Value {
+fn project_namespace_history(governed: Value, entry_protocol: super::V3HubEntryProtocol) -> Value {
     let selected = routecodex_v3_target::V3TargetCandidate {
         provider_id: "namespace-history".into(),
         provider_type: "openai_chat".into(),
@@ -1095,7 +1083,11 @@ fn project_namespace_history(
         oauth_declaration: None,
         required_capabilities: Vec::new(),
         pool_ids: vec!["test".into()],
-        occurrences: vec![routecodex_v3_target::V3TargetOccurrence { pool_id: "test".into(), tier_index: 0, plan_index: 0 }],
+        occurrences: vec![routecodex_v3_target::V3TargetOccurrence {
+            pool_id: "test".into(),
+            tier_index: 0,
+            plan_index: 0,
+        }],
         default_pool_member: false,
         path: vec!["provider".into()],
     };
@@ -1540,7 +1532,7 @@ fn responses_direct_provider_projection_without_discovered_tools_keeps_tools_unc
     assert_eq!(request["tools"], expected);
 }
 #[test]
-fn responses_relay_selected_target_filters_hosted_search_only() {
+fn responses_relay_preserves_native_tools_independent_of_retired_capability() {
     let payload = json!({
         "model": "test",
         "messages": [{"role": "user", "content": "hello"}],
@@ -1552,13 +1544,11 @@ fn responses_relay_selected_target_filters_hosted_search_only() {
     });
     let default_wire =
         build_v3_openai_responses_standard_request_for_selected_target(&payload, false).unwrap();
-    assert_eq!(default_wire["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(default_wire["tools"][0]["name"], "lookup");
-    assert!(default_wire.get("tool_choice").is_none());
     let hosted_wire =
         build_v3_openai_responses_standard_request_for_selected_target(&payload, true).unwrap();
     assert_eq!(hosted_wire["tools"].as_array().unwrap().len(), 2);
     assert_eq!(hosted_wire["tool_choice"]["type"], "web_search");
+    assert_eq!(default_wire, hosted_wire);
 }
 
 #[test]

@@ -13,7 +13,7 @@ use super::anthropic_request_field_projection::{
 };
 use super::client_metadata_projection::unsupported_client_metadata_paths;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 #[path = "anthropic_codec/message_encoding.rs"]
 mod message_encoding;
@@ -38,7 +38,7 @@ use response_projection::{
     project_v3_anthropic_terminal_as_responses_terminal, V3AnthropicResponseContentBlockKind,
     V3AnthropicTerminalKind,
 };
-pub(crate) use responses_to_anthropic::responses_web_search_tool_as_anthropic_tool;
+use responses_to_anthropic::is_unmapped_responses_search_type;
 use responses_to_anthropic::{
     chat_messages_as_anthropic_messages, responses_input_as_anthropic_messages,
     responses_system_as_anthropic_system, responses_tool_choice_as_anthropic_tool_choice,
@@ -48,6 +48,10 @@ use responses_to_anthropic::{
 const ANTHROPIC_REQUEST_EXTENSION: &str = "anthropic_request";
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
+pub(super) const ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION: &str =
+    "anthropic_native_history_layout";
+pub(super) const ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION: &str =
+    "anthropic_native_search_blocks_response";
 const ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS: &[&str] = &["context_management"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,6 +447,11 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     registry.project_references(&mut input);
     strip_unmapped_responses_reasoning_extensions(&mut input);
     consume_mapped_gemini_request_root_fields(&mut input);
+    if input.get("messages").is_none() {
+        if let Some(history) = input.get_mut("input") {
+            responses_to_anthropic::omit_unmappable_responses_search_history(history, &mut drops);
+        }
+    }
     let object = input
         .as_object()
         .ok_or(V3AnthropicCodecError::PayloadNotObject)?;
@@ -477,15 +486,31 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         );
     }
     output.insert("messages".to_string(), Value::Array(messages));
-    let tools = responses_tools_for_anthropic_wire_with_drops(object, &mut drops)?;
+    let (tools, omitted_search) =
+        responses_tools_for_anthropic_wire_with_drops(object, &mut drops)?;
+    if let Some(tool_choice) = object.get("tool_choice") {
+        let choice_type = tool_choice
+            .as_str()
+            .or_else(|| tool_choice.get("type").and_then(Value::as_str));
+        if is_unmapped_responses_search_type(choice_type)
+            || (omitted_search && tools.is_empty() && choice_type == Some("required"))
+        {
+            drops.push(V3ProjectionDropRecord::new(
+                "anthropic",
+                "$.tool_choice",
+                "unmapped_target_protocol_field_unrepresentable",
+                tool_choice.clone(),
+                "encode_v3_responses_semantic_as_anthropic_request_with_drops",
+            ));
+        } else {
+            output.insert(
+                "tool_choice".to_string(),
+                responses_tool_choice_as_anthropic_tool_choice(tool_choice)?,
+            );
+        }
+    }
     if !tools.is_empty() {
         output.insert("tools".to_string(), Value::Array(tools));
-    }
-    if let Some(tool_choice) = object.get("tool_choice") {
-        output.insert(
-            "tool_choice".to_string(),
-            responses_tool_choice_as_anthropic_tool_choice(tool_choice)?,
-        );
     }
     if let Some(thinking) = responses_reasoning_fields_as_anthropic_thinking(object)? {
         output.insert("thinking".to_string(), thinking);
@@ -935,45 +960,15 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
         .get("role")
         .cloned()
         .unwrap_or_else(|| Value::String("assistant".to_string()));
-    // MiniMax hosted web search（Mode A）：预收集同响应 web_search_tool_result
-    // 供 server_tool_use 投影消费（web_search_call results + 配对
-    // function_call_output）。content type 已在上方一次性分类；这里不做第二套判定。
-    let mut hosted_results_by_call: BTreeMap<String, (usize, Value)> = BTreeMap::new();
-    for (index, kind, part) in &classified_blocks {
-        if *kind != V3AnthropicResponseContentBlockKind::WebSearchToolResult {
-            continue;
-        }
-        let call_id = part
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| V3AnthropicCodecError::MalformedResponseContentBlock {
-                index: *index,
-                content_type: kind.source_type().to_string(),
-                reason: "tool_use_id must be a non-empty string".to_string(),
-            })?;
-        let result_content = part
-            .get("content")
-            .filter(|value| value.is_array())
-            .cloned()
-            .ok_or_else(|| V3AnthropicCodecError::MalformedResponseContentBlock {
-                index: *index,
-                content_type: kind.source_type().to_string(),
-                reason: "content must be an array for the registered Responses mapping".to_string(),
-            })?;
-        if hosted_results_by_call
-            .insert(call_id.to_string(), (*index, result_content))
-            .is_some()
-        {
-            return Err(V3AnthropicCodecError::MalformedResponseContentBlock {
-                index: *index,
-                content_type: kind.source_type().to_string(),
-                reason: format!("duplicate tool_use_id '{call_id}'"),
-            });
-        }
-    }
-    let mut consumed_hosted_result_ids = HashSet::new();
+    let native_search_calls: HashSet<_> = classified_blocks
+        .iter()
+        .filter(|(_, kind, part)| {
+            *kind == V3AnthropicResponseContentBlockKind::ServerToolUse
+                && part.get("name").and_then(Value::as_str) == Some("web_search")
+        })
+        .filter_map(|(_, _, part)| part.get("id").and_then(Value::as_str))
+        .collect();
+    let mut native_search_blocks = Vec::new();
     let mut response_drops = Vec::<V3ProjectionDropRecord>::new();
     for (index, kind, part) in &classified_blocks {
         if *kind == V3AnthropicResponseContentBlockKind::Unknown || kind.is_source_roundtrip_only()
@@ -1031,137 +1026,45 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
                 );
                 output_items.push(anthropic_tool_use_as_responses_call(part, context)?);
             }
-            V3AnthropicResponseContentBlockKind::ServerToolUse => {
-                flush_v3_anthropic_text_content_as_responses_message(
-                    &mut output_items,
-                    &mut message_content,
-                    &message_role,
-                );
-                // MiniMax hosted web search（Mode A）：server_tool_use 投影为
-                // Codex hosted `web_search_call` + 配对 `function_call_output`
-                // （results 从预收集的 hosted_results_by_call 提取）。
-                let name = part
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| V3AnthropicCodecError::MalformedResponseContentBlock {
-                        index: *index,
-                        content_type: kind.source_type().to_string(),
-                        reason: "name must be a non-empty string".to_string(),
-                    })?;
-                if name != "web_search" {
-                    eprintln!(
-                        "[v3-response-warning] protocol=anthropic stage=responses_projection index={index} server_tool_use_name={name:?} reason=unsupported_server_tool_use_omitted"
+            V3AnthropicResponseContentBlockKind::ServerToolUse
+            | V3AnthropicResponseContentBlockKind::WebSearchToolResult => {
+                if *kind == V3AnthropicResponseContentBlockKind::WebSearchToolResult {
+                    let tool_use_id = part
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.trim().is_empty())
+                        .ok_or_else(|| V3AnthropicCodecError::MalformedResponseContentBlock {
+                            index: *index,
+                            content_type: kind.source_type().to_string(),
+                            reason: "tool_use_id must be a non-empty string".to_string(),
+                        })?;
+                    if !native_search_calls.contains(tool_use_id) {
+                        return Err(V3AnthropicCodecError::UnpairedWebSearchToolResult {
+                            index: *index,
+                            tool_use_id: tool_use_id.to_string(),
+                        });
+                    }
+                }
+                if context.preserves_native_search_blocks() {
+                    flush_v3_anthropic_text_content_as_responses_message(
+                        &mut output_items,
+                        &mut message_content,
+                        &message_role,
                     );
+                    native_search_blocks.push(json!({
+                        "index": index,
+                        "block": (*part).clone()
+                    }));
+                } else {
                     response_drops.push(V3ProjectionDropRecord::new_response_drop(
                         "responses",
                         format!("$.content[{index}]"),
                         "unrepresentable_target_protocol_field_omitted",
                         (*part).clone(),
-                        json!({ "type": "server_tool_use", "name": name }),
+                        (*part).clone(),
                         "project_v3_anthropic_message_as_responses_response_with_context",
                     ));
-                    continue;
                 }
-                let call_id = part
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| V3AnthropicCodecError::MalformedResponseContentBlock {
-                        index: *index,
-                        content_type: kind.source_type().to_string(),
-                        reason: "id must be a non-empty string".to_string(),
-                    })?;
-                let query = part
-                    .get("input")
-                    .and_then(Value::as_object)
-                    .and_then(|input| input.get("query"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| V3AnthropicCodecError::MalformedResponseContentBlock {
-                        index: *index,
-                        content_type: kind.source_type().to_string(),
-                        reason: "input.query must be a non-empty string".to_string(),
-                    })?;
-                let hosted_results = hosted_results_by_call.get(call_id);
-                let mut results = Vec::new();
-                if let Some((result_index, Value::Array(result_items))) = hosted_results {
-                    for result in result_items {
-                        let title = result
-                            .get("title")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty());
-                        let url = result
-                            .get("url")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty());
-                        let text = result
-                            .get("text")
-                            .or_else(|| result.get("content"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                            .ok_or_else(|| {
-                                V3AnthropicCodecError::MalformedResponseContentBlock {
-                                    index: *result_index,
-                                    content_type: "web_search_tool_result".to_string(),
-                                    reason: "each result requires non-empty text or content"
-                                        .to_string(),
-                                }
-                            })?;
-                        results.push(json!({
-                            "type": "text_result",
-                            "ref_id": call_id,
-                            "title": title,
-                            "url": url,
-                            "text": text
-                        }));
-                    }
-                }
-                let status = if hosted_results.is_some() {
-                    "completed"
-                } else {
-                    "started"
-                };
-                let mut call = Map::new();
-                call.insert(
-                    "type".to_string(),
-                    Value::String("web_search_call".to_string()),
-                );
-                call.insert(
-                    "id".to_string(),
-                    Value::String(format!("web_search_{call_id}")),
-                );
-                call.insert("name".to_string(), Value::String("web_search".to_string()));
-                call.insert("status".to_string(), Value::String(status.to_string()));
-                call.insert("action".to_string(), json!({"type":"search","query":query}));
-                call.insert("results".to_string(), Value::Array(results));
-                output_items.push(Value::Object(call));
-                // 配对 function_call_output（Codex hosted search 在 output
-                // 中必须紧跟 function_call_output，否则 client 端 web search
-                // tool 装配失败）。
-                if let Some((_, result_content)) = hosted_results {
-                    consumed_hosted_result_ids.insert(call_id.to_string());
-                    let paired = json!({
-                        "type": "function_call_output",
-                        "call_id": call_id,
-                        "output": json!({
-                            "type":"web_search_tool_result",
-                            "results": result_content
-                        })
-                    });
-                    output_items.push(paired);
-                }
-            }
-            V3AnthropicResponseContentBlockKind::WebSearchToolResult => {
-                // MiniMax hosted web search（Mode A）：已由 server_tool_use 分支
-                // 投影为 web_search_call + function_call_output 配对；这里跳过，
-                // 避免在 client output 中重复出现原始 web_search_tool_result。
             }
             V3AnthropicResponseContentBlockKind::WebFetchToolResult
             | V3AnthropicResponseContentBlockKind::CodeExecutionToolResult
@@ -1179,20 +1082,18 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
         &mut message_content,
         &message_role,
     );
-    for (tool_use_id, (index, _)) in &hosted_results_by_call {
-        if !consumed_hosted_result_ids.contains(tool_use_id) {
-            return Err(V3AnthropicCodecError::UnpairedWebSearchToolResult {
-                index: *index,
-                tool_use_id: tool_use_id.clone(),
-            });
-        }
-    }
     // Expanded admission accepts ordinary business fields that happen to share
     // control-like names. Preserve every field this converter does not
     // explicitly interpret, in place, so its inverse association survives
     // instead of being silently dropped. Only the Anthropic message fields
     // owned by an explicit semantic mapping below are consumed.
     let mut response = object.clone();
+    if let Some(extension) = response
+        .get_mut("routecodex_chat_extension")
+        .and_then(Value::as_object_mut)
+    {
+        extension.remove(ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION);
+    }
     for consumed in [
         "id",
         "type",
@@ -1253,6 +1154,14 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
         response.insert("metadata".to_string(), metadata.clone());
     }
     context.record_response_drops(&mut response_drops);
+    if !native_search_blocks.is_empty() {
+        response.insert(
+            "routecodex_chat_extension".to_string(),
+            // An opaque serialized value survives generic reasoning-cipher
+            // governance without classifying native result data as reasoning.
+            json!({ (ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION): serde_json::to_string(&native_search_blocks).map_err(|_| V3AnthropicCodecError::MalformedField { field: "native search blocks" })? }),
+        );
+    }
     Ok(Value::Object(response))
 }
 

@@ -1,7 +1,16 @@
 use super::anthropic_codec::{V3AnthropicCodecError, V3AnthropicResponsesProjectionContext};
 use serde_json::{json, Map, Value};
 
+pub(super) fn is_native_anthropic_search_tool(tool_type: Option<&str>) -> bool {
+    tool_type
+        .and_then(|kind| kind.strip_prefix("web_search_"))
+        .is_some_and(|version| version.len() == 8 && version.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(super) fn anthropic_tool_as_responses_function_tool(tool: &Map<String, Value>) -> Value {
+    if is_native_anthropic_search_tool(tool.get("type").and_then(Value::as_str)) {
+        return Value::Object(tool.clone());
+    }
     // Start from the complete client declaration so every business member
     // (defer_loading and any unknown field) stays attached to this exact tool.
     let mut output = tool.clone();

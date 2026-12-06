@@ -747,7 +747,7 @@ fn openai_chat_request_encoding_maps_assistant_reasoning_blocks_to_reasoning_con
 }
 
 #[test]
-fn live_5555_web_search_call_history_indexes_project_to_stable_tool_pairs() {
+fn native_search_history_keeps_order_without_fabricating_tool_call_ids() {
     let request = build_v3_openai_chat_provider_payload_from_responses_payload(&json!({
         "model": "gpt-5.5",
         "input": [
@@ -786,31 +786,19 @@ fn live_5555_web_search_call_history_indexes_project_to_stable_tool_pairs() {
     .expect("live 5555-like web_search_call history must project");
 
     let messages = request["messages"].as_array().expect("messages");
-    assert_eq!(messages.len(), 6, "user + pair + user + pair: {request}");
-    assert_eq!(
-        messages[1]["tool_calls"][0]["id"],
-        json!("call_routecodex_web_search_1")
-    );
-    assert_eq!(
-        messages[2]["tool_call_id"],
-        json!("call_routecodex_web_search_1")
-    );
-    assert_eq!(
-        messages[4]["tool_calls"][0]["id"],
-        json!("call_routecodex_web_search_3")
-    );
-    assert_eq!(
-        messages[5]["tool_call_id"],
-        json!("call_routecodex_web_search_3")
-    );
-    assert_eq!(
-        messages[1]["tool_calls"][0]["function"]["name"],
-        json!("web_search")
-    );
-    assert_eq!(
-        messages[4]["tool_calls"][0]["function"]["name"],
-        json!("web_search")
-    );
+    assert_eq!(messages.len(), 4, "{request}");
+    for position in [1, 3] {
+        let extension = &messages[position]["routecodex_chat_extension"];
+        assert_eq!(extension["responses_tool_input_order"], position);
+        assert_eq!(
+            extension["responses_native_search_item"]["type"],
+            "web_search_call"
+        );
+        assert!(extension["responses_native_search_item"]
+            .get("id")
+            .is_none());
+        assert!(messages[position].get("tool_calls").is_none());
+    }
 }
 
 #[test]

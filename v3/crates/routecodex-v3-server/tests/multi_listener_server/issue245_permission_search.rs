@@ -174,12 +174,11 @@ async fn hosted_success(
     base: &str,
     receiver: &mut mpsc::UnboundedReceiver<ProviderCapture>,
 ) {
-    let request = json!({"model":"hosted-wire", "input":[
+    let request = json!({"model":"hosted.hosted-wire", "input":[
         {"type":"message", "role":"user", "content":[{"type":"input_text", "text":"ISSUE245_HOSTED_SEARCH"}]},
         {"type":"web_search", "role":"user", "query":"today news"}
     ],
         "tools":[{"type":"web_search"}], "stream":false});
-    assert_eq!(route_pool(client, base, &request).await, "web_search");
     let body = successful_response(client, base, &request).await;
     assert!(body.to_string().contains("ISSUE245_HOSTED_OK"), "{body}");
     let wire = capture(receiver, "hosted").await;

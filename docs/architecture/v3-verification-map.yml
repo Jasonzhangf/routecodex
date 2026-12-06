@@ -550,8 +550,8 @@ features:
   - Ordinary protocol and business fields remain unchanged through request and response compatibility.
   - Provider compatibility remains limited to registered provider-family wire projections.
   - Request-shape compatibility failures remain typed internal errors and never authorize a client error response.
-  - Anthropic Goaichat requests preserve standard hosted web_search type/name/options and ordinary tool/history identity without synthesizing function envelopes after standard projection; client-authored extensions remain unchanged.
-  - Public HTTP Responses (JSON/SSE), Chat and Messages consumers preserve the 380-tool inventory, schemas, long names, write_stdin and retired update_plan history, and complete execution plus matching follow-up with exactly one accepted upstream attempt per turn; provider switching cannot mask a shape regression.
+  - Anthropic Goaichat requests preserve valid native declarations and ordinary tool/history identity. Outbound does not promote client functions into server tools or synthesize a hosted search declaration.
+  - Public HTTP Responses (JSON/SSE), Chat and Messages consumers preserve all 379 ordinary tool declarations, schemas, long names, write_stdin and retired update_plan history. Messages preserves the exact client-supplied native Anthropic search declaration (380 total); Responses and Chat omit the unmapped search declaration without synthesis (379 total). Strict first-send acceptance, actual execution and matching follow-up require exactly one accepted upstream attempt per turn; provider switching cannot mask a shape regression.
   - When the client supplied no output limit, the provider-declared model output cap is projected into the provider wire payload; a client-supplied output limit is never overwritten on any registered provider protocol.
   - When a provider-directory TOML declares `provider.v3.reasoning_effort`, the configured value becomes the final OpenAI Chat `reasoning_effort` or Responses `reasoning.effort` provider wire value; a configured `medium` overrides a client `xhigh`, and a configured `low` overrides the absence of a client effort.
   - When no provider reasoning-effort policy is declared, the client/protocol/compat effort result is preserved unchanged.
@@ -1837,10 +1837,10 @@ features:
     candidate ordinal, including the ninth or later, is never an attempt ceiling and
     never creates a recovery wait; failed provider errors remain internal while the
     next candidate can complete the client response.
-  - Request tool facts survive top-level tools and Responses additional_tools; Codex coding tools and tool_search calls become routing facts, while web_search requires strict current-turn keyword intent or an explicit model call and never activates from a declaration alone
-  - Target candidate capability checks keep route separate from capability: only web_search/search and multimodal/vision can produce capability_mismatch; tools/tool_outputs/reasoning/thinking/coding
+  - Request tool facts survive top-level tools and Responses additional_tools; Codex coding tools and tool_search calls become routing facts; Hosted Search does not supply a route or capability requirement
+  - Target candidate capability checks keep route separate from capability; multimodal/vision can produce capability_mismatch; tools/tool_outputs/reasoning/thinking/coding
       never hard-reject a candidate
-  - After genuine web_search/search and multimodal/vision capability validation, Target10 preserves configured candidate order among candidates within their declared context window; an omitted max_context_tokens compiles to the documented 200000-token default. The scaled context estimate is advisory ordering evidence only: a candidate at or above its declared window, including explicit direct pins, stays selectable and is never marked context_window_exceeded or skipped before availability/transport; provider health and request-local provider-failure exclusion remain the explicit switch inputs and the real provider owns the context verdict
+  - After multimodal and vision capability validation, Target10 preserves configured candidate order among candidates within their declared context window; an omitted max_context_tokens compiles to the documented 200000-token default. The scaled context estimate is advisory ordering evidence only: a candidate at or above its declared window, including explicit direct pins, stays selectable and is never marked context_window_exceeded or skipped before availability/transport; provider health and request-local provider-failure exclusion remain the explicit switch inputs and the real provider owns the context verdict
   - A candidate at 90 percent through 100 percent of its context window remains eligible, is demoted only below normal candidates in the same route tier, and still outranks every lower route tier
   - After a failed attempt, the current request excludes all interfaces, keys and models under the failed Provider ID. Persistent cooldown remains scoped to the actual interface, key and model within the listener.
   - An independent request may select any eligible sibling interface under its declared endpoint and transport contract.
@@ -1851,7 +1851,7 @@ features:
     applied before candidate priority so no lower-tier or default candidate can overtake
     the matched pool's remaining candidates
   - Ordinary classification evaluates configured non-empty pools in fixed order
-    (hosted web_search, multimodal, longcontext, coding, thinking, search, tools, default), skips
+    (multimodal, longcontext, coding, thinking, search, tools, default), skips
     absent/empty optional pools, never builds implicit capability pools, and keeps
     default as the required non-empty no-match endpoint. A retained longcontext
     candidate is skipped when its pool is absent or empty.
@@ -1938,7 +1938,7 @@ features:
     exclusions still block, and /v1/models exposes every enabled provider model as a provider.model direct id'
   required_contract:
   - Ordinary classification selects the first configured non-empty pool in the fixed
-    order hosted web_search, multimodal, longcontext, coding, thinking, search, tools, default;
+    order multimodal, longcontext, coding, thinking, search, tools, default;
     when a non-default classification pool is selected, the default pool is appended as the
     second-tier fallback after the classified pool's healthy candidates are exhausted
   - Optional classification pools may be absent or empty and are skipped; no implicit
@@ -2324,9 +2324,8 @@ features:
     search pipeline's stdin, such as head without a file, does not add file-read intent.
   - Explicit read, review, and analysis tools use thinking. Explicit creation and
     editing tools use coding. Generic tool-name fragments do not activate thinking.
-  - hosted web_search and multimodal both present on the same current turn select
-    hosted web_search first; coding precedes thinking; search precedes tools; the fixed
-    order holds across configured optional-pool combinations.
+  - Search prose and provider-native Hosted Search fields do not select a Hosted Search pool.
+    Media still selects multimodal; coding precedes thinking; search precedes tools.
   - A valid explicit `provider.model` reaches the pinned target while current-turn image,
     web-search, and historical-policy signals are present.
   required_gates:
@@ -2341,6 +2340,27 @@ features:
     source: Complete only when all classifier callers consume the typed current-turn carrier and no raw payload reaches classify_route.
     runtime: Requires exact current-turn live replay and negative historical/text replay after install and aggregate restart.
 - feature_id: v3.protocol_conversion_field_parity
+  hosted_search_retirement:
+    requirement: routecodex-v3-no-rcc-servertool
+    public_consumer: native_responses_payload_survives_without_rcc_search_capability
+    anthropic_relay_consumer: search_named_client_functions_remain_ordinary_on_anthropic_relay_wire
+    anthropic_relay_command: cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --test responses_relay_anthropic_provider_wire_integration search_named_client_functions_remain_ordinary_on_anthropic_relay_wire
+    command: cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --test responses_direct_tool_passthrough native_responses_payload_survives_without_rcc_search_capability
+    chat_public_consumer: map002_public_external_web_access_false_omits_openai_chat_web_search_options_with_drop_log
+    catalog_public_consumer: p6_models_endpoint_lists_gpt55_without_gpt56_catalog
+    routing_public_consumer: responses_search_prompt_bypasses_legacy_hosted_search_pool
+    native_anthropic_public_consumer: messages_relay_preserves_native_search_and_ordinary_function_declarations
+    native_anthropic_history_public_consumer: messages_relay_preserves_native_and_ordinary_tool_history_order
+    adjacent_anthropic_history_public_consumer: messages_relay_preserves_adjacent_native_history_public
+    native_anthropic_only_json_public_consumer: messages_relay_native_search_only_json_public
+    native_anthropic_only_sse_public_consumer: messages_relay_native_search_only_sse_public
+    native_responses_history_public_consumer: responses_relay_preserves_native_search_history_and_a_paired_function_result
+    gemini_tool_choice_public_consumer: gemini_required_choice_survives_only_with_a_compatible_tool_public
+    refill_history_public_consumer: refill_responses_native_search_history_keeps_ordinary_anthropic_tool_error_public
+    cross_protocol_public_consumer: map002_public_unpaired_web_search_tool_result_triggers_recovery_while_paired_succeeds
+    request_provenance_public_consumer: responses_caller_cannot_supply_anthropic_native_history_public
+    response_provenance_public_consumer: messages_relay_ignores_foreign_native_response_carrier_public
+    contract: Native Responses tools, choice and paired history retain their protocol meaning. Search declarations absent from a target protocol do not synthesize options. The model catalog disables search activation.
   status: runtime_active_live_verified_5520
   agent_message_regression:
     issue: a8f8b54
@@ -2500,8 +2520,7 @@ features:
   - "Responses text.format.json_schema.name and boolean strict are source-only schema controls: inbound preserves them, while Anthropic outbound consumes them and emits only the target-valid `{type:json_schema,schema}` format. An unmatched nested format field is dropped with target/path/field diagnostic evidence while the mapped remainder continues; a malformed registered target field such as non-boolean strict remains an explicit outbound failure."
   - ? Responses custom tool declarations map exactly to native OpenAI Chat custom tools. Anthropic uses the registered `v3.custom_tool.anthropic_string_input_wrapper.v1` compatibility projection
     : exact raw input becomes `tool_use.input={"input":raw}`, declaration description/schema carries free-form or exact grammar information without claiming native enforcement, and reverse projection requires
-      governed custom declaration identity plus the exact wrapper shape for raw-string unwrapping; other model-generated JSON values remain complete custom input text with a paired consumer error and exact client-string follow-up. Responses web_search/web_search_preview maps to OpenAI Chat web_search_options only for the text-only target subset, while image
-      content requests fail. Client-executed tool_search uses its separately audited function compatibility transform and projects back to Responses tool_search_call.
+      governed custom declaration identity plus the exact wrapper shape for raw-string unwrapping; other model-generated JSON values remain complete custom input text with a paired consumer error and exact client-string follow-up. Responses web_search/web_search_preview declarations have no OpenAI Chat mapping and produce scoped drop evidence. Client-executed tool_search uses its separately audited function compatibility transform and projects back to Responses tool_search_call.
   - Malformed function-call arguments use the separate registered `v3.function_call.anthropic_raw_argument_wrapper.v1` compatibility projection. It preserves exact raw argument text in `tool_use.input={"input":raw}`
     without relabeling the call as custom; valid JSON arguments remain on the native object path, and missing/non-string arguments fail without `{}` repair, result deletion, provider failure classification,
     or provider switch.
@@ -2583,7 +2602,7 @@ features:
   - anthropic_rejects_conflicting_schema_within_same_tools_declaration_source
   - client_inbound_reasoning_effort_validation_failure_projects_http_400
   - provider_response_projection_failure_is_not_client_invalid_request
-  - internal_web_search_canonicalization_failure_is_not_client_invalid_request
+  - responses_search_prompt_bypasses_legacy_hosted_search_pool
   - Source-level controlled runtime tests capture provider wire and client projection for the three supported paths.
   - responses_openai_chat_field_parity_paired_malformed_arguments_preserve_exact_string_without_reselect
   - responses_openai_chat_field_parity_unpaired_malformed_arguments_preserve_exact_string_without_reselect
@@ -2611,7 +2630,7 @@ features:
   - anthropic_relay_preserves_explicit_tool_result_is_error_presence
   - responses_completed_tool_output_does_not_synthesize_anthropic_is_error
   - anthropic_consumes_responses_json_schema_name_in_outbound_projection
-  - openai_chat_wire_projects_responses_web_search_tool_to_options
+  - openai_chat_wire_omits_retired_hosted_search_with_drop_record
   - responses_openai_chat_field_parity_direct_kernel_preserves_responses_input_include_and_tool_history
   - openai_chat_wire_consumes_registered_codex_client_metadata_as_local_context
   - openai_chat_wire_omits_unknown_client_metadata_with_records
@@ -3798,7 +3817,7 @@ features:
   - late_inflight_failure_cannot_shadow_existing_cooldown_recovery_public_http proves a held real business failure arriving after qualified cooldown switches to a healthy spare and leaves the episode available for the next eligible real recovery trial.
   - a one-hour episode requires matching governed success from the owned recovery trial; the minimum and failed-trial deadline survive reconstruction and an ordinary result from an earlier request cannot settle the episode
   - issue231_responses_relay_stale_probe_public_blackbox proves Responses Relay delivers the healthy later-tier payload while a preferred business trial is held. Both stale completion branches preserve the newer deadline and release their owner. At the new deadline, the final real HTTP error is projected while a healthy sibling continues.
-  - issue245_permission_11128_search_continuation_public_blackbox proves genuine HTTP400 permission_error cools the exact identity, preserves paired function-search and executed nonce history through Relay, and uses governed real trials for failed deferral and successful recovery. Exhaustion preserves the final HTTP400 while explicit current-turn native hosted search continues.
+  - issue245_permission_11128_search_continuation_public_blackbox proves genuine HTTP400 permission_error cools the exact identity, preserves paired function-search and executed nonce history through Relay, and uses governed real trials for failed deferral and successful recovery. Exhaustion preserves the final HTTP400 while an independent explicit provider pin still forwards native Responses payload.
   - one opaque typed acquisition owns each real business trial; matching governed success atomically resets score, streak, delta window, cooldown, and retry cadence state
   - old_probe_outcomes_release_only_their_owner_and_preserve_stored_health proves stale cancel/success/failure preserve stored health and schedule while releasing only A
   - late_probe_outcomes_cannot_release_replacement_or_sibling_owners and acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b prove same-generation replacement ownership, non-default interface and exact sibling isolation, and deterministic due-time admission
@@ -4607,7 +4626,7 @@ features:
   - Direct/Relay, ToolThinking, inverse context, attempt projection, and response binding have one writer and declared readers
   - a refill is a new execution that re-enters the same request mainline before client commit; the static DAG has no back-edge
   - refill_continuation_signal is produced only by Resp03 when execution_disposition=refill_requested, read only by the Relay and Direct Runtime refill executors, and released after typed attempt cleanup before the new request execution
-  - the Responses entry (direct and Relay), the openai_chat Relay entry, the gemini Relay entry and the anthropic Relay entry reuse the single decide_v3_chat_process_refill policy with one continuation/accumulation primitive set; the continuation extends whatever request representation the entry actually carried (`messages` for Chat, `input` for Responses, `contents` for Gemini) because the next execution rebuilds its history from that same field, and the accumulation rebases native Gemini candidate `output_indices` so earlier rounds stay reachable; the anthropic runtime keeps its own buffered request loop because it has no shared relay codec skeleton, and both its JSON and SSE client transports publish the same round facts
+  - Direct Responses and the four Relay entries use decide_v3_chat_process_refill. The continuation extends the original history field and accumulation rebases native Gemini candidate output_indices. Buffered Messages JSON and SSE use the shared Relay round facts. A paired native Anthropic result counts as a tool outcome for that decision and remains a native Messages result on delivery.
   - SSE is the only client projection/communication exit
   - the first node has two real Server callers: the four-protocol HTTP dispatcher and the Responses WebSocket message handler; both call the same Runtime capture operation before their mode dispatch
   - capture_client_json output is the same serde_json::Value and is adapted without payload changes into current Direct and protocol-specific Relay owners
@@ -4634,7 +4653,7 @@ features:
   - pre-dispatch protocol-plan failure projects through SDK02..06; kernel::tests::protocol_plan_failure_preserves_source_status_and_pool_exhausted preserves the real failure source and status, while multi_listener_server::responses_selection_exhaustion_never_reaches_the_client uses immutable authoring TOML, an enabled-provider wire-success control, exact Target09 provenance, zero disabled-phase captures, comments-only detectable SSE termination, and zero-byte JSON termination; tests::target_origin_health_neutrality::target_origin_json_and_sse_leave_exact_aggregate_health_and_persistence_unchanged supervises one owned child that compares every retained listener store through the gated Provider-owned typed observer for fresh and populated baselines across JSON and SSE, including isolated persistence content; after both aggregate phases release, the owned upstream favors shutdown, drains the actual backlog into the accepted counter before dropping the listener, joins, and records the final zero count; the module proves a queued arrival is counted and rejected both when shutdown is already ready and as an intentional post-phase child closeout failure, and proves direct-flush, assertion-plus-shutdown, and cleanup-only persistence stalls end with the exact child reaped, recorded addresses released, and the parent-owned HOME absent
   - tests::protocol_plan_operator_fault_consumer_preserves_sources_without_error06 tests the private Server typed-fault consumer for persisted policy source and original cause, zero attempts and detectable transport termination; real SDK rejection is separately covered by canonical_sdk_failure_is_returned_without_typed_reconstruction, without claiming a public HTTP fault injection path
   - the SDK operator-fault shape has no deterministic public HTTP injection input in the fixed operator catalog; the Server typed consumer is the required boundary for this shape and its exact request-record/transport regression is a mapped gate, while public HTTP gates cover reachable provider and response-processing failures
-  - inverse_project_client_response has ordinary Anthropic Relay wiring through resp_outbound_05_client_semantic.rs; its hosted path remains pending REQ02 and is not a released API symbol
+  - inverse_project_client_response uses the ordinary Anthropic Relay path through resp_outbound_05_client_semantic.rs. Compatible provider-native payload uses the declared protocol projection.
   - Direct and Relay reuse the compiled Err01 and Err06 node slices and the compiled Err02–Err05 decision slice. The public fa22072_error_decoupling recovery and final-provider cases read SDK NodeCompleted events to distinguish a candidate recovery at Err05 from a terminal outcome at Err06.
   - Foundation failure output binds raise_and_project_foundation_error -> raise_v3_source_via_err01 -> project_v3_relay_error_source before the Error02..05 decision operators and Error06 terminal operator; the Server NoResponse outcome preserves the typed source and cause. No deterministic public SDK fault input is established for the fixed operator catalog, so consumer-seeded typed fault tests do not claim public fault injection coverage
   - provider_failure_runtime_policy_health.rs binds record_provider_failure_record_with_policy_for_interface to Error01 then Error02; record_provider_failure_record_from_source_for_interface and record_post_commit_provider_stream_failure_from_source_for_interface consume already-raised sources through Error02 only. Actual status Some, fingerprints, identity isolation, and mutation order remain unchanged

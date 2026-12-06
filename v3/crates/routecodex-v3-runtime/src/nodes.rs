@@ -426,7 +426,6 @@ fn build_v3_router_request_facts_for_entry_with_control(
     let current_turn_tokens = crate::token_estimation::estimate_v3_current_turn_tokens(body);
     let active_turn = build_v3_current_turn_route_facts_from_value(body);
     let has_image_attachment = active_turn.has_current_turn_image;
-    let declares_web_search_tool = request_declares_v3_web_search_tool(body);
     let route_facts = V3CurrentTurnRouteFacts {
         reached_long_context: longcontext_threshold_tokens
             .is_some_and(|threshold| current_turn_tokens >= threshold),
@@ -435,7 +434,6 @@ fn build_v3_router_request_facts_for_entry_with_control(
         latest_message_from_user: active_turn.latest_message_from_user,
         has_current_turn_tool_output: active_turn.has_current_turn_tool_output,
         has_current_turn_tool_execution_error: active_turn.has_current_turn_tool_execution_error,
-        has_current_turn_web_search: active_turn.has_current_turn_web_search,
         last_assistant_tool_category: active_turn
             .last_assistant_tool
             .as_ref()
@@ -457,9 +455,6 @@ fn build_v3_router_request_facts_for_entry_with_control(
     }
     if request_declares_v3_client_tool_surface(body) {
         capabilities.insert("tools".to_string());
-    }
-    if active_turn.latest_message_from_user && declares_web_search_tool {
-        capabilities.insert("web_search".to_string());
     }
     routecodex_v3_virtual_router::V3RouterRequestFacts {
         entry_protocol: entry_protocol.to_string(),
@@ -598,55 +593,6 @@ fn request_declares_v3_client_tool_surface(body: &Value) -> bool {
                             .is_some_and(|tools| tools.iter().any(is_v3_client_tool_declaration))
                 })
             })
-}
-
-/// Hosted web search 声明：typed 当前轮路由事实，驱动 VR 命中 web_search pool。
-///
-/// 与客户端本地 function/custom 工具严格区分（function-map 契约：暴露的工具声明
-/// 本身绝不设置 web_search 路由或能力）：
-/// - 客户端本地 function/custom 工具（即使名为 websearch/web_search/web-search）
-///   只贡献 `tools` 能力（`request_declares_v3_client_tool_surface`），不贡献
-///   hosted `web_search` 能力——否则 Codex/DSH 的普通工具列表会把请求收窄到
-///   仅 web_search-capable 候选、cooldown 时 pool 耗尽投影 502。
-/// - 标准 hosted 声明 `{"type":"web_search"}` / `{"type":"web_search_preview"}` /
-///   `{"type":"web_search_20250305","name":"web_search"}` contributes the
-///   hosted search routing capability for native provider passthrough.
-fn request_declares_v3_web_search_tool(body: &Value) -> bool {
-    let declares = |tools: &Value, predicate: fn(&Value) -> bool| {
-        tools
-            .as_array()
-            .is_some_and(|tools| tools.iter().any(predicate))
-    };
-    let declares_anywhere = |predicate: fn(&Value) -> bool| {
-        body.get("tools")
-            .is_some_and(|tools| declares(tools, predicate))
-            || body
-                .get("input")
-                .and_then(Value::as_array)
-                .is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item.get("type").and_then(Value::as_str) == Some("additional_tools")
-                            && item
-                                .get("tools")
-                                .is_some_and(|tools| declares(tools, predicate))
-                    })
-                })
-    };
-    // 仅标准 hosted 声明贡献；客户端 function/custom 工具（含名为 web_search）
-    // 由 tools 面承载，不进入 hosted web_search 路由。
-    declares_anywhere(is_v3_web_search_standard_declaration)
-}
-
-fn is_v3_web_search_standard_declaration(tool: &Value) -> bool {
-    let kind = tool
-        .get("type")
-        .and_then(Value::as_str)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    matches!(
-        kind.as_str(),
-        "web_search" | "web_search_preview" | "web_search_20250305"
-    )
 }
 
 fn is_v3_client_tool_declaration(tool: &Value) -> bool {
