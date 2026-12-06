@@ -484,7 +484,9 @@ async fn handle_v3_responses_relay_provider_failure(
     state: &mut V3ResponsesRelayProviderRetryState<'_>,
 ) -> Result<Option<V3ResponsesRelayProviderFailure>, V3ResponsesRelayRuntimeError> {
     if let Some(fault) = failure.error_operator_fault.take() {
-        return Ok(Some(responses_policy_fault_output(failure, fault, &selected, state)));
+        return Ok(Some(responses_policy_fault_output(
+            failure, fault, &selected, state,
+        )));
     }
     if failure.terminal_projection.is_some() {
         return Ok(Some(failure));

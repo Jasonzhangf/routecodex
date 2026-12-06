@@ -362,7 +362,11 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
     if let Some(fault) = &failure.error_operator_fault {
         provider_failure_events.extend(
             crate::provider_failure_runtime_policy::settle_relay_fault_delivery(
-                fault, &selected, active_keys, episode, dispatched,
+                fault,
+                &selected,
+                active_keys,
+                episode,
+                dispatched,
             ),
         );
         failure.terminal_disposition = Some(
@@ -1743,10 +1747,9 @@ mod tests {
                     );
                 }
                 let terminal = terminalize_provider_failure(failure, Some(witness.clone()));
-                let expected =
-                    routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
-                        witness.clone(),
-                    );
+                let expected = routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                    witness.clone(),
+                );
                 assert_eq!(terminal.terminal_disposition, Some(expected));
                 if sdk_fault {
                     assert!(terminal.terminal_projection.is_none());
