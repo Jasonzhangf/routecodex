@@ -4565,7 +4565,7 @@ features:
   change_risk: high
   owner_kind: design_architecture
   owner_scope: >-
-    Unified operation runner DAGpipe design, lifecycle manifest, exact ErrorErr01-06 binding, typed owner/release table, and canonical single-node SDK execution. Candidate M2 records scoped acceptance for thirteen of twenty operation nodes: all nine request nodes and four response nodes, including the existing Responses JSON frame path. resolve_target and plan_execution have accepted Direct, four-protocol Relay, and Server non-admitting preplan callers. Ordinary response inverse projection is SDK-wired, but its hosted path awaits REQ02. Relay Error01-06 and health Error01/02 consumers are SDK-wired; Direct, disconnect, and target-origin Error01 remain pending global acceptance. Existing Hub owners remain execution truth for pending paths. Candidate behavior does not establish whole-graph, Native Direct payload migration, independent review, or main merge completion.
+    Unified operation runner DAGPipe design, lifecycle manifest, and typed owner and release table. Candidate M2 records historical scoped acceptance for nine request nodes and four response nodes. The current Runtime uses compiled Error slices for source, recovery decision, and terminal handling. The public client-entry cases distinguish recoverable Err05 from terminal Err06 by SDK journal completions. The call map records the scopes of the remaining graphs.
   owner_modules:
   - routecodex-v3-runtime
   - routecodex-v3-config
@@ -4637,11 +4637,11 @@ features:
   - tests::protocol_plan_operator_fault_consumer_preserves_sources_without_error06 tests the private Server typed-fault consumer for persisted policy source and original cause, zero attempts and detectable transport termination; real SDK rejection is separately covered by canonical_sdk_failure_is_returned_without_typed_reconstruction, without claiming a public HTTP fault injection path
   - the SDK operator-fault shape has no deterministic public HTTP injection input in the fixed operator catalog; the Server typed consumer is the required boundary for this shape and its exact request-record/transport regression is a mapped gate, while public HTTP gates cover reachable provider and response-processing failures
   - inverse_project_client_response has ordinary Anthropic Relay wiring through resp_outbound_05_client_semantic.rs; its hosted path remains pending REQ02 and is not a released API symbol
-  - six Error nodes execute as single-node SDK slices through provider_failure_runtime_policy.rs and operation_runner/error_decision.rs; the Relay Err01 source builder calls the canonical SDK node, the decision helper runs Error02 through Error05, and the terminal helper runs Error06. Direct source binding, disconnect, and target-origin Err01 remain pending global acceptance
+  - Direct and Relay reuse the compiled Err01 and Err06 node slices and the compiled Err02–Err05 decision slice. The public fa22072_error_decoupling recovery and final-provider cases read SDK NodeCompleted events to distinguish a candidate recovery at Err05 from a terminal outcome at Err06.
   - Foundation failure output binds raise_and_project_foundation_error -> raise_v3_source_via_err01 -> project_v3_relay_error_source before the Error02..05 decision operators and Error06 terminal operator; the Server NoResponse outcome preserves the typed source and cause. No deterministic public SDK fault input is established for the fixed operator catalog, so consumer-seeded typed fault tests do not claim public fault injection coverage
   - provider_failure_runtime_policy_health.rs binds record_provider_failure_record_with_policy_for_interface to Error01 then Error02; record_provider_failure_record_from_source_for_interface and record_post_commit_provider_stream_failure_from_source_for_interface consume already-raised sources through Error02 only. Actual status Some, fingerprints, identity isolation, and mutation order remain unchanged
   - pending acceptance retains existing Hub owners; R02 image residual composition passed the combined matrix, and Direct hooks remain owned by Direct
-  - candidate behavior is13of20 scoped; remaining7 are inverse projection and all6globalError nodes. Whole-graph execution, Native Direct payload migration, independent review, and main merge are not inferred
+  - the historical M2 13-of-20 scoped evaluation predates the Direct and Relay Error slice wiring. Verify compiled Error execution with the current public fixtures. The recorded slice evidence applies to the isolated candidate and does not establish a managed listener rollout.
   - every inbound direction_bindings source names a path in that protocol's raw source inventory; outbound Chat sources are not constrained to wire inventory paths
   - Responses request.input[].type is read per input array item, and the selected request branch remains paired with that same request's typed inverse provenance for the response projection
   - the target request design keeps complete historical image bytes and paired tool receipts intact through Chat Process request governance after lossless normalization; current-turn image routing remains typed current-turn facts and no placeholder rule drops business history
@@ -4805,11 +4805,10 @@ features:
   completion_boundary:
     source_controlled: required
     mapped_gates: required
-    runtime: candidate_scoped_evidence_for_13_of_20
-    review: pending
-    install: candidate_verified
-    merge: not_run
-    remaining_operation_nodes: 7_pending_acceptance
+    runtime: compiled_error_slices_verified_through_isolated_direct_and_relay_public_entries
+    review: independent_review_required
+    install: managed_listener_acceptance_tracked_separately
+    merge: required_PR_checks_and_mainline_receipt
 - feature_id: v3.anthropic_control_text_resp03
   status: source_gate_verified
   change_risk: high

@@ -6,11 +6,10 @@ Model-client delivery follows AGENTS.md's mandatory all-entry no-client-error co
 > candidate accepts thirteen of twenty operation nodes within scoped behavior: nine request nodes and
 > four response nodes, including the existing Responses JSON frame path. `resolve_target` and
 > `plan_execution` are wired through Direct, four-protocol Relay, and Server non-admitting preplan,
-> and have passed the fresh full-chain matrix. Ordinary response inverse projection is
-> wired; its hosted path still awaits REQ02. The six global Error nodes have only single-node SDK
-> executions and no global pipeline cutover, so all six remain pending acceptance. The complete
-> graphs, remaining node acceptance, and field-profile execution are not claimed as runtime cutovers.
-> Existing Hub v1 owners and maps remain the execution truth for pending paths.
+> and have passed the fresh full-chain matrix. Ordinary response inverse projection is wired.
+> The production Error path now executes compiled Err01, Err02–05, and Err06 slices. An Err05
+> recovery decision returns control to Runtime. Only a typed terminal decision reaches Err06.
+> The lifecycle maps specify the current callers and their verification.
 
 ## Scope
 

@@ -1,3 +1,4 @@
+use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_06_client_projected_from_v3_error_05, V3Error05TerminalDecision,
@@ -8,12 +9,13 @@ pub(crate) fn execute_v3_operation_runner_error_err06_client_projected(
     input: Value,
     terminal: V3Error05TerminalDecision,
 ) -> Result<(Value, V3Error06ClientProjected), OperationRunnerError> {
-    let _upstream_projection = input;
-    let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
-    let projection = serde_json::to_value(&projected).map_err(|error| {
-        OperationRunnerError::new(format!("Error06 projection serialization failed: {error}"))
-    })?;
-    Ok((projection, projected))
+    ErrorStage::Terminal.run(input, move |_| {
+        let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
+        let projection = serde_json::to_value(&projected).map_err(|error| {
+            OperationRunnerError::new(format!("Error06 projection serialization failed: {error}"))
+        })?;
+        Ok((projection, projected))
+    })
 }
 
 #[cfg(test)]

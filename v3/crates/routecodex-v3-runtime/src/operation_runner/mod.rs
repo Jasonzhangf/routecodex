@@ -91,6 +91,8 @@ macro_rules! define_graph_callback_operator {
     };
 }
 pub(crate) use define_graph_callback_operator;
+#[cfg(feature = "test-hooks")]
+pub use precompiled::v3_test_error_operator_executions;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,

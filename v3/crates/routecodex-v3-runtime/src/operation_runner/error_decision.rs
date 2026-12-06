@@ -1,5 +1,10 @@
+use super::define_graph_callback_operator;
 use super::operators::execute_v3_operation_runner_error_err06_client_projected;
-use super::OperationRunnerError;
+use super::precompiled::{
+    run_precompiled_error_02_to_05, run_typed_precompiled_node, NodeCallback,
+};
+use super::{OperationRunnerError, V3OperationGraph};
+use pipeline_runtime::Operator;
 use routecodex_v3_error::{
     build_v3_error_02_classified_from_v3_error_01,
     build_v3_error_03_target_local_action_from_v3_error_02,
@@ -9,6 +14,120 @@ use routecodex_v3_error::{
     V3ErrorActionScope,
 };
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
+
+define_graph_callback_operator!(
+    RaiseSourceOperator,
+    "routecodex.v3.error.err01_source_raised"
+);
+define_graph_callback_operator!(
+    ClassifySourceOperator,
+    "routecodex.v3.error.err02_classified"
+);
+define_graph_callback_operator!(
+    TargetLocalActionOperator,
+    "routecodex.v3.error.err03_target_local_action"
+);
+define_graph_callback_operator!(
+    TargetExhaustionOperator,
+    "routecodex.v3.error.err04_target_exhaustion"
+);
+define_graph_callback_operator!(
+    ExecutionDecisionOperator,
+    "routecodex.v3.error.err05_execution_decision"
+);
+define_graph_callback_operator!(
+    TerminalOutcomeOperator,
+    "routecodex.v3.error.err06_client_projected"
+);
+
+#[derive(Clone, Copy)]
+pub(super) enum ErrorStage {
+    Source,
+    Classify,
+    LocalAction,
+    Exhaustion,
+    Decision,
+    Terminal,
+}
+
+impl ErrorStage {
+    pub(super) fn run<T: Send + 'static>(
+        self,
+        input: Value,
+        operation: impl FnOnce(Value) -> Result<(Value, T), OperationRunnerError> + Send + 'static,
+    ) -> Result<(Value, T), OperationRunnerError> {
+        run_typed_precompiled_node(
+            V3OperationGraph::Error,
+            input,
+            None,
+            None,
+            operation,
+            |callback| self.bind(callback),
+            OperationRunnerError::new,
+        )
+    }
+
+    fn bind(self, callback: NodeCallback) -> (&'static str, Box<dyn Operator>) {
+        match self {
+            Self::Source => (
+                "error_err01_source_raised",
+                Box::new(RaiseSourceOperator::new(callback)),
+            ),
+            Self::Classify => (
+                "error_err02_classified",
+                Box::new(ClassifySourceOperator::new(callback)),
+            ),
+            Self::LocalAction => (
+                "error_err03_target_local_action",
+                Box::new(TargetLocalActionOperator::new(callback)),
+            ),
+            Self::Exhaustion => (
+                "error_err04_target_exhaustion",
+                Box::new(TargetExhaustionOperator::new(callback)),
+            ),
+            Self::Decision => (
+                "error_err05_execution_decision",
+                Box::new(ExecutionDecisionOperator::new(callback)),
+            ),
+            Self::Terminal => (
+                "error_err06_client_projected",
+                Box::new(TerminalOutcomeOperator::new(callback)),
+            ),
+        }
+    }
+}
+
+type ErrorStageOutput<T> = Arc<Mutex<Option<T>>>;
+
+fn bind_decision_stage<T: serde::Serialize + Send + 'static>(
+    stage: ErrorStage,
+    failure: &ErrorStageOutput<OperationRunnerError>,
+    operation: impl FnOnce() -> Result<T, OperationRunnerError> + Send + 'static,
+) -> (Box<dyn Operator>, ErrorStageOutput<T>) {
+    let failure = Arc::clone(failure);
+    let output = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&output);
+    let (_, operator) = stage.bind(Box::new(move |_diagnostic_input| match operation() {
+        Ok(typed) => {
+            let projection = serde_json::to_value(&typed).map_err(|error| error.to_string())?;
+            *slot.lock().map_err(|error| error.to_string())? = Some(typed);
+            Ok(projection)
+        }
+        Err(error) => {
+            *failure.lock().map_err(|error| error.to_string())? = Some(error);
+            Err("typed error stage failed".to_owned())
+        }
+    }));
+    (operator, output)
+}
+
+fn take_decision_output<T>(slot: ErrorStageOutput<T>) -> Result<T, OperationRunnerError> {
+    slot.lock()
+        .map_err(|error| OperationRunnerError::new(error.to_string()))?
+        .take()
+        .ok_or_else(|| OperationRunnerError::new("Error graph omitted its typed stage output"))
+}
 
 pub(crate) fn run_v3_error_02_to_05_decision_operators(
     source_projection: Value,
@@ -41,12 +160,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     recovery: Option<V3Error05RecoveryAdmissionWitness>,
     target_recovery_pending: bool,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    if !source_projection.is_object() {
-        return Err(OperationRunnerError::new(
-            "Error02 source projection must be an object",
-        ));
-    }
-    let _source_projection = source_projection;
     if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
         && source.internal_error.is_some()
     {
@@ -55,24 +168,47 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
         ));
     }
 
-    let classified = build_v3_error_02_classified_from_v3_error_01(source);
-    let local_action = build_v3_error_03_target_local_action_from_v3_error_02(
-        classified,
-        scope,
-        route_pool_remaining_after_exclusion,
+    let failure = Arc::new(Mutex::new(None));
+    let (classify, classified) = bind_decision_stage(ErrorStage::Classify, &failure, move || {
+        Ok(build_v3_error_02_classified_from_v3_error_01(source))
+    });
+    let (local_action, local) = bind_decision_stage(ErrorStage::LocalAction, &failure, move || {
+        Ok(build_v3_error_03_target_local_action_from_v3_error_02(
+            take_decision_output(classified)?,
+            scope,
+            route_pool_remaining_after_exclusion,
+        ))
+    });
+    let (exhaustion, exhausted) =
+        bind_decision_stage(ErrorStage::Exhaustion, &failure, move || {
+            Ok(
+                build_v3_error_04_target_exhaustion_decision_with_target_recovery(
+                    take_decision_output(local)?,
+                    route_pool_remaining_after_exclusion,
+                    default_pool_available,
+                    same_provider_retry_available,
+                    target_recovery_pending,
+                ),
+            )
+        });
+    let (decide, decision) = bind_decision_stage(ErrorStage::Decision, &failure, move || {
+        Ok(build_v3_error_05_execution_decision_from_v3_error_04(
+            take_decision_output(exhausted)?,
+            recovery,
+        ))
+    });
+    let result = run_precompiled_error_02_to_05(
+        source_projection,
+        vec![classify, local_action, exhaustion, decide],
     );
-    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
-        local_action,
-        route_pool_remaining_after_exclusion,
-        default_pool_available,
-        same_provider_retry_available,
-        target_recovery_pending,
-    );
-    let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
-    let projection = serde_json::to_value(&decision).map_err(|error| {
-        OperationRunnerError::new(format!("Error05 decision serialization failed: {error}"))
-    })?;
-    Ok((projection, decision))
+    if let Some(error) = failure
+        .lock()
+        .map_err(|error| OperationRunnerError::new(error.to_string()))?
+        .take()
+    {
+        return Err(error);
+    }
+    Ok((result?, take_decision_output(decision)?))
 }
 
 pub(crate) fn run_v3_error_06_terminal_projection_operator(
@@ -255,6 +391,9 @@ mod tests {
         )
         .expect_err("the canonical Error02 input contract must reject a non-object value");
 
-        assert!(!error.message.is_empty());
+        assert_eq!(
+            error.message,
+            "graph input ARC `error-source` violates schema"
+        );
     }
 }

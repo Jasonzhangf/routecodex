@@ -1,3 +1,4 @@
+use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_05_execution_decision_from_v3_error_04, V3Error04TargetExhaustionDecision,
@@ -10,12 +11,13 @@ pub(crate) fn execute_v3_operation_runner_error_err05_execution_decision(
     exhaustion: V3Error04TargetExhaustionDecision,
     recovery: Option<V3Error05RecoveryAdmissionWitness>,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    let _upstream_projection = input;
-    let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
-    let projection = serde_json::to_value(&decision).map_err(|error| {
-        OperationRunnerError::new(format!("Error05 decision serialization failed: {error}"))
-    })?;
-    Ok((projection, decision))
+    ErrorStage::Decision.run(input, move |_| {
+        let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
+        let projection = serde_json::to_value(&decision).map_err(|error| {
+            OperationRunnerError::new(format!("Error05 decision serialization failed: {error}"))
+        })?;
+        Ok((projection, decision))
+    })
 }
 
 #[cfg(test)]
