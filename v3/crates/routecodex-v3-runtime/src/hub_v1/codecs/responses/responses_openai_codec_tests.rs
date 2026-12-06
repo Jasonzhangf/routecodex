@@ -371,7 +371,7 @@ fn responses_image_codec_preserves_future_siblings_for_duplicate_urls() {
 }
 
 #[test]
-fn responses_web_search_current_turn_item_projects_to_canonical_tools() {
+fn responses_search_input_does_not_synthesize_a_tool_declaration() {
     let canonical = build_v3_chat_canonical_request_from_responses_payload(&json!({
         "model": "gpt-5.5",
         "input": [
@@ -384,13 +384,12 @@ fn responses_web_search_current_turn_item_projects_to_canonical_tools() {
         ]
     }))
     .expect("responses web_search current-turn item must project to canonical");
-    let tools = canonical
-        .get("tools")
-        .and_then(Value::as_array)
-        .expect("canonical tools");
-    assert!(tools
-        .iter()
-        .any(|tool| { tool.get("type").and_then(Value::as_str) == Some("web_search") }));
+    assert!(canonical.get("tools").is_none());
+    assert_eq!(
+        canonical["messages"][0]["routecodex_chat_extension"]
+            [RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION],
+        json!({"type":"web_search","query":"latest OpenAI news"})
+    );
 }
 
 #[test]
@@ -578,79 +577,6 @@ fn responses_inbound_does_not_rewrite_same_named_user_tool_schema() {
     );
 }
 #[test]
-fn responses_web_search_call_projects_to_openai_chat_tool_pair_with_synthetic_id() {
-    let request = build_v3_chat_canonical_request_from_responses_payload(&json!({
-        "model": "gpt-5.5",
-        "input": [
-            {
-                "type": "web_search_call",
-                "status": "failed",
-                "action": {
-                    "type": "search",
-                    "query": "微信小程序 发布流程",
-                    "queries": ["微信小程序 发布流程", "微信小程序 request 合法域名"]
-                }
-            },
-            {
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": "继续"}]
-            }
-        ]
-    }))
-    .expect("web_search_call history must project to legal OpenAI Chat tool pair");
-
-    let messages = request["messages"].as_array().expect("messages");
-    assert_eq!(
-        messages.len(),
-        3,
-        "must emit pair plus following user: {request}"
-    );
-    assert_eq!(messages[0]["role"], json!("assistant"));
-    assert_eq!(messages[0]["content"], json!(""));
-    assert_eq!(
-        messages[0]["tool_calls"][0]["id"],
-        json!("call_routecodex_web_search_0")
-    );
-    assert_eq!(
-        messages[0]["tool_calls"][0]["function"]["name"],
-        json!("web_search")
-    );
-    let arguments: Value = serde_json::from_str(
-        messages[0]["tool_calls"][0]["function"]["arguments"]
-            .as_str()
-            .expect("arguments string"),
-    )
-    .expect("web_search arguments must be JSON");
-    assert_eq!(
-        arguments,
-        json!({
-            "type": "search",
-            "query": "微信小程序 发布流程",
-            "queries": ["微信小程序 发布流程", "微信小程序 request 合法域名"]
-        })
-    );
-    assert_eq!(messages[1]["role"], json!("tool"));
-    assert_eq!(
-        messages[1]["tool_call_id"],
-        json!("call_routecodex_web_search_0"),
-        "tool result must pair with assistant tool_call"
-    );
-    let result: Value = serde_json::from_str(
-        messages[1]["content"]
-            .as_str()
-            .expect("tool result content string"),
-    )
-    .expect("tool result content must preserve web_search event as JSON");
-    assert_eq!(result["type"], json!("web_search_call"));
-    assert_eq!(result["status"], json!("failed"));
-    assert_eq!(result["action"], arguments);
-    assert_eq!(
-        messages[2],
-        json!({"role": "user", "content": [{"type": "text", "text": "继续"}]})
-    );
-}
-#[test]
 fn responses_tool_search_call_and_output_normalize_as_adjacent_chat_extensions() {
     let discovered_tools = json!([{
         "type": "namespace",
@@ -798,124 +724,25 @@ fn responses_function_call_item_id_enters_chat_extension() {
     );
 }
 #[test]
-fn responses_web_search_call_preserves_existing_id_for_tool_pair() {
-    let request = build_v3_chat_canonical_request_from_responses_payload(&json!({
-        "model": "gpt-5.5",
-        "input": [{
-            "type": "web_search_call",
-            "id": "ws_123",
-            "status": "completed",
-            "action": {"type": "open_page", "url": "https://example.com"},
-            "result": {"title": "Example"},
-            "result_items": [{"url": "https://example.com", "title": "Example"}],
-            "output": "opened"
-        }]
-    }))
-    .expect("web_search_call with id must project");
-
-    let messages = request["messages"].as_array().expect("messages");
-    assert_eq!(messages.len(), 2, "web_search_call must be atomic pair");
-    assert_eq!(messages[0]["tool_calls"][0]["id"], json!("ws_123"));
-    assert_eq!(messages[1]["tool_call_id"], json!("ws_123"));
-    let result: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap())
-        .expect("tool result content JSON");
-    assert_eq!(result["id"], json!("ws_123"));
-    assert_eq!(result["result"], json!({"title": "Example"}));
-    assert_eq!(
-        result["result_items"],
-        json!([{"url": "https://example.com", "title": "Example"}])
-    );
-    assert_eq!(result["output"], json!("opened"));
-}
-#[test]
-fn responses_web_search_call_never_emits_unpaired_tool_call_or_native_item() {
-    let request = build_v3_chat_canonical_request_from_responses_payload(&json!({
-        "model": "gpt-5.5",
-        "input": [{
-            "type": "web_search_call",
-            "status": "failed"
-        }]
-    }))
-    .expect("web_search_call without action still projects as empty-argument pair");
-
-    let messages = request["messages"].as_array().expect("messages");
-    assert_eq!(messages.len(), 2, "must not emit only assistant tool_call");
-    assert_eq!(messages[0]["role"], json!("assistant"));
-    assert_eq!(messages[1]["role"], json!("tool"));
-    let call_id = messages[0]["tool_calls"][0]["id"].as_str().unwrap();
-    assert_eq!(messages[1]["tool_call_id"], json!(call_id));
-    let arguments: Value = serde_json::from_str(
-        messages[0]["tool_calls"][0]["function"]["arguments"]
-            .as_str()
-            .unwrap(),
-    )
-    .expect("empty action arguments JSON");
-    assert_eq!(arguments, json!({}));
-    assert!(
-        messages
-            .iter()
-            .all(|message| message.get("type").and_then(Value::as_str) != Some("web_search_call")),
-        "provider Chat messages must not contain a native Responses input item object: {request}"
-    );
-}
-#[test]
-fn responses_web_search_call_normalizes_to_chat_extension_at_req_inbound() {
+fn responses_native_search_call_preserves_business_data_without_a_synthetic_pair() {
     let payload = json!({
         "model": "gpt-5.5",
         "input": [{
             "type": "web_search_call",
             "status": "failed",
-            "action": {"type": "search", "query": "RouteCodex"}
+            "action": {"type": "search", "query": "RouteCodex", "routeHint": "nested business field"}
         }]
     });
     let request = build_v3_chat_canonical_request_from_responses_payload_for_req_inbound(&payload)
-        .expect("ReqInbound must normalize web_search_call into Chat extension history without raw payload carry");
+        .expect("standard ingress preserves the native item");
     let messages = request["messages"].as_array().expect("messages");
-    assert_eq!(messages.len(), 2, "{request}");
+    assert_eq!(messages.len(), 1, "{request}");
     assert_eq!(
-        messages[0]["tool_calls"][0]["function"]["name"],
-        "web_search"
+        messages[0]["routecodex_chat_extension"][RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION],
+        payload["input"][0]
     );
-    assert_eq!(
-        messages[1]["tool_call_id"],
-        messages[0]["tool_calls"][0]["id"]
-    );
-}
-#[test]
-fn responses_web_search_call_preserves_business_names_before_tool_result_stringification() {
-    let request = build_v3_chat_canonical_request_from_responses_payload(&json!({
-        "model": "gpt-5.5",
-        "input": [{
-            "type": "web_search_call",
-            "status": "failed",
-            "action": {"type": "search", "query": "RouteCodex"},
-            "routeHint": "debug-control"
-        }]
-    }))
-    .expect("hosted tool business fields remain representable");
-    assert!(request.to_string().contains("debug-control"));
-
-    let request = build_v3_chat_canonical_request_from_responses_payload(&json!({
-        "model": "gpt-5.5",
-        "input": [{
-            "type": "web_search_call",
-            "status": "failed",
-            "action": {"type": "search", "query": "RouteCodex", "routeHint": "nested-control"}
-        }]
-    }))
-    .expect("nested business fields remain representable");
-    assert!(request.to_string().contains("nested-control"));
-
-    let request = build_v3_chat_canonical_request_from_responses_payload(&json!({
-        "model": "gpt-5.5",
-        "input": [{
-            "type": "web_search_call",
-            "status": "failed",
-            "action": {"type": "search", "query": "RouteCodex", "_debug": true}
-        }]
-    }))
-    .expect("underscore business names remain representable");
-    assert!(request.to_string().contains("_debug"));
+    assert!(messages[0].get("tool_calls").is_none());
+    assert!(messages[0].get("tool_call_id").is_none());
 }
 
 #[test]

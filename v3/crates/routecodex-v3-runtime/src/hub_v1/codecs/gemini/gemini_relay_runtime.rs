@@ -383,6 +383,7 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
                     // governance and sealing.
                     let projected: Result<V3RelayProjectedSseStream, String> = async {
                         let value = super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
+                            V3HubEntryProtocol::Gemini,
                             provider_wire_protocol,
                             provider,
                             &outcome.response_control,

@@ -52,7 +52,7 @@ impl V3ResponsesDirectRefillSignal {
         refill_used: u32,
     ) -> crate::hub_v1::V3ChatProcessRefillDisposition {
         let disposition = crate::hub_v1::decide_v3_chat_process_refill(
-            &facts.tool_calls,
+            !facts.tool_calls.is_empty(),
             facts.has_source_summary,
             facts.response_completed,
             refill_used,
@@ -119,7 +119,6 @@ impl V3ResponsesDirectRuntimeSharedState {
         self.debug_node_publication = V3DirectDebugNodePublication::ServerCloseout;
         self
     }
-
 
     pub fn with_provider_failure_event_sink(
         mut self,
@@ -275,7 +274,6 @@ impl V3ResponsesDirectRuntimeCoreState {
         self.request_execution_control = control;
         self
     }
-
 }
 
 #[derive(Debug)]
@@ -299,7 +297,10 @@ pub struct V3ResponsesDirectRuntimeOutput {
 #[derive(Debug)]
 pub struct V3ResponsesProtocolRelayHandoff {
     /// The captured refill when the current round differs from the client input.
-    pub refill_request: Option<(serde_json::Value, crate::operation_runner::V3RequestOriginKind)>,
+    pub refill_request: Option<(
+        serde_json::Value,
+        crate::operation_runner::V3RequestOriginKind,
+    )>,
     pub(crate) refill_prefix: V3ResponsesRefillPrefix,
     pub active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,

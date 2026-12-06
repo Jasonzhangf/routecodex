@@ -1415,7 +1415,7 @@ fn responses_developer_messages_project_to_anthropic_system_not_message_role() {
 }
 
 #[test]
-fn responses_builtin_tool_types_encode_with_anthropic_native_web_search_and_object_tool_choice() {
+fn responses_builtin_tools_preserve_native_anthropic_declaration_and_object_tool_choice() {
     let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
         "model":"MiniMax-M3",
         "stream": false,
@@ -1432,8 +1432,9 @@ fn responses_builtin_tool_types_encode_with_anthropic_native_web_search_and_obje
                 }
             },
             {
-                "type":"web_search_preview",
-                "filters":{"allowed_domains":["example.com"]},
+                "type":"web_search_20260209",
+                "name":"web_search",
+                "allowed_domains":["example.com"],
                 "user_location":{
                     "type":"approximate",
                     "city":"San Francisco",
@@ -1457,12 +1458,12 @@ fn responses_builtin_tool_types_encode_with_anthropic_native_web_search_and_obje
     assert_eq!(tools[0]["input_schema"]["required"], json!(["query"]));
     assert!(tools[0].get("type").is_none());
     assert!(tools[0].get("parameters").is_none());
-    assert_eq!(tools[1]["type"], json!("web_search_20250305"));
+    assert_eq!(tools[1]["type"], json!("web_search_20260209"));
     assert_eq!(tools[1]["name"], json!("web_search"));
     assert_eq!(tools[1]["allowed_domains"], json!(["example.com"]));
     assert_eq!(tools[1]["user_location"]["country"], json!("US"));
     assert!(tools[1].get("input_schema").is_none());
-    assert!(tools[1].get("search_context_size").is_none());
+    assert_eq!(tools[1]["search_context_size"], "high");
 
     let required_choice = encode_v3_responses_semantic_as_anthropic_request(json!({
         "model":"MiniMax-M3",
@@ -1886,321 +1887,55 @@ fn responses_assistant_text_between_tool_call_and_output_preserves_anthropic_adj
 }
 
 #[test]
-fn responses_hosted_web_search_between_tool_call_and_output_preserves_anthropic_adjacency() {
-    let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "stream": false,
-        "input": [
-            {
-                "type":"message",
-                "role":"user",
-                "content":[{"type":"input_text","text":"search, then run the command"}]
-            },
-            {
-                "type":"function_call",
-                "call_id":"call_exec",
-                "name":"exec_command",
-                "arguments":"{\"cmd\":\"pwd\"}"
-            },
-            {
-                "type":"web_search_call",
-                "id":"ws_search_2",
-                "status":"completed",
-                "action":{
-                    "type":"search",
-                    "query":"Ubuntu 24.04 Snapdragon X Elite"
+fn responses_search_history_does_not_interrupt_anthropic_tool_pair() {
+    let search_items = [
+        json!({
+            "type":"web_search_call",
+            "id":"ws_search_2",
+            "status":"completed",
+            "action":{"type":"search","query":"Ubuntu ARM64"},
+            "result":{"title":"Ubuntu ARM64","url":"https://example.test"}
+        }),
+        json!({
+            "type":"web_search_call",
+            "status":"future_status",
+            "action":"provider-specific action"
+        }),
+    ];
+
+    for search in search_items {
+        let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
+            "model":"MiniMax-M3",
+            "stream":false,
+            "input":[
+                {"type":"message","role":"user","content":"Search, then run the command."},
+                {
+                    "type":"function_call",
+                    "call_id":"call_exec",
+                    "name":"exec_command",
+                    "arguments":"{\"cmd\":\"pwd\"}"
                 },
-                "result":{"title":"Ubuntu ARM64","url":"https://example.test"}
-            },
-            {
-                "type":"function_call_output",
-                "call_id":"call_exec",
-                "output":"/tmp"
-            }
-        ]
-    }))
-    .expect("hosted web-search history must preserve the surrounding Anthropic tool pair");
+                search,
+                {"type":"function_call_output","call_id":"call_exec","output":"/tmp"}
+            ]
+        }))
+        .expect("the mapped request must remain forwardable");
 
-    let messages = provider_request["messages"]
-        .as_array()
-        .expect("Anthropic messages");
-    assert_eq!(messages.len(), 3);
-    assert_eq!(messages[1]["role"], json!("assistant"));
-    assert_eq!(messages[1]["content"][0]["type"], json!("tool_use"));
-    assert_eq!(messages[1]["content"][0]["id"], json!("call_exec"));
-    assert_eq!(messages[1]["content"][1]["type"], json!("server_tool_use"));
-    assert_eq!(messages[1]["content"][1]["id"], json!("ws_search_2"));
-    assert_eq!(
-        messages[1]["content"][2]["type"],
-        json!("web_search_tool_result")
-    );
-    assert_eq!(
-        messages[1]["content"][2]["tool_use_id"],
-        json!("ws_search_2")
-    );
-    assert_eq!(messages[2]["role"], json!("user"));
-    assert_eq!(messages[2]["content"][0]["type"], json!("tool_result"));
-    assert_eq!(messages[2]["content"][0]["tool_use_id"], json!("call_exec"));
-}
-
-#[test]
-fn responses_hosted_web_search_without_identity_gets_deterministic_anthropic_wire_id() {
-    let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "status":"completed",
-            "action":{"type":"search","queries":["Ubuntu ARM64"],"query":""}
-        }]
-    }))
-    .expect("hosted web-search history may omit transport identity and outcome payload");
-
-    assert_eq!(
-        provider_request["messages"][0]["content"][0]["id"],
-        json!("call_routecodex_web_search_0")
-    );
-    assert_eq!(
-        provider_request["messages"][0]["content"][1]["tool_use_id"],
-        json!("call_routecodex_web_search_0")
-    );
-    assert_eq!(
-        provider_request["messages"][0]["content"][1]["content"]["status"],
-        json!("completed")
-    );
-    assert_eq!(
-        provider_request["messages"][0]["content"][1]["content"]["action"]["queries"][0],
-        json!("Ubuntu ARM64")
-    );
-}
-
-#[test]
-fn responses_hosted_web_search_conflicting_identity_aliases_fail_before_anthropic_wire() {
-    let error = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_id",
-            "call_id":"ws_search_call",
-            "status":"completed",
-            "action":{"type":"search","query":"Ubuntu ARM64"}
-        }]
-    }))
-    .expect_err("hosted web-search conflicting transport identity aliases are ambiguous");
-    assert!(matches!(
-        error,
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.id"
-        }
-    ));
-}
-
-#[test]
-fn responses_hosted_web_search_action_preserves_business_names_in_anthropic_wire() {
-    let wire = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"completed",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64",
-                "metadata_center":{"leak":true}
-            },
-            "result":{"title":"Ubuntu ARM64"}
-        }]
-    }))
-    .expect("hosted tool action names remain business fields");
-    assert!(wire.to_string().contains("metadata_center"));
-}
-
-#[test]
-fn responses_hosted_web_search_with_malformed_action_fails_before_anthropic_wire() {
-    let error = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "status":"completed",
-            "action":"not-an-object"
-        }]
-    }))
-    .expect_err("malformed hosted web-search history must not be silently dropped");
-
-    assert!(matches!(
-        error,
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.action"
-        }
-    ));
-}
-
-#[test]
-fn responses_hosted_web_search_with_empty_action_fails_before_anthropic_wire() {
-    let error = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"completed",
-            "action":{}
-        }]
-    }))
-    .expect_err("hosted web-search action must include a supported discriminator");
-
-    assert!(matches!(
-        error,
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.action.type"
-        }
-    ));
-}
-
-#[test]
-fn responses_hosted_web_search_with_result_preserves_outcome() {
-    let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"completed",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64"
-            },
-            "result":{
-                "title":"Ubuntu ARM64",
-                "url":"https://example.test"
-            }
-        }]
-    }))
-    .expect("hosted web-search result-bearing history must preserve outcome");
-
-    let result_content = &provider_request["messages"][0]["content"][1]["content"];
-    assert_eq!(result_content["status"], json!("completed"));
-    assert_eq!(result_content["result"]["title"], json!("Ubuntu ARM64"));
-    assert_eq!(
-        provider_request["messages"][0]["content"][0]["input"]["query"],
-        json!("Ubuntu ARM64")
-    );
-}
-
-#[test]
-fn responses_failed_hosted_web_search_without_error_preserves_terminal_status() {
-    let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"failed",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64"
-            }
-        }]
-    }))
-    .expect("failed hosted web-search may be status-only history");
-
-    let result_content = &provider_request["messages"][0]["content"][1]["content"];
-    assert_eq!(result_content["status"], json!("failed"));
-    assert_eq!(result_content["action"]["query"], json!("Ubuntu ARM64"));
-    assert!(result_content.get("error").is_none());
-}
-
-#[test]
-fn responses_failed_hosted_web_search_with_error_preserves_terminal_failure() {
-    let provider_request = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"failed",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64"
-            },
-            "error":{"code":"provider_error","message":"search failed"}
-        }]
-    }))
-    .expect("terminal failed hosted web-search with error must preserve failure outcome");
-
-    let result_content = &provider_request["messages"][0]["content"][1]["content"];
-    assert_eq!(result_content["status"], json!("failed"));
-    assert_eq!(result_content["error"]["code"], json!("provider_error"));
-}
-
-#[test]
-fn responses_nonterminal_hosted_web_search_fails_before_anthropic_wire() {
-    let error = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"in_progress",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64"
-            },
-            "result":{"title":"not terminal"}
-        }]
-    }))
-    .expect_err("nonterminal hosted web-search must not be projected as a completed result");
-
-    assert!(matches!(
-        error,
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.status"
-        }
-    ));
-}
-
-#[test]
-fn responses_unknown_hosted_web_search_status_fails_before_anthropic_wire() {
-    let error = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"already_terminal",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64"
-            },
-            "result":{"title":"ambiguous"}
-        }]
-    }))
-    .expect_err("unknown hosted web-search status must fail before provider send");
-
-    assert!(matches!(
-        error,
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.status"
-        }
-    ));
-}
-
-#[test]
-fn responses_completed_hosted_web_search_with_error_fails_before_anthropic_wire() {
-    let error = encode_v3_responses_semantic_as_anthropic_request(json!({
-        "model":"MiniMax-M3",
-        "input":[{
-            "type":"web_search_call",
-            "id":"ws_search_2",
-            "status":"completed",
-            "action":{
-                "type":"search",
-                "query":"Ubuntu ARM64"
-            },
-            "error":{"code":"unexpected"}
-        }]
-    }))
-    .expect_err("completed hosted web-search with error has contradictory terminal outcome");
-
-    assert!(matches!(
-        error,
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.result"
-        }
-    ));
+        assert_eq!(
+            provider_request["messages"],
+            json!([
+                {"role":"user","content":[{"type":"text","text":"Search, then run the command."}]},
+                {
+                    "role":"assistant",
+                    "content":[{"type":"tool_use","id":"call_exec","name":"exec_command","input":{"cmd":"pwd"}}]
+                },
+                {
+                    "role":"user",
+                    "content":[{"type":"tool_result","tool_use_id":"call_exec","content":"/tmp"}]
+                }
+            ])
+        );
+    }
 }
 
 #[test]

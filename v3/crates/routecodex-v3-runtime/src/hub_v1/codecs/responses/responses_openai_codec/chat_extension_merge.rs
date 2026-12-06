@@ -1,6 +1,7 @@
 use serde_json::{Map, Value};
 
 use super::{ANTHROPIC_REASONING_BLOCKS_EXTENSION, ANTHROPIC_REASONING_EXTENSION};
+use crate::hub_v1::anthropic_codec::ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION;
 
 /// Merge the carrier from a coalesced assistant item into the assistant
 /// message it folds onto. Provider reasoning blocks keep their original value
@@ -21,8 +22,8 @@ pub(super) fn merge_chat_extension(
         })?;
     for (key, value) in source {
         match key.as_str() {
-            ANTHROPIC_REASONING_BLOCKS_EXTENSION => {
-                append_reasoning_blocks(target_extension, value)?;
+            ANTHROPIC_REASONING_BLOCKS_EXTENSION | ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION => {
+                append_ordered_blocks(target_extension, key, value)?;
             }
             ANTHROPIC_REASONING_EXTENSION => {
                 target_extension
@@ -35,17 +36,19 @@ pub(super) fn merge_chat_extension(
     Ok(())
 }
 
-fn append_reasoning_blocks(target: &mut Map<String, Value>, source: &Value) -> Result<(), String> {
-    let source = source.as_array().ok_or_else(|| {
-        "OpenAI Chat provider encoding anthropic_reasoning_blocks is not an array".to_string()
-    })?;
+fn append_ordered_blocks(
+    target: &mut Map<String, Value>,
+    key: &str,
+    source: &Value,
+) -> Result<(), String> {
+    let source = source
+        .as_array()
+        .ok_or_else(|| format!("OpenAI Chat provider encoding {key} is not an array"))?;
     let target = target
-        .entry(ANTHROPIC_REASONING_BLOCKS_EXTENSION.to_string())
+        .entry(key.to_string())
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| {
-            "OpenAI Chat provider encoding anthropic_reasoning_blocks is not an array".to_string()
-        })?;
+        .ok_or_else(|| format!("OpenAI Chat provider encoding {key} is not an array"))?;
     target.extend(source.iter().cloned());
     Ok(())
 }

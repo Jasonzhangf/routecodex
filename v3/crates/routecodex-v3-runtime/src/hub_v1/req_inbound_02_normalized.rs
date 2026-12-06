@@ -1,3 +1,4 @@
+use super::responses_openai_codec::native_search_item;
 use super::{
     encode_v3_anthropic_request_as_responses_semantic, V3HubEntryProtocol,
     V3HubReqInbound01ClientRaw, V3HubRequestSemanticProtocol,
@@ -98,10 +99,11 @@ fn normalize_v3_hub_req_inbound_02_payload(
     if input.entry_protocol == V3HubEntryProtocol::Anthropic {
         let source_payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
         let source_payload = Arc::try_unwrap(source_payload).unwrap_or_else(|arc| (*arc).clone());
-        let mut responses_semantic = if source_payload
-            .get("input")
-            .and_then(serde_json::Value::as_array)
-            .is_some()
+        let mut responses_semantic = if source_payload.get("messages").is_none()
+            && source_payload
+                .get("input")
+                .and_then(Value::as_array)
+                .is_some()
         {
             source_payload
         } else {
@@ -193,6 +195,27 @@ fn merge_responses_chat_histories(
             .iter()
             .zip(decoded)
             .map(|(source, decoded)| merge_equivalent_chat_value(source, decoded))
+            .collect::<Option<Vec<_>>>()
+        {
+            return Ok(merged);
+        }
+    }
+    if decoded
+        .iter()
+        .filter(|message| native_search_item(message).is_none())
+        .count()
+        == source.len()
+    {
+        let mut source_rows = source.iter();
+        if let Some(merged) = decoded
+            .iter()
+            .map(|message| {
+                if native_search_item(message).is_some() {
+                    Some(message.clone())
+                } else {
+                    merge_equivalent_chat_value(source_rows.next()?, message)
+                }
+            })
             .collect::<Option<Vec<_>>>()
         {
             return Ok(merged);
@@ -336,7 +359,9 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
             .and_then(Value::as_object_mut)
         {
             extension.remove("responses_agent_message");
+            extension.remove(super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION);
             extension.remove("responses_tool_input_order");
+            extension.remove(super::anthropic_codec::ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION);
         }
         if let Some(calls) = row.get_mut("tool_calls").and_then(Value::as_array_mut) {
             for call in calls {
@@ -345,7 +370,12 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
                     .and_then(Value::as_object_mut)
                 {
                     extension.remove("responses_agent_message");
+                    extension.remove(
+                        super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
+                    );
                     extension.remove("responses_tool_input_order");
+                    extension
+                        .remove(super::anthropic_codec::ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION);
                 }
             }
         }
@@ -354,7 +384,7 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
     for key in ["input", "messages"] {
         if let Some(rows) = payload.get_mut(key).and_then(Value::as_array_mut) {
             for row in rows {
-                if row["type"] != "agent_message" {
+                if key == "messages" || !is_opaque_responses_input_item(row) {
                     strip(row);
                 }
             }
@@ -369,7 +399,13 @@ fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
             .and_then(Value::as_object)
             .is_some_and(|extension| {
                 extension.contains_key("responses_agent_message")
+                    || extension.contains_key(
+                        super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
+                    )
                     || extension.contains_key("responses_tool_input_order")
+                    || extension.contains_key(
+                        super::anthropic_codec::ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION,
+                    )
             })
         {
             return true;
@@ -386,10 +422,18 @@ fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
             .get(key)
             .and_then(Value::as_array)
             .is_some_and(|rows| {
-                rows.iter()
-                    .any(|row| row["type"] != "agent_message" && present(row))
+                rows.iter().any(|row| {
+                    (key == "messages" || !is_opaque_responses_input_item(row)) && present(row)
+                })
             })
     })
+}
+
+fn is_opaque_responses_input_item(item: &Value) -> bool {
+    matches!(
+        item.get("type").and_then(Value::as_str),
+        Some("agent_message" | "web_search" | "web_search_call")
+    )
 }
 
 /// The complete business contribution inbound accepts for a Responses payload.

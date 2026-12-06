@@ -564,10 +564,7 @@ fn openai_chat_wire_projects_complete_codex_tool_declaration_matrix() {
         })
     );
     assert!(patch.get("custom").is_none(), "{tools:?}");
-    assert_eq!(
-        request["web_search_options"]["search_context_size"],
-        "medium"
-    );
+    assert!(request.get("web_search_options").is_none());
     assert!(!request.to_string().contains("\"type\":\"custom\""));
 }
 
@@ -631,7 +628,7 @@ fn openai_chat_wire_flattens_custom_tool_and_drops_extra_unmapped_fields() {
 }
 
 #[test]
-fn openai_chat_wire_omits_unknown_web_search_content_type_with_drop_record() {
+fn openai_chat_wire_omits_retired_hosted_search_with_drop_record() {
     let payload = json!({
         "model": "gpt-test",
         "messages": [{"role": "user", "content": "search"}],
@@ -646,14 +643,12 @@ fn openai_chat_wire_omits_unknown_web_search_content_type_with_drop_record() {
         &payload,
         &V3ProjectionDropContext::disabled(),
     )
-    .expect("unknown search_content_types element must emit drop record without blocking web_search_options");
+    .expect("retired Hosted Search declaration must not block the request");
 
-    assert_eq!(request["web_search_options"], json!({}));
+    assert!(request.get("web_search_options").is_none());
     assert!(
-        drops
-            .iter()
-            .any(|drop| drop.json_path == "$.tools[0].search_content_types"),
-        "expected drop record for $.tools[0].search_content_types: {drops:?}"
+        drops.iter().any(|drop| drop.json_path == "$.tools[0]"),
+        "expected drop record for $.tools[0]: {drops:?}"
     );
 }
 
@@ -1381,7 +1376,7 @@ fn relay_responses_wire_omits_unconsumed_previous_response_id_with_drop_record()
         "previous_response_id": "unsupported_previous_response_id"
     });
     let (wire, drops) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(
-        &payload, true,
+        &payload,
     )
     .expect("unconsumed previous_response_id must emit drop record and omit instead of aborting Relay outbound");
     assert!(wire.get("previous_response_id").is_none(), "{wire}");
@@ -1458,9 +1453,7 @@ fn gemini_wire_rejects_malformed_stream_transport_intent() {
 }
 
 #[test]
-fn openai_chat_wire_keeps_hosted_options_for_gpt_with_capability() {
-    // gpt 系列模型 + provider 具备 web_search 能力：保留标准 hosted
-    // web_search_options 投影（与 HEAD 行为一致）。
+fn openai_chat_wire_does_not_synthesize_hosted_options_on_capable_provider() {
     let payload = json!({
         "model": "gpt-5.5",
         "messages": [{"role": "user", "content": "search"}],
@@ -1477,16 +1470,14 @@ fn openai_chat_wire_keeps_hosted_options_for_gpt_with_capability() {
         V3WebSearchExecutionMode::None,
         true,
     )
-    .expect("gpt + capability keeps the hosted options projection");
+    .expect("retired Hosted Search must not block the request");
     assert!(
         request.get("tools").is_none(),
-        "web_search declaration must be consumed by options (no residual tools)"
+        "the retired declaration must be omitted"
     );
     assert!(
-        request
-            .get("web_search_options")
-            .is_some_and(Value::is_object),
-        "gpt + capability must keep the hosted web_search_options projection"
+        request.get("web_search_options").is_none(),
+        "a capable provider must not trigger server-tool inference"
     );
 }
 
@@ -1571,11 +1562,7 @@ fn openai_chat_wire_mode_a_removes_web_search_for_provider_without_capability() 
 }
 
 #[test]
-fn openai_chat_wire_accepts_standard_text_image_search_content_types() {
-    // Codex 标准 web_search 声明携带 search_content_types ["text","image"]
-    // （生产样本 tools[13]）。openai_chat hosted web_search 只能表达文本结果：
-    // image 是已知合法内容类型但协议无法表达 → 显式剥离（降级 text 投影），
-    // 不得 fail-fast 502。
+fn openai_chat_wire_omits_retired_text_image_search_declaration() {
     let payload = json!({
         "model": "gpt-5.5",
         "messages": [{"role": "user", "content": "search"}],
@@ -1592,10 +1579,10 @@ fn openai_chat_wire_accepts_standard_text_image_search_content_types() {
         V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
         true,
     )
-    .expect("standard Codex text+image declaration must project to openai_chat wire");
+    .expect("a retired search declaration must not block the Chat request");
     assert!(
-        request.get("web_search_options").is_some(),
-        "capable provider under Mode A must receive web_search_options: {:?}",
+        request.get("web_search_options").is_none(),
+        "Chat options must not be synthesized from a retired declaration: {:?}",
         request
     );
 }
@@ -1751,13 +1738,13 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
         "messages": [{"role": "user", "content": "search"}],
         "tools": [{"type": "web_search", "search_content_types": ["text", 123]}]
     });
-    let err = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let without_search = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
         &bad_content_types,
         V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
         true,
     )
-    .expect_err("non-string member in search_content_types must fail MalformedOutboundField");
-    assert!(err.contains("search_content_types"), "{err}");
+    .expect("retired search options are omitted with their declaration");
+    assert!(without_search.get("web_search_options").is_none());
 
     let bad_tool_search_exec = json!({
         "model": "gpt-test",
@@ -1787,13 +1774,13 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
             true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
-        .expect("standard text+image search_content_types must project web_search_options cleanly");
-    assert!(text_image_wire.get("web_search_options").is_some());
+        .expect("retired text+image Hosted Search must not block the request");
+    assert!(text_image_wire.get("web_search_options").is_none());
     assert!(
         text_image_drops
             .iter()
-            .any(|drop| drop.json_path == "$.tools[0].search_content_types"),
-        "image search_content_types omission must emit scoped drop record: {text_image_drops:?}"
+            .any(|drop| drop.json_path == "$.tools[0]"),
+        "the omitted declaration must emit a scoped drop record: {text_image_drops:?}"
     );
 
     let (offline_search_wire, offline_search_drops) =

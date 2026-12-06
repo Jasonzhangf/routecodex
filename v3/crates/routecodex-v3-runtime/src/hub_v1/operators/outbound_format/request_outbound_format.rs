@@ -25,9 +25,9 @@ use crate::projection_drop_log::{
 };
 
 use super::anthropic_request_field_projection::project_chat_store_to_anthropic_wire;
-use super::request_outbound_builtin_tool_projection::project_openai_chat_provider_tools_for_web_search_mode_recording;
+use super::request_outbound_builtin_tool_projection::omit_incompatible_native_search_declarations;
+use super::request_outbound_builtin_tool_projection::project_openai_chat_provider_tools_with_drops;
 use super::request_outbound_builtin_tool_projection::project_openai_responses_custom_tools_to_function_schema;
-use super::request_outbound_builtin_tool_projection::project_openai_responses_hosted_web_search_for_selected_target;
 use super::request_outbound_builtin_tool_projection::promote_additional_tools_to_provider_tools;
 use super::request_outbound_builtin_tool_projection::promote_tool_search_output_tools_to_provider_tools;
 use super::request_outbound_metadata::{
@@ -36,7 +36,9 @@ use super::request_outbound_metadata::{
     project_openai_chat_reasoning_summary_policy, project_openai_client_metadata_to_metadata,
     validate_openai_metadata,
 };
-use super::responses_openai_codec::RESPONSES_REASONING_ITEMS_EXTENSION;
+use super::responses_openai_codec::{
+    RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION, RESPONSES_REASONING_ITEMS_EXTENSION,
+};
 #[path = "request_outbound_responses_items.rs"]
 mod request_outbound_responses_items;
 #[path = "signature_target_projection.rs"]
@@ -59,18 +61,12 @@ pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical(
 /// stage-3 openai_chat 出站投影的 non-error carrier 版本：返回投影值 + 丢弃记录。
 pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical_recording(
     payload: &Value,
-    drop_context: &V3ProjectionDropContext,
+    _drop_context: &V3ProjectionDropContext,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
     if payload.get("messages").and_then(Value::as_array).is_none() {
         return Err("OpenAI Chat provider wire requires Chat canonical messages".to_string());
     }
-    normalize_openai_chat_messages_payload(
-        payload,
-        None,
-        routecodex_v3_config::V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        true,
-        drop_context,
-    )
+    normalize_openai_chat_messages_payload(payload)
 }
 #[cfg(test)]
 pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode(
@@ -87,25 +83,14 @@ pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode
     .map(|(value, _drops)| value)
 }
 
-/// 同上，携带显式 web search mode 的 non-error carrier 版本。
+#[cfg(test)]
 pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
     payload: &Value,
-    web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode,
-    has_web_search_capability: bool,
+    _web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode,
+    _has_web_search_capability: bool,
     drop_context: &V3ProjectionDropContext,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    if payload.get("messages").and_then(Value::as_array).is_none() {
-        return Err("OpenAI Chat provider wire requires Chat canonical messages".to_string());
-    }
-    // gpt 系列判定基准是客户端请求的模型名（payload.model），与路由后的
-    // provider manifest 模型无关。
-    normalize_openai_chat_messages_payload(
-        payload,
-        payload.get("model").and_then(Value::as_str),
-        web_search_execution_mode,
-        has_web_search_capability,
-        drop_context,
-    )
+    build_v3_openai_chat_standard_request_from_chat_canonical_recording(payload, drop_context)
 }
 #[cfg(test)]
 pub(crate) fn build_v3_openai_responses_standard_request_from_chat_canonical(
@@ -117,14 +102,11 @@ pub(crate) fn build_v3_openai_responses_standard_request_from_chat_canonical(
 #[cfg(test)]
 pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target(
     payload: &Value,
-    has_web_search_capability: bool,
+    _has_web_search_capability: bool,
 ) -> Result<Value, String> {
     let drop_context = V3ProjectionDropContext::disabled();
     let (value, mut drops) =
-        build_v3_openai_responses_standard_request_for_selected_target_with_drops(
-            payload,
-            has_web_search_capability,
-        )?;
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(payload)?;
     drop_context.restamp_and_emit(&mut drops);
     Ok(value)
 }
@@ -132,12 +114,9 @@ pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target(
 /// non-error carrier：把投影阶段的丢弃记录交给请求作用域盖章落盘。
 pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target_with_drops(
     payload: &Value,
-    has_web_search_capability: bool,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
     build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options(
-        payload,
-        has_web_search_capability,
-        false,
+        payload, false,
     )
 }
 
@@ -146,10 +125,9 @@ pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target_wit
 /// 工具声明，交由 provider compat profile 作为唯一 owner 投影。
 pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options(
     payload: &Value,
-    has_web_search_capability: bool,
     preserve_responses_custom_tools: bool,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    let (mut projected, mut drops) =
+    let (projected, mut drops) =
         build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(
             payload,
             preserve_responses_custom_tools,
@@ -163,10 +141,6 @@ pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target_wit
             "build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options",
         ));
     }
-    project_openai_responses_hosted_web_search_for_selected_target(
-        &mut projected,
-        has_web_search_capability,
-    );
     Ok((projected, drops))
 }
 
@@ -728,8 +702,31 @@ fn apply_outbound_projection_transforms(
     preserve_responses_custom_tools: bool,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<(), String> {
+    if target_protocol != V3OutboundTargetProtocol::OpenAiResponses {
+        if let Some(messages) = projected.get_mut("messages").and_then(Value::as_array_mut) {
+            let mut index = 0;
+            messages.retain(|message| {
+                let path_index = index;
+                index += 1;
+                let Some(item) = message.get("routecodex_chat_extension")
+                    .and_then(|extension| extension.get(RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION))
+                else {
+                    return true;
+                };
+                drops.push(V3ProjectionDropRecord::new(
+                    target_protocol.as_str(),
+                    format!("$.messages[{path_index}].routecodex_chat_extension.{RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION}"),
+                    "unmapped_target_protocol_field_unrepresentable",
+                    item.clone(),
+                    "apply_outbound_projection_transforms",
+                ));
+                false
+            });
+        }
+    }
     match target_protocol {
         V3OutboundTargetProtocol::OpenAiResponses => {
+            omit_incompatible_native_search_declarations(projected, "responses", drops);
             project_responses_request_chat_extension_to_openai_responses(projected)?;
             if !preserve_responses_custom_tools {
                 project_openai_responses_custom_tools_to_function_schema(projected)?;
@@ -738,6 +735,7 @@ fn apply_outbound_projection_transforms(
             project_openai_responses_reasoning_extensions_to_reasoning(projected)?;
         }
         V3OutboundTargetProtocol::OpenAiChat => {
+            omit_incompatible_native_search_declarations(projected, "openai_chat", drops);
             project_responses_request_chat_extension_to_openai_chat(projected, drops)?;
             project_openai_client_metadata_to_metadata(projected, "openai_chat", drops)?;
             validate_openai_metadata(projected, "openai_chat")?;
@@ -746,53 +744,9 @@ fn apply_outbound_projection_transforms(
         }
         V3OutboundTargetProtocol::Anthropic => {
             project_chat_store_to_anthropic_wire(projected, drops)?;
-            project_chat_canonical_web_search_tools_to_anthropic_wire(projected)?;
         }
         V3OutboundTargetProtocol::Gemini => {
             consume_gemini_transport_intent(projected)?;
-        }
-    }
-    Ok(())
-}
-
-/// chat canonical → Anthropic wire 的 web_search 工具投影：
-/// canonical tools 中的标准 hosted search 声明（`{"type":"web_search"}`，
-/// 含 responses web_search item 转换形状）与 Mode B 本地 websearch function
-/// （name=websearch）必须编码为 Anthropic 官方 hosted server tool
-/// `{"type":"web_search_20250305","name":"web_search"}`——否则 MiniMax 等
-/// Anthropic provider 不识别（表现为"我没有 web search 工具"纯文本回答，
-/// 真实故障 20260808）。复用 responses_to_anthropic 的既有投影。
-fn project_chat_canonical_web_search_tools_to_anthropic_wire(
-    projected: &mut Value,
-) -> Result<(), String> {
-    let Some(root) = projected.as_object_mut() else {
-        return Ok(());
-    };
-    let Some(tools) = root.get_mut("tools") else {
-        return Ok(());
-    };
-    let Some(tools) = tools.as_array_mut() else {
-        return Ok(());
-    };
-    for tool in tools.iter_mut() {
-        let Some(row) = tool.as_object_mut() else {
-            continue;
-        };
-        let kind = row.get("type").and_then(Value::as_str).unwrap_or("");
-        let name = row
-            .get("name")
-            .or_else(|| row.get("function").and_then(|f| f.get("name")))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let is_web_search_declaration = matches!(kind, "web_search" | "web_search_preview")
-            || name.trim().eq_ignore_ascii_case("websearch")
-            || name.trim().eq_ignore_ascii_case("web_search");
-        if is_web_search_declaration {
-            let converted = super::anthropic_codec::responses_web_search_tool_as_anthropic_tool(
-                row,
-            )
-            .map_err(|error| format!("anthropic web_search tool projection failed: {error}"))?;
-            *tool = converted;
         }
     }
     Ok(())
@@ -1250,8 +1204,15 @@ pub(crate) fn build_responses_input_from_chat_messages(
         let Some(row) = message.as_object() else {
             continue;
         };
-        if let Some(agent) = message.pointer("/routecodex_chat_extension/responses_agent_message") {
-            output.push((source_order(message), agent.clone()));
+        if let Some(native_item) = message
+            .get("routecodex_chat_extension")
+            .and_then(|extension| {
+                extension
+                    .get("responses_agent_message")
+                    .or_else(|| extension.get(RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION))
+            })
+        {
+            output.push((source_order(message), native_item.clone()));
             continue;
         }
         let role = row
@@ -1280,15 +1241,16 @@ pub(crate) fn build_responses_input_from_chat_messages(
                     reasoning_item => output.push((source_order(message), reasoning_item)),
                 }
             }
-            if let Some(tool_calls) = row.get("tool_calls").and_then(Value::as_array) {
-                let start = output.len();
-                for call in tool_calls {
-                    if let Some(item) = chat_tool_call_to_responses_input_item(call)? {
-                        output.push((source_order(call), item));
-                    }
-                }
-                if output.len() != start {
-                    continue;
+        }
+        let content_index = output.len();
+        if let Some(tool_calls) = row
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .filter(|_| role.eq_ignore_ascii_case("assistant"))
+        {
+            for call in tool_calls {
+                if let Some(item) = chat_tool_call_to_responses_input_item(call)? {
+                    output.push((source_order(call), item));
                 }
             }
         }
@@ -1297,17 +1259,24 @@ pub(crate) fn build_responses_input_from_chat_messages(
             .map(|content| chat_content_to_responses_content(content, role))
             .transpose()?
             .unwrap_or_else(|| Value::Array(Vec::new()));
-        output.push((
-            source_order(message),
-            Value::Object(Map::from_iter([
-                ("type".to_string(), Value::String("message".to_string())),
+        let has_content = row.get("content").and_then(Value::as_str) != Some("")
+            && content.as_array().is_some_and(|parts| !parts.is_empty());
+        if output.len() == content_index || has_content {
+            output.insert(
+                content_index,
                 (
-                    "role".to_string(),
-                    Value::String(if role.is_empty() { "user" } else { role }.to_string()),
+                    source_order(message),
+                    Value::Object(Map::from_iter([
+                        ("type".to_string(), Value::String("message".to_string())),
+                        (
+                            "role".to_string(),
+                            Value::String(if role.is_empty() { "user" } else { role }.to_string()),
+                        ),
+                        ("content".to_string(), content),
+                    ])),
                 ),
-                ("content".to_string(), content),
-            ])),
-        ));
+            );
+        }
     }
     // Canonical Chat groups pending calls, while Responses represents separate
     // items. Restore their source order within each native tool/agent run.
@@ -1415,10 +1384,6 @@ fn build_responses_reasoning_input_from_entry(entry: &Map<String, Value>) -> Val
 /// stage-3 顶层白名单投影与 openai_chat provider tools 投影。
 fn normalize_openai_chat_messages_payload(
     payload: &Value,
-    model_id: Option<&str>,
-    web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode,
-    has_web_search_capability: bool,
-    drop_context: &V3ProjectionDropContext,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
     let mut drops = Vec::new();
     let (mut normalized, mut carrier_drops) =
@@ -1580,14 +1545,7 @@ fn normalize_openai_chat_messages_payload(
         projected_messages.push(json!({"role":"user","content":images}));
     }
     *messages = projected_messages;
-    project_openai_chat_provider_tools_for_web_search_mode_recording(
-        &mut normalized,
-        model_id,
-        web_search_execution_mode,
-        has_web_search_capability,
-        drop_context,
-        &mut drops,
-    )?;
+    project_openai_chat_provider_tools_with_drops(&mut normalized, &mut drops)?;
     ensure_openai_chat_stream_usage_option(&mut normalized);
     super::request_outbound_mcp_names::project_openai_chat_namespace_wire_names(
         &mut normalized,

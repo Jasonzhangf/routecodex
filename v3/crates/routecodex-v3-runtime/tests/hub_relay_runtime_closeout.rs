@@ -678,7 +678,7 @@ async fn responses_relay_responses_target_builds_responses_standard_payload_from
 }
 
 #[tokio::test]
-async fn responses_relay_openai_chat_target_projects_registered_builtin_tools() {
+async fn responses_relay_openai_chat_target_omits_search_without_losing_functions() {
     let transport = SingleJsonCaptureTransport {
         captures: Mutex::new(Vec::new()),
         response: json!({
@@ -709,9 +709,9 @@ async fn responses_relay_openai_chat_target_projects_registered_builtin_tools() 
                 "stream":false,
                 "tools":[
                     {
-                        "type":"tool_search",
-                        "execution":"client",
-                        "description":"Search deferred tools",
+                        "type":"function",
+                        "name":"lookup",
+                        "description":"Look up a document",
                         "parameters":{
                             "type":"object",
                             "properties":{"query":{"type":"string"},"limit":{"type":"number"}},
@@ -731,12 +731,20 @@ async fn responses_relay_openai_chat_target_projects_registered_builtin_tools() 
         &transport,
     )
     .await
-    .expect("Responses builtin tools must project a client-visible error");
+    .expect("the mapped request must reach the provider");
 
     assert_eq!(output.status, 200);
     let captures = transport.captures.lock().unwrap();
     assert_eq!(captures.len(), 1);
-    assert!(captures[0].get("web_search_options").is_some());
+    let wire = &captures[0];
+    assert!(wire.get("web_search_options").is_none());
+    assert_eq!(wire["tools"].as_array().map(Vec::len), Some(1));
+    assert_eq!(wire["tools"][0]["type"], "function");
+    assert_eq!(wire["tools"][0]["function"]["name"], "lookup");
+    assert_eq!(
+        wire["tools"][0]["function"]["parameters"]["properties"]["query"]["type"],
+        "string"
+    );
 }
 
 #[tokio::test]
@@ -1188,7 +1196,7 @@ struct ResponsesContextErrorThenSuccessTransport {
 }
 
 struct ResponsesCompatStormTransport {
-    sends: Mutex<Vec<Instant>>,
+    sends: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -1197,7 +1205,10 @@ impl ResponsesTransport for ResponsesCompatStormTransport {
         &self,
         request: V3Transport13ResponsesHttpRequest,
     ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
-        self.sends.lock().unwrap().push(Instant::now());
+        self.sends
+            .lock()
+            .unwrap()
+            .push(request.provider_id().to_owned());
         Ok(V3ProviderResp14Raw::from_json(
             request.request_id(),
             request.provider_id(),
@@ -2587,8 +2598,10 @@ async fn responses_relay_provider_request_compat_failure_reselects_without_sendi
             request_id: "req-responses-provider-compat-reselect".into(),
             payload: json!({
                 "model":"client-responses",
-                "messages":[{"role":"user","content":"provider compat must reselect"}],
-                "tools":[{"type":"web_search","allowed_domains":["example.com"],"blocked_domains":["blocked.example"]}],
+                "input":[
+                    {"type":"reasoning","summary":[{"type":"summary_text","text":"prior thought"}],"encrypted_content":{"opaque":true}},
+                    {"role":"user","content":"provider compat must reselect"}
+                ],
                 "stream":false
             }),
         },
@@ -2614,7 +2627,10 @@ async fn responses_relay_provider_request_compat_failure_reselects_without_sendi
     assert_eq!(failure.provider_key, "limited:default:key1:claude-fable-5");
     assert_eq!(failure.status, 598);
     assert_eq!(failure.action, "switch_provider");
-    assert!(failure.diagnostic_source.is_some());
+    assert_eq!(
+        serde_json::to_value(&failure.diagnostic_source).unwrap()["code"],
+        "provider_request_payload_invalid"
+    );
     assert!(failure.external_error_status.is_none());
     assert!(failure.cooldown_until_ms.is_none());
     let V3ResponsesRelayClientBody::Json(body) = &output.client_body else {
@@ -2655,8 +2671,10 @@ async fn concurrent_provider_request_compat_failures_reselect_with_private_cause
                 request_id: request_id.into(),
                 payload: json!({
                     "model":"client-responses",
-                    "messages":[{"role":"user","content":"serialize provider compat failures"}],
-                    "tools":[{"type":"web_search","allowed_domains":["example.com"],"blocked_domains":["blocked.example"]}],
+                    "input":[
+                        {"type":"reasoning","summary":[{"type":"summary_text","text":"prior thought"}],"encrypted_content":{"opaque":true}},
+                        {"role":"user","content":request_id}
+                    ],
                     "stream":false
                 }),
             },
@@ -2693,7 +2711,10 @@ async fn concurrent_provider_request_compat_failures_reselect_with_private_cause
         );
         assert_eq!(failure.status, 598);
         assert_eq!(failure.action, "switch_provider");
-        assert!(failure.diagnostic_source.is_some());
+        assert_eq!(
+            serde_json::to_value(&failure.diagnostic_source).unwrap()["code"],
+            "provider_request_payload_invalid"
+        );
         assert!(failure.external_error_status.is_none());
         assert!(failure.cooldown_until_ms.is_none());
         let V3ResponsesRelayClientBody::Json(body) = &output.client_body else {
@@ -2702,7 +2723,10 @@ async fn concurrent_provider_request_compat_failures_reselect_with_private_cause
         assert_eq!(body["id"], "resp_compat_storm_retry");
         assert_eq!(body["status"], "completed");
     }
-    assert_eq!(transport.sends.lock().unwrap().len(), 2);
+    assert_eq!(
+        transport.sends.lock().unwrap().as_slice(),
+        ["compat_storm_responses", "compat_storm_responses"]
+    );
     assert!(
         started.elapsed() < Duration::from_millis(1_000),
         "request-local projection failures must not enter provider action waits"

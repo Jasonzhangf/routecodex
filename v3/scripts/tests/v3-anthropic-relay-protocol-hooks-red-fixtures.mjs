@@ -36,11 +36,11 @@ const fixtures = [
     /missing\s+validate_v3_anthropic_hub_response_payload_for_client_projection/,
   ],
   [
-    'request inbound responses semantic codec removed',
+    'request inbound normalization bypassed',
     source,
-    'encode_v3_anthropic_request_as_responses_semantic',
-    'characterize_v3_anthropic_client_input_to_hub_semantic',
-    /missing encode_v3_anthropic_request_as_responses_semantic/,
+    'build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(raw)',
+    'bypassed_request_normalization(raw)',
+    /missing build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01\(raw\)/,
   ],
   [
     'entry protocol guard inverted',

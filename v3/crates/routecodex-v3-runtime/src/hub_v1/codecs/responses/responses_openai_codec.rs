@@ -2,6 +2,7 @@ use super::V3HubEntryProtocol;
 use crate::protocol_tables::{map_field as table_map_field, V3TableDirection};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 #[path = "responses_openai_codec/chat_extension_merge.rs"]
 mod chat_extension_merge;
 #[path = "responses_openai_codec/tool_output.rs"]
@@ -9,6 +10,7 @@ mod tool_output;
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
 pub(super) const RESPONSES_REASONING_ITEMS_EXTENSION: &str = "responses_reasoning_items";
+pub(super) const RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION: &str = "responses_native_search_item";
 pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };
@@ -44,6 +46,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     let mut pending_tool_message_index: Option<usize> = None;
     let mut pending_tool_call_ids: Vec<String> = Vec::new();
     let mut pending_tool_adjacent_deferred_messages: Vec<Value> = Vec::new();
+    let mut native_search_call_ids = HashSet::new();
     let mut turn_assistant_tail_index: Option<usize> = None;
     if let Some(instructions) = root
         .get("instructions")
@@ -70,6 +73,23 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or("message");
+        if is_native_search_history_item(item, &mut native_search_call_ids) {
+            let message = json!({
+                "role": "assistant",
+                "content": null,
+                "routecodex_chat_extension": {
+                    (RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION): item,
+                    "responses_tool_input_order": input_index
+                }
+            });
+            if pending_tool_message_index.is_some() {
+                pending_tool_adjacent_deferred_messages.push(message);
+            } else {
+                messages.push(message);
+            }
+            turn_assistant_tail_index = None;
+            continue;
+        }
         match item_type {
             "additional_tools" => {
                 let embedded = item.get("tools").and_then(Value::as_array).ok_or_else(|| {
@@ -88,21 +108,6 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                         tools.push(tool.clone());
                     }
                 }
-            }
-            "web_search" => {
-                let mut tool = Map::new();
-                tool.insert("type".to_string(), Value::String("web_search".to_string()));
-                for key in [
-                    "search_context_size",
-                    "user_location",
-                    "external_web_access",
-                    "search_content_types",
-                ] {
-                    if let Some(value) = item.get(key) {
-                        tool.insert(key.to_string(), value.clone());
-                    }
-                }
-                tools.push(Value::Object(tool));
             }
             "message" => {
                 let is_assistant_message = item
@@ -191,26 +196,13 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "web_search_call" => {
-                append_v3_openai_chat_hosted_tool_call_history_pair(
-                    &mut messages,
-                    &mut pending_tool_message_index,
-                    &mut pending_tool_call_ids,
-                    &mut pending_tool_adjacent_deferred_messages,
-                    item,
-                    input_index,
-                    V3OpenAiChatHostedToolHistoryKind::WebSearch,
-                )?;
-                turn_assistant_tail_index = None;
-            }
             "tool_search_call" => {
-                let assistant = build_v3_openai_chat_hosted_tool_assistant_tool_call_message(
+                let assistant = build_v3_openai_chat_tool_search_call_message(
                     item,
                     read_v3_non_empty_str(item.get("call_id")).ok_or_else(|| {
                         "Responses tool_search_call is missing call_id before Chat canonicalization"
                             .to_string()
                     })?,
-                    V3OpenAiChatHostedToolHistoryKind::ToolSearch,
                 )?;
                 append_v3_openai_chat_tool_call_message(
                     &mut messages,
@@ -1253,106 +1245,64 @@ fn copy_v3_anthropic_tool_result_is_error(
     }
 }
 
+pub(super) fn is_native_search_history_item<'a>(
+    item: &'a Map<String, Value>,
+    native_search_call_ids: &mut HashSet<&'a str>,
+) -> bool {
+    match item.get("type").and_then(Value::as_str) {
+        Some("web_search_call") => {
+            native_search_call_ids.extend(read_v3_non_empty_str(item.get("call_id")));
+            if let Some(id) = item.get("id").and_then(Value::as_str) {
+                native_search_call_ids.insert(id);
+                native_search_call_ids.extend(id.strip_prefix("web_search_"));
+            }
+            true
+        }
+        Some("web_search") => true,
+        Some("function_call_output") => {
+            item.get("output")
+                .and_then(|output| output.get("type"))
+                .and_then(Value::as_str)
+                == Some("web_search_tool_result")
+                && read_v3_non_empty_str(item.get("call_id"))
+                    .is_some_and(|call_id| native_search_call_ids.contains(call_id))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn native_search_item(message: &Value) -> Option<&Value> {
+    message
+        .get("routecodex_chat_extension")?
+        .get(RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION)
+}
+
 const TOOL_RESULT_STATUS_ERROR: &str = "Responses function_call_output.status must be completed or incomplete before OpenAI Chat encoding";
 
-#[derive(Clone, Copy)]
-enum V3OpenAiChatHostedToolHistoryKind {
-    WebSearch,
-    ToolSearch,
-}
-
-impl V3OpenAiChatHostedToolHistoryKind {
-    fn responses_item_type(self) -> &'static str {
-        match self {
-            Self::WebSearch => "web_search_call",
-            Self::ToolSearch => "tool_search_call",
-        }
-    }
-
-    fn openai_chat_function_name(self) -> &'static str {
-        match self {
-            Self::WebSearch => "web_search",
-            Self::ToolSearch => "tool_search",
-        }
-    }
-
-    fn synthetic_call_id_prefix(self) -> &'static str {
-        match self {
-            Self::WebSearch => "call_routecodex_web_search",
-            Self::ToolSearch => "call_routecodex_tool_search",
-        }
-    }
-}
-
-fn append_v3_openai_chat_hosted_tool_call_history_pair(
-    messages: &mut Vec<Value>,
-    pending_tool_message_index: &mut Option<usize>,
-    pending_tool_call_ids: &mut Vec<String>,
-    pending_tool_adjacent_deferred_messages: &mut Vec<Value>,
-    item: &Map<String, Value>,
-    input_index: usize,
-    kind: V3OpenAiChatHostedToolHistoryKind,
-) -> Result<(), String> {
-    let call_id = build_v3_openai_chat_hosted_tool_history_call_id(item, input_index, kind);
-    let assistant =
-        build_v3_openai_chat_hosted_tool_assistant_tool_call_message(item, call_id.as_str(), kind)?;
-    let tool_result =
-        build_v3_openai_chat_hosted_tool_result_message(item, call_id.as_str(), kind)?;
-    append_v3_openai_chat_tool_call_message(
-        messages,
-        pending_tool_message_index,
-        pending_tool_call_ids,
-        assistant,
-        None,
-    )?;
-    append_v3_openai_chat_tool_result_message(
-        messages,
-        pending_tool_message_index,
-        pending_tool_call_ids,
-        pending_tool_adjacent_deferred_messages,
-        tool_result,
-    )
-}
-
-fn build_v3_openai_chat_hosted_tool_history_call_id(
-    item: &Map<String, Value>,
-    input_index: usize,
-    kind: V3OpenAiChatHostedToolHistoryKind,
-) -> String {
-    read_v3_non_empty_str(item.get("call_id"))
-        .or_else(|| read_v3_non_empty_str(item.get("tool_call_id")))
-        .or_else(|| read_v3_non_empty_str(item.get("id")))
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{}_{}", kind.synthetic_call_id_prefix(), input_index))
-}
-
-fn build_v3_openai_chat_hosted_tool_assistant_tool_call_message(
+fn build_v3_openai_chat_tool_search_call_message(
     item: &Map<String, Value>,
     call_id: &str,
-    kind: V3OpenAiChatHostedToolHistoryKind,
 ) -> Result<Value, String> {
-    let arguments_value = build_v3_openai_chat_hosted_tool_arguments_value(item, kind);
     let mut extension = Map::new();
     extension.insert(
         "responses_tool_call_type".to_string(),
-        Value::String(kind.responses_item_type().to_string()),
+        Value::String("tool_search_call".to_string()),
     );
-    let mut function = json!({"name":kind.openai_chat_function_name()});
-    if let Some(arguments_value) = arguments_value {
-        let raw_string = matches!(kind, V3OpenAiChatHostedToolHistoryKind::ToolSearch)
-            && arguments_value.is_string();
-        let arguments = if raw_string {
-            arguments_value.as_str().unwrap().to_string()
+    let mut function = json!({"name":"tool_search"});
+    if let Some(arguments_value) = item.get("arguments").or_else(|| item.get("action")) {
+        let (arguments, serialized) = if let Some(raw_arguments) = arguments_value.as_str() {
+            (raw_arguments.to_owned(), false)
         } else {
-            serde_json::to_string(&arguments_value).map_err(|error| error.to_string())?
+            (
+                serde_json::to_string(arguments_value).map_err(|error| error.to_string())?,
+                true,
+            )
         };
         function["arguments"] = Value::String(arguments);
-        if matches!(kind, V3OpenAiChatHostedToolHistoryKind::ToolSearch) {
-            extension.insert(
-                "responses_arguments_serialized".to_string(),
-                Value::Bool(!raw_string),
-            );
-        }
+        extension.insert(
+            "responses_arguments_serialized".to_string(),
+            Value::Bool(serialized),
+        );
     }
     copy_v3_responses_item_extension_fields(item, &mut extension);
     Ok(json!({
@@ -1410,76 +1360,6 @@ fn copy_v3_responses_item_extension_fields(
             }
         }
     }
-}
-
-fn build_v3_openai_chat_hosted_tool_arguments_value(
-    item: &Map<String, Value>,
-    kind: V3OpenAiChatHostedToolHistoryKind,
-) -> Option<Value> {
-    let source = match kind {
-        V3OpenAiChatHostedToolHistoryKind::WebSearch => item.get("action"),
-        V3OpenAiChatHostedToolHistoryKind::ToolSearch => {
-            item.get("arguments").or_else(|| item.get("action"))
-        }
-    };
-    if matches!(kind, V3OpenAiChatHostedToolHistoryKind::ToolSearch) {
-        return source.cloned();
-    }
-    Some(match source {
-        Some(Value::Object(object)) => Value::Object(object.clone()),
-        Some(value) => json!({ "value": value }),
-        None => Value::Object(Map::new()),
-    })
-}
-
-fn build_v3_openai_chat_hosted_tool_result_message(
-    item: &Map<String, Value>,
-    call_id: &str,
-    kind: V3OpenAiChatHostedToolHistoryKind,
-) -> Result<Value, String> {
-    let event = build_v3_openai_chat_hosted_tool_result_event(item, kind);
-    let content = serde_json::to_string(&event).map_err(|error| error.to_string())?;
-    Ok(json!({"role":"tool","tool_call_id":call_id,"content":content}))
-}
-
-fn build_v3_openai_chat_hosted_tool_result_event(
-    item: &Map<String, Value>,
-    kind: V3OpenAiChatHostedToolHistoryKind,
-) -> Value {
-    let mut event = Map::new();
-    for key in [
-        "type",
-        "id",
-        "call_id",
-        "tool_call_id",
-        "status",
-        "action",
-        "arguments",
-        "execution",
-        "result",
-        "result_items",
-        "results",
-        "output",
-        "error",
-        "errors",
-    ] {
-        if let Some(value) = item.get(key) {
-            event.insert(key.to_string(), value.clone());
-        }
-    }
-    for (key, value) in item {
-        if event.contains_key(key) {
-            continue;
-        }
-        event.insert(key.clone(), value.clone());
-    }
-    if !event.contains_key("type") {
-        event.insert(
-            "type".to_string(),
-            Value::String(kind.responses_item_type().to_string()),
-        );
-    }
-    Value::Object(event)
 }
 
 fn build_v3_openai_chat_content_from_responses_content(

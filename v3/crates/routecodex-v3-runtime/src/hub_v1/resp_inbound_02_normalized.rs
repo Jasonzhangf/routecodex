@@ -107,6 +107,15 @@ pub(super) fn normalize_provider_response_with_context(
                         &default_context
                     }
                 };
+                let native_context;
+                let context = if input.raw().entry_protocol == super::V3HubEntryProtocol::Anthropic
+                    && input.raw().source_provider_protocol == V3HubProviderWireProtocol::Anthropic
+                {
+                    native_context = context.clone().with_native_search_blocks();
+                    &native_context
+                } else {
+                    context
+                };
                 let canonical = project_v3_anthropic_message_as_responses_response_with_context(
                     input.raw().payload.0.as_ref(),
                     context,
@@ -157,6 +166,13 @@ impl V3HubRespInbound02Normalized {
 
     pub(crate) fn provider_payload(&self) -> &Arc<Value> {
         &self.provider_raw().payload.0
+    }
+
+    pub(crate) fn has_native_anthropic_search_result(&self) -> bool {
+        let raw = self.provider_raw();
+        raw.entry_protocol == super::V3HubEntryProtocol::Anthropic
+            && raw.source_provider_protocol == V3HubProviderWireProtocol::Anthropic
+            && super::anthropic_response_has_native_search_result(self.provider_payload())
     }
 
     pub(crate) fn provider_payload_mut(&mut self) -> &mut Arc<Value> {

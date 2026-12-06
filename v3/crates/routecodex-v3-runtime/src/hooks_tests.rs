@@ -309,7 +309,7 @@ fn direct_responses_projection_reprojects_chat_messages_back_to_responses_input(
 }
 
 #[test]
-fn direct_responses_default_target_drops_only_hosted_search() {
+fn direct_responses_preserves_native_tools_without_search_capability() {
     let mut policy = direct_policy_with_models("client", "canonical", "wire");
     policy.request_body = json!({
         "model": "client",
@@ -321,9 +321,10 @@ fn direct_responses_default_target_drops_only_hosted_search() {
         "tool_choice": {"type": "web_search"}
     });
     let wire = responses_direct_request_projection_hook(&policy).unwrap();
-    assert_eq!(wire.body()["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(wire.body()["tools"][0]["name"], "lookup");
-    assert!(wire.body().get("tool_choice").is_none());
+    assert_eq!(wire.body()["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(wire.body()["tools"][0]["type"], "web_search");
+    assert_eq!(wire.body()["tools"][1]["name"], "lookup");
+    assert_eq!(wire.body()["tool_choice"]["type"], "web_search");
 
     policy
         .target
@@ -333,6 +334,7 @@ fn direct_responses_default_target_drops_only_hosted_search() {
     let hosted_wire = responses_direct_request_projection_hook(&policy).unwrap();
     assert_eq!(hosted_wire.body()["tools"].as_array().unwrap().len(), 2);
     assert_eq!(hosted_wire.body()["tool_choice"]["type"], "web_search");
+    assert_eq!(wire.body(), hosted_wire.body());
 }
 
 #[test]

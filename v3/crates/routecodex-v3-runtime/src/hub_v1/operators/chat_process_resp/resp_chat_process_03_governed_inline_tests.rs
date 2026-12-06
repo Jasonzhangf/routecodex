@@ -356,41 +356,36 @@ fn resp03_govern_runtime_path_strips_all_non_tool_cipher_without_typed_anthropic
 fn refill_decision_respects_zero_default_and_three() {
     // 0 disables
     assert_eq!(
-        decide_v3_chat_process_refill(&[], false, true, 0, 0),
+        decide_v3_chat_process_refill(false, false, true, 0, 0),
         V3ChatProcessRefillDisposition::Deliver
     );
     // default 1: original + at most one new execution
     assert_eq!(
-        decide_v3_chat_process_refill(&[], false, true, 0, 1),
+        decide_v3_chat_process_refill(false, false, true, 0, 1),
         V3ChatProcessRefillDisposition::RequestRefill
     );
     assert_eq!(
-        decide_v3_chat_process_refill(&[], false, true, 1, 1),
+        decide_v3_chat_process_refill(false, false, true, 1, 1),
         V3ChatProcessRefillDisposition::Deliver
     );
     // 3: original + up to three
     for used in 0..3 {
         assert_eq!(
-            decide_v3_chat_process_refill(&[], false, true, used, 3),
+            decide_v3_chat_process_refill(false, false, true, used, 3),
             V3ChatProcessRefillDisposition::RequestRefill,
             "used={used}"
         );
     }
     assert_eq!(
-        decide_v3_chat_process_refill(&[], false, true, 3, 3),
+        decide_v3_chat_process_refill(false, false, true, 3, 3),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
 
 #[test]
 fn refill_decision_stops_on_governed_tool_call() {
-    let tool_calls = vec![V3HubResponseToolCall {
-        call_id: "call_1".into(),
-        name: "echo".into(),
-        kind: V3HubRelayToolKind::Function,
-    }];
     assert_eq!(
-        decide_v3_chat_process_refill(&tool_calls, false, true, 0, 1),
+        decide_v3_chat_process_refill(true, false, true, 0, 1),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
@@ -398,7 +393,7 @@ fn refill_decision_stops_on_governed_tool_call() {
 #[test]
 fn refill_decision_stops_on_source_summary() {
     assert_eq!(
-        decide_v3_chat_process_refill(&[], true, true, 0, 1),
+        decide_v3_chat_process_refill(false, true, true, 0, 1),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
@@ -408,7 +403,7 @@ fn refill_decision_requires_a_completed_response() {
     // Only a real completed business response is refillable. `incomplete`,
     // `content_filter` and `failed` terminals are delivered as-is.
     assert_eq!(
-        decide_v3_chat_process_refill(&[], false, false, 0, 3),
+        decide_v3_chat_process_refill(false, false, false, 0, 3),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
@@ -1258,9 +1253,7 @@ fn refill_continuation_responses_dual_history_keeps_hosted_only_declarations() {
 }
 
 #[test]
-fn refill_continuation_responses_dual_history_keeps_input_web_search_declaration() {
-    // A standalone `input` web_search item is lifted into the declarations by
-    // inbound. Removing `input` must not drop the lifted declaration.
+fn refill_continuation_responses_dual_history_keeps_native_search_input_as_history() {
     let original = json!({
         "input": [
             {"type": "web_search", "search_context_size": "high"},
@@ -1280,14 +1273,86 @@ fn refill_continuation_responses_dual_history_keeps_input_web_search_declaration
         &original,
         &finalized,
     )
-    .expect("lifted web_search continuation must build");
-    let tools = continuation["tools"].as_array().expect("tools array");
-    assert_eq!(
-        tools.len(),
-        1,
-        "the lifted web_search declaration must survive: {tools:?}"
-    );
-    assert_eq!(tools[0]["search_context_size"], json!("high"));
+    .expect("native search input remains business history during continuation");
+    assert!(continuation.get("tools").is_none());
+    assert!(continuation.get("messages").is_none());
+    assert_eq!(continuation["input"][0], original["input"][0]);
+}
+
+#[test]
+fn refill_continuation_native_history_keeps_ordinary_tool_error() {
+    for is_error in [true, false] {
+        let original = json!({
+            "model":"MiniMax-M3",
+            "max_tokens":64,
+            "input": [
+                {"type":"web_search_call","id":"search_1","status":"completed","action":{"type":"search","query":"value"}},
+                {"type":"function_call","call_id":"call_1","name":"read_value","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_1","output":"read failed"}
+            ],
+            "messages": [
+                {"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"read_value","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_1","content":"read failed","routecodex_chat_extension":{"anthropic_tool_result_is_error":is_error}}
+            ]
+        });
+        let accepted =
+            super::super::req_inbound_02_normalized::v3_hub_responses_accepted_chat_contribution(
+                &original,
+            )
+            .expect("initial paired history is accepted");
+        assert!(accepted
+            .messages
+            .iter()
+            .any(|message| message["tool_call_id"] == "call_1"
+                && message["routecodex_chat_extension"]["anthropic_tool_result_is_error"]
+                    == is_error));
+        let finalized = json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"retry the read"}]}]});
+        let continuation = build_v3_chat_process_refill_continuation_request(
+            V3HubEntryProtocol::Responses,
+            &original,
+            &finalized,
+        )
+        .expect("generic refill builds");
+        assert!(continuation.get("messages").is_none());
+        assert_eq!(continuation["input"][0], original["input"][0]);
+        let next =
+            super::super::req_inbound_02_normalized::v3_hub_responses_accepted_chat_contribution(
+                &continuation,
+            )
+            .expect("refill re-enters normal ingress");
+        let result = next
+            .messages
+            .iter()
+            .find(|message| message["tool_call_id"] == "call_1")
+            .expect("same paired ordinary result");
+        assert_eq!(result["content"], "read failed");
+        assert_eq!(
+            result["routecodex_chat_extension"]["anthropic_tool_result_is_error"],
+            is_error
+        );
+        assert!(next
+            .messages
+            .iter()
+            .any(|message| message["tool_calls"][0]["id"] == "call_1"));
+
+        for messages in [accepted.messages, next.messages] {
+            let source = super::super::request_outbound_format::build_v3_anthropic_provider_request_source_from_chat_canonical(
+            &json!({"model":"MiniMax-M3","max_tokens":64,"messages":messages}),
+            V3HubEntryProtocol::Responses,
+        ).expect("Anthropic provider source accepts the refill history");
+            let wire = super::super::encode_v3_responses_semantic_as_anthropic_request(source)
+                .expect("Anthropic provider wire builds from the refill history");
+            let result = wire["messages"]
+                .as_array()
+                .expect("Anthropic messages")
+                .iter()
+                .flat_map(|message| message["content"].as_array().into_iter().flatten())
+                .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == "call_1")
+                .expect("same ordinary tool result on Anthropic wire");
+            assert_eq!(result["is_error"], is_error);
+            assert_eq!(result["content"], "read failed");
+        }
+    }
 }
 
 #[test]

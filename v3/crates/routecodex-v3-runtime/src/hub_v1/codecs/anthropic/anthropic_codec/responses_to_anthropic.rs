@@ -1,4 +1,7 @@
-use super::super::responses_openai_codec::{responses_image_url, responses_tool_output_content};
+use super::super::anthropic_codec_tool_projection::is_native_anthropic_search_tool;
+use super::super::responses_openai_codec::{
+    is_native_search_history_item, responses_image_url, responses_tool_output_content,
+};
 use super::namespace_tool_names::anthropic_tool_call_wire_name;
 use super::reasoning_projection::{
     chat_message_reasoning_as_anthropic_content,
@@ -99,16 +102,40 @@ pub(super) fn chat_messages_as_anthropic_messages(
             }));
             continue;
         }
+        let mut reasoning = chat_message_reasoning_as_anthropic_content(object)?.into_iter();
+        let mut parts = responses_content_as_anthropic_content(object.get("content"))?.into_iter();
+        let mut calls = object
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(openai_chat_tool_call_as_anthropic_tool_use)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut content = Vec::new();
-        content.extend(chat_message_reasoning_as_anthropic_content(object)?);
-        content.extend(responses_content_as_anthropic_content(
-            object.get("content"),
-        )?);
-        if let Some(tool_calls) = object.get("tool_calls").and_then(Value::as_array) {
-            for tool_call in tool_calls {
-                content.push(openai_chat_tool_call_as_anthropic_tool_use(tool_call)?);
+        if let Some(layout) = object
+            .get("routecodex_chat_extension")
+            .and_then(|extension| extension.get(ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION))
+            .and_then(Value::as_array)
+        {
+            for position in layout {
+                let block = if let Some(block) = position.get("block") {
+                    Some(block.clone())
+                } else if let Some(call_id) = position["call_id"].as_str() {
+                    calls
+                        .iter()
+                        .position(|call| call["id"] == call_id)
+                        .map(|index| calls.remove(index))
+                } else if position["reasoning"] == true {
+                    reasoning.next()
+                } else {
+                    parts.next()
+                };
+                content.extend(block);
             }
         }
+        content.extend(reasoning);
+        content.extend(parts);
+        content.extend(calls);
         if content.is_empty() {
             continue;
         }
@@ -171,14 +198,6 @@ pub(super) fn responses_input_array_as_anthropic_messages(
             index += 1;
             continue;
         }
-        if responses_input_item_type(item) == Some("web_search_call") {
-            messages.push(json!({
-                "role":"assistant",
-                "content": responses_web_search_call_as_anthropic_server_tool_history(item, index)?
-            }));
-            index += 1;
-            continue;
-        }
         if is_responses_tool_call_item(item) {
             let mut tool_uses = Vec::new();
             let mut expected_ids = Vec::new();
@@ -210,13 +229,6 @@ pub(super) fn responses_input_array_as_anthropic_messages(
                 if responses_input_item_type(current) == Some("reasoning") {
                     assistant_interleaved_content.push(
                         project_v3_responses_reasoning_item_as_anthropic_content(current)?,
-                    );
-                    index += 1;
-                    continue;
-                }
-                if responses_input_item_type(current) == Some("web_search_call") {
-                    assistant_interleaved_content.extend(
-                        responses_web_search_call_as_anthropic_server_tool_history(current, index)?,
                     );
                     index += 1;
                     continue;
@@ -474,174 +486,45 @@ fn responses_tool_result_is_error(status: Option<&Value>) -> Result<bool, V3Anth
     })
 }
 
-pub(super) fn responses_web_search_call_as_anthropic_server_tool_history(
-    item: &Value,
-    input_index: usize,
-) -> Result<Vec<Value>, V3AnthropicCodecError> {
-    let object = item
-        .as_object()
-        .ok_or(V3AnthropicCodecError::MalformedField {
-            field: "web_search_call",
-        })?;
-    let action = object.get("action").and_then(Value::as_object).ok_or(
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.action",
-        },
-    )?;
-    let action = validate_responses_web_search_action(action)?;
-    let call_id = responses_web_search_call_history_id(object, input_index)?;
-    let result_content = responses_web_search_call_result_content(object)?;
-    Ok(vec![
-        json!({
-            "type":"server_tool_use",
-            "id":call_id,
-            "name":"web_search",
-            "input":Value::Object(action)
-        }),
-        json!({
-            "type":"web_search_tool_result",
-            "tool_use_id":call_id,
-            "content":result_content
-        }),
-    ])
-}
-
-pub(super) fn responses_web_search_call_history_id(
-    object: &Map<String, Value>,
-    input_index: usize,
-) -> Result<String, V3AnthropicCodecError> {
-    let mut values = Vec::new();
-    for key in ["call_id", "tool_call_id", "id"] {
-        if let Some(value) = object
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            if !values.iter().any(|seen| seen == value) {
-                values.push(value.to_string());
-            }
-        }
-    }
-    match values.len() {
-        0 => Ok(format!("call_routecodex_web_search_{input_index}")),
-        1 => Ok(values.pop().expect("single web search identity")),
-        _ => Err(V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.id",
-        }),
-    }
-}
-
-pub(super) fn validate_responses_web_search_action(
-    action: &Map<String, Value>,
-) -> Result<Map<String, Value>, V3AnthropicCodecError> {
-    let action_type = action
-        .get("type")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or(V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.action.type",
-        })?;
-    match action_type {
-        "search" => {
-            let has_scalar_query = action
-                .get("query")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .is_some_and(|value| !value.is_empty());
-            let has_queries =
-                action
-                    .get("queries")
-                    .and_then(Value::as_array)
-                    .is_some_and(|queries| {
-                        queries.iter().any(|query| {
-                            query
-                                .as_str()
-                                .map(str::trim)
-                                .is_some_and(|value| !value.is_empty())
-                        })
-                    });
-            if !has_scalar_query && !has_queries {
-                return Err(V3AnthropicCodecError::MalformedField {
-                    field: "web_search_call.action.query",
-                });
-            }
-        }
-        "open_page" => {
-            action
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or(V3AnthropicCodecError::MalformedField {
-                    field: "web_search_call.action.url",
-                })?;
-        }
-        "find_in_page" => {
-            action
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or(V3AnthropicCodecError::MalformedField {
-                    field: "web_search_call.action.url",
-                })?;
-            action
-                .get("pattern")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or(V3AnthropicCodecError::MalformedField {
-                    field: "web_search_call.action.pattern",
-                })?;
-        }
-        _ => {
-            return Err(V3AnthropicCodecError::MalformedField {
-                field: "web_search_call.action.type",
-            });
-        }
-    }
-    Ok(action.clone())
-}
-
-pub(super) fn responses_web_search_call_result_content(
-    object: &Map<String, Value>,
-) -> Result<Value, V3AnthropicCodecError> {
-    let status = object.get("status").and_then(Value::as_str).ok_or(
-        V3AnthropicCodecError::MalformedField {
-            field: "web_search_call.status",
-        },
-    )?;
-    let has_error = object.get("error").is_some();
-    match status {
-        "completed" if has_error => {
-            return Err(V3AnthropicCodecError::MalformedField {
-                field: "web_search_call.result",
+pub(super) fn omit_unmappable_responses_search_history(
+    input: &mut Value,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) {
+    let mut record_drop = |path: String, item: &Value| {
+        drops.push(V3ProjectionDropRecord::new(
+            "anthropic",
+            path,
+            "unmapped_target_protocol_field_unrepresentable",
+            item.clone(),
+            "omit_unmappable_responses_search_history",
+        ));
+    };
+    if let Some(items) = input.as_array_mut() {
+        let mut native_call_ids = std::collections::HashSet::new();
+        let omitted: Vec<_> = items
+            .iter()
+            .map(|item| {
+                item.as_object()
+                    .is_some_and(|row| is_native_search_history_item(row, &mut native_call_ids))
             })
-        }
-        "completed" | "failed" => {}
-        _ => {
-            return Err(V3AnthropicCodecError::MalformedField {
-                field: "web_search_call.status",
-            })
-        }
+            .collect();
+        let mut index = 0;
+        items.retain(|item| {
+            let source_index = index;
+            index += 1;
+            if omitted[source_index] {
+                record_drop(format!("$.input[{source_index}]"), item);
+                false
+            } else {
+                true
+            }
+        });
+    } else if input.as_object().is_some_and(|row| {
+        is_native_search_history_item(row, &mut std::collections::HashSet::new())
+    }) {
+        record_drop("$.input".to_string(), input);
+        *input = Value::Array(Vec::new());
     }
-
-    let mut outcome = Map::new();
-    for key in [
-        "status",
-        "action",
-        "result",
-        "result_items",
-        "output",
-        "error",
-    ] {
-        if let Some(field_payload) = object.get(key) {
-            outcome.insert(key.to_string(), field_payload.clone());
-        }
-    }
-    Ok(Value::Object(outcome))
 }
 
 pub(super) fn responses_content_as_anthropic_content(
@@ -773,13 +656,13 @@ pub(super) fn responses_tools_for_anthropic_wire(
     object: &Map<String, Value>,
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let mut drops = Vec::new();
-    responses_tools_for_anthropic_wire_with_drops(object, &mut drops)
+    responses_tools_for_anthropic_wire_with_drops(object, &mut drops).map(|(tools, _)| tools)
 }
 
 pub(super) fn responses_tools_for_anthropic_wire_with_drops(
     object: &Map<String, Value>,
     drops: &mut Vec<V3ProjectionDropRecord>,
-) -> Result<Vec<Value>, V3AnthropicCodecError> {
+) -> Result<(Vec<Value>, bool), V3AnthropicCodecError> {
     let mut output = Vec::new();
     let mut tool_indexes = HashMap::new();
     let registry =
@@ -798,21 +681,22 @@ pub(super) fn responses_tools_for_anthropic_wire_with_drops(
                 .unwrap_or_default(),
         )
         .map_err(|reason| V3AnthropicCodecError::AmbiguousToolDispatch { reason })?;
-    append_responses_tools_for_anthropic_wire_with_drops(
+    let omitted_search = append_responses_tools_for_anthropic_wire_with_drops(
         Some(&Value::Array(tools)),
         &mut output,
         &mut tool_indexes,
         drops,
     )?;
-    Ok(output)
+    Ok((output, omitted_search))
 }
 
-pub(super) fn append_responses_tools_for_anthropic_wire_with_drops(
+fn append_responses_tools_for_anthropic_wire_with_drops(
     tools: Option<&Value>,
     output: &mut Vec<Value>,
     tool_indexes: &mut HashMap<String, usize>,
     drops: &mut Vec<V3ProjectionDropRecord>,
-) -> Result<(), V3AnthropicCodecError> {
+) -> Result<bool, V3AnthropicCodecError> {
+    let mut omitted_search = false;
     for (index, tool) in tools
         .and_then(Value::as_array)
         .into_iter()
@@ -822,6 +706,17 @@ pub(super) fn append_responses_tools_for_anthropic_wire_with_drops(
         let tool_object = tool
             .as_object()
             .ok_or(V3AnthropicCodecError::MalformedField { field: "tools[]" })?;
+        if is_unmapped_responses_search_type(tool_object.get("type").and_then(Value::as_str)) {
+            omitted_search = true;
+            drops.push(V3ProjectionDropRecord::new(
+                "anthropic",
+                format!("$.tools[{index}]"),
+                "unmapped_target_protocol_field_unrepresentable",
+                tool.clone(),
+                "responses_tools_for_anthropic_wire_with_drops",
+            ));
+            continue;
+        }
         let anthropic_tool =
             responses_tool_as_anthropic_tool_with_drops(tool_object, index, drops)?;
         let name = anthropic_tool
@@ -838,7 +733,14 @@ pub(super) fn append_responses_tools_for_anthropic_wire_with_drops(
             output.push(anthropic_tool);
         }
     }
-    Ok(())
+    Ok(omitted_search)
+}
+
+pub(super) fn is_unmapped_responses_search_type(tool_type: Option<&str>) -> bool {
+    matches!(
+        tool_type,
+        Some("web_search" | "web_search_preview" | "web_search_preview_2025_03_11")
+    )
 }
 
 #[cfg(test)]
@@ -857,42 +759,10 @@ pub(super) fn responses_tool_as_anthropic_tool_with_drops(
     if tool.get("type").and_then(Value::as_str) == Some("custom") {
         return responses_custom_tool_as_anthropic_compatibility_tool(tool, index, drops);
     }
-    if matches!(
-        tool.get("type").and_then(Value::as_str),
-        Some("web_search" | "web_search_preview")
-    ) {
-        return responses_web_search_tool_as_anthropic_tool(tool);
-    }
-    // Anthropic hosted server-tool 实际类型为 `web_search_20250305`（或未来
-    // `_20990101` 等变体）：type 以 `web_search_` 开头即按 hosted 投影。
-    // Mode A 直通 minimax 必须保留 `type:"web_search_20250305"`，否则
-    // provider 把 tool 视作普通 function tool，model 返回 `function_call`
-    // 而非 hosted `server_tool_use`（实测 root cause：wire 缺 type）。
-    if tool
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| kind.starts_with("web_search_"))
-    {
-        return responses_web_search_tool_as_anthropic_tool(tool);
-    }
-    // Mode B 本地 websearch function（chat 入口 client 声明
-    // `{"type":"function","function":{"name":"websearch"}}`，outbound 投影保留
-    // 为本地 function tool）在 Anthropic wire 上必须以官方 server tool 名
-    // `web_search` 编码——MiniMax 等 Anthropic provider 不识别 `websearch`，
-    // 否则 provider 收不到搜索工具（表现为"我没有 websearch 工具"纯文本回答）。
-    // Codex client 也可能声明 `name:"web_search"`（无 type），按 hosted
-    // 投影兼容处理。
-    if tool
-        .get("name")
-        .or_else(|| tool.get("function").and_then(|f| f.get("name")))
-        .and_then(Value::as_str)
-        .is_some_and(|name| {
-            let normalized = name.trim();
-            normalized.eq_ignore_ascii_case("websearch")
-                || normalized.eq_ignore_ascii_case("web_search")
-        })
-    {
-        return responses_web_search_tool_as_anthropic_tool(tool);
+    // A client-authored native Anthropic declaration is already in wire shape.
+    // Preserve it without synthesizing a version, name, schema or options.
+    if is_native_anthropic_search_tool(tool.get("type").and_then(Value::as_str)) {
+        return Ok(Value::Object(tool.clone()));
     }
     // Start from the complete canonical declaration so unconsumed business
     // members remain associated with this exact tool on the Anthropic wire.
@@ -1070,40 +940,6 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
         "description":description,
         "input_schema":input_schema
     }))
-}
-
-pub(crate) fn responses_web_search_tool_as_anthropic_tool(
-    tool: &Map<String, Value>,
-) -> Result<Value, V3AnthropicCodecError> {
-    let mut output = Map::from_iter([
-        (
-            "type".to_string(),
-            Value::String("web_search_20250305".to_string()),
-        ),
-        ("name".to_string(), Value::String("web_search".to_string())),
-    ]);
-    for key in ["blocked_domains", "cache_control", "max_uses", "strict"] {
-        if let Some(value) = tool.get(key) {
-            output.insert(key.to_string(), value.to_owned());
-        }
-    }
-    let allowed_domains = tool.get("allowed_domains").or_else(|| {
-        tool.get("filters")
-            .and_then(Value::as_object)
-            .and_then(|filters| filters.get("allowed_domains"))
-    });
-    if let Some(allowed_domains) = allowed_domains {
-        output.insert("allowed_domains".to_string(), allowed_domains.to_owned());
-    }
-    if let Some(user_location) = tool.get("user_location") {
-        output.insert("user_location".to_string(), user_location.to_owned());
-    }
-    if output.contains_key("allowed_domains") && output.contains_key("blocked_domains") {
-        return Err(V3AnthropicCodecError::MalformedField {
-            field: "tools[].web_search.allowed_domains",
-        });
-    }
-    Ok(Value::Object(output))
 }
 
 pub(super) fn responses_tool_choice_as_anthropic_tool_choice(

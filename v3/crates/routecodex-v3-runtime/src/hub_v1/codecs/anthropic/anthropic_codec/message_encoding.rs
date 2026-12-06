@@ -33,11 +33,32 @@ pub(super) fn push_anthropic_shape_string(
 pub(super) fn encode_anthropic_messages_as_responses_semantic(
     messages: &[Value],
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
+    let is_native_search_block = |part: &Value| {
+        matches!(
+            part["type"].as_str(),
+            Some("server_tool_use" | "web_search_tool_result")
+        )
+    };
+    let preserve_assistant_layout = messages.iter().any(|message| {
+        message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(is_native_search_block))
+    });
     let mut custom_results = HashMap::new();
     let mut encoded = Vec::new();
     for message in messages {
         let role = message.get("role").cloned().unwrap_or(Value::Null);
+        let tracks_sibling_positions = preserve_assistant_layout && role == "assistant";
         match message.get("content") {
+            Some(Value::String(text)) if tracks_sibling_positions => {
+                encoded.push(json!({
+                    "role":role,
+                    "content":[{"type":"output_text","text":text}],
+                    "routecodex_chat_extension":{
+                        (ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION):[{"content":true}]
+                    }
+                }));
+            }
             Some(Value::String(text)) => {
                 encoded.push(json!({
                     "role":role,
@@ -45,6 +66,8 @@ pub(super) fn encode_anthropic_messages_as_responses_semantic(
                 }));
             }
             Some(Value::Array(parts)) => {
+                let capture_layout =
+                    tracks_sibling_positions || parts.iter().any(is_native_search_block);
                 if parts.iter().any(|part| part["type"] == "tool_use") {
                     custom_results.clear();
                     for part in parts.iter().filter(|part| part["type"] == "tool_use") {
@@ -60,6 +83,7 @@ pub(super) fn encode_anthropic_messages_as_responses_semantic(
                     }
                 }
                 let mut message_content = Vec::new();
+                let mut message_reasoning = Vec::new();
                 for part in parts {
                     match part.get("type").and_then(Value::as_str) {
                         Some("text" | "image") => {
@@ -70,14 +94,18 @@ pub(super) fn encode_anthropic_messages_as_responses_semantic(
                             }
                         }
                         Some("thinking" | "redacted_thinking") => {
-                            push_responses_message_content(
-                                &mut encoded,
-                                &role,
-                                &mut message_content,
-                            );
-                            encoded.push(anthropic_history_reasoning_part_as_responses_reasoning(
-                                part,
-                            )?);
+                            let reasoning =
+                                anthropic_history_reasoning_part_as_responses_reasoning(part)?;
+                            if capture_layout {
+                                message_reasoning.push(reasoning);
+                            } else {
+                                push_responses_message_content(
+                                    &mut encoded,
+                                    &role,
+                                    &mut message_content,
+                                );
+                                encoded.push(reasoning);
+                            }
                         }
                         Some("reasoning") => {
                             return Err(V3AnthropicCodecError::MalformedField {
@@ -85,11 +113,13 @@ pub(super) fn encode_anthropic_messages_as_responses_semantic(
                             });
                         }
                         Some("tool_use") => {
-                            push_responses_message_content(
-                                &mut encoded,
-                                &role,
-                                &mut message_content,
-                            );
+                            if !capture_layout {
+                                push_responses_message_content(
+                                    &mut encoded,
+                                    &role,
+                                    &mut message_content,
+                                );
+                            }
                             let association = &part["routecodex_chat_extension"];
                             if association["responses_tool_call_type"] == "custom_tool_call" {
                                 let mut call = json!({"type":"custom_tool_call","call_id":part.get("id").cloned().unwrap_or(Value::Null),"name":part.get("name").cloned().unwrap_or(Value::Null)});
@@ -142,7 +172,35 @@ pub(super) fn encode_anthropic_messages_as_responses_semantic(
                         _ => {}
                     }
                 }
-                push_responses_message_content(&mut encoded, &role, &mut message_content);
+                if capture_layout {
+                    // Keep the layout on the message that carries its ordinary content.
+                    // Outbound uses the governed values for the ordinary positions.
+                    let layout: Vec<_> = parts
+                        .iter()
+                        .filter_map(|part| match part["type"].as_str() {
+                            Some("server_tool_use" | "web_search_tool_result") => {
+                                Some(json!({"block":part}))
+                            }
+                            Some("thinking" | "redacted_thinking") => {
+                                Some(json!({"reasoning":true}))
+                            }
+                            Some("tool_use") => Some(json!({"call_id":part["id"]})),
+                            Some("text" | "image") => Some(json!({"content":true})),
+                            _ => None,
+                        })
+                        .collect();
+                    encoded.push(json!({
+                        "type": "message", "role": role, "content": message_content,
+                        "routecodex_chat_extension": {
+                            (ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION): layout
+                        }
+                    }));
+                    // The canonical assistant fold attaches reasoning to the
+                    // populated row that precedes it. Emit it after its own layout.
+                    encoded.extend(message_reasoning);
+                } else {
+                    push_responses_message_content(&mut encoded, &role, &mut message_content);
+                }
             }
             _ => {}
         }

@@ -782,7 +782,7 @@ async fn responses_openai_chat_field_parity_unpaired_malformed_arguments_preserv
 }
 
 #[tokio::test]
-async fn responses_openai_chat_field_parity_web_search_call_history_projects_tool_pair() {
+async fn responses_openai_chat_field_parity_native_search_history_does_not_fabricate_tool_pair() {
     let transport = ProviderProjectionJsonTransport {
         captures: Mutex::new(Vec::new()),
         response: serde_json::json!({
@@ -808,28 +808,17 @@ async fn responses_openai_chat_field_parity_web_search_call_history_projects_too
         &transport,
     )
     .await
-    .expect("Responses web_search_call history must reach OpenAI Chat provider wire");
+    .expect("incompatible native history must not block the representable request");
     let captures = transport.captures.lock().unwrap();
+    assert_eq!(captures.len(), 1);
     let body = provider_projection_body(&captures[0]);
     let messages = body["messages"]
         .as_array()
         .expect("OpenAI Chat provider messages");
-    let pair_start = messages
-        .iter()
-        .position(|message| message.get("tool_calls").is_some())
-        .expect("provider messages must include assistant web_search tool_call");
     assert_eq!(
-        messages[pair_start]["tool_calls"][0]["function"]["name"],
-        "web_search"
+        messages,
+        &[serde_json::json!({"role":"user","content":[{"type":"text","text":"继续"}]})]
     );
-    assert_eq!(messages[pair_start + 1]["role"], "tool");
-    assert_eq!(
-        messages[pair_start + 1]["tool_call_id"],
-        messages[pair_start]["tool_calls"][0]["id"]
-    );
-    assert_eq!(
-        messages.last().unwrap(),
-        &serde_json::json!({"role":"user","content":[{"type":"text","text":"继续"}]})
-    );
+    assert!(body.get("tools").is_none() && body.get("web_search_options").is_none());
     assert!(result.error_chain.is_none());
 }

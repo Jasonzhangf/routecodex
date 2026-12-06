@@ -110,7 +110,7 @@ Provider 尝试在提交客户端响应前完整缓冲。SSE 是客户端传输�
 | Provider 私有响应调整 | `adjust_provider_private_response` |
 | 完整尝试归一化 | `normalize_provider_response`，写入 `v3.operation_runner.response_provenance` |
 | Direct / Relay 已声明响应改写 | Direct 注册钩子；Relay `govern_chat_response` |
-| 可交付结果与内部跟随决策 | `govern_chat_response`，写入 `v3.operation_runner.execution_disposition` 与 `v3.operation_runner.servertool_sidecar_plan` |
+| 可交付结果与有界续轮决策 | `govern_chat_response` 写入 `v3.operation_runner.execution_disposition`。Runtime 消费 Chat Process 的类型化续轮信号 |
 | 内部 502 / 内部 599 | `v3.error.source` 进入 `error_err01_source_raised` |
 | 逆向投影与客户端候选帧 | `inverse_project_client_response`、`frame_committed_client_response`、`v3.operation_runner.client_frame_candidate` |
 

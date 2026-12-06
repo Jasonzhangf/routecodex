@@ -433,14 +433,14 @@ fn has_openai_chat_source_explicit_summary(payload: &Value) -> bool {
 /// error never reaches this decision (it is handled by the Error chain first).
 /// 0 disables refill; N allows at most N new executions beyond the original.
 pub(crate) fn decide_v3_chat_process_refill(
-    tool_calls: &[V3HubResponseToolCall],
+    has_tool_calls: bool,
     has_source_summary: bool,
     response_completed: bool,
     refill_used: u32,
     max_consecutive_refills: u32,
 ) -> V3ChatProcessRefillDisposition {
     if !response_completed
-        || !tool_calls.is_empty()
+        || has_tool_calls
         || has_source_summary
         || refill_used >= max_consecutive_refills
     {
@@ -545,7 +545,7 @@ pub(crate) fn v3_chat_process_refill_max_consecutive() -> u32 {
 /// payload or duplicating a decision.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct V3ChatProcessGovernedFacts {
-    pub(crate) tool_calls: Vec<V3HubResponseToolCall>,
+    pub(crate) has_tool_calls: bool,
     /// Source-explicit non-empty summary captured BEFORE governance could
     /// synthesize RCC reasoning summary content.
     pub(crate) has_source_summary: bool,
@@ -602,8 +602,54 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
             original_request_payload,
         ) {
             Ok(contribution) => {
-                payload_object.remove("input");
-                payload_object.insert("messages".to_string(), Value::Array(contribution.messages));
+                if contribution.messages.iter().any(|message| {
+                    super::responses_openai_codec::native_search_item(message).is_some()
+                }) {
+                    // Re-enter through native input so the next ingress decodes
+                    // the search history again at its normal trust boundary.
+                    let mut input =
+                        super::request_outbound_format::build_responses_input_from_chat_messages(
+                            &contribution.messages,
+                        )?;
+                    // This is a new ingress payload, not provider wire. Keep
+                    // the accepted ordinary result's explicit Anthropic error
+                    // marker in its existing Responses business representation.
+                    // Native associations still come only from decoding input.
+                    for item in input.as_array_mut().expect("Responses input array") {
+                        if !matches!(
+                            item["type"].as_str(),
+                            Some(
+                                "function_call_output"
+                                    | "custom_tool_call_output"
+                                    | "tool_search_output"
+                            )
+                        ) {
+                            continue;
+                        }
+                        if let Some(is_error) = contribution.messages.iter().find_map(|message| {
+                            (message["role"] == "tool"
+                                && item.get("call_id").is_some()
+                                && item.get("call_id") == message.get("tool_call_id"))
+                            .then(|| {
+                                message.pointer(
+                                    "/routecodex_chat_extension/anthropic_tool_result_is_error",
+                                )
+                            })
+                            .flatten()
+                        }) {
+                            item["routecodex_chat_extension"] = json!({
+                                "anthropic_tool_result_is_error": is_error
+                            });
+                        }
+                    }
+                    payload_object.remove("messages");
+                    payload_object.insert("input".to_string(), input);
+                } else {
+                    payload_object.remove("input");
+                    payload_object
+                        .insert("messages".to_string(), Value::Array(contribution.messages));
+                    use_messages_history = true;
+                }
                 // The decoded `input` can lift tool declarations that only its
                 // items carry (for example `additional_tools`) into the
                 // canonical tool set, with the same refresh priority a root
@@ -612,7 +658,6 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
                 if let Some(tools) = contribution.tools {
                     payload_object.insert("tools".to_string(), tools);
                 }
-                use_messages_history = true;
             }
             Err(_) => {
                 payload_object.remove("messages");
@@ -1435,13 +1480,14 @@ fn govern_v3_hub_relay_response(
         V3Resp03FinishReasonBranch::Other => (input, governance),
     };
     // Only the complete post-governance result authorizes client delivery.
-    if profile.complete_provider_attempt
-        && !super::v3_provider_attempt_has_deliverable_business_content(
+    if profile.complete_provider_attempt {
+        let has_business_content = super::v3_provider_attempt_has_deliverable_business_content(
             input.semantic_protocol(),
-            input.provider_payload().as_ref(),
-        )
-    {
-        return Err(V3HubRelayResponseError::GovernedAttemptEmpty);
+            input.provider_payload(),
+        ) || input.has_native_anthropic_search_result();
+        if !has_business_content {
+            return Err(V3HubRelayResponseError::GovernedAttemptEmpty);
+        }
     }
     let terminality = if governance.tool_calls.is_empty() {
         governance.status_terminality

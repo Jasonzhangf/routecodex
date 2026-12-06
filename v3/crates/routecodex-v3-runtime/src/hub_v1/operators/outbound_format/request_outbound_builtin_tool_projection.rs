@@ -6,45 +6,23 @@ use provider_compat_core::namespace_tools::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 
-use routecodex_v3_config::V3WebSearchExecutionMode;
-
+use super::anthropic_codec_tool_projection::is_native_anthropic_search_tool;
 use super::request_outbound_mcp_names::provider_function_name;
-use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
+use crate::projection_drop_log::V3ProjectionDropRecord;
 
-pub(crate) fn project_openai_responses_hosted_web_search_for_selected_target(
-    payload: &mut Value,
-    has_web_search_capability: bool,
-) {
-    if has_web_search_capability {
-        return;
-    }
-    if let Some(tools) = payload.get_mut("tools").and_then(Value::as_array_mut) {
-        tools.retain(|tool| {
-            !matches!(
-                tool.get("type").and_then(Value::as_str),
-                Some("web_search" | "web_search_preview" | "web_search_20250305")
-            )
-        });
-    }
-    if let Some(root) = payload.as_object_mut() {
-        root.remove("web_search_options");
-        if root
-            .get("tool_choice")
-            .is_some_and(is_hosted_web_search_choice)
-        {
-            root.remove("tool_choice");
-        }
-    }
+fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("web_search" | "web_search_preview" | "web_search_preview_2025_03_11")
+    )
 }
 
 fn is_hosted_web_search_choice(choice: &Value) -> bool {
-    matches!(
-        choice
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| choice.as_str()),
-        Some("web_search" | "web_search_preview" | "web_search_20250305")
-    )
+    let kind = choice
+        .get("type")
+        .and_then(Value::as_str)
+        .or_else(|| choice.as_str());
+    is_unmapped_openai_search_type(kind) || is_native_anthropic_search_tool(kind)
 }
 
 fn choice_requires_tool(choice: &Value) -> bool {
@@ -55,6 +33,89 @@ fn choice_requires_tool(choice: &Value) -> bool {
             .or_else(|| choice.as_str()),
         Some("required")
     )
+}
+
+pub(super) fn omit_incompatible_native_search_declarations(
+    payload: &mut Value,
+    protocol: &str,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) {
+    let Some(root) = payload.as_object_mut() else {
+        return;
+    };
+    let is_unmappable_type = |kind: Option<&str>| {
+        is_native_anthropic_search_tool(kind)
+            || (protocol == "gemini" && is_unmapped_openai_search_type(kind))
+    };
+    let choice = root.get("tool_choice");
+    let requires_tool = choice.is_some_and(choice_requires_tool);
+    let chooses_native_search = choice.is_some_and(|choice| {
+        let kind = choice
+            .get("type")
+            .and_then(Value::as_str)
+            .or_else(|| choice.as_str());
+        is_unmappable_type(kind)
+    });
+    let forced_name = choice
+        .and_then(|choice| {
+            choice
+                .get("name")
+                .or_else(|| choice.pointer("/function/name"))
+        })
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let Some(tools) = root.get_mut("tools").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut omitted_any = false;
+    let mut omitted_forced_tool = false;
+    let mut retained_forced_tool = false;
+    let mut index = 0;
+    tools.retain(|tool| {
+        let path_index = index;
+        index += 1;
+        let name = tool
+            .get("name")
+            .or_else(|| tool.pointer("/function/name"))
+            .and_then(Value::as_str);
+        let is_forced = name.is_some() && name == forced_name.as_deref();
+        if !is_unmappable_type(tool.get("type").and_then(Value::as_str)) {
+            retained_forced_tool |= is_forced;
+            return true;
+        }
+        omitted_any = true;
+        omitted_forced_tool |= is_forced;
+        drops.push(V3ProjectionDropRecord::new(
+            protocol,
+            format!("$.tools[{path_index}]"),
+            "unmapped_target_protocol_field_unrepresentable",
+            tool.clone(),
+            "omit_incompatible_native_search_declarations",
+        ));
+        false
+    });
+    if !omitted_any {
+        return;
+    }
+    let only_omitted_tools = tools.is_empty();
+    let orphaned_choice = chooses_native_search
+        || (only_omitted_tools && requires_tool)
+        || (omitted_forced_tool && !retained_forced_tool);
+    if orphaned_choice {
+        let choice = root
+            .remove("tool_choice")
+            .expect("matched choice must exist");
+        drops.push(V3ProjectionDropRecord::new(
+            protocol,
+            "$.tool_choice",
+            "unmapped_target_protocol_field_unrepresentable",
+            choice,
+            "omit_incompatible_native_search_declarations",
+        ));
+    }
+    if only_omitted_tools {
+        root.remove("tools");
+    }
 }
 
 pub(super) fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Value>, String> {
@@ -238,13 +299,8 @@ pub(super) fn project_openai_responses_custom_tools_to_function_schema(
 
 /// stage-3 openai_chat provider tools 投影：非数组 `tools` 不再 hard error，
 /// 而是 DROP（`root.remove` 已移除）+ RECORD + PRINT 后继续请求。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn project_openai_chat_provider_tools_for_web_search_mode_recording(
+pub(super) fn project_openai_chat_provider_tools_with_drops(
     payload: &mut Value,
-    _model_id: Option<&str>,
-    _web_search_execution_mode: V3WebSearchExecutionMode,
-    has_web_search_capability: bool,
-    _drop_context: &V3ProjectionDropContext,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<(), String> {
     let refreshed_provider_tool_names = validate_namespace_tool_dispatch_names(payload)?;
@@ -291,25 +347,15 @@ pub(super) fn project_openai_chat_provider_tools_for_web_search_mode_recording(
             "$.tools",
             "non_array_tools_unrepresentable",
             tools.clone(),
-            "project_openai_chat_provider_tools_for_web_search_mode",
+            "project_openai_chat_provider_tools_with_drops",
         ));
         return Ok(());
     };
     let mut normalized_tools = Vec::new();
     let mut normalized_tool_indexes = HashMap::<String, usize>::new();
-    let mut web_search_options = Map::new();
-    let mut has_web_search = false;
     let mut forbids_live_web_search = false;
-    for (index, tool) in tools.iter().enumerate() {
-        if matches!(
-            tool.get("type").and_then(Value::as_str),
-            Some("web_search" | "web_search_preview" | "web_search_20250305")
-        ) && tool_forbids_live_web_search(tool, &format!("$.tools[{index}]"))?
-        {
-            forbids_live_web_search = true;
-        }
-    }
     let mut dropped_hosted_tool_search = false;
+    let mut dropped_web_search = false;
     for (index, tool) in tools.iter().enumerate() {
         let tool_type = tool.get("type").and_then(Value::as_str);
         if tool_type == Some("namespace") {
@@ -327,29 +373,17 @@ pub(super) fn project_openai_chat_provider_tools_for_web_search_mode_recording(
             }
             continue;
         }
-        if matches!(
-            tool_type,
-            Some("web_search" | "web_search_preview" | "web_search_20250305")
-        ) {
-            if forbids_live_web_search {
-                drops.push(V3ProjectionDropRecord::new(
-                    "openai_chat",
-                    format!("$.tools[{index}]"),
-                    "unmapped_target_protocol_field_unrepresentable",
-                    tool.clone(),
-                    "project_openai_chat_provider_tools_for_web_search_mode_recording",
-                ));
-            } else if has_web_search_capability {
-                merge_openai_chat_web_search_options(
-                    &mut web_search_options,
-                    tool,
-                    &format!("$.tools[{index}]"),
-                    drops,
-                )?;
-                has_web_search = true;
-            }
-            // provider 无 web_search 能力或显式禁止外部实时搜索（external_web_access=false）时，
-            // 移除 hosted web_search 声明与 web_search_options，避免无能力/越权调用。
+        if is_unmapped_openai_search_type(tool_type) {
+            dropped_web_search = true;
+            let path = format!("$.tools[{index}]");
+            forbids_live_web_search |= tool_forbids_live_web_search(tool, &path)?;
+            drops.push(V3ProjectionDropRecord::new(
+                "openai_chat",
+                path,
+                "unmapped_target_protocol_field_unrepresentable",
+                tool.clone(),
+                "project_openai_chat_provider_tools_with_drops",
+            ));
         } else if let Some(normalized) =
             normalize_openai_chat_provider_tool_with_drops(tool, index, drops)?
         {
@@ -363,9 +397,6 @@ pub(super) fn project_openai_chat_provider_tools_for_web_search_mode_recording(
         } else if tool_type == Some("tool_search") {
             dropped_hosted_tool_search = true;
         }
-    }
-    if !normalized_tools.is_empty() {
-        root.insert("tools".to_string(), Value::Array(normalized_tools.clone()));
     }
     if dropped_hosted_tool_search {
         let retains_function_tool_search = normalized_tools.iter().any(|item| {
@@ -386,50 +417,38 @@ pub(super) fn project_openai_chat_provider_tools_for_web_search_mode_recording(
                     "$.tool_choice",
                     "unmapped_target_protocol_field_unrepresentable",
                     choice,
-                    "project_openai_chat_provider_tools_for_web_search_mode_recording",
+                    "project_openai_chat_provider_tools_with_drops",
                 ));
             }
         }
     }
-    if has_web_search {
-        let projected = Value::Object(web_search_options);
-        if root
-            .get("web_search_options")
-            .is_some_and(|existing| existing != &projected)
-        {
-            return Err("ConflictingOutboundFields target_protocol=openai_chat paths=$.web_search_options,$.tools[].type".to_string());
+    if forbids_live_web_search {
+        if let Some(existing_options) = root.remove("web_search_options") {
+            drops.push(V3ProjectionDropRecord::new(
+                "openai_chat",
+                "$.web_search_options",
+                "unmapped_target_protocol_field_unrepresentable",
+                existing_options,
+                "project_openai_chat_provider_tools_with_drops",
+            ));
         }
-        root.insert("web_search_options".to_string(), projected);
-    } else {
-        if forbids_live_web_search {
-            if let Some(existing_options) = root.remove("web_search_options") {
-                drops.push(V3ProjectionDropRecord::new(
-                    "openai_chat",
-                    "$.web_search_options",
-                    "unmapped_target_protocol_field_unrepresentable",
-                    existing_options,
-                    "project_openai_chat_provider_tools_for_web_search_mode_recording",
-                ));
-            }
+    }
+    if root.get("tool_choice").is_some_and(|choice| {
+        is_hosted_web_search_choice(choice)
+            || (dropped_web_search && normalized_tools.is_empty() && choice_requires_tool(choice))
+    }) {
+        if let Some(choice) = root.remove("tool_choice") {
+            drops.push(V3ProjectionDropRecord::new(
+                "openai_chat",
+                "$.tool_choice",
+                "unmapped_target_protocol_field_unrepresentable",
+                choice,
+                "project_openai_chat_provider_tools_with_drops",
+            ));
         }
-        if root.get("tool_choice").is_some_and(|choice| {
-            is_hosted_web_search_choice(choice)
-                || ((forbids_live_web_search || !has_web_search_capability)
-                    && normalized_tools.is_empty()
-                    && choice_requires_tool(choice))
-        }) {
-            if let Some(choice) = root.remove("tool_choice") {
-                if has_web_search_capability || forbids_live_web_search {
-                    drops.push(V3ProjectionDropRecord::new(
-                        "openai_chat",
-                        "$.tool_choice",
-                        "unmapped_target_protocol_field_unrepresentable",
-                        choice,
-                        "project_openai_chat_provider_tools_for_web_search_mode_recording",
-                    ));
-                }
-            }
-        }
+    }
+    if !normalized_tools.is_empty() {
+        root.insert("tools".to_string(), Value::Array(normalized_tools));
     }
     Ok(())
 }
@@ -467,82 +486,6 @@ fn tool_forbids_live_web_search(tool: &Value, path: &str) -> Result<bool, String
     // the selected model lacks `web_search` capability so preexisting
     // `web_search_options` or orphaned `tool_choice` cannot survive on wire.
     Ok(!enabled)
-}
-
-fn merge_openai_chat_web_search_options(
-    output: &mut Map<String, Value>,
-    tool: &Value,
-    path: &str,
-    drops: &mut Vec<V3ProjectionDropRecord>,
-) -> Result<(), String> {
-    let row = tool
-        .as_object()
-        .ok_or_else(|| format!("MalformedOutboundField target_protocol=openai_chat path={path}"))?;
-    for (key, value) in row {
-        if !matches!(
-            key.as_str(),
-            "type"
-                | "search_context_size"
-                | "user_location"
-                | "external_web_access"
-                | "search_content_types"
-        ) {
-            drops.push(V3ProjectionDropRecord::new(
-                "openai_chat",
-                format!("{path}.{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
-                value.clone(),
-                "merge_openai_chat_web_search_options",
-            ));
-        }
-    }
-    if let Some(search_content_types) = row.get("search_content_types") {
-        let values = search_content_types.as_array().ok_or_else(|| {
-            format!(
-                "MalformedOutboundField target_protocol=openai_chat path={path}.search_content_types"
-            )
-        })?;
-        // openai_chat hosted web_search 只能表达文本结果（web_search_options 无
-        // search_content_types 字段）。非 "text" 内容类型（如 "image" 或未来类型）
-        // 在无对应映射时记录一条请求作用域投影诊断并省略，不阻断 web_search_options
-        // 主体投影；非字符串或空元素仍按已注册字段格式错误拦截。
-        let mut has_unmapped_content_type = false;
-        for value in values {
-            let content_type = value
-                .as_str()
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .ok_or_else(|| {
-                    format!(
-                        "MalformedOutboundField target_protocol=openai_chat path={path}.search_content_types"
-                    )
-                })?;
-            if content_type != "text" {
-                has_unmapped_content_type = true;
-            }
-        }
-        if has_unmapped_content_type {
-            drops.push(V3ProjectionDropRecord::new(
-                "openai_chat",
-                format!("{path}.search_content_types"),
-                "unmapped_target_protocol_field_unrepresentable",
-                search_content_types.clone(),
-                "merge_openai_chat_web_search_options",
-            ));
-        }
-    }
-    for key in ["search_context_size", "user_location"] {
-        let Some(value) = row.get(key) else {
-            continue;
-        };
-        if output.get(key).is_some_and(|existing| existing != value) {
-            return Err(format!(
-                "ConflictingOutboundFields target_protocol=openai_chat paths={path}.{key}"
-            ));
-        }
-        output.insert(key.to_string(), value.clone());
-    }
-    Ok(())
 }
 
 pub(super) fn normalize_openai_chat_provider_tool_with_drops(

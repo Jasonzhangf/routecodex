@@ -176,14 +176,110 @@ fn provider_text_response(text: &str) -> Response<Body> {
         .unwrap()
 }
 
+fn provider_native_search_response(include_text: bool, stream: bool) -> Response<Body> {
+    let mut message = json!({
+                "id": "msg_fe23457_native_search",
+                "type": "message",
+                "role": "assistant",
+                "model": "fe23457-wire",
+                "content": [
+                    {
+                        "type": "server_tool_use",
+                        "id": "srvtoolu_fe23457_1",
+                        "name": "web_search",
+                        "input": {"query": "native encrypted result"}
+                    },
+                    {
+                        "type": "web_search_tool_result",
+                        "tool_use_id": "srvtoolu_fe23457_1",
+                        "content": [{
+                            "type": "web_search_result",
+                            "title": "Opaque native result",
+                            "url": "https://example.test/native",
+                            "encrypted_content": "opaque-fe23457-native-result"
+                        }]
+                    },
+                    {"type": "text", "text": "visible fe23457 answer"}
+                ],
+                "stop_reason": "end_turn",
+                "stop_sequence": null,
+                "usage": {"input_tokens": 10, "output_tokens": 3}
+    });
+    let content = message["content"].as_array_mut().unwrap();
+    if !include_text {
+        content.pop();
+    }
+    if !stream {
+        return Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(message.to_string()))
+            .unwrap();
+    }
+    let blocks = std::mem::take(content);
+    message["stop_reason"] = Value::Null;
+    let mut events = vec![json!({"type":"message_start","message":message})];
+    for (index, block) in blocks.into_iter().enumerate() {
+        events.push(json!({"type":"content_block_start","index":index,"content_block":block}));
+        events.push(json!({"type":"content_block_stop","index":index}));
+    }
+    events.push(
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},
+        "usage":{"output_tokens":3}}),
+    );
+    events.push(json!({"type":"message_stop"}));
+    let body: String = events
+        .into_iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect();
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from(body))
+        .unwrap()
+}
+
 async fn controlled_anthropic_provider(
     State(state): State<ProviderState>,
     Json(body): Json<Value>,
 ) -> Response<Body> {
-    state.captures.lock().unwrap().push(body.clone());
+    let attempt = {
+        let mut captures = state.captures.lock().unwrap();
+        captures.push(body.clone());
+        captures.len()
+    };
     let violations = declaration_violations(&body);
     if !violations.is_empty() {
         return provider_error(&violations);
+    }
+
+    let first_content = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.first())
+        .and_then(|message| message.get("content"));
+    let matches_prompt = |prompt: &str| {
+        first_content.is_some_and(|content| {
+            content.as_str() == Some(prompt)
+                || content.as_array().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|part| part["text"].as_str() == Some(prompt))
+                })
+        })
+    };
+    let include_text = matches_prompt("Return the native encrypted search result and answer.");
+    if matches_prompt("Continue from text to a native result.") {
+        return if attempt == 1 {
+            provider_text_response("prior-round text")
+        } else {
+            provider_native_search_response(true, body["stream"] == true)
+        };
+    }
+    if include_text || matches_prompt("Return the native encrypted search result only.") {
+        return provider_native_search_response(include_text, body["stream"] == true);
     }
 
     let has_tool_result = body
@@ -358,12 +454,368 @@ fn initial_request() -> Value {
     })
 }
 
+fn assert_native_and_ordinary_history(
+    body: &Value,
+    native_search: &Value,
+    native_result: &Value,
+    ordinary_tool: &Value,
+    ordinary_result: &Value,
+) {
+    let messages = body["messages"].as_array().expect("provider messages");
+    let content = messages
+        .iter()
+        .filter_map(|message| message.get("content").and_then(Value::as_array))
+        .flatten()
+        .collect::<Vec<_>>();
+    let positions =
+        [native_search, native_result, ordinary_tool, ordinary_result].map(|expected| {
+            content
+                .iter()
+                .position(|actual| *actual == expected)
+                .unwrap_or_else(|| panic!("missing exact history block {expected}: {body}"))
+        });
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "native and ordinary history order changed: {positions:?}"
+    );
+}
+
 async fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap()
+}
+
+#[tokio::test]
+async fn messages_relay_preserves_native_search_and_ordinary_function_declarations() {
+    let _home = TestHomeGuard::new("native-declarations");
+    let fixture = RunningFixture::start().await;
+    let mut request = initial_request();
+    let native_search = json!({
+        "type": "web_search_20260209",
+        "name": "web_search",
+        "max_uses": 2,
+        "allowed_domains": ["example.test"]
+    });
+    let ordinary_tool = json!({
+        "name": "websearch",
+        "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}}
+    });
+    request["tools"]
+        .as_array_mut()
+        .unwrap()
+        .extend([native_search.clone(), ordinary_tool.clone()]);
+    let response = http_client()
+        .await
+        .post(&fixture.endpoint)
+        .json(&request)
+        .send()
+        .await;
+    let captures = fixture.captures.lock().unwrap().clone();
+    fixture.stop().await;
+    assert_eq!(response.unwrap().status(), StatusCode::OK);
+    assert_eq!(captures.len(), 1);
+    assert_eq!(
+        declaration_by_name(&captures[0], "web_search"),
+        Some(&native_search)
+    );
+    assert_eq!(
+        declaration_by_name(&captures[0], "websearch"),
+        Some(&ordinary_tool)
+    );
+}
+
+#[tokio::test]
+async fn messages_relay_preserves_native_and_ordinary_tool_history_order() {
+    let _home = TestHomeGuard::new("native-and-ordinary-history");
+    let fixture = RunningFixture::start().await;
+    let native_search = json!({
+        "type": "server_tool_use",
+        "id": "srvtoolu_fe23457_history_1",
+        "name": "web_search",
+        "input": {"query": "preserve native history"},
+        "opaque_server_field": {"keep": [1, true]
+        }
+    });
+    let native_result = json!({
+        "type": "web_search_tool_result",
+        "tool_use_id": "srvtoolu_fe23457_history_1",
+        "content": [{
+            "type": "web_search_result",
+            "title": "Native result",
+            "url": "https://example.test/native-history",
+            "encrypted_content": "opaque-fe23457-history-result",
+            "opaque_result_field": ["keep", 7]
+        }],
+        "opaque_result_block_field": {"keep": false}
+    });
+    let ordinary_tool = json!({
+        "type": "tool_use",
+        "id": "toolu_fe23457_history_2",
+        "name": "Bash",
+        "input": {"command": "printf 'fe23457-history\\n'"}
+    });
+    let ordinary_result = json!({
+        "type": "tool_result",
+        "tool_use_id": "toolu_fe23457_history_2",
+        "content": "fe23457-history\n",
+        "is_error": false
+    });
+    let trailing_text = json!({"type":"text","text":"I will use both results."});
+    let response = http_client()
+        .await
+        .post(&fixture.endpoint)
+        .json(&json!({
+            "model": "fe23457-client",
+            "max_tokens": 1024,
+            "messages": [
+                {"role": "user", "content": "Continue after both tool pairs."},
+                {
+                    "role": "assistant",
+                    "content": [
+                        native_search.clone(),
+                        native_result.clone(),
+                        ordinary_tool.clone(),
+                        trailing_text.clone()
+                    ]
+                },
+                {"role": "user", "content": [ordinary_result.clone()]},
+                {"role": "user", "content": "Now answer."}
+            ],
+            "tools": tools(),
+            "stream": false
+        }))
+        .send()
+        .await;
+    let captures = fixture.captures.lock().unwrap().clone();
+    fixture.stop().await;
+    assert_eq!(response.unwrap().status(), StatusCode::OK);
+    let capture = captures.first().expect("first provider history request");
+    assert_eq!(captures.len(), 1);
+    assert_eq!(
+        capture["messages"][1]["content"],
+        json!([native_search, native_result, ordinary_tool, trailing_text]),
+        "{capture}"
+    );
+    assert_native_and_ordinary_history(
+        capture,
+        &native_search,
+        &native_result,
+        &ordinary_tool,
+        &ordinary_result,
+    );
+}
+
+#[tokio::test]
+async fn messages_relay_preserves_encrypted_native_search_result_and_visible_answer() {
+    let _home = TestHomeGuard::new("encrypted-native-search-response");
+    let fixture = RunningFixture::start().await;
+    let response = http_client()
+        .await
+        .post(&fixture.endpoint)
+        .json(&json!({
+            "model": "fe23457-client",
+            "max_tokens": 1024,
+            "messages": [{
+                "role": "user",
+                "content": "Return the native encrypted search result and answer."
+            }],
+            "tools": tools(),
+            "stream": false
+        }))
+        .send()
+        .await;
+    let result = match response {
+        Ok(response) => {
+            let status = response.status();
+            response.json::<Value>().await.map(|body| (status, body))
+        }
+        Err(error) => Err(error),
+    };
+    fixture.stop().await;
+    let (status, body) = result.expect("the public Messages request must return a complete reply");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["content"],
+        json!([
+            {
+                "type": "server_tool_use",
+                "id": "srvtoolu_fe23457_1",
+                "name": "web_search",
+                "input": {"query": "native encrypted result"}
+            },
+            {
+                "type": "web_search_tool_result",
+                "tool_use_id": "srvtoolu_fe23457_1",
+                "content": [{
+                    "type": "web_search_result",
+                    "title": "Opaque native result",
+                    "url": "https://example.test/native",
+                    "encrypted_content": "opaque-fe23457-native-result"
+                }]
+            },
+            {"type": "text", "text": "visible fe23457 answer"}
+        ]),
+        "compatible Messages response must retain opaque native blocks and visible answer"
+    );
+}
+
+#[tokio::test]
+async fn messages_relay_preserves_adjacent_native_history_public() {
+    let _home = TestHomeGuard::new("adjacent-native-history");
+    let fixture = RunningFixture::start().await;
+    let mut blocks = ["srvtoolu_adjacent_1", "srvtoolu_adjacent_2"].map(|call_id| {
+        json!([
+            {"type":"text","text":format!("Looking up {call_id}.")},
+            {"type":"server_tool_use","id":call_id,"name":"web_search","input":{"query":call_id}},
+            {"type":"web_search_tool_result","tool_use_id":call_id,"content":[{
+                "type":"web_search_result","encrypted_content":call_id
+            }]}
+        ])
+    });
+    blocks[1].as_array_mut().unwrap().extend([
+        json!({"type":"redacted_thinking","data":"adjacent-opaque-reasoning"}),
+        json!({"type":"text","text":"The second pair is complete."}),
+    ]);
+    let response = http_client()
+        .await
+        .post(&fixture.endpoint)
+        .json(&json!({
+            "model":"fe23457-client","max_tokens":1024,"tools":tools(),"stream":false,
+            "messages":[{"role":"user","content":"Look up both items."},
+                {"role":"assistant","content":blocks[0]},
+                {"role":"assistant","content":blocks[1]},
+                {"role":"user","content":"Continue."}]
+        }))
+        .send()
+        .await;
+    let captures = fixture.captures.lock().unwrap().clone();
+    fixture.stop().await;
+    assert_eq!(response.unwrap().status(), StatusCode::OK);
+    assert_eq!(captures.len(), 1);
+    let wire = &captures[0];
+    let assistant_blocks: Vec<_> = wire["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "assistant")
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .collect();
+    let expected: Vec<_> = blocks
+        .iter()
+        .flat_map(|group| group.as_array().unwrap())
+        .collect();
+    assert_eq!(assistant_blocks, expected, "{wire}");
+}
+
+async fn native_search_messages_response(stream: bool, prompt: &str) -> (usize, Vec<Value>) {
+    let _home = TestHomeGuard::new(if stream {
+        "native-only-sse"
+    } else {
+        "native-only-json"
+    });
+    let fixture = RunningFixture::start().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(None);
+    let response = http_client()
+        .await
+        .post(&fixture.endpoint)
+        .json(&json!({
+            "model":"fe23457-client","max_tokens":1024,
+            "messages":[{"role":"user","content":prompt}],
+            "tools":tools(),"stream":stream
+        }))
+        .send()
+        .await;
+    let result = match response {
+        Ok(response) => {
+            let status = response.status();
+            response.text().await.map(|body| (status, body))
+        }
+        Err(error) => Err(error),
+    };
+    let attempts = fixture.captures.lock().unwrap().len();
+    fixture.stop().await;
+    hub_v1_fixture::pin_test_process_refill_off();
+    let (status, payload) = result.expect("a paired native result must complete on Messages");
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    let blocks = if stream {
+        let events: Vec<Value> = payload
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        assert_eq!(
+            events.last().map(|event| &event["type"]),
+            Some(&json!("message_stop"))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "message_stop")
+                .count(),
+            1
+        );
+        let mut blocks: Vec<Value> = Vec::new();
+        for event in events {
+            if let Some(block) = event.get("content_block") {
+                blocks.push(block.clone());
+            }
+            if let Some(delta) = event.pointer("/delta/text").and_then(Value::as_str) {
+                let index = event["index"].as_u64().unwrap() as usize;
+                let text = blocks[index]["text"].as_str().unwrap_or_default();
+                blocks[index]["text"] = json!(format!("{text}{delta}"));
+            }
+        }
+        blocks
+    } else {
+        let json: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(json["stop_reason"], "end_turn");
+        json["content"].as_array().unwrap().clone()
+    };
+    (attempts, blocks)
+}
+
+async fn assert_native_search_only_messages_response(stream: bool) {
+    let (attempts, blocks) =
+        native_search_messages_response(stream, "Return the native encrypted search result only.")
+            .await;
+    assert_eq!(attempts, 1);
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    assert_eq!(blocks[0]["type"], "server_tool_use");
+    assert_eq!(blocks[0]["id"], "srvtoolu_fe23457_1");
+    assert_eq!(blocks[1]["type"], "web_search_tool_result");
+    assert_eq!(blocks[1]["tool_use_id"], blocks[0]["id"]);
+    assert_eq!(
+        blocks[1]["content"][0]["encrypted_content"],
+        "opaque-fe23457-native-result"
+    );
+}
+
+#[tokio::test]
+async fn messages_relay_native_search_only_json_public() {
+    assert_native_search_only_messages_response(false).await;
+}
+
+#[tokio::test]
+async fn messages_relay_native_search_only_sse_public() {
+    assert_native_search_only_messages_response(true).await;
+}
+
+#[tokio::test]
+async fn messages_relay_refill_keeps_prior_text_before_final_native_blocks_public() {
+    for stream in [false, true] {
+        let (attempts, blocks) =
+            native_search_messages_response(stream, "Continue from text to a native result.").await;
+        assert_eq!(attempts, 2);
+        assert_eq!(blocks.len(), 4, "{blocks:?}");
+        assert_eq!(blocks[0]["text"], "prior-round text", "{blocks:?}");
+        assert_eq!(blocks[1]["type"], "server_tool_use");
+        assert_eq!(blocks[2]["type"], "web_search_tool_result");
+        assert_eq!(blocks[2]["tool_use_id"], blocks[1]["id"]);
+        assert_eq!(blocks[3]["text"], "visible fe23457 answer");
+    }
 }
 
 #[tokio::test]

@@ -236,9 +236,6 @@ pub(crate) fn adjust_v3_provider_request(
                 provider_id: Some(selected.provider_id.clone()),
                 provider_key: Some(provider_key.clone()),
                 runtime_key: Some(provider_key),
-                web_search_execution_mode: Some(
-                    selected.web_search_execution_mode.as_str().to_string(),
-                ),
                 custom_tool_function_binding: custom_tool_function_binding.clone(),
                 ..Default::default()
             },

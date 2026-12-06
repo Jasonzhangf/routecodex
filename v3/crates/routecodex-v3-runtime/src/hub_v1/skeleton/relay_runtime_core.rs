@@ -515,10 +515,11 @@ pub(crate) fn build_v3_relay_chat_process_round(
         == Some("completed");
     V3RelayChatProcessRound {
         facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
-            tool_calls:
-                super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
+            has_tool_calls: governed.previous.has_native_anthropic_search_result()
+                || !super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
                     &finalized_response,
-                ),
+                )
+                .is_empty(),
             has_source_summary,
         },
         response_completed: governed_completed || source_terminal_completed,
@@ -2366,6 +2367,7 @@ where
                     );
                     let materialized =
                         super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
+                            C::ENTRY_PROTOCOL,
                             provider_wire_protocol,
                             stream,
                             &stream_observation,
@@ -3014,7 +3016,7 @@ where
             return Ok((output, failure_events));
         };
         let disposition = super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-            &round.facts.tool_calls,
+            round.facts.has_tool_calls,
             round.facts.has_source_summary,
             round.response_completed,
             carrier.request_execution_control.refill_used(),

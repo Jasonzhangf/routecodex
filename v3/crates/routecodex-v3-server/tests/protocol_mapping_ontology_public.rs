@@ -3010,6 +3010,7 @@ async fn map002_public_unpaired_web_search_tool_result_triggers_recovery_while_p
     let _lock = LOCK.lock().await;
     hub_v1_fixture::pin_test_process_refill_off();
     let home = Home::new("map002-ws-pairing");
+    let drop_log = home.path.join("projection-drops.jsonl");
     std::env::set_var("ONTOLOGY_WS_KEY", "ws-secret");
 
     let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3120,6 +3121,7 @@ targets = [
     let mut manifest =
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
     manifest.debug.codex_samples = true;
+    manifest.debug.projection_drop_log_file = Some(drop_log.display().to_string());
     let server = spawn_v3_server_aggregate(manifest).await.unwrap();
     let recovery_samples = home
         .path
@@ -3156,14 +3158,10 @@ targets = [
     assert_eq!(paired.status(), StatusCode::OK);
     let paired_body: Value = paired.json().await.unwrap();
     let output = paired_body["output"].as_array().unwrap();
-    assert!(
-        output.iter().any(|item| item["type"] == "web_search_call"),
-        "{paired_body}"
-    );
-    assert!(
-        output
-            .iter()
-            .any(|item| item["type"] == "function_call_output" && item["call_id"] == "srvtoolu_1"),
+    assert_eq!(
+        output.as_slice(),
+        &[json!({"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":"paired ok"}]})],
         "{paired_body}"
     );
     assert_eq!(state.primary_hits.load(Ordering::SeqCst), 1);
@@ -3264,6 +3262,7 @@ targets = [
     );
 
     // 4) SSE paired server_tool_use + input_json_delta + web_search_tool_result -> succeeds on attempt 1.
+    let json_drop_count = std::fs::read_to_string(&drop_log).unwrap().lines().count();
     let paired_sse = client
         .post(format!("http://127.0.0.1:{listen_port}/v1/responses"))
         .json(&json!({
@@ -3277,16 +3276,35 @@ targets = [
     assert_eq!(paired_sse.status(), StatusCode::OK);
     let paired_sse_text = paired_sse.text().await.unwrap();
     assert!(
-        paired_sse_text.contains("web_search_call")
-            && paired_sse_text.contains("function_call_output")
-            && paired_sse_text.contains("srvtoolu_1")
-            && paired_sse_text.contains("MAP-002")
+        !paired_sse_text.contains("web_search_call")
+            && !paired_sse_text.contains("function_call_output")
+            && !paired_sse_text.contains("srvtoolu_1")
             && paired_sse_text.contains("paired sse ok")
             && paired_sse_text.contains("response.completed"),
-        "expected paired SSE web_search delivery on first attempt: {paired_sse_text}"
+        "expected only representable SSE content on the first attempt: {paired_sse_text}"
     );
     assert_eq!(state.primary_hits.load(Ordering::SeqCst), 4);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 1);
+    let sse_drops = std::fs::read_to_string(&drop_log).unwrap();
+    let scoped_drop_kinds: Vec<_> = sse_drops
+        .lines()
+        .skip(json_drop_count)
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| {
+            record["target_protocol"] == "responses"
+                && record["provider_id"] == "anthropic_primary"
+                && record["entry_port"] == listen_port.to_string()
+                && record["request_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && record["stage"] == "response_target_protocol_projection"
+        })
+        .map(|record| record["source_value"]["type"].clone())
+        .collect();
+    assert_eq!(
+        scoped_drop_kinds,
+        [json!("server_tool_use"), json!("web_search_tool_result")]
+    );
 
     // 5) SSE unpaired web_search_tool_result -> recovers to backup and records provider_status=200 + runtime_failure.
     let unpaired_sse = client

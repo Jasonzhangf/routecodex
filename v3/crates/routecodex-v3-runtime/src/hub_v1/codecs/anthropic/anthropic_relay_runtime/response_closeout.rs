@@ -12,7 +12,7 @@ pub(super) async fn closeout_anthropic_relay_sse_response<F>(
     project_client_response: F,
 ) -> Result<(Value, V3RuntimeStreamObservation), V3AnthropicRelayRuntimeError>
 where
-    F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
+    F: FnOnce(&Value, usize) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
 {
     trace.push("V3ProviderRespInbound01Raw");
     let drop_observation = V3RuntimeStreamObservation::default()
@@ -55,7 +55,7 @@ pub(super) fn closeout_anthropic_relay_response<F>(
     project_client_response: F,
 ) -> Result<(Value, V3RuntimeStreamObservation), V3AnthropicRelayRuntimeError>
 where
-    F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
+    F: FnOnce(&Value, usize) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
 {
     trace.push("V3ProviderRespInbound01Raw");
     let input = if resp01.transport_intent == V3HubTransportIntent::Sse {
@@ -82,7 +82,7 @@ fn run_anthropic_response_graph<F>(
     project_client_response: F,
 ) -> Result<(Value, V3RuntimeStreamObservation), V3AnthropicRelayRuntimeError>
 where
-    F: FnOnce(&Value) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
+    F: FnOnce(&Value, usize) -> Result<Value, V3AnthropicRelayRuntimeError> + Send + 'static,
 {
     let (accumulated_items, accumulated_usage) = match refill.as_ref() {
         Some(r) => (
@@ -116,7 +116,8 @@ where
             if !crate::hub_v1::v3_provider_json_attempt_has_deliverable_business_content(
                 resp02.semantic_protocol(),
                 resp02_payload,
-            ) {
+            ) && !resp02.has_native_anthropic_search_result()
+            {
                 return Err(V3AnthropicRelayRuntimeError::ProviderResponseEmpty);
             }
             let has_source_summary = has_refill
@@ -128,23 +129,11 @@ where
                 .map_err(V3AnthropicRelayRuntimeError::from)?
                 .into_governed();
             if has_refill {
-                let finalized_response = resp03.finalized_payload().clone();
-                let governed_completed = finalized_response
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    == Some("completed");
-                let round = crate::hub_v1::relay_runtime_core::V3RelayChatProcessRound {
-                    facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
-                        tool_calls: super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
-                            &finalized_response,
-                        ),
-                        has_source_summary,
-                    },
-                    response_completed: governed_completed
-                        || resp03.previous.source_terminal_completed,
-                    finalized_response,
-                };
+                let round = crate::hub_v1::relay_runtime_core::build_v3_relay_chat_process_round(
+                    &resp03,
+                    has_source_summary,
+                    resp03.previous.source_terminal_completed,
+                );
                 if let Ok(mut output) = governed_round.lock() {
                     *output = Some(round);
                 }
@@ -159,7 +148,8 @@ where
                     accumulated_usage.as_ref(),
                 );
             }
-            project_client_response(&payload)
+            let prior_output_items = accumulated_items.as_ref().map_or(0, Vec::len);
+            project_client_response(&payload, prior_output_items)
         },
         Ok,
         |err| V3AnthropicRelayRuntimeError::Target(err.reason),
@@ -210,7 +200,7 @@ mod tests {
             &profile,
             &mut trace,
             None,
-            |payload| {
+            |payload, _| {
                 assert_eq!(payload["id"], "resp_closeout_typed_error");
                 Err(V3AnthropicRelayRuntimeError::Target(marker.to_string()))
             },

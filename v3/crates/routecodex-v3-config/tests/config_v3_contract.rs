@@ -653,11 +653,7 @@ targets = [
 }
 
 #[test]
-fn same_model_name_across_providers_must_resolve_to_same_web_search_mode() {
-    // 红测：同名 model 在两个 provider 声明不同 web_search_execution_mode 时
-    // 编译期 fail-fast（Req04 Mode B 判定按请求 model 名解析，pool 直连扫描
-    // 按第一个命中——配置即真源，冲突必须在编译期暴露，禁止运行时按字典序
-    // 误命中与 VR 实际选择不一致）。
+fn retired_hosted_search_modes_do_not_restrict_shared_model_names() {
     let source = r#"
 version = 3
 
@@ -691,14 +687,14 @@ targets = [
   { kind = "provider_model", provider = "beta", model = "shared-model", priority = 2 }
 ]
 "#;
-    let error = compile_v3_config_05_manifest(parse_v3_config_02_authoring(source).unwrap())
-        .expect_err("same model name with conflicting web_search_execution_mode must fail");
-    assert!(
-        error
-            .to_string()
-            .contains("conflicting web_search_execution_mode"),
-        "unexpected error: {error}"
-    );
+    let manifest = compile_v3_config_05_manifest(parse_v3_config_02_authoring(source).unwrap())
+        .expect("legacy remote search modes must not constrain provider configuration");
+    assert!(manifest.providers["alpha"]
+        .models
+        .contains_key("shared-model"));
+    assert!(manifest.providers["beta"]
+        .models
+        .contains_key("shared-model"));
 }
 
 #[test]

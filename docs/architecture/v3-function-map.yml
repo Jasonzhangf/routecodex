@@ -1266,11 +1266,9 @@ features:
     never classify the current request.
   - Request tool facts include top-level tools and Responses additional_tools; Codex
     coding tools set coding and tool_search sets search from current-turn calls.
-    web_search route activation requires strict current-user keyword intent or an
-    explicit current-turn model web-search call; exposed tool declarations alone
-    never set the web_search route or capability.
+    Hosted Search text, declarations and history do not supply a route or capability.
   - Ordinary route classification consumes only the current turn and evaluates configured
-    non-empty pools in the fixed order hosted web_search, multimodal, longcontext, coding, thinking,
+    non-empty pools in the fixed order multimodal, longcontext, coding, thinking,
     search, tools, default. Capture the first matching pool and its declared default
     successor in that order, without synthesizing other capability pools.
   - Absent or empty optional pools are skipped without rejecting the request; the default
@@ -1278,9 +1276,8 @@ features:
     its pool is skipped when absent or empty.
   - V3Router07OpaqueTargetHitOnce carries request route facts to Target as route/pool
     selection signals; route selection is not model capability filtering.
-  - 'Target hard capability_mismatch is allowed only for capabilities the selected
-    model/provider may genuinely lack: web_search/search and multimodal/vision.'
-  - After genuine web_search/search and multimodal/vision capability validation, Target10
+  - Target hard capability_mismatch remains available for declared multimodal or vision requirements.
+  - After multimodal and vision capability validation, Target10
     preserves configured candidate order among candidates within their declared context
     window; an omitted max_context_tokens compiles to the documented 200000-token default,
     and a candidate whose max_context_tokens is below request_input_tokens is marked
@@ -1392,9 +1389,8 @@ features:
   - Route group and forwarder expansion belongs to the config Manifest helper; Server
     only calls the helper and projects JSON, and must not interpret route targets
     directly.
-  - input_modalities, supports_image_detail_original, supports_search_tool, and web_search_tool_type
-    derive from manifest model capabilities when a provider declares the visible/canonical
-    model id.
+  - input_modalities and supports_image_detail_original derive from manifest model capabilities.
+    supports_search_tool is false and web_search_tool_type retains the catalog's text default for client compatibility.
   - gpt-5.6-* model ids and aliases must not be exposed through /v1/models until the
     gpt-5.6 client surface is explicitly enabled.
   - gpt-5.5 must not publish tool_mode=code_mode_only or use_responses_lite=true;
@@ -2776,6 +2772,10 @@ features:
   - Control state must arrive through typed side-channel facts; payload cannot rebuild it.
   - 'Source status is not runtime closeout: install, aggregate restart, and exact positive/reverse live replay remain required before delivery.'
 - feature_id: v3.protocol_conversion_field_parity
+  hosted_search_retirement:
+    requirement: routecodex-v3-no-rcc-servertool
+    scope: Provider-native search payload and paired history follow normal protocol rules. RouteCodex does not advertise, classify, dispatch, or synthesize Hosted Search. Unmappable requests use the existing scoped projection-drop path.
+    public_consumer: native_responses_payload_survives_without_rcc_search_capability
   agent_message_contract: Only decoded native agent_message creates responses_agent_message with complete business fields and source ordinal. Inbound removes caller-origin reserved projection keys before history merge, including messages-only input. Responses Outbound restores native items and interleaved tool order using the existing ordered native-item run; unrelated generated history is not sorted.
   terminal_fidelity:
     issue: 0e129d0
@@ -2934,7 +2934,7 @@ features:
   - unsupported_client_metadata_paths
   - validate_openai_metadata
   - project_openai_chat_reasoning_summary_policy
-  - project_openai_chat_provider_tools_for_web_search_mode_recording
+  - project_openai_chat_provider_tools_with_drops
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07
   - execute_v3_responses_relay_runtime_inner
   - apply_v3_response_cipher_policy
@@ -2961,7 +2961,7 @@ features:
   - anthropic_wire_consumes_reasoning_summary_policy_as_local_response_hint
   - anthropic_projection_context_consumes_reasoning_summary_policy_for_response_shape
   - responses_relay_anthropic_provider_restores_response_metadata_without_wire_leak
-  - openai_chat_wire_projects_responses_web_search_tool_to_options
+  - openai_chat_wire_omits_retired_hosted_search_with_drop_record
   - responses_relay_anthropic_provider_json_preserves_thinking_to_responses_reasoning
   - anthropic_responses_field_parity_request_matrix
   - anthropic_responses_field_parity_response_matrix

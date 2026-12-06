@@ -639,10 +639,6 @@ fn project_responses_direct_standard_request(
             let (wire_body, mut projection_drops) =
                 crate::hub_v1::build_v3_openai_responses_standard_request_for_selected_target_with_drops(
                     &request_body,
-                    candidate
-                        .model_capabilities
-                        .iter()
-                        .any(|capability| capability == "web_search"),
                 )
                 .map_err(|error| {
                     raise_v3_source_via_err01(
@@ -675,13 +671,6 @@ fn project_responses_direct_standard_request(
                 )
                 .map(|(_, source)| source)
             })?;
-        crate::hub_v1::project_openai_responses_hosted_web_search_for_selected_target(
-            &mut request_body,
-            candidate
-                .model_capabilities
-                .iter()
-                .any(|capability| capability == "web_search"),
-        );
     }
     let direct_request_protocol = match provider_protocol {
         crate::hub_v1::V3HubProviderWireProtocol::Responses => V3DirectRequestProtocol::Responses,
@@ -1008,33 +997,11 @@ fn project_chat_direct_standard_request(
         )
         .map(|(_, source)| source)
     })?;
-    let hosted_web_search_declared = request_body
-        .get("tools")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|tools| {
-            tools.iter().any(|tool| {
-                matches!(
-                    tool.get("type").and_then(serde_json::Value::as_str),
-                    Some("web_search" | "web_search_preview" | "web_search_20250305")
-                )
-            })
-        });
-    let projected = if hosted_web_search_declared {
-        crate::hub_v1::build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
-            &request_body,
-            candidate.web_search_execution_mode,
-            candidate
-                .model_capabilities
-                .iter()
-                .any(|capability| capability == "web_search"),
-            drop_context,
-        )
-    } else {
+    let projected =
         crate::hub_v1::build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &request_body,
             drop_context,
-        )
-    };
+        );
     let (wire_body, mut projection_drops) = projected.map_err(|error| {
         raise_v3_source_via_err01(
             V3ErrorSourceKind::RuntimeFailure,

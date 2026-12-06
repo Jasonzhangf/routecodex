@@ -324,9 +324,7 @@ fn hosted_search_declaration_does_not_route_tool_result_continuation() {
 
 #[test]
 fn client_function_tool_named_web_search_stays_tools_only_with_manifest() {
-    // 客户端本地 function 工具 web_search 依然不是 hosted 声明：只有标准
-    // hosted 形状（type=web_search / web_search_preview / web_search_20250305）
-    // 才贡献 hosted web_search 能力。
+    // 旧配置仍可以读取，名称相同的客户端工具继续进入普通工具面。
     let manifest = hosted_websearch_manifest_for_routing_facts();
     let request = serde_json::json!({
         "model": "MiniMax-M3",
@@ -878,143 +876,6 @@ fn v3_routing_facts_ignore_stringified_tool_surface_text() {
 }
 
 #[test]
-fn v3_routing_facts_canonical_web_search_tool_declaration_contributes_capability() {
-    // canonical（responses → chat）的 tools 数组含标准 `{"type":"web_search"}`
-    // 声明（responses web_search item 转换形状）时必须产生 hosted web_search
-    // 能力——真实路由的 facts 在 canonical 上构建（kernel/foundation 传 req04
-    // 的 canonical payload），仅检测原始 input part 或 function/custom
-    // websearch 名都会漏检 → web_search pool 不命中、落 default（真实故障 20260808）。
-    let manifest = hosted_websearch_manifest_for_routing_facts();
-    let request = json!({
-        "model": "MiniMax-M3",
-        "messages": [{"role": "user", "content": "search routecodex"}],
-        "tools": [{"type": "web_search"}]
-    });
-    let facts = build_v3_router_request_facts_for_entry_with_control(
-        &request,
-        "responses",
-        TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        false,
-        Some(&manifest),
-    );
-    assert!(
-        facts.capabilities.contains("web_search"),
-        "canonical web_search tool declaration must contribute web_search capability: {:?}",
-        facts.capabilities
-    );
-}
-
-#[test]
-fn v3_routing_facts_anthropic_hosted_web_search_20250305_declaration_contributes_capability() {
-    // anthropic hosted server tool 风格声明（`{"type":"web_search_20250305",
-    // "name":"web_search"}`，MiniMax/Anthropic hosted web_search）与 responses
-    // 标准 `{"type":"web_search"}` 是两种 web search capability 形状，都必须
-    // 贡献 web_search 路由能力（声明决定路由）——否则 anthropic 入口的 hosted
-    // web_search 声明不命中 web_search 池、落 default（真实故障风险）。
-    let manifest = hosted_websearch_manifest_for_routing_facts();
-    let request = json!({
-        "model": "MiniMax-M3",
-        "messages": [{"role": "user", "content": "search routecodex"}],
-        "tools": [{"type": "web_search_20250305", "name": "web_search"}]
-    });
-    let facts = build_v3_router_request_facts_for_entry_with_control(
-        &request,
-        "responses",
-        TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        false,
-        Some(&manifest),
-    );
-    assert!(
-            facts.capabilities.contains("web_search"),
-            "anthropic hosted web_search_20250305 declaration must contribute web_search capability: {:?}",
-            facts.capabilities
-        );
-}
-
-#[test]
-fn v3_routing_facts_canonical_web_search_declaration_contributes_for_any_model() {
-    // provider 原生 hosted web_search 声明与请求 model 无关，只要最新消息
-    // 是用户消息就贡献 web_search 路由能力；RCC 不再执行本地搜索。
-    let manifest = hosted_websearch_manifest_for_routing_facts();
-    let request = json!({
-        "model": "gpt-5.5",
-        "messages": [{"role": "user", "content": "continue"}],
-        "tools": [{"type": "web_search"}]
-    });
-    let facts = build_v3_router_request_facts_for_entry_with_control(
-        &request,
-        "responses",
-        TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-        false,
-        Some(&manifest),
-    );
-    assert!(
-        facts.capabilities.contains("web_search"),
-        "hosted web_search declaration must contribute for any model: {:?}",
-        facts.capabilities
-    );
-}
-
-fn hosted_websearch_manifest_for_routing_facts() -> routecodex_v3_config::V3Config05ManifestPublished
-{
-    compile_v3_config_05_manifest(
-            parse_v3_config_02_authoring(
-                r#"
-version = 3
-[servers.controlled]
-bind = "127.0.0.1"
-port = 1
-routing_group = "controlled"
-[providers.mm]
-type = "anthropic"
-base_url = "https://api.minimaxi.com/anthropic"
-default_model = "MiniMax-M3"
-auth = { type = "api_key", entries = [{ alias = "key1", env = "MM_KEY" }] }
-[providers.mm.models.MiniMax-M3]
-wire_name = "MiniMax-M3"
-capabilities = ["text", "tools", "web_search"]
-web_search_execution_mode = "native_remote_search_tool_mix"
-[route_groups.controlled.pools.web_search]
-selection = { strategy = "priority" }
-match = { precedence = 20, required_capabilities = ["web_search"] }
-targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
-[route_groups.controlled.pools.default]
-selection = { strategy = "priority" }
-targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
-"#,
-            )
-            .unwrap(),
-        )
-        .unwrap()
-}
-
-#[test]
-fn v3_routing_facts_current_turn_web_search_input_part_contributes_capability() {
-    // 当前轮显式 web_search part（Responses input 数组）必须产生 web_search
-    // 能力（否则 web_search pool 不命中、落 default——真实故障 20260808）。
-    let request = json!({
-        "model": "MiniMax-M3",
-        "input": [
-            {
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": "search routecodex"}, {"type": "web_search", "query": "routecodex"}]
-            }
-        ]
-    });
-    let facts = build_v3_router_request_facts_for_entry(
-        &request,
-        "responses",
-        TEST_LONGCONTEXT_THRESHOLD_TOKENS,
-    );
-    assert!(
-        facts.capabilities.contains("web_search"),
-        "responses input web_search part must contribute web_search capability: {:?}",
-        facts.capabilities
-    );
-}
-
-#[test]
 fn v3_routing_facts_classify_actual_current_turn_tools() {
     let classify = |name: &str, arguments: serde_json::Value| {
         let request = json!({
@@ -1059,6 +920,33 @@ fn v3_routing_facts_classify_actual_current_turn_tools() {
     assert_eq!(web.route_classification.route_name, "default");
     assert_eq!(web.route_classification.candidates, ["default"]);
     assert!(!web.capabilities.contains("web_search"));
+}
+
+fn hosted_websearch_manifest_for_routing_facts() -> routecodex_v3_config::V3Config05ManifestPublished
+{
+    let config = r#"
+version = 3
+[servers.controlled]
+bind = "127.0.0.1"
+port = 1
+routing_group = "controlled"
+[providers.mm]
+type = "anthropic"
+base_url = "https://provider.invalid/anthropic"
+default_model = "MiniMax-M3"
+auth = { type = "api_key", entries = [{ alias = "key1", env = "MM_KEY" }] }
+[providers.mm.models.MiniMax-M3]
+capabilities = ["text", "tools", "web_search"]
+web_search_execution_mode = "native_remote_search_tool_mix"
+[route_groups.controlled.pools.web_search]
+selection = { strategy = "priority" }
+match = { precedence = 20, required_capabilities = ["web_search"] }
+targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
+[route_groups.controlled.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "provider_model", provider = "mm", model = "MiniMax-M3", key = "key1", priority = 1 }]
+"#;
+    compile_v3_config_05_manifest(parse_v3_config_02_authoring(config).unwrap()).unwrap()
 }
 
 #[test]

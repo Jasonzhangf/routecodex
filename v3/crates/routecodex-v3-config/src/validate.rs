@@ -38,7 +38,6 @@ pub(crate) fn build_resource_registry(
     let compiled_providers =
         compile_providers(authoring.providers, &providers_using_default_model)?;
     let providers = compiled_providers.providers;
-    validate_cross_provider_model_web_search_mode_uniqueness(&providers)?;
     let provider_error_action_policies = compiled_providers.provider_error_action_policies;
     let forwarders = compile_forwarders(authoring.forwarders, &providers)?;
     crate::validate_relations::validate_client_aliases(&providers, &forwarders)?;
@@ -937,14 +936,14 @@ fn compile_models(
             .is_metadata_center_local_search()
         {
             return Err(validation(format!(
-                "provider {provider_id} model {id} web_search_execution_mode = {} is no longer supported; RouteCodex has no local search backend and executes no search itself. Provider-owned hosted web_search stays available via web_search_execution_mode = native_remote_search_tool_mix or native_remote_search_search_only.",
+                "provider {provider_id} model {id} web_search_execution_mode = {} is no longer supported; RouteCodex has no local search backend.",
                 model.web_search_execution_mode.as_str()
             )));
         }
         if let Some(binding) = model.web_search_backend.as_deref() {
             if !binding.trim().is_empty() {
                 return Err(validation(format!(
-                    "provider {provider_id} model {id} declares web_search_backend = {binding}, which is no longer supported; RouteCodex has no local search backend. Remove web_search_backend and keep provider-owned hosted web_search."
+                    "provider {provider_id} model {id} declares web_search_backend = {binding}, which is no longer supported; RouteCodex has no local search backend. Remove web_search_backend."
                 )));
             }
         }
@@ -979,30 +978,6 @@ fn compile_models(
         );
     }
     Ok(models)
-}
-
-fn validate_cross_provider_model_web_search_mode_uniqueness(
-    providers: &BTreeMap<String, V3ProviderManifest>,
-) -> Result<(), V3ConfigError> {
-    let mut model_modes: BTreeMap<String, (V3WebSearchExecutionMode, &str)> = BTreeMap::new();
-    for (provider_id, provider) in providers {
-        for (model_id, model) in &provider.models {
-            if let Some((existing_mode, existing_provider)) = model_modes.get(model_id) {
-                if existing_mode != &model.web_search_execution_mode {
-                    return Err(validation(format!(
-                        "model {model_id} is declared by providers {existing_provider} and {provider_id} with conflicting web_search_execution_mode ({:?} vs {:?}); the same model name must resolve to the same execution mode",
-                        existing_mode, model.web_search_execution_mode
-                    )));
-                }
-            } else {
-                model_modes.insert(
-                    model_id.clone(),
-                    (model.web_search_execution_mode, provider_id),
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 fn compile_forwarders(

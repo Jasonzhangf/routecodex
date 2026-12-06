@@ -218,7 +218,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
     Ok((
         client_payload,
         super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
-            tool_calls,
+            has_tool_calls: !tool_calls.is_empty(),
             has_source_summary,
         },
     ))

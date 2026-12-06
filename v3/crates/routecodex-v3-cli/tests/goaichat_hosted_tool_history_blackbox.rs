@@ -84,6 +84,7 @@ impl Drop for TestHomeGuard {
 #[derive(Clone)]
 struct Gateway {
     strict: bool,
+    native_declaration: bool,
     captures: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -95,12 +96,22 @@ async fn provider(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     state.captures.lock().await.push(body.clone());
-    let hosted = body["tools"]
-        .as_array()
-        .unwrap()
+    let tools = body["tools"].as_array().unwrap();
+    let hosted: Vec<&Value> = tools
         .iter()
-        .find(|tool| tool["type"] == "web_search_20250305")
-        .expect("hosted declaration must survive projection");
+        .filter(|tool| {
+            tool["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("web_search"))
+                || tool["name"] == "web_search"
+        })
+        .collect();
+    let expected_hosted = json!({"type":"web_search_20250305","name":"web_search"});
+    let declaration_matches = if state.native_declaration {
+        hosted == vec![&expected_hosted]
+    } else {
+        hosted.is_empty()
+    };
     let blocks: Vec<&Value> = body["messages"]
         .as_array()
         .unwrap()
@@ -109,14 +120,14 @@ async fn provider(
         .collect();
     let historical_call = blocks.iter().any(|block| block["type"] == "tool_use");
     // These clients declare ordinary tools without private extensions. The
-    // hosted adjustment must not add a second protocol shape to those tools.
+    // projection must not add a second protocol shape to those tools.
     let mixed_native = body["tools"].as_array().unwrap().iter().any(|tool| {
         tool.get("input_schema").is_some()
             && (tool.get("type").is_some() || tool.get("function").is_some())
     });
-    if state.strict
-        && historical_call
-        && (hosted["function"] == json!({"name":"web_search","parameters":{}}) || mixed_native)
+    if !declaration_matches
+        || tools.len() != 379 + usize::from(state.native_declaration)
+        || (state.strict && historical_call && mixed_native)
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -430,23 +441,32 @@ async fn run_round_trip(endpoint: &str, stream: bool, profile: &str, strict: boo
         .route("/v1/messages", post(provider))
         .with_state(Gateway {
             strict,
+            native_declaration: endpoint == "/v1/messages",
             captures: captures.clone(),
         });
     let peer = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let handle = spawn_v3_server_aggregate(manifest(free_port(), &upstream, profile))
-        .await
-        .unwrap();
+    let handle = match spawn_v3_server_aggregate(manifest(free_port(), &upstream, profile)).await {
+        Ok(handle) => handle,
+        Err(error) => {
+            peer.abort();
+            let _ = peer.await;
+            panic!("aggregate fixture failed to start: {error:?}");
+        }
+    };
     let url = format!("http://{}{endpoint}", handle.listeners[0].addr);
+    let endpoint = endpoint.to_owned();
+    let profile = profile.to_owned();
+    // Keep teardown outside the assertion task so every red path releases the
+    // aggregate server and its dynamic external peer before propagating failure.
+    let result = tokio::spawn(async move {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
-    let mut payload = request(endpoint, stream);
+    let mut payload = request(&endpoint, stream);
     let first = client.post(&url).json(&payload).send().await;
     // Always release the server on a red run, before making assertions.
     if first.is_err() {
-        handle.shutdown().await;
-        peer.abort();
         panic!("first provider attempt must accept hosted tools with history: {first:?}; captures={:?}", captures.lock().await);
     }
     let first = first.unwrap();
@@ -466,7 +486,7 @@ async fn run_round_trip(endpoint: &str, stream: bool, profile: &str, strict: boo
     } else {
         serde_json::from_str(&wire).unwrap()
     };
-    let (name, id, arguments) = match endpoint {
+    let (name, id, arguments) = match endpoint.as_str() {
         "/v1/responses" => {
             let call = response["output"]
                 .as_array()
@@ -511,7 +531,7 @@ async fn run_round_trip(endpoint: &str, stream: bool, profile: &str, strict: boo
     let executed = arguments["value"].as_i64().unwrap() + 1;
     let receipt = format!("EXECUTED:{executed}");
     payload["stream"] = json!(false);
-    match endpoint {
+    match endpoint.as_str() {
         "/v1/responses" => {
             let input = payload["input"].as_array_mut().unwrap();
             input.extend(response["output"].as_array().unwrap().iter().cloned());
@@ -532,8 +552,6 @@ async fn run_round_trip(endpoint: &str, stream: bool, profile: &str, strict: boo
     let final_response = client.post(&url).json(&payload).send().await.unwrap();
     assert_eq!(final_response.status(), StatusCode::OK);
     let final_wire = final_response.text().await.unwrap();
-    handle.shutdown().await;
-    peer.abort();
     assert!(final_wire.contains("receipt accepted:42"), "{final_wire}");
     let captures = captures.lock().await;
     assert_eq!(
@@ -543,18 +561,16 @@ async fn run_round_trip(endpoint: &str, stream: bool, profile: &str, strict: boo
     );
     for capture in captures.iter() {
         assert_eq!(capture["model"], "glm-5.3");
-        let hosted = capture["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|tool| tool["type"] == "web_search_20250305")
-            .unwrap();
-        assert_eq!(hosted["name"], "web_search");
-        assert!(
-            hosted.get("function").is_none(),
-            "native hosted declaration gained a synthetic function envelope"
-        );
-        assert_eq!(capture["tools"].as_array().unwrap().len(), 380);
+        let tools = capture["tools"].as_array().unwrap();
+        let hosted: Vec<&Value> = tools.iter().filter(|tool|
+            tool["type"].as_str().is_some_and(|kind| kind.starts_with("web_search"))
+                || tool["name"] == "web_search").collect();
+        if endpoint == "/v1/messages" {
+            assert_eq!(hosted, vec![&json!({"type":"web_search_20250305","name":"web_search"})]);
+        } else {
+            assert!(hosted.is_empty(), "cross-protocol search declaration must be omitted: {hosted:?}");
+        }
+        assert_eq!(tools.len(), 379 + usize::from(endpoint == "/v1/messages"));
         for tool in capture["tools"]
             .as_array()
             .unwrap()
@@ -627,6 +643,11 @@ async fn run_round_trip(endpoint: &str, stream: bool, profile: &str, strict: boo
             && block["content"].to_string().contains("STDIN_COMPLETED")));
     }
     eprintln!("{endpoint} stream={stream} profile={profile}: attempts=2 execution={receipt} followup=accepted");
+    }).await;
+    handle.shutdown().await;
+    peer.abort();
+    let _ = peer.await;
+    result.unwrap();
 }
 
 // Stable IDs; the mapped provider-compat gate executes this real HTTP suite.
