@@ -1,0 +1,351 @@
+//! Route-level session/conversation cache affinity control.
+//!
+//! Control-plane only: never reads or mutates business payloads, never promotes
+//! a lower-priority tier, and never overrides provider health or active-key
+//! hold rules. Callers supply already-eligible identities from the single
+//! highest available bucket.
+use crate::V3ActiveKeyIdentity;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const DEFAULT_ROUTE_AFFINITY_TTL_MS: u64 = 30 * 60 * 1_000;
+pub const DEFAULT_ROUTE_AFFINITY_MAX_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum V3RouteAffinityMode {
+    Off,
+    Pool,
+    #[default]
+    SessionCrossPool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3RouteAffinityConfig {
+    pub mode: V3RouteAffinityMode,
+    pub ttl_ms: u64,
+    pub max_entries: usize,
+}
+
+impl Default for V3RouteAffinityConfig {
+    fn default() -> Self {
+        Self {
+            mode: V3RouteAffinityMode::SessionCrossPool,
+            ttl_ms: DEFAULT_ROUTE_AFFINITY_TTL_MS,
+            max_entries: DEFAULT_ROUTE_AFFINITY_MAX_ENTRIES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3RouteAffinityDecision {
+    PoolHit,
+    CrossPoolHit,
+    HrwAssigned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PoolAffinityKey {
+    listener_id: String,
+    routing_group_id: String,
+    pool_id: String,
+    session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SessionAffinityKey {
+    listener_id: String,
+    routing_group_id: String,
+    session_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AffinityEntry {
+    identity: V3ActiveKeyIdentity,
+    last_success_ms: u64,
+    used_tick: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct V3RouteAffinityStore {
+    config: V3RouteAffinityConfig,
+    tick: u64,
+    pool_bindings: BTreeMap<PoolAffinityKey, AffinityEntry>,
+    session_last_success: BTreeMap<SessionAffinityKey, AffinityEntry>,
+}
+
+impl V3RouteAffinityStore {
+    pub(crate) fn new(config: V3RouteAffinityConfig) -> Self {
+        Self {
+            config,
+            tick: 0,
+            pool_bindings: BTreeMap::new(),
+            session_last_success: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.config.mode != V3RouteAffinityMode::Off
+    }
+
+    /// Look up a live, non-expired sticky identity inside `eligible`.
+    /// First checks pool-scoped binding; if absent or unavailable and mode is
+    /// `SessionCrossPool`, checks the session's most recent accepted identity
+    /// so `thinking -> coding -> tools -> default` transitions preserve KV cache.
+    pub(crate) fn choose_preferred(
+        &mut self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        now_ms: u64,
+    ) -> Option<(V3ActiveKeyIdentity, V3RouteAffinityDecision)> {
+        if self.config.mode == V3RouteAffinityMode::Off || session_id.trim().is_empty() {
+            return None;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let ttl_ms = self.config.ttl_ms;
+
+        let pool_key = PoolAffinityKey {
+            listener_id: listener_id.to_owned(),
+            routing_group_id: routing_group_id.to_owned(),
+            pool_id: pool_id.to_owned(),
+            session_id: session_id.to_owned(),
+        };
+        if let Some(entry) = self.pool_bindings.get_mut(&pool_key) {
+            if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
+                if eligible.contains(&entry.identity) {
+                    entry.used_tick = tick;
+                    return Some((entry.identity.clone(), V3RouteAffinityDecision::PoolHit));
+                }
+            } else {
+                self.pool_bindings.remove(&pool_key);
+            }
+        }
+
+        if self.config.mode == V3RouteAffinityMode::SessionCrossPool {
+            let session_key = SessionAffinityKey {
+                listener_id: listener_id.to_owned(),
+                routing_group_id: routing_group_id.to_owned(),
+                session_id: session_id.to_owned(),
+            };
+            if let Some(entry) = self.session_last_success.get_mut(&session_key) {
+                if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
+                    if eligible.contains(&entry.identity) {
+                        entry.used_tick = tick;
+                        return Some((
+                            entry.identity.clone(),
+                            V3RouteAffinityDecision::CrossPoolHit,
+                        ));
+                    }
+                } else {
+                    self.session_last_success.remove(&session_key);
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Record a binding only after accepted business success.
+    pub(crate) fn record_success(
+        &mut self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        identity: &V3ActiveKeyIdentity,
+        now_ms: u64,
+    ) {
+        if self.config.mode == V3RouteAffinityMode::Off || session_id.trim().is_empty() {
+            return;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = AffinityEntry {
+            identity: identity.clone(),
+            last_success_ms: now_ms,
+            used_tick: tick,
+        };
+        let pool_key = PoolAffinityKey {
+            listener_id: listener_id.to_owned(),
+            routing_group_id: routing_group_id.to_owned(),
+            pool_id: pool_id.to_owned(),
+            session_id: session_id.to_owned(),
+        };
+        self.pool_bindings.insert(pool_key, entry.clone());
+        evict_if_over_capacity(&mut self.pool_bindings, self.config.max_entries);
+
+        if self.config.mode == V3RouteAffinityMode::SessionCrossPool {
+            let session_key = SessionAffinityKey {
+                listener_id: listener_id.to_owned(),
+                routing_group_id: routing_group_id.to_owned(),
+                session_id: session_id.to_owned(),
+            };
+            self.session_last_success.insert(session_key, entry);
+            evict_if_over_capacity(&mut self.session_last_success, self.config.max_entries);
+        }
+    }
+}
+
+/// Weighted Rendezvous Hashing (HRW) over `(session_id, complete_identity)`.
+///
+/// Properties:
+/// - Order-invariant: immune to key/target slice rotation.
+/// - Cold-start deterministic: identical sessions land on the same candidate
+///   even after restart or before the first response commits.
+/// - Proportional to `effective_weight_milli`: P(i wins) = w_i / sum(w).
+/// - Minimal disruption: when one candidate enters cooldown, only sessions
+///   assigned to that candidate migrate.
+pub(crate) fn choose_hrw_weighted(
+    session_id: &str,
+    candidates: &[(V3ActiveKeyIdentity, u64)],
+) -> usize {
+    debug_assert!(!candidates.is_empty());
+    let mut best_index = 0usize;
+    let mut best_score = f64::NEG_INFINITY;
+    for (index, (identity, weight_milli)) in candidates.iter().enumerate() {
+        let weight = (*weight_milli).max(1) as f64;
+        let hash = hrw_hash(session_id, identity);
+        // Map 53 bits uniformly into (0, 1) so -ln(u) is strictly positive and finite.
+        let uniform = (((hash >> 11) as f64) + 0.5) / ((1u64 << 53) as f64);
+        let score = weight / (-uniform.ln());
+        let wins = if score > best_score {
+            true
+        } else if (score - best_score).abs() == 0.0 {
+            identity < &candidates[best_index].0
+        } else {
+            false
+        };
+        if wins {
+            best_score = score;
+            best_index = index;
+        }
+    }
+    best_index
+}
+
+fn is_expired(last_success_ms: u64, now_ms: u64, ttl_ms: u64) -> bool {
+    ttl_ms > 0 && now_ms.saturating_sub(last_success_ms) > ttl_ms
+}
+
+fn evict_if_over_capacity<K: Ord + Clone>(
+    map: &mut BTreeMap<K, AffinityEntry>,
+    max_entries: usize,
+) {
+    let limit = max_entries.max(1);
+    while map.len() > limit {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, entry)| entry.used_tick)
+            .map(|(key, _)| key.clone())
+        {
+            map.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+}
+
+fn hrw_hash(session_id: &str, identity: &V3ActiveKeyIdentity) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for part in [
+        session_id,
+        identity.provider_id.as_str(),
+        identity.interface_id.as_str(),
+        identity.auth_alias.as_str(),
+        identity.model_id.as_str(),
+    ] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    // SplitMix64 finalizer for uniform avalanche across similar session IDs.
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0xbf58476d1ce4e5b9);
+    hash ^= hash >> 27;
+    hash = hash.wrapping_mul(0x94d049bb133111eb);
+    hash ^ (hash >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(provider: &str, key: &str, model: &str) -> V3ActiveKeyIdentity {
+        V3ActiveKeyIdentity {
+            provider_id: provider.to_string(),
+            interface_id: "default".to_string(),
+            model_id: model.to_string(),
+            auth_alias: key.to_string(),
+        }
+    }
+
+    #[test]
+    fn pool_hit_and_cross_pool_carry_over_preserve_exact_provider_key_model() {
+        let mut store = V3RouteAffinityStore::new(V3RouteAffinityConfig::default());
+        let a_k1 = id("xingchiapi", "k1", "gpt-6.1-sol");
+        let a_k2 = id("xingchiapi", "k2", "gpt-6.1-sol");
+        let b_k1 = id("goaichat", "k1", "qwen4-max-preview");
+        let c_k1 = id("inxk", "k1", "deepseek-v4.1-flash");
+
+        store.record_success("s1", "g1", "thinking", "sess-1::conv-1", &a_k2, 1_000);
+
+        let thinking_tier = BTreeSet::from([a_k1.clone(), a_k2.clone(), b_k1.clone()]);
+        assert_eq!(
+            store.choose_preferred(
+                "s1",
+                "g1",
+                "thinking",
+                "sess-1::conv-1",
+                &thinking_tier,
+                2_000
+            ),
+            Some((a_k2.clone(), V3RouteAffinityDecision::PoolHit))
+        );
+
+        // Next turn classifies into `tools` pool where `xingchiapi/k2/gpt-6.1-sol` is also in Tier 1.
+        let tools_tier = BTreeSet::from([a_k1.clone(), a_k2.clone(), c_k1.clone()]);
+        assert_eq!(
+            store.choose_preferred("s1", "g1", "tools", "sess-1::conv-1", &tools_tier, 3_000),
+            Some((a_k2.clone(), V3RouteAffinityDecision::CrossPoolHit))
+        );
+    }
+
+    #[test]
+    fn ttl_expiry_clears_stale_affinity_binding() {
+        let mut store = V3RouteAffinityStore::new(V3RouteAffinityConfig {
+            mode: V3RouteAffinityMode::SessionCrossPool,
+            ttl_ms: 5_000,
+            max_entries: 16,
+        });
+        let a = id("a", "k1", "m1");
+        let eligible = BTreeSet::from([a.clone()]);
+        store.record_success("s1", "g1", "default", "conv-ttl", &a, 10_000);
+        assert!(store
+            .choose_preferred("s1", "g1", "default", "conv-ttl", &eligible, 15_000)
+            .is_some());
+        assert_eq!(
+            store.choose_preferred("s1", "g1", "default", "conv-ttl", &eligible, 15_001),
+            None
+        );
+    }
+
+    #[test]
+    fn hrw_weighted_is_order_invariant_and_deterministic() {
+        let a = id("a", "k1", "m1");
+        let b = id("a", "k2", "m1");
+        let c = id("b", "k1", "m2");
+        let forward = vec![(a.clone(), 100), (b.clone(), 100), (c.clone(), 200)];
+        let rotated = vec![(c.clone(), 200), (a.clone(), 100), (b.clone(), 100)];
+        for i in 0..32 {
+            let sid = format!("codex-conv-{i}");
+            let i1 = choose_hrw_weighted(&sid, &forward);
+            let i2 = choose_hrw_weighted(&sid, &rotated);
+            assert_eq!(forward[i1].0, rotated[i2].0);
+        }
+    }
+}

@@ -908,6 +908,28 @@ pub(crate) fn active_key_durability_diagnostic(
     )
 }
 
+pub(crate) fn record_v3_route_affinity_success(
+    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+    failure_session_scope: &V3ProviderFailureSessionScope,
+    selected: &V3Target10ConcreteProviderSelected,
+    now_ms: u64,
+) {
+    let Some(state) = active_keys else {
+        return;
+    };
+    if !failure_session_scope.is_client_session() {
+        return;
+    }
+    state.record_route_affinity_success(
+        failure_session_scope.server_id(),
+        &selected.route.routing_group_id,
+        &selected.route.pool_id,
+        failure_session_scope.session_id(),
+        &selected.candidate.active_key_identity(),
+        now_ms,
+    );
+}
+
 pub(crate) fn select_v3_target_with_session_then_global(
     target: &V3TargetInterpreter,
     mut expanded: V3Target09CandidateSetExpanded,
