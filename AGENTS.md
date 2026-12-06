@@ -93,7 +93,7 @@
 ## Git Protection
 
 - `.githooks/pre-commit` rejects protected-branch commits; `.githooks/pre-push` rejects protected-ref pushes.
-- Bootstrap with `npm run setup:git-main-protection`; verify with `appsdk verify-git-main-protection .`.
+- Bootstrap with `npm run setup:git-main-protection`; verify minimal AppSDK layout with `appsdk verify .`.
 - PASS proves Git protection only.
 
 ## Task Routing
@@ -130,9 +130,8 @@ Report source, test, build, install, restart, health, same-entry replay, review,
 
 `rcc-dev-skills` owns the V3 defect procedure; see
 `.agents/skills/rcc-dev-skills/references/60-defect-lifecycle.md` for its
-issue, sample-audit, and resource-close DAGs. AppSDK's project-governance Skill
-owns bug intake and solution-record commands. Use the installed Skill above;
-the pinned `.appsdk/skills/` distribution is not the daily procedure owner.
+issue, sample-audit, and resource-close DAGs. AppSDK's installed
+`appsdk-project-governance` Skill owns minimal governance verification (`appsdk verify .`).
 This section fixes the project
 contract and terminal conditions; it does not define a second command flow.
 

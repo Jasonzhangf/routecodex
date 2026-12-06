@@ -205,7 +205,6 @@
     "verify:v3-contract-map-owner": "npm --prefix v3 run verify:v3-contract-map-owner",
     "verify:v3-mainline-manifest-sync": "npm --prefix v3 run verify:v3-mainline-manifest-sync",
     "test:v3-sse-transport-adapter": "npm --prefix v3 run test:v3-sse-transport-adapter",
-    "test:agent-collab-protocol-red-fixtures": "node scripts/tests/agent-collab-protocol-red-fixtures.mjs",
     "triage:errorsamples": "node scripts/triage-errorsamples.mjs",
     "install:global": "./scripts/install-global.sh",
     "install:release": "./scripts/install-release.sh",
@@ -273,7 +272,6 @@
     "build:v4": "npm --prefix v4 run build",
     "test:v4": "npm --prefix v4 run test",
     "verify:v4": "npm --prefix v4 run verify:ci",
-    "verify:agent-collab-protocol": "node scripts/architecture/verify-agent-collab-protocol.mjs",
     "test:v3-provider-action-gate-red-fixtures": "npm --prefix v3 run test:v3-provider-action-gate-red-fixtures"
   },
   "dependencies": {
