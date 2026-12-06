@@ -716,6 +716,16 @@ fn upstream_violations(target: Target, body: &Value) -> Vec<String> {
     }
     let declared = declared_wire_names(body);
     let declared_names = declared.values().cloned().collect::<Vec<_>>();
+    if target == Target::Anthropic {
+        for name in &declared_names {
+            if !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            {
+                violations.push(format!("invalid Anthropic function name {name:?}"));
+            }
+        }
+    }
     if let Some(forced) = forced_choice_name(target, body) {
         if !declared_names.contains(&forced) {
             violations.push(format!(
@@ -725,6 +735,15 @@ fn upstream_violations(target: Target, body: &Value) -> Vec<String> {
         }
     }
     for name in history_call_names(body) {
+        if target == Target::Anthropic
+            && name == "math__sum"
+            && request_marker(body).contains("retired Anthropic tool")
+        {
+            if declared_names.contains(&name) {
+                violations.push("a new declaration took the retired tool's wire name".into());
+            }
+            continue;
+        }
         if !declared_names.contains(&name) {
             violations.push(format!(
                 "{} history call {name:?} is not one of the declared wire names {declared_names:?}",
@@ -1501,6 +1520,158 @@ async fn responses_client_reaches_gemini_and_anthropic_namespace_targets() {
         "namespace round trip violations:\n{}",
         violations.join("\n")
     );
+}
+
+#[tokio::test]
+async fn responses_anthropic_dotted_function_round_trips_on_the_first_attempt() {
+    let _guard = TEST_LOCK.lock().await;
+    let _home = TestHomeGuard::new("908e8aa-anthropic-function");
+    let target = Target::Anthropic;
+    let (base_url, mut captures, upstream_shutdown) = spawn_upstream(target).await;
+    let handle = spawn_v3_server_aggregate(manifest(target, test_ports::free_port(), &base_url))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let client = http_client();
+    let mut request = first_turn_request(target);
+    let mut flat = request["tools"][0]["tools"][0].clone();
+    flat["name"] = json!("math.sum");
+    request["tools"][0] = flat;
+    request["tools"].as_array_mut().unwrap().push(json!({
+        "type":"function","name":"math__sum","description":"collision control",
+        "parameters":{"type":"object"}
+    }));
+    request["tools"].as_array_mut().unwrap().push(json!({
+        "type":"namespace","name":"math","tools":[{"type":"function","name":"sum",
+        "description":"namespace control","parameters":{"type":"object"}}]
+    }));
+    request["tool_choice"] = json!({"type":"function","name":"math.sum"});
+
+    for stream in [false, true] {
+        request["stream"] = json!(stream);
+        let (status, text) = send(&client, &endpoint, &request).await.unwrap();
+        let first = capture(&mut captures).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "first Provider attempt: {first}");
+        let wire = &first["body"];
+        let names = declared_wire_names(wire);
+        let alias = &names[FUNCTION_DESCRIPTION];
+        assert_eq!(names["collision control"], "math__sum");
+        assert_ne!(alias, "math__sum");
+        let namespaced = &names["namespace control"];
+        assert_ne!(namespaced, alias);
+        assert_ne!(namespaced, "math__sum");
+        assert_eq!(forced_choice_name(target, wire).as_ref(), Some(alias));
+        let declaration = wire["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == *alias)
+            .unwrap();
+        assert_eq!(
+            declaration["input_schema"],
+            request["tools"][0]["parameters"]
+        );
+        assert!(captures.try_recv().is_err(), "one upstream attempt");
+
+        let body = if stream {
+            sse_events(&text)
+                .into_iter()
+                .find(|event| event["type"] == "response.completed")
+                .expect("completed tool call")["response"]
+                .clone()
+        } else {
+            parsed(status, &text).unwrap()
+        };
+        let items = output_items(&body).unwrap();
+        let call = item(&items, "function_call").unwrap();
+        assert_eq!(call["name"], "math.sum");
+        assert!(call["namespace"].is_null());
+        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        let result = args["left"].as_i64().unwrap() + args["right"].as_i64().unwrap();
+        assert_eq!(result, 42);
+
+        let mut followup = request.clone();
+        followup["stream"] = json!(false);
+        followup["tool_choice"] = json!("auto");
+        let input = followup["input"].as_array_mut().unwrap();
+        input.extend([
+            call.clone(),
+            json!({"type":"function_call_output","call_id":call["call_id"],"output":result.to_string()}),
+        ]);
+        if let Some(custom) = item(&items, "custom_tool_call") {
+            input.extend([
+                custom.clone(),
+                json!({"type":"custom_tool_call_output","call_id":custom["call_id"],"output":execute_consumer(custom)}),
+            ]);
+        }
+        let (status, text) = send(&client, &endpoint, &followup).await.unwrap();
+        let second = capture(&mut captures).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "paired Provider attempt: {second}");
+        assert!(text.contains("namespace follow up"), "{text}");
+        let blocks = a3511df_blocks(&second["body"]);
+        let paired: Vec<_> = blocks
+            .into_iter()
+            .filter(|block| {
+                block["id"] == call["call_id"] || block["tool_use_id"] == call["call_id"]
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            paired,
+            [
+                json!({"type":"tool_use","name":alias,"id":call["call_id"],"input":args}),
+                json!({"type":"tool_result","tool_use_id":call["call_id"],"content":"42"}),
+            ]
+        );
+        assert!(captures.try_recv().is_err(), "one follow-up attempt");
+    }
+
+    request["stream"] = json!(false);
+    let mut untyped = request.clone();
+    let untyped_tools = untyped["tools"].as_array_mut().unwrap();
+    untyped_tools.truncate(3);
+    untyped_tools[2].as_object_mut().unwrap().remove("type");
+    let (status, _) = send(&client, &endpoint, &untyped).await.unwrap();
+    let untyped_wire = capture(&mut captures).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{untyped_wire}");
+    let names = declared_wire_names(&untyped_wire["body"]);
+    assert_eq!(names["collision control"], "math__sum");
+    assert_ne!(names[FUNCTION_DESCRIPTION], "math__sum");
+    assert!(
+        captures.try_recv().is_err(),
+        "one untyped-declaration attempt"
+    );
+
+    request["tools"].as_array_mut().unwrap().truncate(2);
+    let mut wrong_kind = request.clone();
+    wrong_kind["tool_choice"] = json!({"type":"custom","name":"math.sum"});
+    let (status, _) = send(&client, &endpoint, &wrong_kind).await.unwrap();
+    let mismatch = capture(&mut captures).await.unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{mismatch}");
+    assert_eq!(mismatch["body"]["tool_choice"]["name"], "math.sum");
+    while let Ok(mismatch) = captures.try_recv() {
+        assert_eq!(mismatch["body"]["tool_choice"]["name"], "math.sum");
+    }
+
+    request["input"] = json!([
+        {"role":"user","content":"retired Anthropic tool"},
+        {"type":"function_call","name":"math__sum","call_id":"toolu_retired","arguments":"{}"},
+        {"type":"function_call_output","call_id":"toolu_retired","output":"old result"},
+    ]);
+    let (status, text) = send(&client, &endpoint, &request).await.unwrap();
+    let retired = capture(&mut captures).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{retired}");
+    assert!(text.contains("namespace follow up"), "{text}");
+    assert_eq!(history_call_names(&retired["body"]), ["math__sum"]);
+    let retired_names = declared_wire_names(&retired["body"]);
+    assert_ne!(retired_names[FUNCTION_DESCRIPTION], "math__sum");
+    assert_eq!(
+        forced_choice_name(target, &retired["body"]).as_ref(),
+        Some(&retired_names[FUNCTION_DESCRIPTION])
+    );
+    assert!(captures.try_recv().is_err(), "one retired-name attempt");
+    handle.shutdown().await;
+    upstream_shutdown.send(()).unwrap();
 }
 
 fn a3511df_additional_tools_request() -> Value {

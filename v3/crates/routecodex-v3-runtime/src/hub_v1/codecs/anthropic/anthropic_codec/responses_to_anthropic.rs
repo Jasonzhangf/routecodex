@@ -5,6 +5,7 @@ use super::reasoning_projection::{
     project_v3_responses_reasoning_item_as_anthropic_content,
 };
 use super::*;
+use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
 
 pub(super) fn responses_system_as_anthropic_system(value: &Value) -> Option<String> {
     match value {
@@ -773,21 +774,19 @@ pub(super) fn responses_tools_for_anthropic_wire(
     object: &Map<String, Value>,
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let mut drops = Vec::new();
-    responses_tools_for_anthropic_wire_with_drops(object, &mut drops)
+    let registry =
+        NamespaceToolIdentityRegistry::from_request(&Value::Object(object.clone()), "anthropic")
+            .map_err(|reason| V3AnthropicCodecError::AmbiguousToolDispatch { reason })?;
+    responses_tools_for_anthropic_wire_with_drops(object, &registry, &mut drops)
 }
 
 pub(super) fn responses_tools_for_anthropic_wire_with_drops(
     object: &Map<String, Value>,
+    registry: &NamespaceToolIdentityRegistry,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let mut output = Vec::new();
     let mut tool_indexes = HashMap::new();
-    let registry =
-        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
-            &Value::Object(object.clone()),
-            "anthropic",
-        )
-        .map_err(|reason| V3AnthropicCodecError::AmbiguousToolDispatch { reason })?;
     let tools = registry
         .project_tools(
             "openai-responses",
