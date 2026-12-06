@@ -71,9 +71,11 @@ pub(crate) fn project_v3_anthropic_client_sse_stream_with_budget(
                 .map_err(V3RelayCoreError::ResponseGovernance)?;
             Ok((client_response, stream))
         },
-        |reason| V3RelayCoreError::ResponseGovernance(
-            V3HubRelayResponseError::ClientFrameFailed { reason },
-        ),
+        |reason| {
+            V3RelayCoreError::ResponseGovernance(V3HubRelayResponseError::ClientFrameFailed {
+                reason,
+            })
+        },
     )
 }
 
@@ -101,13 +103,14 @@ fn frame_v3_anthropic_client_sse(
             "typed V3 Anthropic Relay SSE projection is missing the final message_stop terminal",
         ));
     }
-    let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(budget)
-        .map_err(store_error)?;
+    let mut committed =
+        crate::nodes::V3CommittedClientSseBuilder::with_budget(budget).map_err(store_error)?;
     for event in events {
         committed
-            .push(build_v3_anthropic_client_sse_event_chunk(event).map_err(|reason| {
-                V3HubRelayResponseError::ClientFrameFailed { reason }
-            })?)
+            .push(
+                build_v3_anthropic_client_sse_event_chunk(event)
+                    .map_err(|reason| V3HubRelayResponseError::ClientFrameFailed { reason })?,
+            )
             .map_err(store_error)?;
         if event.get("event").and_then(Value::as_str) == Some("message_stop") {
             committed
@@ -409,13 +412,14 @@ fn provider_failure_output(
     provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3AnthropicRelayRuntimeOutput {
     if let Some(fault) = failure.error_operator_fault {
+        let terminal_disposition =
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                failure.terminal_disposition,
+                None,
+            );
         return V3AnthropicRelayRuntimeOutput {
             status: 599,
-            terminal_disposition: Some(
-                failure
-                    .terminal_disposition
-                    .unwrap_or(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
-            ),
+            terminal_disposition: Some(terminal_disposition),
             client_response: Value::Null,
             client_body: V3AnthropicRelayClientBody::Json,
             node_trace: trace,
@@ -811,11 +815,10 @@ mod tests {
             429,
             vec![("retry-after".to_string(), b"1".to_vec())],
             br#"{"type":"error","error":{"type":"rate_limit_error"}}"#.to_vec(),
-        )
-        .with_body_read_failure("provider body truncated");
+        );
         let cases = [
             None,
-            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
+            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)),
         ];
 
         for terminal_disposition in cases {
@@ -830,11 +833,14 @@ mod tests {
                 .clone()
                 .map(|s| *s)
                 .expect("the real source must remain the fault cause");
-            let expected_terminal_disposition = Some(
-                terminal_disposition
-                    .clone()
-                    .unwrap_or(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
-            );
+            let expected_terminal_disposition = Some(match terminal_disposition.clone() {
+                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+                    witness,
+                )) => routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness),
+                other => {
+                    other.unwrap_or(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse)
+                }
+            });
 
             let output = provider_failure_output(
                 V3RelayProviderFailure {

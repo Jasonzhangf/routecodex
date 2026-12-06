@@ -359,7 +359,22 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
     episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
     dispatched: bool,
 ) -> Result<Option<V3RelayProviderFailure>, String> {
-    if failure.error_operator_fault.is_some() {
+    if let Some(fault) = &failure.error_operator_fault {
+        provider_failure_events.extend(
+            crate::provider_failure_runtime_policy::settle_relay_fault_delivery(
+                fault,
+                &selected,
+                active_keys,
+                episode,
+                dispatched,
+            ),
+        );
+        failure.terminal_disposition = Some(
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                failure.terminal_disposition.take(),
+                state.last_external_http.take(),
+            ),
+        );
         return Ok(Some(failure));
     }
     if failure.terminal_projection.is_some() && (active_keys.is_none() || episode.is_none()) {
@@ -398,7 +413,15 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         Ok(result) => result,
         Err(Ok(error)) => return Err(error),
         Err(Err(fault)) => {
+            provider_failure_events.extend(
+                crate::provider_failure_runtime_policy::settle_relay_fault_delivery(
+                    &fault, &selected, active_keys, episode, dispatched,
+                ),
+            );
             failure.error_operator_fault = Some(fault);
+            failure.terminal_disposition = Some(crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                failure.terminal_disposition.take(), state.last_external_http.take(),
+            ));
             return Ok(Some(failure));
         }
     };
@@ -1094,17 +1117,13 @@ pub fn terminalize_provider_failure_with_source(
     if failure.terminal_projection.is_some() {
         return failure;
     }
-    if failure.terminal_disposition.is_none() {
-        failure.terminal_disposition = Some(match last_external_http {
-            Some(witness) => V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                &source,
-                true,
-                Some(witness),
-            ),
-            None => routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-        });
-    }
     if failure.error_operator_fault.is_some() {
+        failure.terminal_disposition = Some(
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                failure.terminal_disposition.take(),
+                last_external_http,
+            ),
+        );
         return failure;
     }
     failure.client_response = json!({
@@ -1114,13 +1133,30 @@ pub fn terminalize_provider_failure_with_source(
         }
     });
     match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source,
+        source.clone(),
         V3ErrorActionScope::None,
         0,
         None,
     ) {
-        Ok(projected) => failure.terminal_projection = Some(projected),
-        Err(fault) => failure.error_operator_fault = Some(fault),
+        Ok(projected) => {
+            failure.terminal_projection = Some(projected);
+            failure.terminal_disposition.get_or_insert_with(|| {
+                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
+                    &source,
+                    true,
+                    last_external_http,
+                )
+            });
+        }
+        Err(fault) => {
+            failure.error_operator_fault = Some(fault);
+            failure.terminal_disposition = Some(
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    failure.terminal_disposition.take(),
+                    last_external_http,
+                ),
+            );
+        }
     }
     failure
 }
@@ -1133,19 +1169,12 @@ pub fn terminalize_provider_failure(
         return failure;
     }
     if failure.error_operator_fault.is_some() {
-        if failure.terminal_disposition.is_none() {
-            failure.terminal_disposition = Some(match last_external_http {
-                Some(witness)
-                    if witness.status() >= 400 && witness.body_read_failure().is_none() =>
-                {
-                    routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
-                }
-                Some(witness) => {
-                    routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)
-                }
-                None => routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-            });
-        }
+        failure.terminal_disposition = Some(
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                failure.terminal_disposition.take(),
+                last_external_http,
+            ),
+        );
         return failure;
     }
     let (external_code, external_link_code) = failure_external_classification(&failure);
@@ -1172,27 +1201,40 @@ pub fn terminalize_provider_failure(
         Ok(source) => source,
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
+            failure.terminal_disposition = Some(
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    failure.terminal_disposition.take(),
+                    last_external_http,
+                ),
+            );
             return failure;
         }
     };
-    if failure.terminal_disposition.is_none() {
-        failure.terminal_disposition = Some(match last_external_http {
-            Some(witness) => V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                &source,
-                true,
-                Some(witness),
-            ),
-            None => routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-        });
-    }
     match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source,
+        source.clone(),
         V3ErrorActionScope::None,
         0,
         None,
     ) {
-        Ok(projected) => failure.terminal_projection = Some(projected),
-        Err(fault) => failure.error_operator_fault = Some(fault),
+        Ok(projected) => {
+            failure.terminal_projection = Some(projected);
+            failure.terminal_disposition.get_or_insert_with(|| {
+                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
+                    &source,
+                    true,
+                    last_external_http,
+                )
+            });
+        }
+        Err(fault) => {
+            failure.error_operator_fault = Some(fault);
+            failure.terminal_disposition = Some(
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    failure.terminal_disposition.take(),
+                    last_external_http,
+                ),
+            );
+        }
     }
     failure
 }
@@ -1679,8 +1721,7 @@ mod tests {
                 status,
                 vec![("x-provider-trace".to_string(), b"trace-a".to_vec())],
                 b"provider-private-body".to_vec(),
-            )
-            .with_body_read_failure("truncated provider body");
+            );
             for sdk_fault in [false, true] {
                 let mut failure = provider_runtime_failure(
                     V3ProviderError::Transport {
@@ -1706,15 +1747,9 @@ mod tests {
                     );
                 }
                 let terminal = terminalize_provider_failure(failure, Some(witness.clone()));
-                let expected = if witness.status() >= 400 && witness.body_read_failure().is_none() {
-                    routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
-                        witness.clone(),
-                    )
-                } else {
-                    routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
-                        witness.clone(),
-                    )
-                };
+                let expected = routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                    witness.clone(),
+                );
                 assert_eq!(terminal.terminal_disposition, Some(expected));
                 if sdk_fault {
                     assert!(terminal.terminal_projection.is_none());

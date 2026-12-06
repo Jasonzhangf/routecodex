@@ -499,9 +499,9 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
         assert!(failure.policy_failure.external_error.is_none());
 
         let witness = V3ExternalHttpWitness::new(
-            200,
+            429,
             vec![("content-type".into(), b"application/json".to_vec())],
-            br#"{"id":"provider-response"}"#.to_vec(),
+            br#"{"error":"earlier provider attempt limited"}"#.to_vec(),
         );
         let policy_failure = failure.policy_failure.clone();
         let output = policy_failure_output_with_observability(
@@ -1657,8 +1657,8 @@ fn build_v3_direct_provider_failure_observation(
 ) -> V3RuntimeProviderFailureObservation {
     let response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(source);
-    let empty_response =
-        source.source_kind == V3ErrorSourceKind::ProviderFailure && source.code == "provider_response_empty";
+    let empty_response = source.source_kind == V3ErrorSourceKind::ProviderFailure
+        && source.code == "provider_response_empty";
     let observed_status = if empty_response {
         502
     } else if response_processing_failure {

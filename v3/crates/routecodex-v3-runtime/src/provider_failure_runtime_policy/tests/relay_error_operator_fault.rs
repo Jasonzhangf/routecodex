@@ -38,6 +38,143 @@ fn real_provider_failure_source() -> (serde_json::Value, V3Error01SourceRaised) 
     .expect("real Error01 SDK must raise the provider failure source")
 }
 
+#[tokio::test]
+async fn relay_http_policy_fault_keeps_the_witness_on_its_direct_terminal_exit() {
+    use routecodex_v3_config::{
+        V3ActiveKeyFailureAction, V3ActiveKeyMember, V3ActiveKeyPolicy, V3SelectionStrategy,
+    };
+    let scope = "relay_sdk_fault_http_witness";
+    let mut manifest = target_resolution_manifest(scope);
+    let pool = manifest
+        .route_groups
+        .get_mut(scope)
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap();
+    pool.selection.strategy = V3SelectionStrategy::ActiveQueue;
+    pool.active_keys = Some(V3ActiveKeyPolicy {
+        members: vec![V3ActiveKeyMember {
+            provider: "primary".into(),
+            alias: "key1".into(),
+        }],
+        retries: 0,
+        on_failure: V3ActiveKeyFailureAction::Hold,
+    });
+    let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
+    let target = V3TargetInterpreter::default();
+    let hit = resolve_v3_relay_opaque_target_once(
+        &manifest,
+        scope,
+        "responses",
+        "/v1/responses",
+        &json!({"model":"auto","input":"hello"}),
+        0,
+    )
+    .unwrap();
+    let expanded = target
+        .expand_candidates(&manifest, target.classify_kind(hit), 0)
+        .unwrap();
+    let keys = routecodex_v3_target::V3ActiveKeySelectionState::default();
+    let active = V3ActiveKeySelectionContext {
+        listener_id: scope,
+        session_id: None,
+        state: &keys,
+        excluded: &BTreeSet::new(),
+    };
+    let failure_scope = test_provider_failure_scope(scope, scope, "request").unwrap();
+    let selected = select_v3_target_with_session_then_global(
+        &target,
+        expanded.clone(),
+        &failure_scope,
+        &health.session_bound_availability(&failure_scope),
+        &health,
+        &BTreeMap::new(),
+        1,
+        0,
+        Some(&active),
+    )
+    .unwrap();
+    let selection = selected.active_selection.clone().unwrap();
+    for _ in 0..3 {
+        let mut episode = routecodex_v3_target::V3ActiveKeyEpisode::new(selection.clone());
+        episode.begin_attempt().unwrap();
+        keys.record_delivery_failure(&mut episode).unwrap();
+        keys.close_failure(&mut episode).unwrap();
+    }
+    let mut episode = routecodex_v3_target::V3ActiveKeyEpisode::new(selection.clone());
+    episode.begin_attempt().unwrap();
+    let mut original = real_provider_failure_source().1;
+    let internal_code = V3InternalErrorCode::V3ProviderResp14Raw;
+    original.internal_error = Some(Box::new(build_v3_internal_error_envelope(
+        internal_code,
+        original.source_stage,
+    )));
+    let response = routecodex_v3_provider_responses::V3ProviderHttpFailure {
+        request_id: "relay-policy-fault".into(),
+        provider_id: selected.candidate.provider_id.clone(),
+        status: 429,
+        headers: vec![routecodex_v3_provider_responses::V3ProviderResponseHeader {
+            name: "retry-after".into(),
+            value: b"7".to_vec(),
+        }],
+        body: br#"{"error":{"type":"rate_limit_error"}}"#.to_vec(),
+        body_read_failure: None,
+    };
+    let error = V3ProviderError::HttpStatus {
+        response: Box::new(response),
+    };
+    let witness = crate::hub_v1::external_http_witness_from_provider_error(&error).unwrap();
+    let mut failure =
+        crate::hub_v1::provider_runtime_failure(error, &selected.candidate.provider_id);
+    failure.attempt_source = Some(original.clone());
+    let mut last_http = Some(witness.clone());
+    let mut state = V3RelayProviderFailurePolicyState {
+        failed_candidates: &mut BTreeMap::new(),
+        trace: &mut Vec::new(),
+        last_external_http: &mut last_http,
+    };
+    let context = V3RelayProviderFailurePolicyContext {
+        manifest: &manifest,
+        captured_target_09: Some(&expanded),
+        failure_session_scope: failure_scope,
+        provider_health: &health,
+        recovery_control: None,
+        deterministic_sample: 0,
+    };
+    let output = crate::hub_v1::handle_provider_failure_with_response_code_and_active_keys(
+        &context,
+        selected,
+        failure,
+        &mut state,
+        &mut None,
+        &mut Vec::new(),
+        Some(internal_code),
+        Some(&keys),
+        Some(&mut episode),
+        true,
+    )
+    .await
+    .expect("the SDK rejection is a typed fault")
+    .expect("the fault exits directly to the terminal consumer");
+    let fault = output
+        .error_operator_fault
+        .expect("the configured Error stage must reject the invalid source");
+    assert_eq!(fault.original_source.as_deref(), Some(&original));
+    assert!(output.terminal_projection.is_none());
+    assert_eq!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+    );
+    assert!(
+        keys.snapshot(&selection.scope)
+            .unwrap()
+            .held
+            .contains(&selection.identity),
+        "the fourth dispatched failure must hold the active account even when Error faults"
+    );
+}
+
 #[test]
 fn source_helper_preserves_real_sdk_output_for_plain_internal_and_external() {
     let (plain_projection, plain_source) = raise_v3_source_via_err01(

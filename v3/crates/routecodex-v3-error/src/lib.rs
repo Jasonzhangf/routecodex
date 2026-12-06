@@ -1353,14 +1353,23 @@ impl V3ErrorHandlingCenter {
     /// Classify the current provider terminal while keeping raw evidence
     /// separate from the client-projection qualification.
     pub fn provider_terminal_disposition_for_source(
-        _source: &V3Error01SourceRaised,
-        _target_exhausted: bool,
+        source: &V3Error01SourceRaised,
+        target_exhausted: bool,
         witness: Option<V3ExternalHttpWitness>,
     ) -> V3ProviderTerminalDisposition {
         let Some(witness) = witness else {
             return V3ProviderTerminalDisposition::NoResponse;
         };
-        if witness.status >= 400 && witness.body_read_failure.is_none() {
+        let current_provider_status = source
+            .external_error
+            .as_deref()
+            .and_then(V3ExternalErrorLink::provider_http_status);
+        if target_exhausted
+            && source.source_kind == V3ErrorSourceKind::ProviderFailure
+            && current_provider_status == Some(witness.status)
+            && witness.status >= 400
+            && witness.body_read_failure.is_none()
+        {
             V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
         } else {
             V3ProviderTerminalDisposition::ExternalHttp(witness)
