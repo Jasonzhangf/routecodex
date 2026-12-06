@@ -360,18 +360,22 @@ pub(crate) async fn execute_responses_relay_websocket_output(
     payload: Value,
     protocol_plan: Option<&V3ResponsesProtocolExecutionPlan>,
 ) -> V3ResponsesDirectServerOutcome {
-    let provider_failure_session_scope =
-        match get_failure_session_scope(&state.server, headers, &request_id) {
-            Ok(scope) => scope,
-            Err(message) => {
-                return V3ResponsesDirectServerOutcome::RelayOutput(
-                    project_v3_responses_relay_runtime_failure(
-                        V3ResponsesRelayRuntimeError::ProviderWireEncoding(message),
-                        None,
-                    ),
-                );
-            }
-        };
+    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+        &state.server,
+        headers,
+        Some(&payload),
+        &request_id,
+    ) {
+        Ok(scope) => scope,
+        Err(message) => {
+            return V3ResponsesDirectServerOutcome::RelayOutput(
+                project_v3_responses_relay_runtime_failure(
+                    V3ResponsesRelayRuntimeError::ProviderWireEncoding(message),
+                    None,
+                ),
+            );
+        }
+    };
     let input = V3ResponsesRelayRuntimeInput {
         server_id: state.server.id.clone(),
         failure_session_scope: provider_failure_session_scope.clone(),
