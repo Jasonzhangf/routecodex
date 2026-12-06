@@ -4,7 +4,7 @@ use super::*;
 use crate::hub_v1::{plan_and_govern_relay_request, V3RelayRequestPlanningError};
 use crate::operation_runner::plan_execution::{
     prepare_attempt_planning, V3PlanExecutionModePolicy, V3PlanExecutionStop,
-    V3PlanExecutionTargetSource,
+    V3PlanExecutionTargetSource, PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -18,6 +18,41 @@ fn map_responses_plan_stop_to_failure(
     provider_failure_events: &[V3RuntimeProviderFailureObservation],
 ) -> Result<V3ResponsesRelayProviderFailure, V3ResponsesRelayRuntimeError> {
     match stop {
+        V3PlanExecutionStop::Failed(source)
+            if source.code == PLANNING_RESIDENCE_DEADLINE_EXCEEDED =>
+        {
+            let failure = V3ResponsesRelayProviderFailure {
+                attempt_source: None,
+                status: 598,
+                provider_status: None,
+                provider_body_read_failure: None,
+                policy_error_type: source.code.clone(),
+                policy_error_message: source.message.clone(),
+                provider_id: "none".to_string(),
+                source_stage: source.source_stage,
+                observability: Some(V3RuntimeObservability {
+                    entry_protocol: "responses".to_string(),
+                    execution_mode: "relay".to_string(),
+                    transport: v3_transport_intent_label(client_response_transport_intent)
+                        .to_string(),
+                    attempts: Some(attempts),
+                    provider_failure_events: provider_failure_events.to_vec(),
+                    ..V3RuntimeObservability::default()
+                }),
+                terminal_projection: None,
+                terminal_disposition: None,
+                error_operator_fault: None,
+                failed_attempt_evidence: None,
+                matched_policy: None,
+                response_processing_code: None,
+            };
+            // This local planning failure has no HTTP witness of its own.
+            Ok(
+                super::responses_relay_failures::terminalize_v3_responses_relay_provider_failure_with_source(
+                    failure, Some(source), None,
+                ),
+            )
+        }
         V3PlanExecutionStop::Failed(source) => Err(V3ResponsesRelayRuntimeError::Target(format!(
             "{}: {}",
             source.code, source.message
@@ -85,6 +120,55 @@ fn build_v3_responses_relay_exhaustion_observability(
         attempts: Some(attempts),
         unavailable_candidates: exhaustion.attempted_candidates.clone(),
         ..V3RuntimeObservability::default()
+    }
+}
+
+#[cfg(test)]
+mod planning_timeout_tests {
+    use super::*;
+    use crate::operation_runner::plan_execution::{
+        await_v3_plan_execution_with_deadline, tests::test_manifest,
+    };
+    use routecodex_v3_error::{V3ExternalHttpWitness, V3ProviderTerminalDisposition};
+
+    #[tokio::test]
+    async fn responses_relay_planning_timeout_keeps_the_source_and_terminates_without_a_prior_witness(
+    ) {
+        let manifest = test_manifest("test-provider");
+        let mut control =
+            crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
+                .unwrap();
+        let before = crate::operation_runner::err01_execution_count_for_test();
+        let Err(V3PlanExecutionStop::Failed(source)) = await_v3_plan_execution_with_deadline(
+            std::time::Instant::now(),
+            std::future::pending::<Result<(), V3PlanExecutionStop>>(),
+        )
+        .await
+        else {
+            panic!("expired planning must return the original timeout");
+        };
+        let prior = V3ExternalHttpWitness::new(429, vec![], b"prior provider response".to_vec());
+        let failure = map_responses_plan_stop_to_failure(
+            V3PlanExecutionStop::Failed(source.clone()),
+            &mut control,
+            V3HubTransportIntent::Sse,
+            1,
+            Some(&prior),
+            &[],
+        )
+        .expect("the Responses Relay adapter must consume the typed timeout");
+        let output = provider_failure_output(failure, Vec::new(), 0);
+        assert_eq!(output.status, 598);
+        assert_eq!(output.diagnostic_source, Some(source));
+        assert_eq!(
+            output.terminal_disposition,
+            Some(V3ProviderTerminalDisposition::NoResponse)
+        );
+        assert_eq!(
+            crate::operation_runner::err01_execution_count_for_test() - before,
+            1,
+            "the adapter must not raise the deadline failure again"
+        );
     }
 }
 

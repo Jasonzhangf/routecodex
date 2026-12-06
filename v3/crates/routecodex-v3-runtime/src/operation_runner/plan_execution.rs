@@ -1,9 +1,9 @@
-use super::OperationRunnerError;
+use super::{OperationRunnerError, V3Err01SourceInput};
 use crate::hub_v1::{V3HubEntryProtocol, V3HubExecutionMode};
 use crate::nodes::V3Execution11ProtocolDecisionMode;
 use crate::provider_failure_runtime_policy::{
-    expand_v3_relay_target_candidates_from_opaque_hit, select_v3_target_with_session_then_global,
-    V3ProviderFailureRuntimeHealth,
+    expand_v3_relay_target_candidates_from_opaque_hit, raise_v3_source_via_err01,
+    select_v3_target_with_session_then_global, V3ProviderFailureRuntimeHealth,
 };
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
@@ -18,6 +18,8 @@ use routecodex_v3_virtual_router::V3Router07OpaqueTargetHitOnce;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+pub(crate) const PLANNING_RESIDENCE_DEADLINE_EXCEEDED: &str = "request_residence_deadline_exceeded";
 
 #[derive(Clone)]
 pub(crate) enum V3PreferredSelection {
@@ -604,13 +606,17 @@ pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecu
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), planning)
         .await
         .unwrap_or_else(|_| {
-            Err(V3PlanExecutionStop::Failed(build_v3_error_01_source_raised(
+            let stop = match raise_v3_source_via_err01(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3OperationRunnerPlanExecution",
-                "request_residence_deadline_exceeded",
+                PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
                 "target planning exceeded the request residence deadline",
-            ))
-            .into())
+                V3Err01SourceInput::Plain,
+            ) {
+                Ok((_, source)) => V3PlanExecutionStop::Failed(source),
+                Err(fault) => V3PlanExecutionStop::OperatorFault(fault),
+            };
+            Err(stop.into())
         })
 }
 
@@ -770,4 +776,4 @@ pub(crate) fn prepare_attempt_planning(
 
 #[cfg(test)]
 #[path = "plan_execution/tests.rs"]
-mod tests;
+pub(crate) mod tests;

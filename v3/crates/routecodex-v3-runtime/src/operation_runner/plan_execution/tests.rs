@@ -3,11 +3,71 @@ use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_aut
 use serde_json::json;
 use std::time::Duration;
 
+#[tokio::test]
+async fn planning_residence_timeout_executes_error01() {
+    // The SDK journal recorder is process-wide. Run this case alone in a
+    // child so other tests cannot register an Err01 event in its window.
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("ROUTECODEX_V3_PLANNING_TIMEOUT_JOURNAL_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "operation_runner::plan_execution::tests::planning_residence_timeout_executes_error01",
+                "--nocapture",
+            ])
+            .env("ROUTECODEX_V3_PLANNING_TIMEOUT_JOURNAL_CHILD", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        print!("{stdout}");
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "focused SDK journal test failed: {stdout}\n{stderr}"
+        );
+        return;
+    }
+
+    let before = crate::operation_runner::err01_execution_count_for_test();
+    #[cfg(feature = "test-hooks")]
+    let journal_before = crate::operation_runner::v3_test_error_operator_executions()[0];
+    let result = await_v3_plan_execution_with_deadline(
+        std::time::Instant::now(),
+        std::future::pending::<Result<(), V3PlanExecutionStop>>(),
+    )
+    .await;
+    let Err(V3PlanExecutionStop::Failed(source)) = result else {
+        panic!("the planning deadline must produce the typed timeout source");
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        let completions =
+            crate::operation_runner::v3_test_error_operator_executions()[0] - journal_before;
+        println!("planning timeout SDK Err01 NodeCompleted delta: {completions}");
+        assert_eq!(
+            completions, 1,
+            "SDK journal must complete Err01 exactly once"
+        );
+    }
+    assert_eq!(
+        crate::operation_runner::err01_execution_count_for_test() - before,
+        1,
+        "the timeout must execute the Err01 operator on this thread"
+    );
+    assert_eq!(source.source_kind, V3ErrorSourceKind::RuntimeFailure);
+    assert_eq!(source.source_stage, "V3OperationRunnerPlanExecution");
+    assert_eq!(source.code, "request_residence_deadline_exceeded");
+    assert_eq!(
+        source.message,
+        "target planning exceeded the request residence deadline"
+    );
+}
+
 fn candidate_key(candidate: &routecodex_v3_target::V3TargetCandidate) -> String {
     crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(candidate)
 }
 
-fn test_manifest(provider_id: &str) -> V3Config05ManifestPublished {
+pub(crate) fn test_manifest(provider_id: &str) -> V3Config05ManifestPublished {
     let authoring = parse_v3_config_02_authoring(
             r#"
 version = 3
