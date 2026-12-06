@@ -46,6 +46,7 @@ struct ProviderCapture {
     authorization: Option<String>,
     accept: Option<String>,
     body: Value,
+    response: Option<(u16, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,7 +145,7 @@ async fn bug_705d624_last_provider_failure_never_reaches_the_client_and_reselect
 
     let success_response = client
         .post(format!("http://127.0.0.1:{}/v1/responses", ports.reselect))
-        .json(&json!({"model":"client-test","input":"failure then success"}))
+        .json(&h2_multimodal_request("failure then success"))
         .send()
         .await
         .unwrap();
@@ -300,7 +301,16 @@ async fn bug_705d624_aborted_provider_stream_never_projects_network_error_to_cli
     // typed Error chain: the client must never receive HTTP 502, a `network_error`
     // code, or a `response.failed` frame.
     assert_no_front_http_headers(ports.exhausted, false).await;
-    assert_front_sse_transport_break(ports.exhausted).await;
+    let (received, error, _) = read_front_response_consumer(ports.exhausted).await;
+    let body = String::from_utf8_lossy(&received);
+    assert!(
+        error.is_some(),
+        "truncated provider SSE must abort the client transfer: {body:?}"
+    );
+    assert!(
+        !body.is_empty() && body.split_inclusive("\n\n").all(h2_transport_keepalive),
+        "truncated provider SSE may deliver only transport comments: {body:?}"
+    );
     next_capture(&mut aborted_a.captures, "first aborted provider stream").await;
     next_capture(&mut aborted_b.captures, "second aborted provider stream").await;
     drop(cli);
@@ -326,7 +336,7 @@ async fn assert_final_provider_http_error(
     stream: bool,
     expected_status: u16,
     expected_body: &str,
-) {
+) -> Value {
     let response = client
         .post(format!("http://127.0.0.1:{port}/v1/responses"))
         .json(&json!({
@@ -344,7 +354,7 @@ async fn assert_final_provider_http_error(
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    let body = response.text().await.unwrap_or_default();
+    let body = response.text().await.expect("complete client HTTP body");
     if stream && status == ReqwestStatusCode::OK {
         assert!(
             content_type.starts_with("text/event-stream"),
@@ -368,6 +378,7 @@ async fn assert_final_provider_http_error(
         assert_eq!(status.as_u16(), expected_status);
         assert_eq!(body, expected_body);
     }
+    json!({"status": status.as_u16(), "content_type": content_type, "body": body})
 }
 
 /// A streaming client must observe an aborted transfer instead of a normal end of
@@ -451,6 +462,11 @@ async fn read_front_response_consumer(
     .await
     .expect("front response head must arrive before timeout")
     .expect("front response head must be a valid HTTP response");
+    assert_eq!(response.status(), ReqwestStatusCode::OK);
+    assert_eq!(
+        response.headers()[reqwest::header::CONTENT_TYPE],
+        "text/event-stream"
+    );
     let version = response.version();
     let mut response = response;
     let mut received = Vec::new();
@@ -467,6 +483,19 @@ async fn read_front_response_consumer(
         }
     }
     (received, error, version)
+}
+
+fn h2_multimodal_request(prompt: &str) -> Value {
+    json!({
+        "model": "client-test",
+        "input": [{
+            "role": "user",
+            "content": [
+                {"type":"input_text","text":prompt},
+                {"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII="}
+            ]
+        }]
+    })
 }
 
 #[tokio::test]
@@ -529,6 +558,7 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
     );
     assert_eq!(json_capture.body["metadata"], json_request["metadata"]);
     assert_no_internal_wire_fields(&json_capture.body);
+    let (_, json_provider_body) = json_capture.response.as_ref().unwrap();
 
     let sse_request = json!({
         "model": "client-test",
@@ -554,11 +584,16 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
     assert!(sse_body.contains(
         "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}"
     ));
+    let events = sse_events(&sse_body);
+    let [("response.created", _), ("response.output_text.delta", _), ("response.completed", completed)] =
+        events.as_slice()
+    else {
+        panic!("expected created, text, and one completed SSE event: {events:?}");
+    };
     // The terminal event carries the materialized usage counters, and JSON key
     // order is not part of the protocol, so compare the decoded payload instead
     // of a byte-exact line. output_tokens must be present: a client that cannot
     // parse it retries the stream instead of seeing a valid terminal response.
-    let completed = sse_data_payload(&sse_body, "response.completed");
     assert_eq!(completed["type"], json!("response.completed"));
     assert_eq!(completed["response"]["id"], json!("h2_sse"));
     assert_eq!(completed["response"]["status"], json!("completed"));
@@ -572,14 +607,12 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
     assert_eq!(sse_capture.body["model"], "wire-success");
     assert_eq!(sse_capture.body["stream"], true);
     assert_no_internal_wire_fields(&sse_capture.body);
+    let (_, sse_provider_body) = sse_capture.response.as_ref().unwrap();
 
+    let reselect_request = h2_multimodal_request("target local reselection");
     let reselect_response = client
         .post(format!("http://127.0.0.1:{}/v1/responses", ports.reselect))
-        .json(&json!({
-            "model": "client-test",
-            "input": "target local reselection",
-            "metadata": {"h2_case": "target_local_reselection"}
-        }))
+        .json(&reselect_request)
         .send()
         .await
         .unwrap();
@@ -592,20 +625,24 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
         Some("Bearer h2-failure-a-secret")
     );
     assert_eq!(first_failure.body["model"], "wire-failure-a");
-    assert_eq!(first_failure.body["input"], "target local reselection");
+    assert_eq!(first_failure.body["input"], reselect_request["input"]);
     let reselect_success = next_capture(&mut success.captures, "reselect success").await;
     assert_eq!(
         reselect_success.authorization.as_deref(),
         Some("Bearer h2-success-secret")
     );
     assert_eq!(reselect_success.body["model"], "wire-success");
-    assert_eq!(reselect_success.body["input"], "target local reselection");
+    assert_eq!(reselect_success.body["input"], reselect_request["input"]);
     assert_no_extra_capture(&mut failure_a.captures, "reselect failed Provider");
     assert_no_extra_capture(&mut success.captures, "reselect successor");
+    assert_no_extra_capture(
+        &mut failure_b.captures,
+        "default-pool Provider during classified reselection",
+    );
 
     // The exhausted lane has no eligible candidate left, so the final complete
     // Provider 503 is projected with its real status and body.
-    assert_final_provider_http_error(
+    let exhausted_client_response = assert_final_provider_http_error(
         &client,
         ports.exhausted,
         false,
@@ -621,6 +658,7 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
     assert_eq!(exhausted_second.body["input"], "final provider error");
     assert_no_extra_capture(&mut failure_a.captures, "exhaustion first Provider");
     assert_no_extra_capture(&mut failure_b.captures, "exhaustion final Provider");
+    let (exhausted_provider_status, exhausted_provider_body) = exhausted_second.response.unwrap();
 
     let dry_run_response = client
         .post(format!(
@@ -688,6 +726,30 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
         .await
         .unwrap();
     let log_text = serde_json::to_string(&logs).unwrap();
+    let reselect_events: Vec<_> = logs["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            event["server_id"] == "h2_reselect"
+                && event["node_id"] == "V3Router07OpaqueTargetHitOnce"
+        })
+        .collect();
+    let [route_hit] = reselect_events.as_slice() else {
+        panic!("expected one Virtual Router hit for the reselection request: {reselect_events:?}");
+    };
+    let reselect_request_id = route_hit["request_id"].as_str().unwrap();
+    assert_eq!(
+        logs["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["request_id"] == reselect_request_id
+                && event["node_id"] == "V3TargetLocalReselected")
+            .count(),
+        1,
+        "request {reselect_request_id} must reselect once inside its selected target"
+    );
     for node in [
         "V3Server03HttpRequestRaw",
         "V3Provider12ResponsesWirePayload",
@@ -719,7 +781,7 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
         .contains("\"live\":true"));
 
     let request_ids = collect_request_ids(&logs);
-    let evidence_path = write_evidence_artifact(json!({
+    let evidence = json!({
         "feature_id": "v3.responses_direct_h2_equivalence_harness",
         "command": "npm run test:v3-h2-p6-controlled-replay",
         "expected_exit_code": 0,
@@ -741,17 +803,18 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
                 "client_request": json_request,
                 "provider_wire_request": json_capture.body,
                 "authorization_present": json_capture.authorization.is_some(),
-                "provider_raw_response": {"id":"h2_json","output_text":"ok"},
+                "provider_raw_response": serde_json::from_str::<Value>(json_provider_body).unwrap(),
                 "client_response": json_client_body
             },
             "sse": {
                 "client_request": sse_request,
                 "provider_wire_request": sse_capture.body,
                 "authorization_present": sse_capture.authorization.is_some(),
-                "provider_raw_response": sse_body.clone(),
+                "provider_raw_response": sse_provider_body,
                 "client_response": sse_body
             },
             "target_local_reselection": {
+                "request_id": reselect_request_id,
                 "first_provider_wire_request": first_failure.body,
                 "second_provider_wire_request": reselect_success.body,
                 "client_response": reselect_body
@@ -759,7 +822,11 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
             "default_pool_exhaustion": {
                 "first_provider_wire_request": exhausted_first.body,
                 "second_provider_wire_request": exhausted_second.body,
-                "client_transport_break": "zero HTTP response bytes; no provider status, code, or body"
+                "final_provider_response": {
+                    "status": exhausted_provider_status,
+                    "body": exhausted_provider_body
+                },
+                "client_response": exhausted_client_response
             },
             "dry_run": dry_run
         },
@@ -769,7 +836,37 @@ async fn h2_p6_cli_controlled_upstream_replay_covers_equivalence_baseline() {
             "dry_run_provider_pipeline_executed": dry_run["dry_run"]["provider_pipeline_executed"],
             "dry_run_provider_network_send": dry_run["dry_run"]["provider_network_send"]
         }
-    }));
+    });
+    let observations = &evidence["payload_observations"];
+    assert_eq!(
+        (
+            observations["sse"]["provider_raw_response"]
+                .as_str()
+                .unwrap()
+                .ends_with("data: [DONE]\n\n"),
+            observations["sse"]["client_response"]
+                .as_str()
+                .unwrap()
+                .contains("data: [DONE]"),
+            &observations["default_pool_exhaustion"]["client_response"]["status"],
+            &observations["default_pool_exhaustion"]["client_response"]["body"],
+        ),
+        (
+            true,
+            false,
+            &json!(503),
+            &json!(r#"{"error":"controlled_failure-b"}"#)
+        ),
+        "evidence must reflect the independently observed provider and client responses"
+    );
+    let exhaustion = &observations["default_pool_exhaustion"];
+    for field in ["status", "body"] {
+        assert_eq!(
+            exhaustion["final_provider_response"][field], exhaustion["client_response"][field],
+            "exhaustion must preserve the final provider's {field}"
+        );
+    }
+    let evidence_path = write_evidence_artifact(evidence);
     println!(
         "H2 P6 controlled replay evidence: {}",
         evidence_path.display()
@@ -888,32 +985,19 @@ async fn controlled_responses_upstream(
     body: String,
 ) -> Response<Body> {
     let parsed = serde_json::from_str::<Value>(&body).unwrap_or_else(|_| json!({"raw": body}));
-    state
-        .captures
-        .send(ProviderCapture {
-            authorization: headers
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                .map(ToOwned::to_owned),
-            accept: headers
-                .get("accept")
-                .and_then(|value| value.to_str().ok())
-                .map(ToOwned::to_owned),
-            body: parsed.clone(),
-        })
-        .unwrap();
-
-    match &state.mode {
-        ProviderMode::CustomToolCall { input } => {
+    let response = match &state.mode {
+        ProviderMode::CustomToolCall { .. }
             if parsed["input"].as_array().is_some_and(|items| items.iter().any(|entry| {
                 entry["type"] == "custom_tool_call_output" && entry["call_id"] == "call_patch"
-            })) {
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"id":"resp_patch_followup","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"patch complete"}]}]}"#))
-                    .unwrap();
-            }
+            })) =>
+        {
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(r#"{"id":"resp_patch_followup","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"patch complete"}]}]}"#.to_owned())
+                .unwrap()
+        }
+        ProviderMode::CustomToolCall { input } => {
             let item = json!({
                 "type": "custom_tool_call", "id": "item_patch", "call_id": "call_patch",
                 "name": "apply_patch", "input": input
@@ -926,45 +1010,57 @@ async fn controlled_responses_upstream(
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
-                .body(Body::from(format!(
+                .body(format!(
                     "event: response.output_item.added\ndata: {added}\n\nevent: response.completed\ndata: {completed}\n\ndata: [DONE]\n\n"
-                )))
+                ))
                 .unwrap()
         }
         ProviderMode::Success if parsed.get("stream").and_then(Value::as_bool) == Some(true) => {
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
-                .body(Body::from(
-                    "event: response.created\ndata: {\"type\":\"response.created\",\"id\":\"h2_sse\"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"h2_sse\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"sse complete\"}]}]}}\n\ndata: [DONE]\n\n",
-                ))
+                .body(
+                    "event: response.created\ndata: {\"type\":\"response.created\",\"id\":\"h2_sse\"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"h2_sse\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"sse complete\"}]}]}}\n\ndata: [DONE]\n\n".to_owned(),
+                )
                 .unwrap()
         }
         ProviderMode::Success => Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"id":"h2_json","output_text":"ok"}"#))
+            .body(r#"{"id":"h2_json","output_text":"ok"}"#.to_owned())
             .unwrap(),
         ProviderMode::Failure { label } => Response::builder()
             .status(StatusCode::SERVICE_UNAVAILABLE)
             .header("content-type", "application/json")
-            .body(Body::from(format!(r#"{{"error":"controlled_{label}"}}"#)))
+            .body(format!(r#"{{"error":"controlled_{label}"}}"#))
             .unwrap(),
         ProviderMode::RateLimited => Response::builder()
             .status(StatusCode::TOO_MANY_REQUESTS)
             .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"error":{"type":"rate_limit_error","code":"rate_limit_error","message":"controlled rate limit"}}"#,
-            ))
+            .body(r#"{"error":{"type":"rate_limit_error","code":"rate_limit_error","message":"controlled rate limit"}}"#.to_owned())
             .unwrap(),
         ProviderMode::UpstreamBadGateway => Response::builder()
             .status(StatusCode::BAD_GATEWAY)
             .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"error":{"type":"upstream_gateway_error","message":"controlled upstream 502"}}"#,
-            ))
+            .body(r#"{"error":{"type":"upstream_gateway_error","message":"controlled upstream 502"}}"#.to_owned())
             .unwrap(),
-    }
+    };
+    state
+        .captures
+        .send(ProviderCapture {
+            authorization: headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned),
+            accept: headers
+                .get("accept")
+                .and_then(|value| value.to_str().ok())
+                .map(ToOwned::to_owned),
+            body: parsed,
+            response: Some((response.status().as_u16(), response.body().clone())),
+        })
+        .unwrap();
+    response.map(Body::from)
 }
 
 async fn start_controlled_upstream(mode: ProviderMode) -> ControlledUpstream {
@@ -1008,6 +1104,7 @@ async fn start_no_response_upstream() -> ControlledUpstream {
                         authorization: None,
                         accept: None,
                         body: json!({"transport_connected": true}),
+                        response: None,
                     }).unwrap();
                     drop(socket);
                 }
@@ -1039,6 +1136,7 @@ async fn start_aborted_sse_upstream() -> ControlledUpstream {
                         authorization: None,
                         accept: None,
                         body: json!({"transport_connected": true}),
+                        response: None,
                     }).unwrap();
                     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
                     let frame = "event: response.created\ndata: {\"type\":\"response.created\",\"id\":\"h2_aborted\"}\n\n";
@@ -1083,22 +1181,47 @@ impl H2Ports {
 mod test_ports;
 use test_ports::free_port;
 
-/// Return the decoded `data:` payload for the named SSE event.
+fn h2_transport_keepalive(frame: &str) -> bool {
+    matches!(frame, ":\n\n" | ": keepalive\n\n")
+}
+
+fn sse_events(body: &str) -> Vec<(&str, Value)> {
+    assert!(
+        !body.contains('\r'),
+        "expected canonical LF SSE framing: {body:?}"
+    );
+    body.split_inclusive("\n\n")
+        .filter(|frame| !h2_transport_keepalive(frame))
+        .map(|frame| {
+            assert!(
+                frame.ends_with("\n\n"),
+                "unterminated SSE business frame: {frame:?}"
+            );
+            let mut event = "";
+            let mut data_lines = Vec::new();
+            for line in frame.lines() {
+                let (field, value) = line.split_once(':').unwrap_or((line, ""));
+                let value = value.strip_prefix(' ').unwrap_or(value);
+                match field {
+                    "event" => event = value,
+                    "data" => data_lines.push(value),
+                    _ => {}
+                }
+            }
+            let event = if event.is_empty() { "message" } else { event };
+            let data = data_lines.join("\n");
+            let payload = serde_json::from_str(&data)
+                .unwrap_or_else(|error| panic!("event {event} data is not JSON: {error}; {data}"));
+            (event, payload)
+        })
+        .collect()
+}
+
 fn sse_data_payload(body: &str, event: &str) -> Value {
-    let header = format!("event: {event}\n");
-    let start = body
-        .find(&header)
-        .unwrap_or_else(|| panic!("missing SSE event {event} in {body}"));
-    let rest = &body[start + header.len()..];
-    let data = rest
-        .strip_prefix("data: ")
-        .unwrap_or_else(|| panic!("event {event} has no data line in {body}"));
-    let line = data
-        .split('\n')
-        .next()
-        .expect("data line is terminated by a newline");
-    serde_json::from_str(line)
-        .unwrap_or_else(|error| panic!("event {event} data is not JSON: {error}; {line}"))
+    sse_events(body)
+        .into_iter()
+        .find_map(|(name, payload)| (name == event).then_some(payload))
+        .unwrap_or_else(|| panic!("missing SSE event {event} in {body}"))
 }
 
 fn write_h2_config(
@@ -1172,7 +1295,7 @@ auth = {{ type = "api_key", entries = [{{ alias = "success", env = "ROUTECODEX_V
 [providers.success.models.test]
 wire_name = "wire-success"
 aliases = ["client-test"]
-capabilities = ["text", "tools"]
+capabilities = ["text", "tools", "vision"]
 supports_streaming = true
 supports_thinking = true
 thinking = "optional"
@@ -1199,6 +1322,7 @@ health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000, probe_in
 
 [providers.failure_a_reselect.models.test]
 wire_name = "wire-failure-a"
+capabilities = ["text", "vision"]
 supports_streaming = true
 
 [providers.failure_b]
@@ -1249,21 +1373,17 @@ targets = [{{ kind = "forwarder", id = "h2_success", priority = 1 }}]
 
 [route_groups.h2_reselect.pools.default]
 selection = {{ strategy = "priority" }}
-targets = [{{ kind = "forwarder", id = "h2_reselect", priority = 1 }}]
+targets = [{{ kind = "provider_model", provider = "failure_b", model = "test", key = "failure-b", priority = 1 }}]
 
-[route_groups.h2_reselect.pools.client_test]
+[route_groups.h2_reselect.pools.multimodal]
 selection = {{ strategy = "priority" }}
-match = {{ precedence = 10, entry_protocol = "responses", models = ["client-test"] }}
+match = {{ precedence = 10, entry_protocol = "responses" }}
 targets = [{{ kind = "forwarder", id = "h2_reselect", priority = 1 }}]
 
 [route_groups.h2_exhausted.pools.default]
 selection = {{ strategy = "priority" }}
 targets = [{{ kind = "forwarder", id = "h2_exhausted", priority = 1 }}]
 
-[route_groups.h2_exhausted.pools.client_test]
-selection = {{ strategy = "priority" }}
-match = {{ precedence = 10, entry_protocol = "responses", models = ["client-test"] }}
-targets = [{{ kind = "forwarder", id = "h2_exhausted", priority = 1 }}]
 "#,
             success_port = ports.success,
             reselect_port = ports.reselect,
