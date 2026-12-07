@@ -840,6 +840,7 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
         accumulated_items: Vec::new(),
         accumulated_usage: None,
         round: None,
+        entry: None,
     };
     let mut failure_events = Vec::new();
     let provider_header_overrides =

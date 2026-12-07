@@ -492,6 +492,62 @@ pub(crate) struct V3RelayRefillCarrier {
     pub(crate) accumulated_usage: Option<V3RuntimeUsageSummary>,
     /// 骨架在成功的 JSON 出口发布；SSE 出口与失败出口不发布。
     pub(crate) round: Option<V3RelayChatProcessRound>,
+    /// 协议入口载荷：由 codec 入口填充，骨架只读。`None` 表示该协议不需要，
+    /// 骨架行为与接入前完全一致（genai 三个 codec 都不设置）。
+    pub(crate) entry: Option<V3RelayProtocolEntry>,
+}
+
+/// 协议入口载荷：骨架无法自行推导、且只由协议语义决定的值。骨架只负责搬运，
+/// 不做解释；未设置时所有读取方都退化为接入前的行为。
+#[derive(Clone)]
+pub(crate) struct V3RelayProtocolEntry {
+    /// 本次请求的 client identity headers。
+    pub(crate) client_identity_headers: Vec<(String, String)>,
+    /// 治理后 canonical 请求（响应侧投影的源请求语义证据）。
+    pub(crate) provider_semantic_body: Option<Value>,
+    /// compaction turn-limit 代次。
+    pub(crate) compact_generation: Option<u64>,
+    /// 响应侧 hook 需要的 manifest 视图（memory raw capture 开关等）。骨架在入口
+    /// 填充一次，避免在响应侧接缝里改动既有签名。
+    pub(crate) manifest_for_response_hooks: Option<V3Config05ManifestPublished>,
+    /// 响应侧 hook 需要的 server id。
+    pub(crate) server_id_for_response_hooks: String,
+    /// 响应侧 hook 需要的 session id。
+    pub(crate) session_id_for_response_hooks: String,
+    /// 请求侧图像历史（Responses 用它做历史图像投影）。
+    pub(crate) image_history_for_request: Option<crate::image_history::V3ImageHistoryView>,
+    /// 响应侧 hook 需要的 namespace 注册表。
+    pub(crate) namespace_registry_for_response_hooks:
+        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
+    /// 本轮已选定目标（失败出口的 observability 由它派生，骨架每轮刷新）。
+    pub(crate) selected_for_observability: Option<
+        routecodex_v3_target::V3Target10ConcreteProviderSelected,
+    >,
+}
+
+impl Default for V3RelayProtocolEntry {
+    fn default() -> Self {
+        Self {
+            client_identity_headers: Vec::new(),
+            provider_semantic_body: None,
+            compact_generation: None,
+            manifest_for_response_hooks: None,
+            image_history_for_request: None,
+            server_id_for_response_hooks: String::new(),
+            session_id_for_response_hooks: String::new(),
+            namespace_registry_for_response_hooks: Default::default(),
+            selected_for_observability: None,
+        }
+    }
+}
+
+/// 把已缓冲的 SSE 原始帧还原成 provider 事件流（供协议自己的物化器消费）。
+pub(crate) fn buffered_sse_chunks_stream(chunks: Vec<Vec<u8>>) -> V3ProviderSseStream {
+    Box::pin(futures_util::stream::iter(
+        chunks
+            .into_iter()
+            .map(|chunk| Ok(bytes::Bytes::from(chunk))),
+    ))
 }
 
 /// 发布本次执行完成后可供共享续杯策略使用的事实与治理后 canonical payload。
@@ -1021,6 +1077,14 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         trace: Vec<&'static str>,
         provider_failure_events: Vec<V3RuntimeProviderFailureObservation>,
     ) -> Self::Output;
+    /// 失败交付时把骨架已备好的 provider 失败事件与已选定目标挂到协议输出上。
+    /// 默认空实现（既有协议行为不变）；只在交付返回处调用一次。
+    fn attach_failure_observability(
+        _output: &mut Self::Output,
+        _provider_failure_events: &[V3RuntimeProviderFailureObservation],
+        _selected: Option<&routecodex_v3_target::V3Target10ConcreteProviderSelected>,
+    ) {
+    }
 
     /// request 失败 body 形状（协议 wire 差异：gemini/responses 用 error.code，
     /// openai_chat 用 error.type，anthropic 用 {"type":"error",...}）。
@@ -1107,6 +1171,90 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         Option<routecodex_v3_error::V3InternalErrorCode>,
     ) {
         provider_response_governance_failure(error, request_id, provider_id)
+    }
+
+    // --- 入口与尝试记账接缝 ---------------------------------------------
+    //
+    // 每个接缝的默认实现就是接入前的骨架现状，因此不覆载它们的 codec
+    // （genai 三种协议）行为完全不变。
+
+    /// 入口声明的允许决策模式。`None` ⇒ 规划为 `RelayOnly`（接入前现状）。
+    fn entry_allowed_execution_modes(
+        _manifest: &V3Config05ManifestPublished,
+        _server_id: &str,
+    ) -> Result<Option<Vec<String>>, V3RelayCoreError> {
+        Ok(None)
+    }
+
+    /// 入口规划策略：声明了允许模式即 `DirectEntry`，否则 `RelayOnly`。
+    /// 三处规划点共用这一处判定。
+    fn entry_execution_mode_policy(allowed: Option<&[String]>) -> V3PlanExecutionModePolicy {
+        match allowed {
+            Some(allowed) => V3PlanExecutionModePolicy::DirectEntry {
+                entry_protocol: Self::ENTRY_PROTOCOL,
+                allowed_modes: allowed.to_vec(),
+            },
+            None => V3PlanExecutionModePolicy::RelayOnly {
+                entry_protocol: Self::ENTRY_PROTOCOL,
+            },
+        }
+    }
+
+    /// 请求是否为 compaction 专用请求。默认 `false`（接入前硬编码值）。
+    fn is_compaction_request(_payload: &Value) -> bool {
+        false
+    }
+
+    /// 治理后 canonical 请求：响应侧投影的源请求语义证据。默认 `None`。
+    fn provider_semantic_body<'a>(
+        _request_outcome: &'a V3HubRelayRequestOutcome,
+    ) -> Option<&'a Value> {
+        None
+    }
+
+    /// 本请求的 compaction turn-limit 代次。默认不继承。
+    fn compaction_generation(
+        _provider_health: &V3ProviderFailureRuntimeHealth,
+        _failure_session_scope: &V3ProviderFailureSessionScope,
+        _request_outcome: &V3HubRelayRequestOutcome,
+    ) -> Result<Option<u64>, V3RelayCoreError> {
+        Ok(None)
+    }
+
+    /// 出站请求的协议入口契约（身份头注入、transport intent 校验）。
+    /// 默认原样返回，骨架保持既有通用契约。
+    fn apply_entry_request_contract(
+        request: routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
+        _provider_wire_protocol: V3HubProviderWireProtocol,
+        _upstream_requires_sse: bool,
+        _client_transport_intent: V3HubTransportIntent,
+        _entry: Option<&V3RelayProtocolEntry>,
+    ) -> Result<routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest, V3RelayCoreError>
+    {
+        Ok(request)
+    }
+
+    /// 同协议 Direct handoff：入口协议把本次候选交回 Direct 执行，Relay 侧不产生
+    /// 客户端交付。默认 `None`（不早返），故既有协议行为不变。
+    fn protocol_direct_handoff(
+        _protocol_decision: &crate::nodes::V3Execution11ProtocolDecision,
+        _original_client_payload: &Value,
+        _expanded: &routecodex_v3_target::V3Target09CandidateSetExpanded,
+        _request_execution_control: &crate::nodes::V3RequestExecutionControl,
+        _entry: Option<&V3RelayProtocolEntry>,
+    ) -> Option<Self::Output> {
+        None
+    }
+
+    /// 已交付尝试的协议终态动作（例如 compaction 完成后清理 turn limit）。
+    /// 骨架只交付既有事实，判定与副作用归 codec。默认什么都不做。
+    fn finalize_attempt(
+        _provider_health: &V3ProviderFailureRuntimeHealth,
+        _failure_session_scope: &V3ProviderFailureSessionScope,
+        _finalized_response: &Value,
+        _receipt: &crate::nodes::V3AttemptSuccessReceipt,
+        _entry: Option<&V3RelayProtocolEntry>,
+    ) {
     }
 }
 
@@ -1235,10 +1383,21 @@ where
     // 客户端原始 payload 的 Arc 句柄。
     let raw = std::sync::Arc::clone(&req01.payload.0);
     let estimated_turns = crate::nodes::estimate_history_turns(&raw, C::ENTRY_KIND);
+    // 决策模式只由 codec 声明一次；三处规划共用同一份结果。
+    let entry_allowed_execution_modes = C::entry_allowed_execution_modes(manifest, server_id)?;
+    // compaction 判定读客户端原文，不读归一化后的 canonical 请求。
+    let is_compaction_request = C::is_compaction_request(&raw);
+    // 原始客户端 payload 另留一个句柄：Direct handoff 需要把它原样交回 Direct。
+    let original_client_payload = std::sync::Arc::clone(&raw);
     let drop_ctx = crate::projection_drop_log::V3ProjectionDropContext::from_manifest(
         manifest, server_id, request_id, raw,
     );
     let deterministic_sample = v3_relay_provider_target_selection_sample(request_id);
+    // 图像历史：协议入口经载体声明，骨架只搬运给请求侧规划。
+    let image_history = refill
+        .entry
+        .as_ref()
+        .and_then(|entry| entry.image_history_for_request.clone());
     let resolve_mode = match initial_handoff.as_ref() {
         Some(handoff) => crate::operation_runner::V3ResolveTargetExecutionMode::CapturedHandoff {
             opaque_hit: handoff.expanded.route.clone(),
@@ -1253,7 +1412,7 @@ where
             requested_model: (C::ENTRY_PROTOCOL == V3HubEntryProtocol::Gemini)
                 .then_some(requested_model),
             source_estimated_turns: Some(estimated_turns),
-            is_compaction: false,
+            is_compaction: is_compaction_request,
             deterministic_sample,
         },
     };
@@ -1313,9 +1472,7 @@ where
         retry_selected
             .take()
             .map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
-        V3PlanExecutionModePolicy::RelayOnly {
-            entry_protocol: C::ENTRY_PROTOCOL,
-        },
+        C::entry_execution_mode_policy(entry_allowed_execution_modes.as_deref()),
         transport.is_offline(),
     );
     let (initial_plan, request_outcome) =
@@ -1323,7 +1480,10 @@ where
             request_execution_control
                 .attempt_budget()
                 .residence_deadline(),
-            async move { plan_and_govern_relay_request(req02, request_hook_profile, None, plan) },
+            async move {
+                // 请求侧图像历史由 codec 的入口载体提供（Responses 用它做历史图像投影）。
+                plan_and_govern_relay_request(req02, request_hook_profile, image_history, plan)
+            },
         )
         .await
         {
@@ -1347,9 +1507,22 @@ where
     let retained_expanded = initial_plan.expanded;
     failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
     let planned_execution_mode = initial_plan.execution_mode;
-    let mut initial_admitted = Some(initial_plan.selected);
+    // 规划同时产出 protocol_decision；骨架此前丢弃它，导致 Direct 决策不可见。
+    let mut initial_admitted = Some((initial_plan.selected, initial_plan.protocol_decision));
     trace.push("V3HubReqChatProcess04Governed");
     let request_tool_thinking_enabled = request_outcome.tool_thinking_enabled();
+    // 语义体与 compaction 代次：响应侧投影把它们当源请求证据，骨架只搬运。
+    if let Some(entry) = refill.entry.as_mut() {
+        entry.provider_semantic_body = C::provider_semantic_body(&request_outcome).cloned();
+        entry.manifest_for_response_hooks = Some(manifest.clone());
+        entry.server_id_for_response_hooks = server_id.to_string();
+        entry.session_id_for_response_hooks = failure_session_scope.session_id().to_string();
+        entry.compact_generation = C::compaction_generation(
+            &provider_health,
+            &failure_session_scope,
+            &request_outcome,
+        )?;
+    }
     let req04 = request_outcome.into_governed();
     let mut req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
         req04,
@@ -1394,8 +1567,9 @@ where
                 active_episode.as_ref(),
             )
         });
-        let selected = if let Some(selected) = initial_admitted.take() {
-            selected
+        let retry_round = initial_admitted.is_none();
+        let (selected, protocol_decision) = if let Some(admitted) = initial_admitted.take() {
+            admitted
         } else {
             let target_resolution =
                 crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
@@ -1415,9 +1589,7 @@ where
                         deterministic_sample,
                         allow_exhaustion_rescue_probe,
                         preferred_selected,
-                        V3PlanExecutionModePolicy::RelayOnly {
-                            entry_protocol: C::ENTRY_PROTOCOL,
-                        },
+                        C::entry_execution_mode_policy(entry_allowed_execution_modes.as_deref()),
                         transport.is_offline(),
                     ),
                 )
@@ -1427,7 +1599,7 @@ where
                     req05.previous.previous.previous.payload.0 =
                         std::sync::Arc::new(execution_planned_request);
                     failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates);
-                    plan.selected
+                    (plan.selected, plan.protocol_decision)
                 }
                 Err(stop) => {
                     let failure = map_relay_plan_stop_to_failure::<C>(
@@ -1468,6 +1640,20 @@ where
                 "residence_deadline_exceeded: residence deadline exceeded during retry backoff"
                     .to_string(),
             ));
+        }
+        // 同协议 Direct handoff：codec 判定命中的唯一落点，骨架只搬移结果。
+        // 只看重选轮次：首个候选必须先真实尝试（Responses 原语义），
+        // 只有失败后的重选才可能把候选交回 Direct。
+        if retry_round {
+            if let Some(handoff) = C::protocol_direct_handoff(
+                &protocol_decision,
+                &original_client_payload,
+                &retained_expanded,
+                &request_execution_control,
+                refill.entry.as_ref(),
+            ) {
+                return Ok(handoff);
+            }
         }
         let selected_target_provider_id = selected.candidate.provider_id.clone();
         let selected_target_interface_id = selected.candidate.interface_id.clone();
@@ -1584,7 +1770,20 @@ where
         };
         refill.restore_plan = outbound_graph.restore_plan;
         let namespace_registry = outbound_graph.namespace_registry;
+        // 响应侧 hook 需要的 namespace registry 只在出站图之后可得，就地补齐载体。
+        if let Some(entry) = refill.entry.as_mut() {
+            entry.namespace_registry_for_response_hooks = namespace_registry.clone();
+            entry.selected_for_observability = Some(selected.clone());
+        }
         let transport_request = outbound_graph.transport_request;
+        // 协议入口契约（身份头 / transport intent）只由 codec 声明一次。
+        let transport_request = C::apply_entry_request_contract(
+            transport_request,
+            provider_wire_protocol,
+            outbound_graph.upstream_requires_sse,
+            transport_intent,
+            refill.entry.as_ref(),
+        )?;
         let transport_request = match bind_v3_selected_business_auth_kind(
             manifest,
             &selected.candidate,
@@ -1716,6 +1915,8 @@ where
         } else {
             attempt_budget.transport_attempts()
         };
+        if let Err(error) = &transport_result {
+        }
         let provider_raw = match transport_result {
             Ok(raw) => raw,
             Err(V3ProviderError::HttpStatus { response }) => {
@@ -2939,6 +3140,51 @@ where
     .await
 }
 
+/// 带入口载体的续杯入口：协议入口把自己的 seed 事实（身份头、请求用途、路由
+/// 策略、图像历史）一次性交给骨架，骨架只搬运。既有入口保持原签名不变。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_entry<C, T>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    failure_session_scope: V3ProviderFailureSessionScope,
+    request_id: &str,
+    endpoint_path: &str,
+    execution_mode: V3HubExecutionMode,
+    initial_payload: Value,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    provider_header_overrides: Vec<V3ProviderRequestHeader>,
+    allow_exhaustion_rescue_probe: bool,
+    initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    entry: Option<V3RelayProtocolEntry>,
+) -> Result<
+    (C::Output, Vec<V3RuntimeProviderFailureObservation>),
+    (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
+>
+where
+    C: V3RelayProtocolCodec,
+    T: ResponsesTransport,
+{
+    execute_v3_relay_runtime_refill_loop::<C, T>(
+        manifest,
+        server_id,
+        failure_session_scope,
+        request_id,
+        endpoint_path,
+        execution_mode,
+        initial_payload,
+        transport,
+        provider_health,
+        provider_header_overrides,
+        allow_exhaustion_rescue_probe,
+        initial_handoff,
+        active_keys,
+        entry,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_options<C, T>(
     manifest: &V3Config05ManifestPublished,
@@ -2954,6 +3200,49 @@ pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_option
     allow_exhaustion_rescue_probe: bool,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+) -> Result<
+    (C::Output, Vec<V3RuntimeProviderFailureObservation>),
+    (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
+>
+where
+    C: V3RelayProtocolCodec,
+    T: ResponsesTransport,
+{
+    execute_v3_relay_runtime_refill_loop::<C, T>(
+        manifest,
+        server_id,
+        failure_session_scope,
+        request_id,
+        endpoint_path,
+        execution_mode,
+        initial_payload,
+        transport,
+        provider_health,
+        provider_header_overrides,
+        allow_exhaustion_rescue_probe,
+        initial_handoff,
+        active_keys,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_v3_relay_runtime_refill_loop<C, T>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    failure_session_scope: V3ProviderFailureSessionScope,
+    request_id: &str,
+    endpoint_path: &str,
+    execution_mode: V3HubExecutionMode,
+    initial_payload: Value,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    provider_header_overrides: Vec<V3ProviderRequestHeader>,
+    allow_exhaustion_rescue_probe: bool,
+    initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    entry: Option<V3RelayProtocolEntry>,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
     (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
@@ -2990,6 +3279,7 @@ where
         accumulated_items: Vec::new(),
         accumulated_usage: None,
         round: None,
+        entry: entry.clone(),
     };
     loop {
         carrier.round = None;
@@ -3013,6 +3303,12 @@ where
         .map_err(|error| (error, failure_events.clone()))?;
         let Some(round) = carrier.round.take() else {
             // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
+            let mut output = output;
+            C::attach_failure_observability(
+                &mut output,
+                &failure_events,
+                carrier.entry.as_ref().and_then(|entry| entry.selected_for_observability.as_ref()),
+            );
             return Ok((output, failure_events));
         };
         let disposition = super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
