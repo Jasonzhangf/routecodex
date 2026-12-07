@@ -371,8 +371,8 @@ fn provider_error_consumer_records_error_but_does_not_rewrite_payload() {
 #[test]
 fn provider_error_consumer_rejects_malformed_json_instead_of_silently_passing() {
     let mut consumer = V3ProviderSseErrorConsumer::new(V3HubProviderWireProtocol::Responses);
-    let frame = routecodex_v3_sse::build_sse_transport_in_03_from_sse_transport_in_02(
-        routecodex_v3_sse::build_sse_transport_in_02_from_fields(vec![
+    let frame = routecodex_v3_sse::build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
+        routecodex_v3_sse::build_v3_sse_transport_in_02_from_fields(vec![
             routecodex_v3_sse::SseField::Named {
                 name: "data".to_owned(),
                 value: "not-json".to_owned(),

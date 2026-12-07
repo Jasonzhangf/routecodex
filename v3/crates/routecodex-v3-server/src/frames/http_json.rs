@@ -508,6 +508,9 @@ pub(crate) fn error_output_response_for_server(
     )
 }
 
+/// The single server error-response exit. Admin endpoints project through the
+/// typed Error06 frame; every other endpoint projects through the SDK result
+/// frame, so both paths share one console emit and one response builder.
 pub(crate) fn error_output_response_for_server_with_project_path(
     server: &V3ServerManifest,
     endpoint: &str,

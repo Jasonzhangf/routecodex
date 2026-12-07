@@ -6,8 +6,8 @@
 //! may notify or rewrite business content.
 
 use routecodex_v3_sse::{
-    build_sse_transport_in_02_from_fields, build_sse_transport_in_03_from_sse_transport_in_02,
-    build_sse_transport_out_04_from_sse_transport_in_03, SseField,
+    build_v3_sse_transport_in_02_from_fields, build_v3_sse_transport_in_03_from_v3_sse_transport_in_02,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField,
     SseTransportIn03ValidatedFrameStream, SseTransportOut04EncodedChunk,
 };
 use serde_json::Value;
@@ -124,12 +124,12 @@ impl SseObjectFrame {
                 value: data_json,
             });
         }
-        let decoded = build_sse_transport_in_02_from_fields(fields)
-            .and_then(build_sse_transport_in_03_from_sse_transport_in_02)
+        let decoded = build_v3_sse_transport_in_02_from_fields(fields)
+            .and_then(build_v3_sse_transport_in_03_from_v3_sse_transport_in_02)
             .map_err(|error| SseObjectError::Consumer {
                 message: error.to_string(),
             })?;
-        Ok(build_sse_transport_out_04_from_sse_transport_in_03(&decoded).into_bytes())
+        Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&decoded).into_bytes())
     }
 }
 
@@ -180,7 +180,7 @@ fn process_sse_object_frame_inner<C: SseObjectConsumer>(
         if let Some(raw) = frame.frame().raw_bytes_shared() {
             return Ok(SseTransportOut04EncodedChunk::from_shared_bytes(raw));
         }
-        return Ok(build_sse_transport_out_04_from_sse_transport_in_03(frame));
+        return Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(frame));
     }
     let mut fields = Vec::new();
     let mut emitted_data = false;
@@ -200,12 +200,12 @@ fn process_sse_object_frame_inner<C: SseObjectConsumer>(
             other => fields.push(other.clone()),
         }
     }
-    let rewritten = build_sse_transport_in_02_from_fields(fields)
-        .and_then(build_sse_transport_in_03_from_sse_transport_in_02)
+    let rewritten = build_v3_sse_transport_in_02_from_fields(fields)
+        .and_then(build_v3_sse_transport_in_03_from_v3_sse_transport_in_02)
         .map_err(|error| SseObjectError::Consumer {
             message: error.to_string(),
         })?;
-    Ok(build_sse_transport_out_04_from_sse_transport_in_03(
+    Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(
         &rewritten,
     ))
 }

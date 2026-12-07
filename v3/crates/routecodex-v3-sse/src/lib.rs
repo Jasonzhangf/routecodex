@@ -202,12 +202,8 @@ pub struct SseTransportIn01RawChunk<'a> {
 
 pub type V3SseTransportIn01RawChunk<'a> = SseTransportIn01RawChunk<'a>;
 
-pub fn build_sse_transport_in_01_raw_chunk(bytes: &[u8]) -> SseTransportIn01RawChunk<'_> {
-    SseTransportIn01RawChunk { bytes }
-}
-
 pub fn build_v3_sse_transport_in_01_raw_chunk(bytes: &[u8]) -> SseTransportIn01RawChunk<'_> {
-    build_sse_transport_in_01_raw_chunk(bytes)
+    SseTransportIn01RawChunk { bytes }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,7 +335,7 @@ impl SseIncrementalDecoder {
             .push(chunk)?
             .into_iter()
             .map(|raw| {
-                build_sse_transport_in_03_from_sse_transport_in_02(
+                build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
                     build_sse_transport_in_02_from_sse_transport_in_01(raw, limits)?,
                 )
             })
@@ -360,14 +356,16 @@ impl SseIncrementalDecoder {
         let limits = self.splitter.limits();
         match self.splitter.into_trailing_frame() {
             None => Ok(None),
-            Some(trailing) => Ok(Some(build_sse_transport_in_03_from_sse_transport_in_02(
-                build_sse_transport_in_02_from_sse_transport_in_01(trailing, limits)?,
-            )?)),
+            Some(trailing) => Ok(Some(
+                build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
+                    build_sse_transport_in_02_from_sse_transport_in_01(trailing, limits)?,
+                )?,
+            )),
         }
     }
 }
 
-pub fn build_sse_transport_out_04_from_sse_transport_in_03(
+pub fn build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(
     frame: &SseTransportIn03ValidatedFrameStream,
 ) -> SseTransportOut04EncodedChunk {
     let mut output = Vec::new();
@@ -392,13 +390,7 @@ pub fn build_sse_transport_out_04_from_sse_transport_in_03(
     SseTransportOut04EncodedChunk(output.into())
 }
 
-pub fn build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(
-    frame: &SseTransportIn03ValidatedFrameStream,
-) -> SseTransportOut04EncodedChunk {
-    build_sse_transport_out_04_from_sse_transport_in_03(frame)
-}
-
-pub fn build_sse_transport_in_02_from_fields(
+pub fn build_v3_sse_transport_in_02_from_fields(
     fields: Vec<SseField>,
 ) -> Result<SseTransportIn02DecodedFrame, SseTransportError> {
     Ok(SseTransportIn02DecodedFrame {
@@ -408,34 +400,16 @@ pub fn build_sse_transport_in_02_from_fields(
     })
 }
 
-pub fn build_v3_sse_transport_in_02_from_fields(
-    fields: Vec<SseField>,
-) -> Result<SseTransportIn02DecodedFrame, SseTransportError> {
-    build_sse_transport_in_02_from_fields(fields)
-}
-
-pub fn build_sse_transport_in_03_from_sse_transport_in_02(
+pub fn build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
     frame: SseTransportIn02DecodedFrame,
 ) -> Result<SseTransportIn03ValidatedFrameStream, SseTransportError> {
     Ok(SseTransportIn03ValidatedFrameStream { frame })
 }
 
-pub fn build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
-    frame: SseTransportIn02DecodedFrame,
-) -> Result<SseTransportIn03ValidatedFrameStream, SseTransportError> {
-    build_sse_transport_in_03_from_sse_transport_in_02(frame)
-}
-
-pub fn build_sse_transport_out_04_keepalive_comment(
-    comment: &str,
-) -> SseTransportOut04EncodedChunk {
-    SseTransportOut04EncodedChunk(format!(":{}\n\n", comment).into_bytes().into())
-}
-
 pub fn build_v3_sse_transport_out_04_keepalive_comment(
     comment: &str,
 ) -> SseTransportOut04EncodedChunk {
-    build_sse_transport_out_04_keepalive_comment(comment)
+    SseTransportOut04EncodedChunk(format!(":{}\n\n", comment).into_bytes().into())
 }
 
 fn build_sse_transport_in_02_from_sse_transport_in_01(
@@ -489,6 +463,13 @@ fn build_sse_transport_in_02_from_sse_transport_in_01(
         raw_utf8_valid,
     })
 }
+
+/// Test-only short names for the builders above. Production code uses the
+/// single `build_v3_*` public name per transport stage.
+#[cfg(test)]
+use build_v3_sse_transport_in_01_raw_chunk as build_sse_transport_in_01_raw_chunk;
+#[cfg(test)]
+use build_v3_sse_transport_out_04_from_v3_sse_transport_in_03 as build_sse_transport_out_04_from_sse_transport_in_03;
 
 #[cfg(test)]
 mod tests {
