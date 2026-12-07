@@ -224,19 +224,12 @@ impl PlanExecutionOperator {
             V3HubEntryProtocol::Gemini => "gemini",
             V3HubEntryProtocol::OpenAiChat => "openai_chat",
         };
-        crate::nodes::classify_v3_execution_11_protocol_decision(
-            &selected,
+        crate::nodes::build_v3_execution_11_protocol_decision_from_v3_target_10(
+            selected,
             entry_protocol,
             &allowed_modes,
         )
-        .map_err(|failure| {
-            crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3Execution11ProtocolDecision",
-                failure.code(),
-                failure.message(),
-            )
-        })
+        .map_err(Ok)
     }
 
     fn execute_plan(&self) -> PlanExecutionOperatorOutput {

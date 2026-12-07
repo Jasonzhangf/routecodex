@@ -642,9 +642,10 @@ pub fn build_v3_responses_direct_11_policy_from_v3_target_10(
 }
 
 /// Raise a protocol-decision runtime failure through the canonical Err01
-/// operator slice. When the operator itself cannot raise the source, keep the
-/// reconstructed typed origin as the diagnostic leaf instead of running a
-/// second Err01 (which would erase the operator fault).
+/// operator slice. The anchored public signature can only carry a typed source,
+/// so on an operator fault the fault's own `policy_failure` becomes the leaf:
+/// it states that Err01 failed, instead of pretending the intended raise
+/// succeeded or running Error01 a second time.
 fn err01_source_via_operator(
     source_kind: V3ErrorSourceKind,
     source_stage: &'static str,
@@ -659,10 +660,7 @@ fn err01_source_via_operator(
         crate::operation_runner::V3Err01SourceInput::Plain,
     ) {
         Ok((_, source)) => source,
-        Err(fault) => fault
-            .original_source
-            .map(|boxed| *boxed)
-            .unwrap_or_else(|| *fault.policy_failure),
+        Err(fault) => *fault.policy_failure,
     }
 }
 
@@ -676,8 +674,8 @@ pub(crate) enum V3ProtocolDecisionFailure {
     ResponsesProcessChatRelayNotAllowed,
     SameExecutionModeNotAllowed,
     ProtocolMismatchRelayNotAllowed {
-        entry_protocol: &'static str,
-        selected_provider_protocol: &'static str,
+        entry_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+        selected_provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
     },
 }
 
@@ -769,8 +767,8 @@ pub(crate) fn classify_v3_execution_11_protocol_decision(
         V3Execution11ProtocolDecisionMode::HubRelay
     } else {
         return Err(V3ProtocolDecisionFailure::ProtocolMismatchRelayNotAllowed {
-            entry_protocol: wire_protocol_name(entry_protocol),
-            selected_provider_protocol: wire_protocol_name(selected_provider_protocol),
+            entry_protocol,
+            selected_provider_protocol,
         });
     };
     Ok(V3Execution11ProtocolDecision {
@@ -796,16 +794,6 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
             )
         },
     )
-}
-
-fn wire_protocol_name(protocol: crate::hub_v1::V3HubProviderWireProtocol) -> &'static str {
-    use crate::hub_v1::V3HubProviderWireProtocol;
-    match protocol {
-        V3HubProviderWireProtocol::Responses => "responses",
-        V3HubProviderWireProtocol::Anthropic => "anthropic",
-        V3HubProviderWireProtocol::Gemini => "gemini",
-        V3HubProviderWireProtocol::OpenAiChat => "openai_chat",
-    }
 }
 
 fn entry_protocol_wire_protocol(

@@ -41,23 +41,22 @@ if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
 // Legal domains (exhaustive, by construction — not a blanket relaxation):
 //   1. the Err01 operator implementation itself
 //      (`operation_runner/operators/err01_source_raised.rs`);
-//   2. `#[cfg(test)]` regions and test modules;
-//   3. a fixed allowlist of the operator's own failure-diagnostic leaves, whose
-//      comments forbid running Err01 again (a second failure would erase the
-//      original operator fault):
-//      `raise_v3_source_via_err01`, `relay_error_operator_fault`,
-//      `relay_error_operator_fault_from_err01_source`,
-//      `build_v3_direct_source_raised_external`, `direct_policy_failure`,
-//      `sdk_fault_leaf_source`.
+//   2. `#[cfg(test)]` regions, inline `#[cfg(test)]` items and test files;
+//   3. the operator's own failure-diagnostic leaves below. The exception is
+//      pinned per call site (file + enclosing fn + max number of raw
+//      constructors), so a new raw call in the same function still fails.
 const err01RuntimeSrcRel = 'v3/crates/routecodex-v3-runtime/src';
 const err01OperatorImplRel = `${err01RuntimeSrcRel}/operation_runner/operators/err01_source_raised.rs`;
-const err01DiagnosticLeafFunctions = new Set([
-  'raise_v3_source_via_err01',
-  'relay_error_operator_fault',
-  'relay_error_operator_fault_from_err01_source',
-  'build_v3_direct_source_raised_external',
-  'direct_policy_failure',
-  'sdk_fault_leaf_source',
+const err01DiagnosticLeafSites = new Map([
+  // Reconstruct the origin before running the operator, and build the two
+  // typed diagnostic leaves when the operator itself fails. Running Error01 a
+  // second time here would erase the original operator fault.
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::raise_v3_source_via_err01`, 4],
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::relay_error_operator_fault`, 1],
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::relay_error_operator_fault_from_err01_source`, 1],
+  [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers.rs::build_v3_direct_source_raised_external`, 2],
+  [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers.rs::direct_policy_failure`, 1],
+  [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers_stream.rs::sdk_fault_leaf_source`, 1],
 ]);
 function listRuntimeRustFiles(relDir) {
   const absolute = path.join(root, relDir);
@@ -81,52 +80,60 @@ function isErr01TestSource(file) {
     || /(^|\/)tests?\.rs$/u.test(file)
     || /_tests?\.rs$/u.test(file);
 }
-/** A `use` item may span lines (`use a::{` … `};`); those lines are not calls. */
-function isErr01UseContinuation(lines, index) {
-  for (let cursor = index; cursor >= 0; cursor -= 1) {
-    const code = err01StripRust(lines[cursor].text);
-    if (/^\s*use\b/u.test(code)) return true;
-    if (/^\s*\}/u.test(code) && !/,\s*$/u.test(code)) return false;
-    if (/;\s*$/u.test(code)) return false;
-  }
-  return false;
-}
 /**
- * Single pass that records, for every line, its brace depth, whether it sits in
- * a `#[cfg(test)]` module, and the enclosing `fn` (with that fn's own cfg(test)
- * attribute). This is what makes region classification exact: a hit is test-only
- * when a containing mod is cfg(test) or its enclosing fn is inline cfg(test).
+ * Classify every line once: brace depth, enclosing `fn` (name, opening depth,
+ * whether that fn is inline `#[cfg(test)]`), and whether the line sits in a
+ * `#[cfg(test)]` mod.
+ *
+ * Two rules keep this exact:
+ *   - a cfg attribute belongs to the item that immediately follows it, so the
+ *     pending flag is consumed by the very next item and never carried to a
+ *     later one (a `#[cfg(test)] use …` must not mark the next fn as test);
+ *   - depth accumulates on every line, so multi-line `use { … }` braces are
+ *     counted and mod/fn scope pops stay aligned.
  */
 function analyzeErr01Scopes(lines) {
   const depthAt = new Array(lines.length).fill(0);
   const fnAt = new Array(lines.length).fill(null);
   const innerTest = new Array(lines.length).fill(false);
+  const inUseItem = new Array(lines.length).fill(false);
   const modStack = [];
   let depth = 0;
   let pendingCfgTest = false;
+  let openUseItem = false;
   for (let index = 0; index < lines.length; index += 1) {
     const code = err01StripRust(lines[index].text);
     depthAt[index] = depth;
     const modMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/u);
-    const fnMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+([A-Za-z0-9_]+)/u);
-    if (/^\s*#\s*\[cfg\s*\(\s*test\s*\)\s*\]\s*$/u.test(code)) {
-      pendingCfgTest = true;
+    const fnMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn\s+([A-Za-z0-9_]+)/u);
+    const useStart = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\b/u.test(code);
+    if (openUseItem) {
+      // Continuation lines of a multi-line `use` item: the pending cfg flag was
+      // already consumed by the item head, so nothing to do here.
+      inUseItem[index] = true;
+      if (/;\s*$/u.test(code)) openUseItem = false;
+    } else if (useStart) {
+      openUseItem = !/;\s*$/u.test(code);
+      inUseItem[index] = true;
+      pendingCfgTest = false;
+    } else if (/^\s*#\s*\[/u.test(code)) {
+      if (/^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$/u.test(code)) pendingCfgTest = true;
+    } else if (/^\s*$/u.test(code)) {
+      // Blank lines do not break an attribute/item pairing.
     } else if (modMatch) {
       modStack.push({ openDepth: depth, cfgTest: pendingCfgTest });
       pendingCfgTest = false;
     } else if (fnMatch) {
       fnAt[index] = { name: fnMatch[1], openDepth: depth, cfgTest: pendingCfgTest };
       pendingCfgTest = false;
-    } else if (!/^\s*#\s*\[/u.test(code) && !/^\s*$/u.test(code) && !/^\s*use\b/u.test(code)) {
+    } else {
       pendingCfgTest = false;
     }
-    // Depth accumulates on every line unconditionally, so multi-line `use { … }`
-    // braces are counted and mod/fn scope pop stays exact.
     depth += (code.match(/\{/gu) ?? []).length - (code.match(/\}/gu) ?? []).length;
     while (modStack.length && depth <= modStack[modStack.length - 1].openDepth) modStack.pop();
     innerTest[index] = modStack.some((frame) => frame.cfgTest);
   }
-  return { depthAt, fnAt, innerTest };
+  return { depthAt, fnAt, innerTest, inUseItem };
 }
 function err01EnclosingFn(scopes, index) {
   for (let cursor = index; cursor >= 0; cursor -= 1) {
@@ -137,6 +144,28 @@ function err01EnclosingFn(scopes, index) {
   }
   return null;
 }
+/**
+ * Alias imports defeat a text scan of the constructor name, so reject any
+ * `use` item that renames a raw `build_v3_error_01_*` symbol, including grouped
+ * and multi-line forms.
+ */
+function err01AliasedImportHits(lines, scopes) {
+  const hits = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const head = err01StripRust(lines[index].text);
+    if (!/^\s*(?:pub(?:\([^)]*\))?\s+)?use\b/u.test(head)) continue;
+    let item = head;
+    let end = index;
+    while (!/;\s*$/u.test(err01StripRust(lines[end].text)) && end + 1 < lines.length) {
+      end += 1;
+      item += ` ${err01StripRust(lines[end].text)}`;
+    }
+    if (!/build_v3_error_01_[A-Za-z0-9_]*\s+as\s+[A-Za-z0-9_]+/u.test(item)) continue;
+    hits.push({ index, end, line: index + 1 });
+    index = end;
+  }
+  return hits;
+}
 for (const file of listRuntimeRustFiles(err01RuntimeSrcRel)) {
   if (file === err01OperatorImplRel) continue;
   const lines = fs
@@ -144,20 +173,33 @@ for (const file of listRuntimeRustFiles(err01RuntimeSrcRel)) {
     .split('\n')
     .map((text, offset) => ({ text, line: offset + 1, file }));
   const testFile = isErr01TestSource(file);
+  if (testFile) continue;
   const scopes = analyzeErr01Scopes(lines);
+  const siteCounts = new Map();
   lines.forEach((line, index) => {
     if (!line.text.includes('build_v3_error_01_')) return;
-    if (testFile || scopes.innerTest[index]) return;
-    if (isErr01UseContinuation(lines, index)) return;
+    if (scopes.innerTest[index]) return;
+    if (scopes.inUseItem[index]) return;
     const fn = err01EnclosingFn(scopes, index);
     if (fn?.cfgTest) return;
-    if (fn && err01DiagnosticLeafFunctions.has(fn.name)) return;
+    if (fn) {
+      siteCounts.set(`${file}::${fn.name}`, (siteCounts.get(`${file}::${fn.name}`) ?? 0) + 1);
+    }
+    const limit = fn ? err01DiagnosticLeafSites.get(`${file}::${fn.name}`) : undefined;
+    if (limit && (siteCounts.get(`${file}::${fn.name}`) ?? 0) <= limit) return;
     failures.push(
       `${file}:${line.line}: production code must raise Error01 through the Err01 operator`
       + ' (`run_v3_err01_source_raised_operator` / `raise_v3_source_via_err01`),'
       + ` not the raw \`build_v3_error_01_*\` constructor (enclosing fn: ${fn?.name ?? '<module level>'})`,
     );
   });
+  for (const hit of err01AliasedImportHits(lines, scopes)) {
+    if (scopes.innerTest[hit.index]) continue;
+    failures.push(
+      `${file}:${hit.line}: production code must not import a raw \`build_v3_error_01_*\` constructor`
+      + ' under an alias; call the Err01 operator slice instead',
+    );
+  }
 }
 
 function loadYaml(rel) {
