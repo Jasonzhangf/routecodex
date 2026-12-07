@@ -41,6 +41,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod direct_request_key_hooks;
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub use direct_runtime_helpers_stream::v3_test_set_direct_sse_frame_fault;
 pub(crate) use direct_runtime_helpers_stream::{
     direct_runtime_allowed_execution_modes, error_output,
     relay_handoff_output, require_static_hooks,
