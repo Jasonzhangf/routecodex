@@ -1,10 +1,21 @@
+use super::{
+    Arc, BTreeMap, BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
+    V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition,
+    V3RuntimeObservability,
+    V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
+    V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
+    V3RuntimeStreamObservation, Value,
+};
+
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use futures_util::StreamExt;
 /// Facts the Direct execution hands to the bounded refill decision.
 ///
 /// The tool-call list comes from the single shared structural extractor in the
 /// Chat Process owner. `has_source_summary` is captured from the raw provider
 /// attempt (JSON snapshot or raw SSE frames) before any RCC synthesis.
+use crate::nodes::*;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct V3ResponsesDirectRefillFacts {
     pub(crate) tool_calls: Vec<crate::hub_v1::V3HubResponseToolCall>,
@@ -64,19 +75,19 @@ impl V3ResponsesDirectRefillSignal {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum V3DirectDebugNodePublication {
+pub(crate) enum V3DirectDebugNodePublication {
     Runtime,
     ServerCloseout,
 }
 
 pub struct V3ResponsesDirectRuntimeSharedState {
-    client_identity_headers: Vec<(String, String)>,
-    image_history: Option<crate::V3ImageHistoryView>,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
-    route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
-    debug_node_publication: V3DirectDebugNodePublication,
+    pub(crate) client_identity_headers: Vec<(String, String)>,
+    pub(crate) image_history: Option<crate::V3ImageHistoryView>,
+    pub(crate) provider_health: V3ProviderFailureRuntimeHealth,
+    pub(crate) active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    pub(crate) provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
+    pub(crate) route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
+    pub(crate) debug_node_publication: V3DirectDebugNodePublication,
 }
 
 impl V3ResponsesDirectRuntimeSharedState {
@@ -138,36 +149,36 @@ impl V3ResponsesDirectRuntimeSharedState {
 }
 
 #[derive(Clone)]
-struct V3ResponsesDirectRuntimeCoreState {
-    client_identity_headers: Vec<(String, String)>,
-    now_epoch_ms: u64,
-    provider_health: Option<V3ProviderFailureRuntimeHealth>,
-    active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    provider_health_neutral: bool,
-    allow_exhaustion_rescue_probe: bool,
-    initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
-    initial_protocol_decision: Option<V3Execution11ProtocolDecision>,
-    initial_standardized_request: Option<V3Req04StandardizedResponses>,
-    request_origin_kind: crate::operation_runner::V3RequestOriginKind,
+pub(crate) struct V3ResponsesDirectRuntimeCoreState {
+    pub(crate) client_identity_headers: Vec<(String, String)>,
+    pub(crate) now_epoch_ms: u64,
+    pub(crate) provider_health: Option<V3ProviderFailureRuntimeHealth>,
+    pub(crate) active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    pub(crate) provider_health_neutral: bool,
+    pub(crate) allow_exhaustion_rescue_probe: bool,
+    pub(crate) initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
+    pub(crate) initial_protocol_decision: Option<V3Execution11ProtocolDecision>,
+    pub(crate) initial_standardized_request: Option<V3Req04StandardizedResponses>,
+    pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
     // Candidate set from the Server-side protocol plan; always set together
     // with initial_selected_target so in-Target reselection keeps working
     // when routing was preplanned.
-    initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
-    initial_request_local_busy_candidates: BTreeSet<String>,
-    initial_route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
-    initial_route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
-    observability_accumulator: Option<V3RuntimeObservabilityAccumulator>,
-    request_execution_control: Option<V3RequestExecutionControl>,
+    pub(crate) initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
+    pub(crate) initial_request_local_excluded_candidates: BTreeMap<String, u8>,
+    pub(crate) initial_request_local_busy_candidates: BTreeSet<String>,
+    pub(crate) initial_route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
+    pub(crate) initial_route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
+    pub(crate) observability_accumulator: Option<V3RuntimeObservabilityAccumulator>,
+    pub(crate) request_execution_control: Option<V3RequestExecutionControl>,
     // Node trace the protocol plan already executed for this request; the
     // kernel splices it in instead of re-running Router05..Target09.
-    initial_plan_trace: Option<Vec<&'static str>>,
-    provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
-    route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
+    pub(crate) initial_plan_trace: Option<Vec<&'static str>>,
+    pub(crate) provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
+    pub(crate) route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
 }
 
 impl V3ResponsesDirectRuntimeCoreState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             client_identity_headers: Vec::new(),
             now_epoch_ms: 0,
@@ -192,17 +203,17 @@ impl V3ResponsesDirectRuntimeCoreState {
         }
     }
 
-    fn with_client_identity_headers(mut self, headers: Vec<(String, String)>) -> Self {
+    pub(crate) fn with_client_identity_headers(mut self, headers: Vec<(String, String)>) -> Self {
         self.client_identity_headers = headers;
         self
     }
 
-    fn with_provider_health(mut self, provider_health: V3ProviderFailureRuntimeHealth) -> Self {
+    pub(crate) fn with_provider_health(mut self, provider_health: V3ProviderFailureRuntimeHealth) -> Self {
         self.provider_health = Some(provider_health);
         self
     }
 
-    fn with_active_keys(
+    pub(crate) fn with_active_keys(
         mut self,
         active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     ) -> Self {
@@ -210,22 +221,22 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    fn with_provider_health_neutral(mut self) -> Self {
+    pub(crate) fn with_provider_health_neutral(mut self) -> Self {
         self.provider_health_neutral = true;
         self
     }
 
-    fn with_exhaustion_rescue_probe_disabled(mut self) -> Self {
+    pub(crate) fn with_exhaustion_rescue_probe_disabled(mut self) -> Self {
         self.allow_exhaustion_rescue_probe = false;
         self
     }
 
-    fn with_now_epoch_ms(mut self, now_epoch_ms: u64) -> Self {
+    pub(crate) fn with_now_epoch_ms(mut self, now_epoch_ms: u64) -> Self {
         self.now_epoch_ms = now_epoch_ms;
         self
     }
 
-    fn with_provider_failure_event_sink(
+    pub(crate) fn with_provider_failure_event_sink(
         mut self,
         sink: Option<V3RuntimeProviderFailureEventSink>,
     ) -> Self {
@@ -233,7 +244,7 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    fn with_route_selection_event_sink(
+    pub(crate) fn with_route_selection_event_sink(
         mut self,
         sink: Option<V3RuntimeRouteSelectionEventSink>,
     ) -> Self {
@@ -241,12 +252,12 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    fn with_initial_plan(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
+    pub(crate) fn with_initial_plan(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
         self.initial_standardized_request = plan.native_ingress.clone();
         self.with_initial_route(plan)
     }
 
-    fn with_initial_route(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
+    pub(crate) fn with_initial_route(mut self, plan: &V3ResponsesProtocolExecutionPlan) -> Self {
         self.initial_selected_target = Some(plan.decision.target.clone());
         self.initial_protocol_decision = Some(plan.decision.clone());
         self.initial_expanded = Some(plan.expanded.clone());
@@ -259,7 +270,7 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    fn with_observability_accumulator(
+    pub(crate) fn with_observability_accumulator(
         mut self,
         accumulator: Option<V3RuntimeObservabilityAccumulator>,
     ) -> Self {
@@ -267,7 +278,7 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    fn with_request_execution_control(
+    pub(crate) fn with_request_execution_control(
         mut self,
         control: Option<V3RequestExecutionControl>,
     ) -> Self {

@@ -1,4 +1,25 @@
+use super::direct_runtime_helpers_stream::{
+    candidate_key, client_payload_debug_value, debug_error_output, runtime_source,
+};
+use super::direct_state::{
+    V3DirectDebugNodePublication, V3ResponsesDirectRuntimeCoreState,
+    V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolExecutionPlan,
+    V3ResponsesProtocolExecutionPlanFailure, protocol_plan_operator_fault,
+};
+use super::execute_v3_responses_direct_runtime_kernel_core;
+use super::{
+    Arc, BTreeMap, BTreeSet, Mutex, ResponsesTransport, V3Config05ManifestPublished,
+    V3DebugError, V3DebugRuntime, V3DryRunFixture, V3Error01SourceRaised,
+    V3Error06ClientProjected, V3ErrorSourceKind, V3HookRegistry, V3ProviderError,
+    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3ProviderResp14Raw,
+    V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest, Value,
+    async_trait, json,
+    stream,
+};
+
+use futures_util::StreamExt;
 /// Plan immediately under the request's original execution control.
+use crate::nodes::*;
 pub async fn plan_v3_responses_protocol_execution_with_recovery(
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -323,7 +344,7 @@ fn protocol_plan_failure(
     }
 }
 
-fn protocol_plan_source_failure(
+pub(crate) fn protocol_plan_source_failure(
     source: crate::shared_parts::V3DirectSourceError,
     node_trace: Vec<&'static str>,
 ) -> V3ResponsesProtocolExecutionPlanFailure {
@@ -333,7 +354,7 @@ fn protocol_plan_source_failure(
     }
 }
 
-async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<
+pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<
     T: ResponsesTransport,
 >(
     state: V3ResponsesDirectRuntimeCoreState,

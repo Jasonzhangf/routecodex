@@ -1,4 +1,26 @@
-fn v3_direct_retired_continuation_error(
+use super::direct_runtime_helpers_stream::{
+    candidate_key, policy_failure_output_with_observability, runtime_source,
+};
+use super::direct_state::{
+    V3ResponsesDirectRuntimeOutput,
+};
+use super::{
+    BTreeMap, BTreeSet, V3ActiveKeyEpisode, V3Config05ManifestPublished,
+    V3Error01SourceRaised, V3Error05ExecutionAction, V3Error05ExecutionDecision,
+    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ExternalErrorLink, V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureRecord,
+    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3ProviderResp14Raw,
+    V3ProviderResponseHeader, V3ProviderTerminalDisposition, V3RuntimeObservability, V3RuntimeProviderFailureEventSink,
+    V3RuntimeProviderFailureObservation, V3_ERROR_CHAIN_NODE_IDS, Value,
+    build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
+    direct_runtime_helpers_stream, json, stream,
+};
+
+use crate::nodes::*;
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderAvailabilityProjection;
+use futures_util::StreamExt;
+pub(crate) fn v3_direct_retired_continuation_error(
     body: &Value,
 ) -> Option<crate::shared_parts::V3DirectSourceError> {
     body.get("previous_response_id")
@@ -11,7 +33,7 @@ fn v3_direct_retired_continuation_error(
         })
 }
 
-fn v3_direct_admit_pinned_target(
+pub(crate) fn v3_direct_admit_pinned_target(
     selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
 ) -> Result<
     routecodex_v3_target::V3Target10ConcreteProviderSelected,
@@ -22,7 +44,7 @@ fn v3_direct_admit_pinned_target(
     Ok(selected)
 }
 
-fn v3_direct_selected_available_for_send(
+pub(crate) fn v3_direct_selected_available_for_send(
     selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
     expanded: Option<&routecodex_v3_target::V3Target09CandidateSetExpanded>,
     session_availability: &impl V3ProviderAvailabilityReader,
@@ -94,17 +116,17 @@ fn v3_direct_selected_available_for_send(
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyResult {
-    decision: V3Error05ExecutionDecision,
-    retry_selected: Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
-    event: Option<V3RuntimeProviderFailureObservation>,
-    durability_diagnostic: Option<V3RuntimeProviderFailureObservation>,
+    pub(crate) decision: V3Error05ExecutionDecision,
+    pub(crate) retry_selected: Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
+    pub(crate) event: Option<V3RuntimeProviderFailureObservation>,
+    pub(crate) durability_diagnostic: Option<V3RuntimeProviderFailureObservation>,
     /// health-neutral 瞬态失败（SSE 流内/挂起）：重试与切换不经过任何
     /// provider action gate / recovery witness 等待，立即执行。
-    retryable_transient: bool,
+    pub(crate) retryable_transient: bool,
 }
 
 impl V3DirectProviderFailurePolicyResult {
-    fn exhaust_if_residence_expired(
+    pub(crate) fn exhaust_if_residence_expired(
         &mut self,
         budget: &V3AttemptBudget,
     ) -> Result<(), DirectPolicyFailure> {
@@ -157,12 +179,12 @@ pub(crate) struct V3DirectProviderFailurePolicyContext<
     'ctx,
     R: V3ProviderAvailabilityReader + ?Sized,
 > {
-    manifest: Option<&'ctx V3Config05ManifestPublished>,
-    failure_session_scope: &'ctx V3ProviderFailureSessionScope,
-    provider_health: &'ctx V3ProviderFailureRuntimeHealth,
-    recovery_control: Option<&'ctx crate::execution_control::V3RequestExecutionControl>,
-    availability: &'ctx R,
-    expanded: Option<&'ctx routecodex_v3_target::V3Target09CandidateSetExpanded>,
+    pub(crate) manifest: Option<&'ctx V3Config05ManifestPublished>,
+    pub(crate) failure_session_scope: &'ctx V3ProviderFailureSessionScope,
+    pub(crate) provider_health: &'ctx V3ProviderFailureRuntimeHealth,
+    pub(crate) recovery_control: Option<&'ctx crate::execution_control::V3RequestExecutionControl>,
+    pub(crate) availability: &'ctx R,
+    pub(crate) expanded: Option<&'ctx routecodex_v3_target::V3Target09CandidateSetExpanded>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,8 +194,8 @@ pub(crate) struct DirectPolicyFailure {
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyState<'state> {
-    failed_candidates: &'state mut BTreeMap<String, u8>,
-    trace: &'state mut Vec<&'static str>,
+    pub(crate) failed_candidates: &'state mut BTreeMap<String, u8>,
+    pub(crate) trace: &'state mut Vec<&'static str>,
 }
 
 pub(crate) fn build_v3_direct_source_raised_external(
@@ -279,7 +301,7 @@ fn run_v3_direct_policy_error_02_to_05_decision(
     .map_err(|error| direct_policy_failure(original_source, "V3Error05ExecutionDecision", error))
 }
 
-fn record_v3_direct_provider_failure_record(
+pub(crate) fn record_v3_direct_provider_failure_record(
     provider_health: &V3ProviderFailureRuntimeHealth,
     manifest: Option<&V3Config05ManifestPublished>,
     failure_session_scope: &V3ProviderFailureSessionScope,
@@ -304,7 +326,7 @@ fn record_v3_direct_provider_failure_record(
         .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
 }
 
-fn record_v3_direct_provider_success(
+pub(crate) fn record_v3_direct_provider_success(
     receipt: &V3AttemptSuccessReceipt,
     provider_health: &V3ProviderFailureRuntimeHealth,
     request_control: &crate::execution_control::V3RequestExecutionControl,
@@ -1230,7 +1252,7 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_d
     Ok(result)
 }
 
-fn direct_compaction_completed(
+pub(crate) fn direct_compaction_completed(
     body: &V3ClientBody,
     purpose: crate::nodes::V3RequestPurpose,
 ) -> bool {
@@ -1282,7 +1304,7 @@ fn direct_compaction_completed(
     }
 }
 
-fn v3_direct_selection_now_ms(
+pub(crate) fn v3_direct_selection_now_ms(
     provider_health: &V3ProviderFailureRuntimeHealth,
 ) -> Result<u64, String> {
     crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
@@ -1783,7 +1805,7 @@ pub(crate) fn build_v3_direct_runtime_observability(
     }
 }
 
-fn v3_direct_client_transport_label(payload: &V3Resp15ClientPayload) -> &str {
+pub(crate) fn v3_direct_client_transport_label(payload: &V3Resp15ClientPayload) -> &str {
     match &payload.body {
         V3ClientBody::Json(_) => "json",
         V3ClientBody::Bytes(_) => "bytes",
@@ -1875,6 +1897,3 @@ pub(crate) fn apply_v3_direct_policy_result(
         }
     }
 }
-
-include!("direct_runtime_helpers_stream.rs");
-include!("direct_response_thinking_compat.rs");

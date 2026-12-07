@@ -39,21 +39,52 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod direct_request_key_hooks;
-mod direct_runtime_helpers_stream {
-    pub(crate) use super::{
-        build_direct_sse_output_item_done_frame, client_disconnect_terminal_output,
-        direct_attempt_budget_error_source, inspect_direct_sse_governed_frames,
-        operator_fault_output, parse_direct_sse_json_frames,
-        policy_failure_output_with_observability, project_and_collect_direct_sse_attempt,
-        provider_terminal_output, rewrite_direct_sse_terminal_output_items, runtime_source,
-        sdk_fault_leaf_source, shift_direct_sse_output_index, source_failure_output,
-        source_failure_output_with_observability_and_snapshots, split_direct_sse_committed_chunks,
-        target_exhausted_output_with_observability,
-        wrap_direct_sse_provider_event_json_observation_stream_with_compat,
-        V3DirectSseFrameSegment,
+#[path = "kernel/direct_runtime_helpers_stream.rs"]
+pub(crate) mod direct_runtime_helpers_stream;
+pub(crate) use direct_runtime_helpers_stream::{
+    direct_runtime_allowed_execution_modes, error_output,
+    relay_handoff_output, require_static_hooks,
+    runtime_source, total_attempts, validate_initial_direct_plan,
     };
-}
-pub(crate) use direct_runtime_helpers_stream::wrap_direct_sse_provider_event_json_observation_stream_with_compat as wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook;
+#[cfg(test)]
+pub(crate) use direct_runtime_helpers::{
+    record_v3_direct_provider_failure_record, run_v3_direct_provider_failure_policy,
+};
+#[cfg(test)]
+pub(crate) use direct_runtime_helpers_stream::{
+    collect_direct_sse_attempt_after_terminal, direct_attempt_store_error_source,
+    policy_failure_output_with_observability, sdk_fault_leaf_source,
+    source_failure_output_with_observability_and_snapshots,
+    target_exhausted_output_with_observability, test_direct_sse_attempt_stream,
+    wrap_direct_sse_provider_event_json_observation_stream,
+};
+#[cfg(test)]
+pub(crate) use direct_state::V3DirectDebugNodePublication;
+#[cfg(test)]
+pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
+pub(crate) use direct_runtime_helpers_stream::{
+    candidate_key,
+    wrap_direct_sse_provider_event_json_observation_stream_with_compat as wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook,
+};
+#[path = "kernel/direct_response_thinking_compat.rs"]
+mod direct_response_thinking_compat;
+pub(crate) use direct_response_thinking_compat::{
+    rewrite_v3_direct_thinking_attempt, wrap_v3_direct_responses_thinking_tag_consumer_stream,
+};
+#[path = "kernel/direct_protocol_plan.rs"]
+mod direct_protocol_plan;
+pub(crate) use direct_protocol_plan::{
+    execute_v3_responses_direct_runtime_kernel_with_transport_debug_core,
+    protocol_candidate_keys_for_decision_mode, protocol_plan_source_failure,
+};
+pub(crate) use direct_state::protocol_plan_operator_fault;
+pub use direct_protocol_plan::{
+    execute_v3_responses_direct_dry_run_runtime,
+    execute_v3_responses_direct_dry_run_runtime_with_client_identity,
+    execute_v3_responses_direct_dry_run_runtime_with_initial_target,
+    plan_v3_responses_protocol_execution_with_provider_health,
+    plan_v3_responses_protocol_execution_with_recovery,
+};
 mod direct_client_sse_collapse;
 mod direct_execution_control;
 mod direct_runtime_timing;
@@ -80,8 +111,22 @@ pub use default_transport::{
     default_provider_transport_handoff_checkpoints, default_responses_transport,
     restore_default_provider_transport_handoff_checkpoints,
 };
-include!("kernel/direct_kernel_entrypoints.rs");
-include!("kernel/direct_state.rs");
+mod direct_kernel_entrypoints;
+mod direct_state;
+pub use direct_kernel_entrypoints::{
+    execute_v3_responses_direct_runtime_kernel,
+    execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug,
+    execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,
+};
+pub use direct_state::{
+    project_v3_protocol_execution_plan_failure, V3ResponsesDirectRuntimeOutput,
+    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
+    V3ResponsesProtocolExecutionPlanFailure, V3ResponsesProtocolRelayHandoff,
+};
+pub(crate) use direct_state::{
+    V3ResponsesDirectRefillFacts, V3ResponsesDirectRefillSignal, V3ResponsesRefillPrefix,
+};
+use direct_state::V3ResponsesDirectRuntimeCoreState;
 async fn execute_v3_responses_direct_runtime_kernel_core<T: ResponsesTransport + ?Sized>(
     state: V3ResponsesDirectRuntimeCoreState,
     manifest: &V3Config05ManifestPublished,
@@ -1999,7 +2044,25 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     }
 }
 
-include!("kernel/direct_runtime_helpers.rs");
-include!("kernel/v3_direct_core.rs");
+mod direct_runtime_helpers;
+mod v3_direct_core;
+use v3_direct_core::{
+    bind_direct_sse_stream_observation, direct_json_frame_failure_status,
+    prepare_direct_json_response_frame,
+};
+use direct_runtime_helpers::{
+    apply_v3_direct_policy_result, build_v3_direct_source_raised_external, build_v3_direct_runtime_observability,
+    direct_compaction_completed, publish_v3_direct_provider_failure_event,
+    record_v3_direct_provider_success, run_v3_direct_provider_failure_policy_with_active_keys,
+    run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch,
+    v3_direct_admit_pinned_target, v3_direct_client_transport_label,
+    v3_direct_retired_continuation_error, v3_direct_selected_available_for_send,
+    v3_direct_selection_now_ms, V3DirectPolicyStepOutcome, V3DirectProviderFailurePolicyContext,
+    V3DirectProviderFailurePolicyState,
+};
+pub use v3_direct_core::{
+    execute_v3_direct_runtime_kernel_core, execute_v3_direct_runtime_kernel_core_with_active_keys,
+    execute_v3_direct_runtime_kernel_core_with_key_catalog,
+};
 #[cfg(test)]
 mod tests;
