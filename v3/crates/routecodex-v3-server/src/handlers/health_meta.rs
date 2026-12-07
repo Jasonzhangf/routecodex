@@ -21,12 +21,24 @@ pub(crate) fn record_v3_transport_disconnect_cancelled(
     entry_protocol: &str,
     identity: &V3ConsoleLogIdentity,
 ) {
-    let source = routecodex_v3_error::build_v3_error_01_source_raised(
+    // The unique boundary entry owns raising the Err01 source through the
+    // canonical SDK, so the plain ClientDisconnect source raised here is
+    // identical to the previous direct construction and is retained as
+    // `diagnostic_source`. A projection fault must not fabricate a client row;
+    // it keeps the fault's own original source as diagnostic evidence.
+    let source = match routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
         V3ErrorSourceKind::ClientDisconnect,
         "V3ServerRespOutbound06ClientFrame",
         "client_disconnect",
         "client disconnected while the runtime outcome was pending",
-    );
+        None,
+    ) {
+        Ok(projected) => projected.diagnostic_source,
+        Err(fault) => match fault.original_source {
+            Some(original_source) => *original_source,
+            None => *fault.policy_failure,
+        },
+    };
     if let Err(error) = crate::webui_observability::record_v3_webui_error_projection(
         &state.webui_observability,
         state.server.port,
