@@ -1,3 +1,17 @@
+#[cfg(test)]
+use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
+#[cfg(test)]
+use crate::provider_failure_runtime_policy::{
+    probe_v3_provider_global_target, v3_relay_provider_policy_now_epoch_ms,
+    V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure, V3ProviderProbeCancellationGuard,
+};
+#[cfg(test)]
+use routecodex_v3_config::V3Config05ManifestPublished;
+#[cfg(test)]
+use routecodex_v3_target::{V3Target09CandidateSetExpanded, V3TargetCandidate};
+#[cfg(test)]
+use std::collections::BTreeSet;
+
 // V3 request admission to a provider transport attempt is a typed, unbounded
 // send: every request immediately uses the first declared eligible candidate.
 // The former business capacity lease, permit handoff and Busy reacquisition

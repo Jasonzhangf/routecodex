@@ -233,11 +233,6 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     for (name, expected, expected_host) in [
         ("routecodex-v3-cli", "", true),
         ("routecodex-v3-lifecycle", "", true),
-        (
-            "routecodex-v3-retention",
-            "-p routecodex-v3-retention",
-            false,
-        ),
         ("provider-compat-core", "-p provider-compat-core", true),
         ("routecodex-v3-server", "-p routecodex-v3-server", true),
         (

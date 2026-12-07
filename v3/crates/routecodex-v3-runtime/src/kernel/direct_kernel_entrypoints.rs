@@ -1,3 +1,20 @@
+use super::direct_protocol_plan::execute_v3_responses_direct_runtime_kernel_with_transport_debug_core;
+use super::direct_runtime_helpers_stream::runtime_source;
+use super::direct_state::{
+    V3ResponsesDirectRefillFacts, V3ResponsesDirectRefillSignal, V3ResponsesDirectRuntimeCoreState,
+    V3ResponsesDirectRuntimeOutput, V3ResponsesDirectRuntimeSharedState,
+    V3ResponsesProtocolExecutionPlan, V3ResponsesRefillPrefix,
+};
+use super::execute_v3_responses_direct_runtime_kernel_core;
+use super::{
+    default_responses_transport, direct_runtime_helpers_stream, ResponsesTransport,
+    V3Config05ManifestPublished, V3DebugRuntime, V3HookRegistry, V3ProviderFailureRuntimeHealth,
+    V3RuntimeObservability, V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureObservation,
+    Value,
+};
+
+use crate::nodes::*;
+use futures_util::StreamExt;
 pub async fn execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug(
     shared_state: V3ResponsesDirectRuntimeSharedState,
     manifest: &V3Config05ManifestPublished,
@@ -215,7 +232,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                         .unwrap_or(false);
                 (
                     V3ResponsesDirectRefillFacts {
-                        tool_calls: crate::hub_v1::collect_v3_governed_response_tool_calls(body),
+                        tool_calls: crate::hub_v1::collect_v3_governed_response_tool_calls(&body),
                         has_source_summary,
                         response_completed,
                     },
@@ -602,7 +619,6 @@ fn rebuild_direct_committed_sse(
         .map_err(|error| format!("failed to seal the delivered SSE stream: {error:?}"))
 }
 
-include!("direct_protocol_plan.rs");
 pub async fn execute_v3_responses_direct_runtime_kernel<T: ResponsesTransport>(
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,

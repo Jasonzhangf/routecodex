@@ -245,7 +245,6 @@ const CRATE_DEPS: &[(&str, &[&str])] = &[
     ("routecodex-v3-agent-memory", &[]),
     ("routecodex-v3-hooks", &[]),
     ("routecodex-v3-oauth", &[]),
-    ("routecodex-v3-retention", &[]),
     ("routecodex-v3-route-classifier", &[]),
     ("routecodex-v3-sse", &[]),
     ("routecodex-v3-config", &["routecodex-v3-oauth"]),

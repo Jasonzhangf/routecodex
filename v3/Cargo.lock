@@ -1354,13 +1354,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "routecodex-v3-retention"
-version = "0.1.0"
-dependencies = [
- "tempfile",
-]
-
-[[package]]
 name = "routecodex-v3-route-classifier"
 version = "0.1.0"
 dependencies = [

@@ -1,4 +1,22 @@
+use super::direct_runtime_helpers_stream::{
+    candidate_key, client_payload_debug_value, debug_error_output, runtime_source,
+};
+use super::direct_state::{
+    V3DirectDebugNodePublication, V3ResponsesDirectRuntimeCoreState,
+    V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolExecutionPlan,
+    V3ResponsesProtocolExecutionPlanFailure,
+};
+use super::execute_v3_responses_direct_runtime_kernel_core;
+use super::{
+    async_trait, json, Arc, BTreeSet, Mutex, ResponsesTransport, V3Config05ManifestPublished,
+    V3DebugError, V3DebugRuntime, V3DryRunFixture, V3Error01SourceRaised, V3ErrorSourceKind,
+    V3HookRegistry, V3ProviderError, V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope,
+    V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest, Value,
+};
+
 /// Plan immediately under the request's original execution control.
+use crate::nodes::*;
+use futures_util::StreamExt;
 pub async fn plan_v3_responses_protocol_execution_with_recovery(
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -10,8 +28,8 @@ pub async fn plan_v3_responses_protocol_execution_with_recovery(
     (V3ResponsesProtocolExecutionPlan, V3RequestExecutionControl),
     V3ResponsesProtocolExecutionPlanFailure,
 > {
-    let control =
-        V3RequestExecutionControl::from_manifest(manifest, &raw.server_id).map_err(|error| {
+    let control = V3RequestExecutionControl::from_manifest(manifest, &raw.server_id)
+        .map_err(|error| {
             protocol_plan_source_failure(
                 runtime_source("V3RequestExecutionControl", error.to_string()),
                 vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"],
@@ -19,7 +37,13 @@ pub async fn plan_v3_responses_protocol_execution_with_recovery(
         })?
         .with_image_history(image_history);
     let plan = plan_v3_responses_protocol_execution_with_captured_target(
-        manifest, raw, provider_health, now_epoch_ms, &mut None, control.image_history.as_ref(), active_keys,
+        manifest,
+        raw,
+        provider_health,
+        now_epoch_ms,
+        &mut None,
+        control.image_history.as_ref(),
+        active_keys,
     )?;
     Ok((plan, control))
 }
@@ -239,17 +263,25 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
     trace.push("V3Target09CandidateSetExpanded");
     trace.push("V3Target10ConcreteProviderSelected");
     trace.push("V3Execution11ProtocolDecision");
-    let protocol_candidate_keys = if standardized.request_purpose == crate::nodes::V3RequestPurpose::NativeCompaction {
-        preplan.expanded.candidates.iter().map(candidate_key).collect()
-    } else { match protocol_candidate_keys_for_decision_mode(
-        &preplan.expanded,
-        "responses",
-        &allowed_modes,
-        preplan.protocol_decision.mode,
-    ) {
-        Ok(keys) => keys,
-        Err(source) => return Err(protocol_plan_source_failure(source, trace)),
-    }};
+    let protocol_candidate_keys =
+        if standardized.request_purpose == crate::nodes::V3RequestPurpose::NativeCompaction {
+            preplan
+                .expanded
+                .candidates
+                .iter()
+                .map(candidate_key)
+                .collect()
+        } else {
+            match protocol_candidate_keys_for_decision_mode(
+                &preplan.expanded,
+                "responses",
+                &allowed_modes,
+                preplan.protocol_decision.mode,
+            ) {
+                Ok(keys) => keys,
+                Err(source) => return Err(protocol_plan_source_failure(source, trace)),
+            }
+        };
     Ok(V3ResponsesProtocolExecutionPlan {
         request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         refill_prefix: Default::default(),
@@ -274,7 +306,11 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
     let mut candidate_keys = BTreeSet::new();
     for candidate in &expanded.candidates {
         let selected = routecodex_v3_target::V3Target10ConcreteProviderSelected {
-            occurrence: candidate.occurrences.first().expect("expanded occurrence").clone(),
+            occurrence: candidate
+                .occurrences
+                .first()
+                .expect("expanded occurrence")
+                .clone(),
             route: expanded.route.clone(),
             candidate: candidate.clone(),
             candidate_count: expanded.candidates.len(),
@@ -323,7 +359,7 @@ fn protocol_plan_failure(
     }
 }
 
-fn protocol_plan_source_failure(
+pub(crate) fn protocol_plan_source_failure(
     source: crate::shared_parts::V3DirectSourceError,
     node_trace: Vec<&'static str>,
 ) -> V3ResponsesProtocolExecutionPlanFailure {
@@ -333,7 +369,7 @@ fn protocol_plan_source_failure(
     }
 }
 
-async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<
+pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<
     T: ResponsesTransport,
 >(
     state: V3ResponsesDirectRuntimeCoreState,

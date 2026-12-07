@@ -1,6 +1,10 @@
+use routecodex_v3_config::{
+    V3ProviderDispositionStepManifest, V3ProviderErrorActionPolicyManifest,
+};
+
 // feature_id: v3.provider_response_error_policy_closeout
 
-fn configured_retry_backoff_ms(
+pub(crate) fn configured_retry_backoff_ms(
     matched_policy: Option<&V3ProviderErrorActionPolicyManifest>,
     retries_done: usize,
 ) -> u64 {

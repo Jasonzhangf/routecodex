@@ -22,10 +22,6 @@ modules:
     owner_feature_id: v3.debug_error_foundation
     owned_paths:
       - v3/crates/routecodex-v3-debug/**
-  - module_id: v3.retention
-    owner_feature_id: v3.codex_sample_retention_snap_scope
-    owned_paths:
-      - v3/crates/routecodex-v3-retention/**
   - module_id: v3.error
     owner_feature_id: v3.debug_error_foundation
     owned_paths:
