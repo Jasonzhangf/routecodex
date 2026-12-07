@@ -400,11 +400,10 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
                             outcome.response_control.record_response_governance_failure(error.clone())?;
                         }
                         let client = projection.map_err(|error| error.to_string())?;
-                        let (_, committed) = project_v3_gemini_client_sse_stream(client)?;
-                        Ok(Box::pin(futures_util::StreamExt::map(
-                            committed,
-                            |frame: bytes::Bytes| Ok(frame.to_vec()),
-                        )) as V3RelayProjectedSseStream)
+                        let frame = project_v3_gemini_client_sse_frame(client)?;
+                        Ok(Box::pin(futures_util::stream::once(async move {
+                            Ok::<Vec<u8>, String>(frame)
+                        })) as V3RelayProjectedSseStream)
                     }
                     .await;
                     match projected {
@@ -624,34 +623,31 @@ fn gemini_error_output_from_projection(
     }
 }
 
-/// 把已治理完成的单帧 Gemini 客户端语义响应投影为客户端 SSE 终帧字节流。
+/// 把已治理完成的单帧 Gemini 客户端语义响应投影为客户端 SSE 帧字节。
 ///
 /// 该 fn 是 Gemini 非 Gemini-wire 分支（原生 Gemini / OpenAI 兼容上游
-/// materialize 出来的 canonical JSON）唯一的单帧客户端 SSE 投影入口：
-/// 帧字节必须经 `ResponseStage::Frame` 算子共享入口
-/// [`execute_v3_operation_runner_response_frame_committed_client_sse`] 取得，
-/// 禁止在 Gemini 目录内绕过算子手写 `data: {json}` 帧字节。
-fn project_v3_gemini_client_sse_stream(
-    client_response: Value,
-) -> Result<(Value, V3ResponsesRelayClientStream), String> {
-    crate::hub_v1::execute_v3_operation_runner_response_frame_committed_client_sse(
-        client_response,
-        move |client_response| {
-            let frame = FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_response);
-            let mut committed = crate::nodes::V3CommittedClientSseBuilder::with_budget(
-                crate::nodes::V3AttemptBudget::process_default(),
-            )
-            .map_err(|error| error.to_string())?;
-            committed.push(frame).map_err(|error| error.to_string())?;
-            committed
-                .mark_last_frame_as_terminal()
-                .map_err(|error| error.to_string())?;
-            let stream = committed
-                .seal_after_validated_terminal()
-                .map_err(|error| error.to_string())?;
-            Ok((client_response, stream))
-        },
-    )
+/// materialize 出来的 canonical JSON）与 wire 流式路径唯一的单帧客户端 SSE
+/// 投影入口：帧字节必须经 `ResponseStage::Frame` 算子取得，且字节真源是
+/// `FrameCommittedClientResponseJsonOperator::encode_sse_data`，禁止在 Gemini
+/// 目录内绕过算子手写 `data: {json}` 帧字节。
+///
+/// 本 codec 只产语义帧，不建立 attempt 封口：完整 provider attempt 由 Relay
+/// 骨架用 manifest 编译出的真实 `V3AttemptBudget` 收集并封口
+/// （`relay_runtime_core.rs` 的 `V3CommittedClientSseBuilder::with_budget`
+/// 与 `frame_projected_sse_attempt`）。在此处自建预算/封口会与骨架构成
+/// N+1 双层封口，并使 request 作用域上限按帧实例化而失效。
+fn project_v3_gemini_client_sse_frame(client_response: Value) -> Result<Vec<u8>, String> {
+    crate::operation_runner::response::ResponseStage::Frame
+        .run(
+            client_response,
+            move |client_response| {
+                let frame =
+                    FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_response);
+                Ok((client_response, frame))
+            },
+            |reason| reason,
+        )
+        .map(|(_, frame)| frame)
 }
 
 fn project_json_response(
@@ -816,13 +812,14 @@ fn project_json_response_with_source(
 struct V3GeminiSseState {
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     decoder: routecodex_v3_sse::SseIncrementalDecoder,
-    /// 逐帧待展开的 committed client SSE 流队列：每个元素由 `ResponseStage::Frame`
-    /// 共享入口 [`execute_v3_operation_runner_response_frame_committed_client_sse`]
-    /// 对单个 client 帧产出，按 FIFO 单帧级 drain，禁止整条 collect 后一次性推送。
+    /// 逐帧待展开的客户端 SSE 帧字节队列：每个元素由 `ResponseStage::Frame`
+    /// 算子对单个 client 帧产出（字节真源
+    /// `FrameCommittedClientResponseJsonOperator::encode_sse_data`），按 FIFO
+    /// 单帧级推送，禁止整条 collect 后一次性推送。
     ///
     /// 必须是队列而非单槽：一次 provider chunk 可能解码出多帧，单槽会让后一帧
-    /// 覆盖前一帧的 committed 流并丢帧。
-    inflight_committed: VecDeque<V3ResponsesRelayClientStream>,
+    /// 覆盖前一帧的帧字节并丢帧。
+    inflight_committed: VecDeque<Vec<u8>>,
     terminal: bool,
     done: bool,
     compatibility_profile: Option<String>,
@@ -895,20 +892,8 @@ fn project_sse_stream(
         state,
         |mut state| async move {
             loop {
-                if let Some(mut committed) = state.inflight_committed.pop_front() {
-                    match committed.next().await {
-                        Some(frame) => {
-                            let item = Ok(frame.to_vec());
-                            state.inflight_committed.push_front(committed);
-                            return Some((item, state));
-                        }
-                        None => {
-                            // 该 committed client SSE 流已 drain 完毕；
-                            // terminal 标记仍由 provider 侧 enqueue 流程控制，
-                            // 此处只结束当前帧级共享入口产出的帧字节寿命。
-                            continue;
-                        }
-                    }
+                if let Some(frame) = state.inflight_committed.pop_front() {
+                    return Some((Ok(frame), state));
                 }
                 if state.done {
                     return None;
@@ -1018,9 +1003,9 @@ fn enqueue_sse_client_chunks(
             &state.provider_outcome.response_control,
         )?;
         state.terminal = terminal;
-        state.inflight_committed.push_back(
-            project_v3_gemini_client_sse_stream(client_payload).map(|(_, stream)| stream)?,
-        );
+        state
+            .inflight_committed
+            .push_back(project_v3_gemini_client_sse_frame(client_payload)?);
     }
     Ok(())
 }

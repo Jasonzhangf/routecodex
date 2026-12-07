@@ -700,6 +700,98 @@ impl ResponsesTransport for ClientDisconnectSseTransport {
     }
 }
 
+/// BUG-0003 A5：非 Gemini-wire 上游 + 客户端要求 SSE 时，Gemini codec 的单帧
+/// 客户端 SSE 出口（`project_v3_gemini_client_sse_frame`，生产调用点
+/// `gemini_relay_runtime.rs` 的 `project_sse` 非 wire 分支）产出的帧字节必须
+/// 进入 Relay 骨架的 attempt builder 并被语义终帧标记，从而能通过外层
+/// `seal_after_validated_terminal`。本用例只断言客户端 SSE 字节契约
+/// （一帧 `data: {...}` 且含上游业务内容），不声称 attempt 封口次数或节点次数。
+#[tokio::test]
+async fn cross_protocol_upstream_sse_reaches_gemini_client_frame_contract() {
+    let (sender, receiver) = tokio::sync::mpsc::channel(2);
+    sender
+        .send(Ok(format!(
+            "data: {}\n\n",
+            json!({
+                "id": "chat-cross-sse",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"content": "cross sse"}}]
+            })
+        )
+        .into_bytes()))
+        .await
+        .unwrap();
+    sender
+        .send(Ok(b"data: {\"id\":\"chat-cross-sse\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec()))
+        .await
+        .unwrap();
+    drop(sender);
+    let transport = ControlledSseTransport {
+        receiver: Mutex::new(Some(receiver)),
+    };
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        execute_v3_gemini_relay_runtime(
+            &manifest_with_provider_type("openai_chat"),
+            V3GeminiRelayRuntimeInput {
+                server_id: "controlled".into(),
+                failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                    "test-server",
+                    "test-group",
+                    concat!(module_path!(), ":", line!()),
+                )
+                .expect("test provider failure session scope"),
+                request_id: "req-cross-protocol-sse".into(),
+                endpoint_path: "/v1beta/models/gemini-client:streamGenerateContent".into(),
+                payload: json!({
+                    "contents":[{"role":"user","parts":[{"text":"cross sse"}]}],
+                    "stream":true
+                }),
+            },
+            &transport,
+        ),
+    )
+    .await
+    .expect("cross-protocol SSE request must settle within five seconds")
+    .expect("cross-protocol provider SSE must project to Gemini client SSE");
+    assert_eq!(output.status, 200);
+    assert!(output.error_chain.is_none());
+    let chunks = match output.client_body {
+        V3GeminiRelayClientBody::Sse(chunks) => chunks,
+        V3GeminiRelayClientBody::Json(value) => {
+            panic!("cross-protocol SSE must produce client SSE, got {value}")
+        }
+    };
+    let frames: Vec<Value> = chunks
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|frame| {
+            let text = String::from_utf8(frame.to_vec()).expect("SSE frame must be UTF-8");
+            let data = text
+                .strip_prefix("data: ")
+                .expect("Gemini client SSE frame must keep the shared `data: ` prefix")
+                .trim();
+            serde_json::from_str(data).expect("Gemini client SSE data must be JSON")
+        })
+        .collect();
+    assert!(
+        frames.iter().any(|frame| frame
+            .pointer("/candidates/0/content/parts/0/text")
+            .and_then(Value::as_str)
+            == Some("cross sse")),
+        "Gemini client must receive the upstream business text: {frames:?}"
+    );
+    assert_eq!(
+        frames
+            .last()
+            .and_then(|frame| frame.pointer("/candidates/0/finishReason"))
+            .and_then(Value::as_str),
+        Some("STOP"),
+        "Gemini terminal frame must carry the projected finishReason: {frames:?}"
+    );
+}
+
 #[tokio::test]
 async fn sse_runtime_enters_response_chat_process_and_preserves_thought_signature() {
     use futures_util::StreamExt;
