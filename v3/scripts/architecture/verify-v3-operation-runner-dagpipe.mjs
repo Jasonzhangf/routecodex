@@ -33,6 +33,133 @@ if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
   failures.push(`${errorDecisionRel}: production decisions must execute the compiled Err02–Err05 slice`);
 }
 
+// Err01 single-entry gate: production Runtime code must raise Error01 sources
+// through the Err01 operator slice (`run_v3_err01_source_raised_operator`, or
+// its typed wrappers `raise_v3_source_via_err01` / `direct_plain_error`), never
+// by calling the raw `build_v3_error_01_*` constructors directly.
+//
+// Legal domains (exhaustive, by construction — not a blanket relaxation):
+//   1. the Err01 operator implementation itself
+//      (`operation_runner/operators/err01_source_raised.rs`);
+//   2. `#[cfg(test)]` regions and test modules;
+//   3. a fixed allowlist of the operator's own failure-diagnostic leaves, whose
+//      comments forbid running Err01 again (a second failure would erase the
+//      original operator fault):
+//      `raise_v3_source_via_err01`, `relay_error_operator_fault`,
+//      `relay_error_operator_fault_from_err01_source`,
+//      `build_v3_direct_source_raised_external`, `direct_policy_failure`,
+//      `sdk_fault_leaf_source`.
+const err01RuntimeSrcRel = 'v3/crates/routecodex-v3-runtime/src';
+const err01OperatorImplRel = `${err01RuntimeSrcRel}/operation_runner/operators/err01_source_raised.rs`;
+const err01DiagnosticLeafFunctions = new Set([
+  'raise_v3_source_via_err01',
+  'relay_error_operator_fault',
+  'relay_error_operator_fault_from_err01_source',
+  'build_v3_direct_source_raised_external',
+  'direct_policy_failure',
+  'sdk_fault_leaf_source',
+]);
+function listRuntimeRustFiles(relDir) {
+  const absolute = path.join(root, relDir);
+  const entries = fs.readdirSync(absolute, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const rel = `${relDir}/${entry.name}`;
+    if (entry.isDirectory()) files.push(...listRuntimeRustFiles(rel));
+    else if (entry.name.endsWith('.rs')) files.push(rel);
+  }
+  return files;
+}
+function err01StripRust(text) {
+  return text
+    .replace(/\/\/.*$/gu, '')
+    .replace(/"(?:\\.|[^"\\])*"/gu, '""')
+    .replace(/'(?:\\.|[^'\\])'/gu, 'C');
+}
+function isErr01TestSource(file) {
+  return /(^|\/)tests?\//u.test(file)
+    || /(^|\/)tests?\.rs$/u.test(file)
+    || /_tests?\.rs$/u.test(file);
+}
+/** A `use` item may span lines (`use a::{` … `};`); those lines are not calls. */
+function isErr01UseContinuation(lines, index) {
+  for (let cursor = index; cursor >= 0; cursor -= 1) {
+    const code = err01StripRust(lines[cursor].text);
+    if (/^\s*use\b/u.test(code)) return true;
+    if (/^\s*\}/u.test(code) && !/,\s*$/u.test(code)) return false;
+    if (/;\s*$/u.test(code)) return false;
+  }
+  return false;
+}
+/**
+ * Single pass that records, for every line, its brace depth, whether it sits in
+ * a `#[cfg(test)]` module, and the enclosing `fn` (with that fn's own cfg(test)
+ * attribute). This is what makes region classification exact: a hit is test-only
+ * when a containing mod is cfg(test) or its enclosing fn is inline cfg(test).
+ */
+function analyzeErr01Scopes(lines) {
+  const depthAt = new Array(lines.length).fill(0);
+  const fnAt = new Array(lines.length).fill(null);
+  const innerTest = new Array(lines.length).fill(false);
+  const modStack = [];
+  let depth = 0;
+  let pendingCfgTest = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const code = err01StripRust(lines[index].text);
+    depthAt[index] = depth;
+    const modMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/u);
+    const fnMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+([A-Za-z0-9_]+)/u);
+    if (/^\s*#\s*\[cfg\s*\(\s*test\s*\)\s*\]\s*$/u.test(code)) {
+      pendingCfgTest = true;
+    } else if (modMatch) {
+      modStack.push({ openDepth: depth, cfgTest: pendingCfgTest });
+      pendingCfgTest = false;
+    } else if (fnMatch) {
+      fnAt[index] = { name: fnMatch[1], openDepth: depth, cfgTest: pendingCfgTest };
+      pendingCfgTest = false;
+    } else if (!/^\s*#\s*\[/u.test(code) && !/^\s*$/u.test(code) && !/^\s*use\b/u.test(code)) {
+      pendingCfgTest = false;
+    }
+    // Depth accumulates on every line unconditionally, so multi-line `use { … }`
+    // braces are counted and mod/fn scope pop stays exact.
+    depth += (code.match(/\{/gu) ?? []).length - (code.match(/\}/gu) ?? []).length;
+    while (modStack.length && depth <= modStack[modStack.length - 1].openDepth) modStack.pop();
+    innerTest[index] = modStack.some((frame) => frame.cfgTest);
+  }
+  return { depthAt, fnAt, innerTest };
+}
+function err01EnclosingFn(scopes, index) {
+  for (let cursor = index; cursor >= 0; cursor -= 1) {
+    const fn = scopes.fnAt[cursor];
+    if (!fn) continue;
+    // A hit is inside the fn only while still deeper than the fn's opening depth.
+    return scopes.depthAt[index] > fn.openDepth ? fn : null;
+  }
+  return null;
+}
+for (const file of listRuntimeRustFiles(err01RuntimeSrcRel)) {
+  if (file === err01OperatorImplRel) continue;
+  const lines = fs
+    .readFileSync(path.join(root, file), 'utf8')
+    .split('\n')
+    .map((text, offset) => ({ text, line: offset + 1, file }));
+  const testFile = isErr01TestSource(file);
+  const scopes = analyzeErr01Scopes(lines);
+  lines.forEach((line, index) => {
+    if (!line.text.includes('build_v3_error_01_')) return;
+    if (testFile || scopes.innerTest[index]) return;
+    if (isErr01UseContinuation(lines, index)) return;
+    const fn = err01EnclosingFn(scopes, index);
+    if (fn?.cfgTest) return;
+    if (fn && err01DiagnosticLeafFunctions.has(fn.name)) return;
+    failures.push(
+      `${file}:${line.line}: production code must raise Error01 through the Err01 operator`
+      + ' (`run_v3_err01_source_raised_operator` / `raise_v3_source_via_err01`),'
+      + ` not the raw \`build_v3_error_01_*\` constructor (enclosing fn: ${fn?.name ?? '<module level>'})`,
+    );
+  });
+}
+
 function loadYaml(rel) {
   return YAML.parse(fs.readFileSync(path.join(root, rel), 'utf8')) ?? {};
 }

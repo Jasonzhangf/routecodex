@@ -320,8 +320,8 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
             active_selection: None,
             account_rotation: None,
         };
-        match build_v3_execution_11_protocol_decision_from_v3_target_10(
-            selected,
+        match crate::nodes::classify_v3_execution_11_protocol_decision(
+            &selected,
             entry_protocol,
             allowed_modes,
         ) {
@@ -329,10 +329,16 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
                 candidate_keys.insert(candidate_key(candidate));
             }
             Ok(_) => {}
-            Err(source) if source.code == "protocol_mismatch_relay_not_allowed" => {}
-            Err(source) if source.code == "responses_process_chat_relay_not_allowed" => {}
-            Err(source) => {
-                return Err(crate::nodes::raise_v3_execution_11_protocol_decision_failure(source));
+            // An excluded candidate is a filtering outcome, not a request
+            // failure: classifying it must not execute Error01.
+            Err(failure) if failure.excludes_candidate() => {}
+            Err(failure) => {
+                return Err(crate::shared_parts::direct_plain_error(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3Execution11ProtocolDecision",
+                    failure.code(),
+                    failure.message(),
+                ));
             }
         }
     }

@@ -2534,12 +2534,17 @@ pub(crate) fn debug_error_output(
     hook_registry: &V3HookRegistry,
 ) -> V3ResponsesDirectRuntimeOutput {
     error_output(
-        build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
+        crate::shared_parts::raise_v3_runtime_failure_source(
             stage,
             "v3_debug_failure",
             error.to_string(),
-        ),
+        )
+        .unwrap_or_else(|fault| {
+            fault
+                .original_source
+                .map(|boxed| *boxed)
+                .unwrap_or_else(|| *fault.policy_failure)
+        }),
         vec![stage],
         hook_registry,
     )
