@@ -403,3 +403,33 @@ fn repeated_terminal_mark_keeps_the_first_validated_terminal_index() {
         .expect("a validated terminal remains sealable");
     assert_eq!(stream.terminal_frame_index, 0);
 }
+
+/// Negative contract: an attempt whose terminal frame never fits the byte
+/// budget can never gain a validated terminal, so sealing is rejected and no
+/// committed client stream exists.
+///
+/// This is the builder half of the production relay collector contract
+/// (`hub_v1/skeleton/relay_runtime_core.rs`): the collection loop stops on the
+/// first rejected `push` without marking that frame terminal, and the caller
+/// turns the local store failure into a terminal error instead of framing a
+/// stream. Nothing may be sealed once the attempt could not carry its terminal.
+#[test]
+fn seal_after_exhausted_attempt_budget_yields_no_committed_stream() {
+    let process_bytes = Arc::new(AtomicUsize::new(0));
+    let budget = V3AttemptBudget::new_isolated(test_limits(4, 4, 4), Arc::clone(&process_bytes));
+    let mut builder = V3CommittedClientSseBuilder::with_budget(budget.clone()).unwrap();
+    builder.push(b"data".to_vec()).unwrap();
+    let rejection = builder.push(b"terminal\n\n".to_vec()).unwrap_err();
+    assert!(
+        matches!(rejection, V3AttemptStoreError::LocalResourceExhausted(_)),
+        "the terminal frame must be rejected by the attempt byte budget, got {rejection:?}"
+    );
+    match builder.seal_after_validated_terminal() {
+        Ok(_) => panic!("an over-budget attempt must never seal into a committed client stream"),
+        Err(error) => {
+            assert_attempt_state_cause(error, "did not identify the committed terminal frame");
+            assert_eq!(budget.request_resident_bytes(), 0);
+            assert_eq!(process_bytes.load(Ordering::Acquire), 0);
+        }
+    }
+}
