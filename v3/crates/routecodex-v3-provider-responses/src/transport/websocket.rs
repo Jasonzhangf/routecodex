@@ -278,7 +278,7 @@ pub(super) fn websocket_sse_stream(
             if state.emit_done {
                 state.emit_done = false;
                 state.finished = true;
-                return Some((Ok(Bytes::from_static(b"data: [DONE]\n\n")), state));
+                return Some((Ok(provider_sse_done_frame().into()), state));
             }
             if state.finished {
                 return None;
@@ -582,7 +582,57 @@ fn websocket_event_to_sse(
 ) -> Result<Vec<u8>, V3ProviderError> {
     let data = serde_json::to_string(event)
         .map_err(|error| websocket_protocol_error(request_id, provider_id, error))?;
-    Ok(format!("event: {event_type}\ndata: {data}\n\n").into_bytes())
+    // `event` 字段原样保留（含空事件名，编码器仍写出 `event:` 行），
+    // 收敛编码 owner 不得改变任何 provider 帧字节。
+    Ok(encode_provider_sse_frame(&[
+        ProviderSseField::Named {
+            name: "event",
+            value: event_type,
+        },
+        ProviderSseField::Named {
+            name: "data",
+            value: &data,
+        },
+    ]))
+}
+
+/// Provider WS 协议约定的终结帧。`[DONE]` 是 provider 入站流的
+/// opaque data 内容，与客户端 Chat 协议的 `[DONE]` 出口不是同一所有者；
+/// 帧字节同样交给中立编码器产生，本适配器不拼写 SSE 语法。
+fn provider_sse_done_frame() -> Vec<u8> {
+    encode_provider_sse_frame(&[ProviderSseField::Named {
+        name: "data",
+        value: "[DONE]",
+    }])
+}
+
+/// 字段级 SSE 帧内容。这里只选择 provider 协议要求的字段名与值，
+/// 帧字节语法（`name: value`、帧分隔）由 routecodex-v3-sse 的唯一编码器实现。
+enum ProviderSseField<'a> {
+    Named { name: &'a str, value: &'a str },
+}
+
+/// provider 入站侧使用的字段级帧编码：把字段交给 routecodex-v3-sse 的
+/// 中立编码器，不在本适配器内拼写 SSE 语法。仍只产出 provider 入站流，
+/// 不经客户端 commit。
+fn encode_provider_sse_frame(fields: &[ProviderSseField<'_>]) -> Vec<u8> {
+    let mapped = fields
+        .iter()
+        .map(|field| match field {
+            ProviderSseField::Named { name, value } => SseField::Named {
+                name: name.to_string(),
+                value: value.to_string(),
+            },
+        })
+        .collect();
+    build_sse_transport_out_04_from_sse_transport_in_03(
+        &build_sse_transport_in_03_from_sse_transport_in_02(
+            build_sse_transport_in_02_from_fields(mapped)
+                .expect("field-built frames never contain raw provenance"),
+        )
+        .expect("field-built frames are already validated"),
+    )
+    .into_bytes()
 }
 
 pub(super) fn websocket_transport_error(

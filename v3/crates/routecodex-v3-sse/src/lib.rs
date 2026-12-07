@@ -378,12 +378,13 @@ pub fn build_sse_transport_out_04_from_sse_transport_in_03(
                 output.extend_from_slice(value.as_bytes());
             }
             SseField::Named { name, value } => {
+                // 冒号后恒写出一个分隔空格（`name: value`），空值也保持
+                // `name: `。这是既有 wire 形态（`format!("{k}: {v}\n")`）的
+                // 字节等价要求：空事件名等非规范上游帧不得因收敛编码 owner
+                // 而改变一个字节。
                 output.extend_from_slice(name.as_bytes());
-                output.push(b':');
-                if !value.is_empty() {
-                    output.push(b' ');
-                    output.extend_from_slice(value.as_bytes());
-                }
+                output.extend_from_slice(b": ");
+                output.extend_from_slice(value.as_bytes());
             }
         }
         output.push(b'\n');
@@ -736,6 +737,44 @@ mod tests {
         assert_eq!(
             oversized_buffer.push(build_sse_transport_in_01_raw_chunk(b"datax")),
             Err(SseTransportError::BufferLimitExceeded { limit: 4 })
+        );
+    }
+
+    /// 字段编码器冒号后恒有一个分隔空格：空字段值不得被裁剪，
+    /// `event: \n` 必须逐字节等于既有 wire 形态（上游可能发出空事件名）。
+    #[test]
+    fn field_encoder_always_writes_one_space_after_the_colon() {
+        for (value, expected) in [
+            ("", "event: \n\n"),
+            ("response.completed", "event: response.completed\n\n"),
+            (" ", "event:  \n\n"),
+        ] {
+            let frame = build_sse_transport_in_03_from_sse_transport_in_02(
+                build_sse_transport_in_02_from_fields(vec![SseField::Named {
+                    name: "event".to_owned(),
+                    value: value.to_owned(),
+                }])
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                build_sse_transport_out_04_from_sse_transport_in_03(&frame).as_bytes(),
+                expected.as_bytes(),
+                "value {value:?} must keep `event: <value>\\n\\n`"
+            );
+        }
+
+        let done = build_sse_transport_in_03_from_sse_transport_in_02(
+            build_sse_transport_in_02_from_fields(vec![SseField::Named {
+                name: "data".to_owned(),
+                value: "[DONE]".to_owned(),
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            build_sse_transport_out_04_from_sse_transport_in_03(&done).as_bytes(),
+            b"data: [DONE]\n\n"
         );
     }
 

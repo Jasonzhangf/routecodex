@@ -38,6 +38,87 @@ struct ControlledIncrementalWebSocket {
     release_terminal: oneshot::Sender<()>,
 }
 
+/// Independent expectation: frame bytes must equal what the single neutral
+/// field encoder in routecodex-v3-sse produces for the same fields. This
+/// keeps the WS adapter from ever re-implementing SSE syntax locally.
+fn expected_neutral_frame(fields: &[(&str, &str)]) -> Vec<u8> {
+    let frame = routecodex_v3_sse::build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
+        routecodex_v3_sse::build_v3_sse_transport_in_02_from_fields(
+            fields
+                .iter()
+                .map(|(name, value)| routecodex_v3_sse::SseField::Named {
+                    name: (*name).to_owned(),
+                    value: (*value).to_owned(),
+                })
+                .collect(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    routecodex_v3_sse::build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
+        .into_bytes()
+}
+
+/// Splits a provider SSE body into complete frames (each keeps its trailing
+/// blank line) so tests can compare frame-by-frame bytes.
+fn provider_frames(body: &[u8]) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index + 1 < body.len() {
+        if body[index] == b'\n' && body[index + 1] == b'\n' {
+            frames.push(body[start..index + 2].to_vec());
+            index += 2;
+            start = index;
+            continue;
+        }
+        index += 1;
+    }
+    assert_eq!(
+        start,
+        body.len(),
+        "every provider frame must end with a blank line"
+    );
+    frames
+}
+
+/// 空事件名是上游可能发出的非规范帧：收敛到中立编码 owner 后，
+/// `event: \n` 里的分隔空格必须仍然存在，不得变成 `event:\n`。
+async fn start_empty_event_name_websocket() -> ControlledIncrementalWebSocket {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release_terminal, release_terminal_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_hdr_async(stream, require_websocket_auth)
+            .await
+            .unwrap();
+        let request = socket.next().await.unwrap().unwrap();
+        assert!(matches!(request, Message::Text(_) | Message::Binary(_)));
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&json!({"type":"","delta":"blank"})).unwrap(),
+            ))
+            .await
+            .unwrap();
+        release_terminal_rx.await.unwrap();
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&json!({
+                    "type":"response.completed",
+                    "response":{"id":"resp_ws_blank","status":"completed","output":[]}
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap();
+    });
+    ControlledIncrementalWebSocket {
+        url: format!("ws://{address}/v1/responses"),
+        release_terminal,
+    }
+}
+
 #[allow(clippy::result_large_err)]
 fn require_websocket_auth(
     request: &Request,
@@ -516,9 +597,38 @@ async fn websocket_v2_binary_events_project_as_equivalent_sse_and_errors_never_f
         .await
         .unwrap();
     assert_eq!(raw.body_kind(), V3ProviderResponseBodyKind::Sse);
-    let text = String::from_utf8(raw.into_body_bytes().await.unwrap()).unwrap();
+    let body = raw.into_body_bytes().await.unwrap();
+    let text = String::from_utf8(body.clone()).unwrap();
     assert!(text.contains("event: response.completed\n"));
     assert!(text.contains("data: [DONE]\n\n"));
+    let completed = json!({
+        "type":"response.completed",
+        "response":{
+            "id":"resp_ws_1",
+            "status":"completed",
+            "output":[{"type":"function_call","call_id":"call_ws_1","name":"lookup","arguments":"{}"}]
+        }
+    })
+    .to_string();
+    let frames = provider_frames(&body);
+    assert_eq!(
+        frames,
+        vec![
+            expected_neutral_frame(&[("event", "response.completed"), ("data", &completed)]),
+            expected_neutral_frame(&[("data", "[DONE]")]),
+        ],
+        "WS adapter must emit exactly the neutral-encoder bytes and no extra frame"
+    );
+    assert_eq!(
+        frames[0],
+        format!("event: response.completed\ndata: {completed}\n\n").into_bytes(),
+        "provider frame wire shape must stay `event: <type>\\ndata: <json>\\n\\n`"
+    );
+    assert_eq!(
+        frames[1],
+        b"data: [DONE]\n\n".to_vec(),
+        "provider terminal frame wire shape must stay `data: [DONE]\\n\\n`"
+    );
 
     let mut bad_target = V3ResponsesProviderTarget {
         websocket_v2_url: Some("ws://127.0.0.1:1/v1/responses".into()),
@@ -619,6 +729,18 @@ async fn websocket_v2_sse_returns_first_frame_before_terminal_event() {
     assert!(String::from_utf8(first.to_vec())
         .unwrap()
         .contains("event: response.output_text.delta"));
+    assert_eq!(
+        first.as_ref(),
+        expected_neutral_frame(&[
+            ("event", "response.output_text.delta"),
+            (
+                "data",
+                r#"{"delta":"first","type":"response.output_text.delta"}"#
+            ),
+        ])
+        .as_slice(),
+        "incremental provider event must use the neutral-encoder bytes"
+    );
 
     controlled.release_terminal.send(()).unwrap();
     let completed = body.next().await.unwrap().unwrap();
@@ -626,11 +748,78 @@ async fn websocket_v2_sse_returns_first_frame_before_terminal_event() {
         .unwrap()
         .contains("event: response.completed"));
     assert_eq!(
+        completed.as_ref(),
+        expected_neutral_frame(&[
+            (
+                "event",
+                "response.completed",
+            ),
+            (
+                "data",
+                r#"{"response":{"id":"resp_ws_incremental","output":[{"text":"first","type":"output_text"}],"status":"completed"},"type":"response.completed"}"#,
+            ),
+        ])
+        .as_slice(),
+        "terminal provider event must use the neutral-encoder bytes"
+    );
+    assert_eq!(
+        body.next().await.unwrap().unwrap().as_ref(),
+        expected_neutral_frame(&[("data", "[DONE]")]).as_slice(),
+        "WS DONE terminal must be the neutral-encoder bytes"
+    );
+    assert!(body.next().await.is_none());
+    std::env::remove_var("V3_WS_KEY_INCREMENTAL");
+}
+
+#[tokio::test]
+async fn websocket_v2_empty_event_name_keeps_the_legacy_separator_space() {
+    let controlled = start_empty_event_name_websocket().await;
+    std::env::set_var("V3_WS_KEY_BLANK_EVENT", "websocket-secret");
+    let transport = ProviderResponsesTransport::default();
+    let mut selected = target(&controlled.url);
+    selected.auth.secret = V3ProviderAuthSecretHandle::Environment("V3_WS_KEY_BLANK_EVENT".into());
+    let wire = build_v3_provider_12_responses_wire_payload(
+        "req-ws-blank-event",
+        selected,
+        json!({"model":"model","input":"hello","stream":true}),
+    )
+    .unwrap();
+    let raw = transport
+        .send(build_v3_transport_13_responses_request_from_v3_provider_12(wire).unwrap())
+        .await
+        .unwrap();
+    let mut body = match raw.into_body() {
+        routecodex_v3_provider_responses::V3ProviderResponseBody::Sse(body) => body,
+        routecodex_v3_provider_responses::V3ProviderResponseBody::Json(_) => {
+            panic!("expected incremental SSE body")
+        }
+    };
+    let blank = body.next().await.unwrap().unwrap();
+    assert_eq!(
+        blank.as_ref(),
+        b"event: \ndata: {\"delta\":\"blank\",\"type\":\"\"}\n\n",
+        "an empty provider event name must keep the legacy `event: ` separator space"
+    );
+
+    controlled.release_terminal.send(()).unwrap();
+    let completed = body.next().await.unwrap().unwrap();
+    assert_eq!(
+        completed.as_ref(),
+        expected_neutral_frame(&[
+            ("event", "response.completed"),
+            (
+                "data",
+                r#"{"response":{"id":"resp_ws_blank","output":[],"status":"completed"},"type":"response.completed"}"#,
+            ),
+        ])
+        .as_slice()
+    );
+    assert_eq!(
         body.next().await.unwrap().unwrap().as_ref(),
         b"data: [DONE]\n\n"
     );
     assert!(body.next().await.is_none());
-    std::env::remove_var("V3_WS_KEY_INCREMENTAL");
+    std::env::remove_var("V3_WS_KEY_BLANK_EVENT");
 }
 
 #[derive(Clone)]
