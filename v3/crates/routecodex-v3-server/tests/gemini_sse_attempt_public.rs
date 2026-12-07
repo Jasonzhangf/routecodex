@@ -5,7 +5,26 @@
 //! `cargo test -p routecodex-v3-server --test gemini_sse_attempt_public`).
 //!
 //! The test enters through the real HTTP `/v1/responses` endpoint of a spawned
-//! aggregate server and reaches one locally spawned controlled Gemini upstream.
+//! aggregate server, so the server-side entry owner is the Responses Relay
+//! runtime (`execute_v3_responses_relay_runtime_with_default_transport`), not
+//! the Gemini relay runtime. The selected provider is `type = "gemini"` and the
+//! controlled upstream only answers Gemini wire SSE
+//! (`POST /v1beta/models/:operation` with `:streamGenerateContent`), so the
+//! provider stream is materialized by the Responses Relay Gemini materializer
+//! (`responses_relay_runtime/provider_stream_materialization.rs`
+//! `materialize_gemini_provider_events`).
+//!
+//! Scope boundary: this test does not drive the Gemini-native entry
+//! (`entry_protocol = "gemini"` / `execute_v3_gemini_relay_runtime`) and does
+//! not exercise any `gemini_relay_runtime.rs` client SSE projection function —
+//! neither the non-Gemini-wire single-frame branch (`project_sse` with
+//! `provider_wire_protocol != Gemini` → `project_v3_gemini_client_sse_frame`)
+//! nor the Gemini-wire streaming branch (`project_sse_stream` →
+//! `enqueue_sse_client_chunks`). Those branches are owned by
+//! `cross_protocol_upstream_sse_reaches_gemini_client_frame_contract` and the
+//! Gemini-native entry tests in `gemini_relay_runtime_integration.rs`; adding
+//! a `/v1/responses` case here cannot substitute for them.
+//!
 //! The upstream emits strict standard Gemini SSE chunks in separate transport
 //! chunks and refuses to answer unless the request carries the standard Gemini
 //! shape. No live provider is contacted.
