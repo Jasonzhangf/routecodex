@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { submoduleFiles } from './rust-module-surface.mjs';
 
 export function attachProviderActionGateHelpers(context) {
   const { root, failures, files } = context;
@@ -18,13 +19,19 @@ const readSource = (rel) => {
     return '';
   }
 };
+// 仅扩展本票拆分模块；其他扫描面保持原状，避免把测试子模块并入生产断言。
+// 每个文件先按自己的目录展开 include!，再拼接子模块源码。
 const read = (rel, seen = new Set()) => {
   if (seen.has(rel)) return '';
   seen.add(rel);
-  return readSource(rel).replace(/include!\("([^"]+)"\)/g, (_, includeRel) => {
+  const own = readSource(rel).replace(/include!\("([^"]+)"\)/g, (_, includeRel) => {
     const resolved = path.normalize(path.join(path.dirname(rel), includeRel));
     return read(resolved, seen);
   });
+  const submodules = rel === files.relayShared
+    ? submoduleFiles(root, rel).map((file) => read(file, seen)).join('\n')
+    : '';
+  return submodules ? `${own}\n${submodules}` : own;
 };
 const requireText = (text, rel, token) => {
   if (!text.includes(token)) failures.push(`${rel}: missing ${token}`);

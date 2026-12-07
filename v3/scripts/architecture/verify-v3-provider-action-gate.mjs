@@ -392,7 +392,8 @@ function assertAnthropicTypedError05Binding() {
   assertCallerInvokesCallee({
     step_id: 'v3-provider-action-gate-anthropic-typed-policy',
     caller_symbol: 'handle_provider_failure_with_response_code_and_active_keys',
-    caller_file: files.relayShared,
+    // 拆分后实现位于 relay_runtime_shared/policy_events.rs，门禁按真实定义文件锚定。
+    caller_file: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     callee_symbol: 'run_v3_relay_provider_failure_policy_with_response_source_and_active_keys',
     callee_file: files.policy,
     call_witness: /\brun_v3_relay_provider_failure_policy_with_response_source_and_active_keys\s*\(/u,

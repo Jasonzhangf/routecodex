@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { mergedModuleSource } from './rust-module-surface.mjs';
 
 const cwd = process.cwd();
 const root = existsSync(resolve(cwd, 'v3/crates'))
@@ -15,6 +16,7 @@ const failures = [];
 const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs';
 const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
 const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs';
+const relayIngressPath = 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs';
 const codecPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs';
 const hubPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs';
 const testsPath = 'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs';
@@ -38,7 +40,10 @@ const packagePath = 'package.json';
 
 const runtime = read(runtimePath);
 const relayCore = read(relayCorePath);
-const relayShared = read(relaySharedPath);
+// 扫描面 = 母文件 + 子模块实现（拆分后实现迁入 relay_runtime_shared/）。
+const relayShared = mergedModuleSource(root, relaySharedPath, (file) => read(file));
+// 入站 trace 锚点的真实 owner 是 ingress 算子。
+const relayIngress = read(relayIngressPath);
 const runtimeSurface = `${runtime}\n${relayCore}\n${relayShared}`;
 const codec = read(codecPath);
 const hub = read(hubPath);
@@ -102,7 +107,7 @@ for (const node of [
   'V3HubRespChatProcess03Governed',
   'V3HubRespOutbound05ClientSemantic',
   'V3ServerRespOutbound06ClientFrame',
-]) requireText(runtimeSurface, `${runtimePath}+${relayCorePath}+${relaySharedPath}`, 'trace.push("' + node + '")');
+]) requireText(`${runtimeSurface}\n${relayIngress}`, `${runtimePath}+${relayCorePath}+${relaySharedPath}+${relayIngressPath}`, 'trace.push("' + node + '")');
 
 for (const phrase of [
   'json_runtime_executes_one_hub_lifecycle_and_preserves_gemini_semantics',

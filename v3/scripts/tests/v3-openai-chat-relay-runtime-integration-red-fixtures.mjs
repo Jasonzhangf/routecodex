@@ -21,6 +21,8 @@ const copied = [
   runtime,
   relayCore,
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
+  'v3/scripts/architecture/rust-module-surface.mjs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1.rs',
   'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs',
   'docs/goals/v3-openai-chat-relay-runtime-integration-test-design.md',

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
@@ -47,6 +47,8 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
+  'v3/scripts/architecture/rust-module-surface.mjs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs',
   'v3/crates/routecodex-v3-server/src/console/impl_bulk.rs',
@@ -734,7 +736,8 @@ function copyFixtureSurface(root) {
   for (const rel of copied) {
     const target = resolve(root, rel);
     mkdirSync(dirname(target), { recursive: true });
-    cpSync(sourcePath(rel), target, { recursive: true });
+    // 子模块实现随母文件一起复制；同一来源可被多次列出。
+    cpSync(sourcePath(rel), target, { recursive: true, force: true });
   }
 }
 

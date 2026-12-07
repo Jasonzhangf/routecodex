@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { rustModuleOwnsFile, submoduleFiles } from './rust-module-surface.mjs';
 
 const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   ? path.resolve(process.env.ROUTECODEX_V3_SOURCE_ROOT)
@@ -93,11 +94,16 @@ const nodeOwners = array(h1Function?.node_owner_files)
 if (!nodeOwners.length) fail(`${FUNCTION_MAP}: H1 node_owner_files missing`);
 
 const sharedHelpers = array(h1Function?.shared_helper_owner_files).map((entry) => entry?.file).filter(Boolean);
+// 扫描面必须与真实编译面一致：母文件是模块挂载点时，实现迁入同目录子模块仍属于该文件。
+const fileAndSubmodules = (file) => [file, ...submoduleFiles(root, file)];
 const sourceFiles = [
   rootFile,
   ...rustFiles(HUB_SOURCE_DIR),
   ...rustFiles(HUB_TEST_DIR),
   ...nodeOwners.map((owner) => owner.outputTypeFile),
+  ...sharedHelpers.flatMap(fileAndSubmodules),
+  ...nodeOwners.flatMap((owner) => fileAndSubmodules(owner.ownerFile)),
+  ...nodeOwners.flatMap((owner) => (owner.outputTypeFile ? fileAndSubmodules(owner.outputTypeFile) : [])),
 ].filter(Boolean).filter((file, index, arr) => arr.indexOf(file) === index);
 
 function typeDefinitionPattern(symbol) {
@@ -151,7 +157,7 @@ for (const owner of nodeOwners) {
   checkFileExists(owner.ownerFile);
   if (owner.operatorSymbol) {
     const definitions = operatorDefinitionFiles(owner.operatorSymbol);
-    if (definitions.length !== 1 || definitions[0] !== owner.ownerFile) {
+    if (definitions.length !== 1 || !(definitions[0] === owner.ownerFile || rustModuleOwnsFile(root, owner.ownerFile, definitions[0]))) {
       fail(`${owner.operatorSymbol}: expected one definition in ${owner.ownerFile}, got ${definitions.join(', ') || 'none'}`);
     }
     if (typeDefinitionFiles(owner.node).length) {
@@ -166,27 +172,31 @@ for (const owner of nodeOwners) {
   const outputTypeFile = owner.outputTypeFile ?? owner.ownerFile;
   checkFileExists(outputTypeFile);
   const nodeDefs = typeDefinitionFiles(outputType);
-  if (nodeDefs.length !== 1 || nodeDefs[0] !== outputTypeFile) {
+  if (nodeDefs.length !== 1 || !(nodeDefs[0] === outputTypeFile || rustModuleOwnsFile(root, outputTypeFile, nodeDefs[0]))) {
     fail(`${outputType}: expected one definition in ${outputTypeFile}, got ${nodeDefs.join(', ') || 'none'}`);
   }
   if (outputType !== owner.node && typeDefinitionFiles(owner.node).length) {
     fail(`${owner.node}: obsolete stage wrapper duplicates output type ${outputType}`);
   }
   const builderDefs = fnDefinitionFiles(owner.builderSymbol);
-  if (builderDefs.length !== 1 || builderDefs[0] !== owner.ownerFile) {
+  if (builderDefs.length !== 1 || !(builderDefs[0] === owner.ownerFile || rustModuleOwnsFile(root, owner.ownerFile, builderDefs[0]))) {
     fail(`${owner.builderSymbol}: expected one definition in ${owner.ownerFile}, got ${builderDefs.join(', ') || 'none'}`);
   }
 }
 
 for (const helper of sharedHelpers) {
   checkFileExists(helper);
-  const text = read(helper);
-  for (const owner of nodeOwners) {
-    if (typeDefinitionPattern(owner.node).test(text)) {
-      fail(`${helper}: shared helper must not define node ${owner.node}`);
-    }
-    if (owner.builderSymbol && fnDefinitionPattern(owner.builderSymbol).test(text)) {
-      fail(`${helper}: shared helper must not define builder ${owner.builderSymbol}`);
+  // 母文件与其子模块共同构成该 helper 的源码面，逐文件扫描禁止规则。
+  for (const helperFile of fileAndSubmodules(helper)) {
+    if (!fs.existsSync(abs(helperFile))) continue;
+    const text = read(helperFile);
+    for (const owner of nodeOwners) {
+      if (typeDefinitionPattern(owner.node).test(text)) {
+        fail(`${helperFile}: shared helper must not define node ${owner.node}`);
+      }
+      if (owner.builderSymbol && fnDefinitionPattern(owner.builderSymbol).test(text)) {
+        fail(`${helperFile}: shared helper must not define builder ${owner.builderSymbol}`);
+      }
     }
   }
 }
@@ -219,12 +229,14 @@ for (const edge of allEdges) {
       continue;
     }
     const defs = symbolDefinitionFiles(symbol);
-    if (defs.length === 1 && defs[0] !== file) {
+    // 拆分后定义迁入子模块：文档路径只要经真实挂载关系可达定义文件，归属仍然正确（逐定义判定）。
+    const owned = (definition) => rustModuleOwnsFile(root, file, definition);
+    if (defs.length === 1 && defs[0] !== file && !owned(defs[0])) {
       fail(`${MAINLINE_MAP}: ${edge.step_id} ${kind}_file ${file} does not match ${symbol} definition ${defs[0]}`);
     } else if (defs.length > 1) {
       if (nodeEntrypoints.has(symbol)) {
         fail(`${MAINLINE_MAP}: ${edge.step_id} ${kind}_symbol ${symbol} has duplicate definitions: ${defs.join(', ')}`);
-      } else if (!defs.includes(file)) {
+      } else if (!defs.includes(file) && !defs.some(owned)) {
         fail(`${MAINLINE_MAP}: ${edge.step_id} ${kind}_file ${file} is not one of ${symbol} definitions: ${defs.join(', ')}`);
       }
     } else if (defs.length === 0 && String(file).startsWith(HUB_SOURCE_DIR)) {
