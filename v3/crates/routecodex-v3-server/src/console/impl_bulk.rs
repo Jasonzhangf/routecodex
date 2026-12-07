@@ -1075,6 +1075,7 @@ impl V3SseConsoleFinalizer {
             "client_disconnect",
             "client disconnected before provider SSE stream completed",
             Some(499),
+            None,
         );
         emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
             &self.context,
@@ -1141,12 +1142,13 @@ impl V3DirectSseConsoleFinalizer {
                 // collector rejects this before commit; a late no-observability
                 // closeout must retain the same truthful failure instead of
                 // fabricating request.completed/success.
-                let source = routecodex_v3_error::build_v3_error_01_source_raised_external(
+                let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
                     routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
                     "V3ProviderResp14Raw",
                     "provider_response_sse_stream",
                     "provider response SSE stream ended without a terminal semantic event",
-                    routecodex_v3_error::V3ExternalErrorLink {
+                    (),
+                    Some(routecodex_v3_error::V3ExternalErrorLink {
                         kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
                         status: None,
                         code: Some("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL".to_string()),
@@ -1156,9 +1158,9 @@ impl V3DirectSseConsoleFinalizer {
                             "provider response SSE stream ended without a terminal semantic event"
                                 .to_string(),
                         ),
-                    },
+                    }),
                 );
-                self.emit_direct_sse_failure_source_console_line(source);
+                self.emit_direct_sse_failure_source_console_line(result);
             }
         }
     }
@@ -1234,6 +1236,7 @@ impl V3DirectSseConsoleFinalizer {
             "client_disconnect",
             "client disconnected before provider SSE stream completed",
             Some(499),
+            None,
         );
         emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
             &self.context,
@@ -1285,8 +1288,18 @@ impl V3DirectSseConsoleFinalizer {
 
     fn emit_direct_sse_failure_source_console_line(
         self,
-        source: routecodex_v3_error::V3Error01SourceRaised,
+        result: Result<
+            routecodex_v3_error::V3Error01SourceRaised,
+            routecodex_v3_runtime::V3RelayErrorOperatorFault,
+        >,
     ) {
+        let source = match result {
+            Ok(source) => source,
+            Err(fault) => {
+                self.emit_direct_sse_failure_console_line(Err(fault));
+                return;
+            }
+        };
         let result = routecodex_v3_runtime::foundation::project_v3_post_commit_sse_source_via_sdk(
             source.clone(),
             599,
@@ -1401,7 +1414,7 @@ pub(crate) fn emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
                 })
                 .unwrap_or_default();
             let line = format!(
-                "[{}] v3 post-commit sse error sdk fault req={} status={} source_kind={:?} source_stage={} code={} message={}{}",
+                "[{}] v3 post-commit sse error sdk fault req={} status={} source_kind={:?} source_stage={} code={} message={}{} policy_source={:?} original_source={:?}",
                 context.state.server.port,
                 context.request_identity.request_id,
                 status,
@@ -1409,7 +1422,9 @@ pub(crate) fn emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
                 policy.source_stage,
                 policy.code,
                 policy.message,
-                cause
+                cause,
+                policy,
+                fault.original_source
             );
             append_v3_human_console_line(&context.state, &line);
             eprintln!("{line}");
@@ -1991,6 +2006,63 @@ mod direct_sse_observability_none_tests {
         >(
             b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec(),
         )]))
+    }
+
+    #[test]
+    fn direct_sse_sdk_fault_console_preserves_full_external_original_source() {
+        let log_file = crate::tests::test_v3_console_log_file("direct-sse-external-sdk-fault");
+        let _ = std::fs::remove_file(&log_file);
+        let state = crate::tests::test_v3_listener_state(&log_file, 7777);
+        let original = routecodex_v3_error::build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_stream",
+            "provider response SSE stream ended without a terminal semantic event",
+            routecodex_v3_error::V3ExternalErrorLink {
+                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                status: None,
+                code: Some("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL".to_string()),
+                provider_id: Some("controlled-provider".to_string()),
+                upstream_request_id: Some("controlled-upstream-request".to_string()),
+                message: Some("full original external SSE cause".to_string()),
+            },
+        );
+        let policy = routecodex_v3_error::build_v3_error_01_source_raised(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3Error01SourceRaised",
+            "err01_source_operator_sdk_failure",
+            "synthetic Err01 SDK fault consumer fixture",
+        );
+        let finalizer = V3DirectSseConsoleFinalizer {
+            context: test_context(&state, "req-direct-sse-external-sdk-fault"),
+            status: 200,
+            node_trace: vec!["V3DirectResp15ClientPayloadReady"],
+            observability: crate::tests::test_direct_observability(Vec::new()),
+            stream_observation: None,
+            started_at: Instant::now(),
+        };
+        finalizer.emit_direct_sse_failure_console_line(Err(
+            routecodex_v3_runtime::V3RelayErrorOperatorFault {
+                policy_failure: Box::new(policy.clone()),
+                original_source: Some(Box::new(original.clone())),
+            },
+        ));
+        let log = std::fs::read_to_string(&log_file).unwrap();
+        assert!(log.contains(&format!("policy_source={policy:?}")), "{log}");
+        assert!(
+            log.contains(&format!("original_source={:?}", Some(Box::new(original)))),
+            "{log}"
+        );
+        assert!(
+            log.contains("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL"),
+            "the external missing-terminal identity must survive: {log}"
+        );
+        assert_eq!(
+            state.webui_observability.rows().unwrap().len(),
+            1,
+            "the existing SDK fault WebUI row must still be recorded"
+        );
+        std::fs::remove_file(&log_file).unwrap();
     }
 
     #[tokio::test]

@@ -632,6 +632,7 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
                     "anthropic_client_headers_invalid",
                     error,
                     Some(598),
+                    None,
                 ),
             )
         }

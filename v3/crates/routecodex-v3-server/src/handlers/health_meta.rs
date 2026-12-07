@@ -21,23 +21,47 @@ pub(crate) fn record_v3_transport_disconnect_cancelled(
     entry_protocol: &str,
     identity: &V3ConsoleLogIdentity,
 ) {
-    // The unique boundary entry owns raising the Err01 source through the
-    // canonical SDK, so the plain ClientDisconnect source raised here is
-    // identical to the previous direct construction and is retained as
-    // `diagnostic_source`. A projection fault must not fabricate a client row;
-    // it keeps the fault's own original source as diagnostic evidence.
-    let source = match routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
+    let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
         V3ErrorSourceKind::ClientDisconnect,
         "V3ServerRespOutbound06ClientFrame",
         "client_disconnect",
         "client disconnected while the runtime outcome was pending",
+        (),
         None,
-    ) {
-        Ok(projected) => projected.diagnostic_source,
-        Err(fault) => match fault.original_source {
-            Some(original_source) => *original_source,
-            None => *fault.policy_failure,
-        },
+    );
+    record_v3_transport_disconnect_source_result(
+        state,
+        endpoint,
+        request_id,
+        entry_protocol,
+        identity,
+        result,
+    );
+}
+
+fn record_v3_transport_disconnect_source_result(
+    state: &V3ListenerState,
+    endpoint: &str,
+    request_id: &str,
+    entry_protocol: &str,
+    identity: &V3ConsoleLogIdentity,
+    result: Result<V3Error01SourceRaised, routecodex_v3_runtime::V3RelayErrorOperatorFault>,
+) {
+    let source = match result {
+        Ok(source) => source,
+        Err(fault) => {
+            append_v3_human_console_line(
+                state,
+                &format!(
+                    "[v3-transport-disconnect] req={request_id} err01_source_fault policy_source={:?} original_source={:?}",
+                    fault.policy_failure, fault.original_source
+                ),
+            );
+            match fault.original_source {
+                Some(original) => *original,
+                None => return,
+            }
+        }
     };
     if let Err(error) = crate::webui_observability::record_v3_webui_error_projection(
         &state.webui_observability,
@@ -153,3 +177,7 @@ pub(crate) fn finish_v3_protocol_execution_plan_failure(
     };
     Ok(projected)
 }
+
+#[cfg(test)]
+#[path = "../tests/health_meta.rs"]
+mod tests;
