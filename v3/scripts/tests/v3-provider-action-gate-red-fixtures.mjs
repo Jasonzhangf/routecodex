@@ -114,7 +114,7 @@ const positiveCases = [
 const cases = [
   {
     name: 'shared policy drops only its typed response code argument',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace('        state,\n        response_processing_code,\n        active_source,', '        state,\n        None,\n        active_source,'),
     diagnostic: /policy call must forward response_processing_code/u,
   },
@@ -642,7 +642,7 @@ const cases = [
   },
   {
     name: 'Shared relay failure handler stops calling typed Error05 policy',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
       'crate::provider_failure_runtime_policy::bypass_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
@@ -651,7 +651,7 @@ const cases = [
   },
   {
     name: 'Shared policy output is disconnected behind a dead nested policy call',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'let mut result = match crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
       'if false { crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(); }\n'
@@ -661,7 +661,7 @@ const cases = [
   },
   {
     name: 'Shared policy returns a different Ok binding',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace('Ok(result) => result,', 'Ok(result) => unrelated_result,'),
     diagnostic: /must return the policy Ok binding/u,
   },
@@ -674,7 +674,7 @@ const cases = [
     'let action = unrelated_action;',
   ].map((statement) => ({
     name: `Shared policy binding changes before consumption: ${statement}`,
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'match result.decision.action {',
       `${statement}\n    match result.decision.action {`,
@@ -683,7 +683,7 @@ const cases = [
   })),
   {
     name: 'Shared catch-all mentions the missing typed variant only inside its body',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'V3Error05ExecutionAction::Reselect => {',
       'other => { let _ = V3Error05ExecutionAction::Reselect;',
@@ -701,7 +701,7 @@ const cases = [
   },
   {
     name: 'Shared typed action variants survive outside the required match',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'match result.decision.action {',
       'match bypassed_action {',
@@ -710,7 +710,7 @@ const cases = [
   },
   {
     name: 'Shared typed action match drops a required variant',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'V3Error05ExecutionAction::Reselect =>',
       'V3Error05ExecutionAction::Bypass =>',
@@ -719,7 +719,7 @@ const cases = [
   },
   {
     name: 'Shared typed action match hides a missing variant with a wildcard',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared/policy_events.rs',
     mutate: (source) => source.replace(
       'V3Error05ExecutionAction::RejectNonProviderError =>',
       '_ =>',
