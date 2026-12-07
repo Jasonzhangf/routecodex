@@ -1,14 +1,14 @@
-use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 use crate::operation_runner::V3Err01SourceInput;
-#[cfg(test)]
-use crate::provider_failure_runtime_policy::{
-    execute_provider_health_probe, v3_relay_provider_policy_now_epoch_ms,
-};
+use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 use crate::provider_failure_runtime_policy::{
     apply_v3_internal_provider_failure_policy, classify_v3_provider_health_source_via_err02,
     probe_v3_provider_global_target, raise_v3_source_via_err01, V3ProviderFailureRuntimeHealth,
     V3ProviderHealthProbeFailure, V3ProviderProbeCancellationGuard,
     V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
+};
+#[cfg(test)]
+use crate::provider_failure_runtime_policy::{
+    execute_provider_health_probe, v3_relay_provider_policy_now_epoch_ms,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -193,7 +193,9 @@ pub(crate) fn complete_v3_provider_health_probe(
 pub(crate) struct V3ManagedProbeSender {
     pub(crate) sender: tokio::sync::mpsc::Sender<V3ManagedProbe>,
     pub(crate) capacity: std::sync::Arc<tokio::sync::Semaphore>,
-    diagnostics: Arc<std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>>,
+    diagnostics: Arc<
+        std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>,
+    >,
 }
 
 /// Observation only: no diagnostic outcome settles business recovery.
@@ -209,7 +211,9 @@ pub enum V3ProviderDiagnosticOutcome {
 }
 
 struct V3DiagnosticOwnership {
-    active: Arc<std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>>,
+    active: Arc<
+        std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>,
+    >,
     identity: routecodex_v3_provider_responses::V3ProviderCooldownProbeKey,
 }
 

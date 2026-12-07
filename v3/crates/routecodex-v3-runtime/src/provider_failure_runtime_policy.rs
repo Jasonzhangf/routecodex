@@ -41,14 +41,16 @@ use crate::provider_error_policy_matching::provider_error_policy_matches_source_
 pub use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 pub(crate) use crate::provider_failure_global_probe::probe_v3_provider_global_target_impl;
 pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
-pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
 #[cfg(test)]
 pub(crate) use probe_lifecycle::V3ProbeInitiation;
+pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
 pub(crate) use {
-    events::{build_v3_relay_provider_failure_policy_event, V3RelayProviderFailurePolicyEventInput},
+    configured::configured_retry_backoff_ms,
+    events::{
+        build_v3_relay_provider_failure_policy_event, V3RelayProviderFailurePolicyEventInput,
+    },
     health::classify_v3_provider_health_source_via_err02,
     probe_lifecycle::complete_v3_provider_health_probe,
-    configured::configured_retry_backoff_ms,
 };
 
 pub(crate) struct V3ProviderProbeCancellationGuard {

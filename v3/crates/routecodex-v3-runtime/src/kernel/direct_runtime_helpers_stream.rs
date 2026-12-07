@@ -1,30 +1,26 @@
+use super::direct_runtime_helpers::DirectPolicyFailure;
+use super::direct_state::{V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolRelayHandoff};
+#[cfg(test)]
+use super::V3Error05ExecutionAction;
 use super::*;
-use super::direct_runtime_helpers::{
-    DirectPolicyFailure,
-};
-use super::direct_state::{
-    V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolRelayHandoff,
-};
 use super::{
-    Arc, BTreeMap, BTreeSet, Mutex, SseField, SseIncrementalDecoder, SseTransportLimits,
-    V3Config05ManifestPublished, V3DebugError,
-    V3DirectResponseCompatBlock, V3DirectSseTypedHookCatalog, V3Error01SourceRaised,
-    V3Error05ExecutionAction, V3Error05ExecutionDecision, V3Error06ClientProjected,
-    V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind,
-    V3ExternalErrorLink, V3ExternalHttpWitness, V3HookRegistry, V3HubProviderWireProtocol,
-    V3ProviderAttemptSseStream, V3ProviderFailureSessionScope,
-    V3ProviderResp14Raw, V3ProviderTerminalDisposition, V3RuntimeObservability, V3RuntimeObservabilityAccumulator,
-    V3RuntimeProviderFailureObservation, V3RuntimeStreamObservation, V3RuntimeTimingState,
-    V3SseAttemptStream, V3TargetCandidate, V3Transport13ResponsesHttpRequest, Value,
     build_v3_error_01_source_raised, build_v3_sse_transport_in_01_raw_chunk,
-    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, direct_runtime_helpers_stream,
-    json, record_v3_provider_sse_json_frame_for_protocol, stream,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03,
+    record_v3_provider_sse_json_frame_for_protocol, stream, BTreeMap, BTreeSet, SseField,
+    SseIncrementalDecoder, SseTransportLimits, V3Config05ManifestPublished, V3DebugError,
+    V3DirectResponseCompatBlock, V3DirectSseTypedHookCatalog, V3Error01SourceRaised,
+    V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
+    V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness, V3HookRegistry,
+    V3HubProviderWireProtocol, V3ProviderAttemptSseStream, V3ProviderFailureSessionScope,
+    V3ProviderTerminalDisposition, V3RuntimeObservability, V3RuntimeObservabilityAccumulator,
+    V3RuntimeProviderFailureObservation, V3RuntimeStreamObservation, V3RuntimeTimingState,
+    V3SseAttemptStream, V3TargetCandidate, Value,
 };
 
 use crate::hub_v1::{
-    is_v3_provider_sse_keepalive_text,
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
-    is_v3_provider_sse_transport_keepalive_frame, V3ProviderResponsesJsonFrameOutcome,
+    is_v3_provider_sse_keepalive_text, is_v3_provider_sse_transport_keepalive_frame,
+    V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::kernel::direct_sse_consumers::{
     build_v3_sse_transport_error_source, V3DirectSseContentConsumer,
@@ -1106,7 +1102,7 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
                 if let Some(item) = value.get("item") {
                     facts.has_source_summary |=
                         crate::hub_v1::has_v3_source_explicit_nonempty_summary(
-                            &json!({"output": [item]}),
+                            &serde_json::json!({"output": [item]}),
                         );
                     output_items.push(item.clone());
                 }
@@ -1142,8 +1138,9 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
             _ => {}
         }
     }
-    facts.tool_calls =
-        crate::hub_v1::collect_v3_governed_response_tool_calls(&json!({"output": output_items}));
+    facts.tool_calls = crate::hub_v1::collect_v3_governed_response_tool_calls(
+        &serde_json::json!({"output": output_items}),
+    );
     facts
 }
 

@@ -1,9 +1,9 @@
+#[cfg(test)]
 use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 #[cfg(test)]
 use crate::provider_failure_runtime_policy::{
     probe_v3_provider_global_target, v3_relay_provider_policy_now_epoch_ms,
-    V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure,
-    V3ProviderProbeCancellationGuard,
+    V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure, V3ProviderProbeCancellationGuard,
 };
 #[cfg(test)]
 use routecodex_v3_config::V3Config05ManifestPublished;

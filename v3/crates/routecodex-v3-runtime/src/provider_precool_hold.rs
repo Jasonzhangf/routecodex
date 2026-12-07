@@ -1,11 +1,11 @@
 use crate::provider_failure_runtime_policy::{
     v3_relay_provider_candidate_key_parts, V3ProviderFailureRuntimeHealth,
 };
+use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_provider_responses::{
     V3ProviderFailureAction, V3ProviderFailurePolicy, V3ProviderFailureRecord,
     V3ProviderRecoveryKind,
 };
-use routecodex_v3_error::V3ProviderFailureSessionScope;
 
 impl V3ProviderFailureRuntimeHealth {
     pub(crate) fn defer_provider_health_action(
@@ -140,13 +140,24 @@ impl V3ProviderFailureRuntimeHealth {
                 "cooldown"
             } else {
                 "provider_failure_observed"
-            }.into();
+            }
+            .into();
             return Ok(record);
         }
         let projection = self.store.record_provider_failure_action_for_interface(
-            provider_id, interface_id, auth_alias.unwrap(), model_id.unwrap(), action, now_ms,
+            provider_id,
+            interface_id,
+            auth_alias.unwrap(),
+            model_id.unwrap(),
+            action,
+            now_ms,
         )?;
-        record.state = if projection.cooldown { "cooldown" } else { "provider_failure_observed" }.into();
+        record.state = if projection.cooldown {
+            "cooldown"
+        } else {
+            "provider_failure_observed"
+        }
+        .into();
         record.failure_count = projection.failure_streak;
         record.cooldown_until_ms = projection.cooldown_until_ms;
         Ok(record)

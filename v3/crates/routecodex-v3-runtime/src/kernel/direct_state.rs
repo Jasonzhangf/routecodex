@@ -1,15 +1,13 @@
 use super::{
     Arc, BTreeMap, BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
-    V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition,
-    V3RuntimeObservability,
+    V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition, V3RuntimeObservability,
     V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
     V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
-    V3RuntimeStreamObservation, Value,
+    V3RuntimeStreamObservation,
 };
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use futures_util::StreamExt;
 /// Facts the Direct execution hands to the bounded refill decision.
 ///
 /// The tool-call list comes from the single shared structural extractor in the
@@ -156,7 +154,8 @@ pub(crate) struct V3ResponsesDirectRuntimeCoreState {
     pub(crate) active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub(crate) provider_health_neutral: bool,
     pub(crate) allow_exhaustion_rescue_probe: bool,
-    pub(crate) initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
+    pub(crate) initial_selected_target:
+        Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     pub(crate) initial_protocol_decision: Option<V3Execution11ProtocolDecision>,
     pub(crate) initial_standardized_request: Option<V3Req04StandardizedResponses>,
     pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
@@ -208,7 +207,10 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    pub(crate) fn with_provider_health(mut self, provider_health: V3ProviderFailureRuntimeHealth) -> Self {
+    pub(crate) fn with_provider_health(
+        mut self,
+        provider_health: V3ProviderFailureRuntimeHealth,
+    ) -> Self {
         self.provider_health = Some(provider_health);
         self
     }

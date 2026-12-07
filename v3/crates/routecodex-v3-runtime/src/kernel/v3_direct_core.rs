@@ -1,33 +1,28 @@
 use super::direct_runtime_helpers::{
-    V3DirectPolicyStepOutcome, V3DirectProviderFailurePolicyContext,
-    V3DirectProviderFailurePolicyState, apply_v3_direct_policy_result,
-    build_v3_direct_runtime_observability, build_v3_direct_source_raised_external,
+    apply_v3_direct_policy_result, build_v3_direct_runtime_observability,
     direct_compaction_completed, publish_v3_direct_provider_failure_event,
     run_v3_direct_provider_failure_policy_with_active_keys,
     run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch,
-    v3_direct_client_transport_label, v3_direct_selection_now_ms,
+    v3_direct_client_transport_label, v3_direct_selection_now_ms, V3DirectPolicyStepOutcome,
+    V3DirectProviderFailurePolicyContext, V3DirectProviderFailurePolicyState,
 };
 use super::direct_runtime_helpers_stream::{
     collect_direct_sse_attempt, direct_runtime_allowed_execution_modes, error_output,
     frame_direct_sse_attempt_as_json, relay_handoff_output, runtime_source,
     seal_direct_sse_attempt, total_attempts,
 };
-use super::direct_state::{
-    V3ResponsesDirectRuntimeOutput,
-};
+use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
-    Arc, BTreeMap, BTreeSet, ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec, V3DirectProviderRequestError,
-    V3DirectResponseCompatBlock, V3Error01SourceRaised, V3Error05ExecutionAction,
-    V3Error05ExecutionDecision, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
-    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3ProviderResp14Raw,
-    V3RuntimeObservability, V3RuntimeObservabilityAccumulator,
-    V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation,
-    V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation, V3Transport13ResponsesHttpRequest, Value, build_v3_provider_error_source,
-    direct_runtime_helpers_stream, json, stream, wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook,
+    build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeMap, BTreeSet,
+    ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec,
+    V3Error01SourceRaised, V3Error05ExecutionAction, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ExternalErrorLink, V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody,
+    V3ProviderError, V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope,
+    V3RuntimeObservability, V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
+    V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
+    V3RuntimeStreamObservation,
 };
 
-use futures_util::StreamExt;
 // V3 Direct 统一执行骨架（Jason 2026-08-08：不同协议共用一个大骨架，
 // 只有 codec 不同；禁止每个协议独立写一套 runtime）。
 //
@@ -70,7 +65,10 @@ pub(crate) fn prepare_direct_json_response_frame(
         .map(|(body, ())| body)
 }
 
-pub(crate) fn direct_json_frame_failure_status(source: &V3Error01SourceRaised, provider_status: u16) -> u16 {
+pub(crate) fn direct_json_frame_failure_status(
+    source: &V3Error01SourceRaised,
+    provider_status: u16,
+) -> u16 {
     if source.source_kind == V3ErrorSourceKind::ProviderFailure {
         // This branch follows a successful HTTP exchange. Keep the local
         // empty-attempt status distinct from the upstream witness in source.

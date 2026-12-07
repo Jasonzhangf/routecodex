@@ -1,16 +1,16 @@
+use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_action_gate::{
     V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
     V3ProviderActionProviderScope,
 };
-use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_runtime_policy::{
     apply_v3_internal_provider_failure_policy, complete_v3_provider_health_probe,
     configured_retry_backoff_ms, execute_provider_health_probe,
     provider_failure_policy_from_error_policy_directive, raise_v3_source_via_err01,
     relay_error_operator_fault, v3_relay_provider_candidate_key_parts,
     v3_relay_provider_policy_now_epoch_ms, V3ProviderFailureRuntimeHealth,
-    V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault,
-    V3SessionGlobalAvailabilityReader, V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
+    V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault, V3SessionGlobalAvailabilityReader,
+    V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
@@ -21,8 +21,7 @@ use routecodex_v3_error::{
 use routecodex_v3_provider_responses::{
     V3ProviderFailureAction, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
     V3ProviderFailureRecord, V3ProviderHealthListenerScope, V3ProviderHealthStore,
-    V3ProviderKeyHealthProjection, V3ProviderRecoveryKind,
-    V3ProviderSessionAvailabilityReader,
+    V3ProviderKeyHealthProjection, V3ProviderRecoveryKind, V3ProviderSessionAvailabilityReader,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -773,7 +772,13 @@ impl V3ProviderFailureRuntimeHealth {
         now_ms: u64,
     ) -> Result<(), String> {
         self.record_provider_success_in_failure_scope_for_interface_inner(
-            failure_session_scope, provider_id, interface_id, auth_alias, model_id, now_ms, false,
+            failure_session_scope,
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            now_ms,
+            false,
         )
     }
 

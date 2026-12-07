@@ -1,14 +1,11 @@
-use super::direct_runtime_helpers_stream::{
-    runtime_source,
-};
+use super::direct_runtime_helpers_stream::runtime_source;
 use super::{
-    BTreeMap, BTreeSet, SseField, SseIncrementalDecoder, SseTransportIn03ValidatedFrameStream,
-    SseTransportLimits, V3ProviderAttemptSseStream, Value, build_v3_sse_transport_in_01_raw_chunk,
-    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, json, stream,
+    build_v3_sse_transport_in_01_raw_chunk,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, json, stream, BTreeMap, BTreeSet,
+    SseField, SseIncrementalDecoder, SseTransportIn03ValidatedFrameStream, SseTransportLimits,
+    V3ProviderAttemptSseStream, Value,
 };
 
-
-use crate::nodes::*;
 use futures_util::StreamExt;
 pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
     source: V3ProviderAttemptSseStream,
@@ -69,13 +66,14 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                         if terminal {
                             state.emitted = true;
                             let buffered_frames = std::mem::take(&mut state.buffered_frames);
-                            let result = rewrite_v3_direct_thinking_tag_sse_frames(&buffered_frames)
-                                .map_err(|error| {
-                                    runtime_source(
-                                        "V3DirectResp14ProviderProjectionPrepared",
-                                        error,
-                                    )
-                                });
+                            let result =
+                                rewrite_v3_direct_thinking_tag_sse_frames(&buffered_frames)
+                                    .map_err(|error| {
+                                        runtime_source(
+                                            "V3DirectResp14ProviderProjectionPrepared",
+                                            error,
+                                        )
+                                    });
                             return Some((result.map(Into::into), state));
                         }
                     }
@@ -141,30 +139,52 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
         .and_then(|response| response.get("output"))
         .and_then(Value::as_array)?
         .clone();
-    let plans = crate::shared_direct_thinking_compat::analyze_v3_direct_thinking_output(
-        &original_output,
-    );
+    let plans =
+        crate::shared_direct_thinking_compat::analyze_v3_direct_thinking_output(&original_output);
     if plans.is_empty() {
         return None;
     }
     let mut wire_items = BTreeMap::<usize, Option<String>>::new();
-    for event in frames.iter().filter_map(|frame| direct_thinking_event_value(frame.as_ref())) {
-        let Some(index) = event.get("output_index").and_then(Value::as_u64)
-            .and_then(|index| usize::try_from(index).ok()) else { continue };
-        let Some(id) = direct_thinking_event_item_id(&event) else { continue };
-        wire_items.entry(index).and_modify(|bound| {
-            if bound.as_deref() != Some(id) { *bound = None; }
-        }).or_insert_with(|| Some(id.to_owned()));
+    for event in frames
+        .iter()
+        .filter_map(|frame| direct_thinking_event_value(frame.as_ref()))
+    {
+        let Some(index) = event
+            .get("output_index")
+            .and_then(Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+        else {
+            continue;
+        };
+        let Some(id) = direct_thinking_event_item_id(&event) else {
+            continue;
+        };
+        wire_items
+            .entry(index)
+            .and_modify(|bound| {
+                if bound.as_deref() != Some(id) {
+                    *bound = None;
+                }
+            })
+            .or_insert_with(|| Some(id.to_owned()));
     }
     // Opaque carrier values have no defined association with synthesized
     // reasoning events. Preserve the complete attempt rather than lose them.
-    if frames.iter().map(AsRef::as_ref).any(|frame| direct_thinking_event_value(frame).is_some_and(|event| {
-        direct_thinking_plan_for_event(&plans, &event, &wire_items).is_some()
-            && (!thinking_carrier_can_rewrite(&event)
-                || std::str::from_utf8(frame).is_ok_and(|wire| wire.lines().any(|line| {
-                    !line.is_empty() && !line.starts_with("data:") && !line.starts_with("event:")
-                })))
-    })) { return None; }
+    if frames.iter().map(AsRef::as_ref).any(|frame| {
+        direct_thinking_event_value(frame).is_some_and(|event| {
+            direct_thinking_plan_for_event(&plans, &event, &wire_items).is_some()
+                && (!thinking_carrier_can_rewrite(&event)
+                    || std::str::from_utf8(frame).is_ok_and(|wire| {
+                        wire.lines().any(|line| {
+                            !line.is_empty()
+                                && !line.starts_with("data:")
+                                && !line.starts_with("event:")
+                        })
+                    }))
+        })
+    }) {
+        return None;
+    }
     let mut normalized_terminal = terminal.clone();
     if !crate::shared_direct_thinking_compat::normalize_v3_direct_thinking_json(
         &mut normalized_terminal,
@@ -192,23 +212,49 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
     for (frame_index, frame) in frames.iter().enumerate() {
         let frame = frame.as_ref();
         if frame_index == terminal_position {
-            for (index, item) in transformed_output.iter().enumerate().skip(original_output.len()) {
-                let wire_index = first_appended_wire_index.checked_add(index - original_output.len())?;
+            for (index, item) in transformed_output
+                .iter()
+                .enumerate()
+                .skip(original_output.len())
+            {
+                let wire_index =
+                    first_appended_wire_index.checked_add(index - original_output.len())?;
                 let mut added = item.clone();
                 added["summary"] = json!([]);
-                rewritten.push(direct_thinking_event_frame("response.output_item.added", json!({
-                    "type":"response.output_item.added", "output_index":wire_index, "item":added
-                })));
-                if let Some(original_plan) = plans.iter().find(|plan| !plan.pure_reasoning && !plan.reasoning.is_empty()
-                    && item["id"].as_str() == Some(format!("rs_compat_{}", plan.item_id.clone().unwrap_or_else(|| plan.output_index.to_string())).as_str())) {
+                rewritten.push(direct_thinking_event_frame(
+                    "response.output_item.added",
+                    json!({
+                        "type":"response.output_item.added", "output_index":wire_index, "item":added
+                    }),
+                ));
+                if let Some(original_plan) = plans.iter().find(|plan| {
+                    !plan.pure_reasoning
+                        && !plan.reasoning.is_empty()
+                        && item["id"].as_str()
+                            == Some(
+                                format!(
+                                    "rs_compat_{}",
+                                    plan.item_id
+                                        .clone()
+                                        .unwrap_or_else(|| plan.output_index.to_string())
+                                )
+                                .as_str(),
+                            )
+                }) {
                     let mut reasoning_plan = original_plan.clone();
                     reasoning_plan.output_index = wire_index;
                     reasoning_plan.item_id = item["id"].as_str().map(str::to_owned);
-                    rewritten.extend(direct_thinking_reasoning_summary_frames(&reasoning_plan, response_id.as_deref()));
+                    rewritten.extend(direct_thinking_reasoning_summary_frames(
+                        &reasoning_plan,
+                        response_id.as_deref(),
+                    ));
                 }
-                rewritten.push(direct_thinking_event_frame("response.output_item.done", json!({
-                    "type":"response.output_item.done", "output_index":wire_index, "item":item
-                })));
+                rewritten.push(direct_thinking_event_frame(
+                    "response.output_item.done",
+                    json!({
+                        "type":"response.output_item.done", "output_index":wire_index, "item":item
+                    }),
+                ));
             }
             terminal_index = Some(rewritten.len());
             rewritten.push(replace_v3_direct_thinking_event_data(
@@ -221,22 +267,35 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             rewritten.push(frame.to_vec());
             continue;
         };
-        if matches!(value["type"].as_str(), Some("response.created" | "response.in_progress" | "response.queued"))
-            && value["response"]["output"].is_array() {
+        if matches!(
+            value["type"].as_str(),
+            Some("response.created" | "response.in_progress" | "response.queued")
+        ) && value["response"]["output"].is_array()
+        {
             let mut snapshot = value.clone();
-            let has_tools = original_output.iter().any(crate::shared_direct_thinking_compat::output_item_has_complete_tool);
+            let has_tools = original_output
+                .iter()
+                .any(crate::shared_direct_thinking_compat::output_item_has_complete_tool);
             trim_confirmed_thinking_snapshot_prefixes(&mut snapshot, &original_output, has_tools);
-            crate::shared_direct_thinking_compat::normalize_thinking_json_with_tool_context(&mut snapshot, Some(has_tools));
+            crate::shared_direct_thinking_compat::normalize_thinking_json_with_tool_context(
+                &mut snapshot,
+                Some(has_tools),
+            );
             if snapshot != value {
                 rewritten.push(replace_v3_direct_thinking_event_data(frame, &snapshot));
-            } else { rewritten.push(frame.to_vec()); }
+            } else {
+                rewritten.push(frame.to_vec());
+            }
             continue;
         }
         let Some(plan) = direct_thinking_plan_for_event(&plans, &value, &wire_items) else {
             rewritten.push(frame.to_vec());
             continue;
         };
-        let event_type = value.get("type").and_then(Value::as_str).unwrap_or_default();
+        let event_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match event_type {
             "response.output_text.delta" => {}
             "response.content_part.added" if plan.pure_reasoning => {}
@@ -263,8 +322,11 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             "response.output_text.done" if plan.pure_reasoning => {
                 if emitted_pure_reasoning.insert(plan.output_index) {
                     let mut wire_plan = plan.clone();
-                    wire_plan.output_index = value.get("output_index").and_then(Value::as_u64)
-                        .and_then(|index| usize::try_from(index).ok()).unwrap_or(plan.output_index);
+                    wire_plan.output_index = value
+                        .get("output_index")
+                        .and_then(Value::as_u64)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .unwrap_or(plan.output_index);
                     rewritten.extend(direct_thinking_reasoning_summary_frames(
                         &wire_plan,
                         response_id.as_deref(),
@@ -324,13 +386,16 @@ fn trim_confirmed_thinking_snapshot_prefixes(
         return;
     };
     for item in items {
-        let Some(id) = item["id"].as_str() else { continue };
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
         let Some(terminal) = terminal_output.iter().find(|terminal| terminal["id"] == id) else {
             continue;
         };
-        let (Some(parts), Some(terminal_parts)) =
-            (item.get_mut("content").and_then(Value::as_array_mut), terminal["content"].as_array())
-        else {
+        let (Some(parts), Some(terminal_parts)) = (
+            item.get_mut("content").and_then(Value::as_array_mut),
+            terminal["content"].as_array(),
+        ) else {
             continue;
         };
         for (part, terminal_part) in parts.iter_mut().zip(terminal_parts) {
@@ -342,11 +407,13 @@ fn trim_confirmed_thinking_snapshot_prefixes(
             else {
                 continue;
             };
-            if let Some(visible) = crate::shared_direct_thinking_compat::trim_confirmed_thinking_marker_prefix(
-                text,
-                terminal_text,
-                has_tools,
-            ) {
+            if let Some(visible) =
+                crate::shared_direct_thinking_compat::trim_confirmed_thinking_marker_prefix(
+                    text,
+                    terminal_text,
+                    has_tools,
+                )
+            {
                 part["text"] = Value::String(visible.to_owned());
             }
         }
@@ -355,20 +422,72 @@ fn trim_confirmed_thinking_snapshot_prefixes(
 
 fn direct_thinking_event_data(frame: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(frame).ok()?;
-    Some(text.lines().filter_map(|line| line.strip_prefix("data:")
-        .map(|data| data.strip_prefix(' ').unwrap_or(data))).collect::<Vec<_>>().join("\n"))
+    Some(
+        text.lines()
+            .filter_map(|line| {
+                line.strip_prefix("data:")
+                    .map(|data| data.strip_prefix(' ').unwrap_or(data))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn thinking_carrier_can_rewrite(event: &Value) -> bool {
-    let plain_part = |part: &Value| part.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "type" | "text" | "annotations" | "logprobs")))
-        && ["annotations", "logprobs"].iter().all(|key| part.get(*key).is_none_or(|value| value.as_array().is_some_and(Vec::is_empty)));
-    let known = matches!(event["type"].as_str(), Some("response.output_item.added" | "response.output_item.done"
-        | "response.content_part.added" | "response.content_part.done" | "response.output_text.delta" | "response.output_text.done"));
-    known && event.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(),
-        "type" | "sequence_number" | "response_id" | "output_index" | "item_id" | "content_index" | "item" | "part" | "delta" | "text" | "logprobs")))
-        && event.get("logprobs").is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
-        && event.get("item").is_none_or(|item| item.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(key.as_str(), "id" | "type" | "role" | "status" | "content")))
-            && item.get("content").is_none_or(|content| content.as_array().is_some_and(|parts| parts.iter().all(plain_part))))
+    let plain_part = |part: &Value| {
+        part.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "type" | "text" | "annotations" | "logprobs"))
+        }) && ["annotations", "logprobs"].iter().all(|key| {
+            part.get(*key)
+                .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+        })
+    };
+    let known = matches!(
+        event["type"].as_str(),
+        Some(
+            "response.output_item.added"
+                | "response.output_item.done"
+                | "response.content_part.added"
+                | "response.content_part.done"
+                | "response.output_text.delta"
+                | "response.output_text.done"
+        )
+    );
+    known
+        && event.as_object().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "type"
+                        | "sequence_number"
+                        | "response_id"
+                        | "output_index"
+                        | "item_id"
+                        | "content_index"
+                        | "item"
+                        | "part"
+                        | "delta"
+                        | "text"
+                        | "logprobs"
+                )
+            })
+        })
+        && event
+            .get("logprobs")
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+        && event.get("item").is_none_or(|item| {
+            item.as_object().is_some_and(|fields| {
+                fields.keys().all(|key| {
+                    matches!(key.as_str(), "id" | "type" | "role" | "status" | "content")
+                })
+            }) && item.get("content").is_none_or(|content| {
+                content
+                    .as_array()
+                    .is_some_and(|parts| parts.iter().all(plain_part))
+            })
+        })
         && event.get("part").is_none_or(plain_part)
 }
 
@@ -406,18 +525,33 @@ fn direct_thinking_preserved_event_json(frame: &[u8], value: &Value) -> Option<S
     let original: Value = serde_json::from_str(&data).ok()?;
     let mut raw: V3DirectRawObject = serde_json::from_str(&data).ok()?;
     for key in ["text", "item", "part"] {
-        if value.get(key) != original.get(key) { raw.set(key, value.get(key)?.to_string())?; }
+        if value.get(key) != original.get(key) {
+            raw.set(key, value.get(key)?.to_string())?;
+        }
     }
     if value.get("response") != original.get("response") {
-        let mut response: V3DirectRawObject = serde_json::from_str(raw.get("response")?.get()).ok()?;
-        let old_items: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(response.get("output")?.get()).ok()?;
-        let items = value["response"]["output"].as_array()?.iter().enumerate().map(|(index, item)| {
-            old_items.get(index).filter(|_| original["response"]["output"].get(index) == Some(item))
-                .map(|item| item.get().to_owned()).unwrap_or_else(|| item.to_string())
-        }).collect::<Vec<_>>();
+        let mut response: V3DirectRawObject =
+            serde_json::from_str(raw.get("response")?.get()).ok()?;
+        let old_items: Vec<Box<serde_json::value::RawValue>> =
+            serde_json::from_str(response.get("output")?.get()).ok()?;
+        let items = value["response"]["output"]
+            .as_array()?
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                old_items
+                    .get(index)
+                    .filter(|_| original["response"]["output"].get(index) == Some(item))
+                    .map(|item| item.get().to_owned())
+                    .unwrap_or_else(|| item.to_string())
+            })
+            .collect::<Vec<_>>();
         response.set("output", format!("[{}]", items.join(",")))?;
         if value["response"].get("output_text") != original["response"].get("output_text") {
-            response.set("output_text", value["response"].get("output_text")?.to_string())?;
+            response.set(
+                "output_text",
+                value["response"].get("output_text")?.to_string(),
+            )?;
         }
         raw.set("response", response.render())?;
     }
@@ -430,19 +564,26 @@ fn direct_thinking_plan_for_event<'a>(
     wire_items: &BTreeMap<usize, Option<String>>,
 ) -> Option<&'a crate::shared_direct_thinking_compat::V3DirectThinkingOutputItemPlan> {
     if let Some(item_id) = direct_thinking_event_item_id(event) {
-        return plans.iter().find(|plan| plan.item_id.as_deref() == Some(item_id));
+        return plans
+            .iter()
+            .find(|plan| plan.item_id.as_deref() == Some(item_id));
     }
     let output_index = event
         .get("output_index")
         .and_then(Value::as_u64)
         .and_then(|index| usize::try_from(index).ok());
     let item_id = wire_items.get(&output_index?)?.as_deref()?;
-    plans.iter().find(|plan| plan.item_id.as_deref() == Some(item_id))
+    plans
+        .iter()
+        .find(|plan| plan.item_id.as_deref() == Some(item_id))
 }
 
 fn direct_thinking_event_item_id(event: &Value) -> Option<&str> {
     event.get("item_id").and_then(Value::as_str).or_else(|| {
-        event.get("item").and_then(|item| item.get("id")).and_then(Value::as_str)
+        event
+            .get("item")
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_str)
     })
 }
 
@@ -450,7 +591,9 @@ fn direct_thinking_visible_part<'a>(
     plan: &'a crate::shared_direct_thinking_compat::V3DirectThinkingOutputItemPlan,
     event: &Value,
 ) -> Option<&'a str> {
-    let content_index = event.get("content_index").and_then(Value::as_u64)
+    let content_index = event
+        .get("content_index")
+        .and_then(Value::as_u64)
         .and_then(|index| usize::try_from(index).ok())
         .or_else(|| (plan.visible_parts.len() == 1).then_some(0))?;
     plan.visible_parts.get(content_index).map(String::as_str)
@@ -478,7 +621,10 @@ fn direct_thinking_output_text_delta_frame(
         "delta": visible
     });
     if let (Some(response_id), Some(object)) = (response_id, value.as_object_mut()) {
-        object.insert("response_id".to_owned(), Value::String(response_id.to_owned()));
+        object.insert(
+            "response_id".to_owned(),
+            Value::String(response_id.to_owned()),
+        );
     }
     direct_thinking_event_frame("response.output_text.delta", value)
 }
@@ -537,7 +683,10 @@ fn direct_thinking_reasoning_summary_frames(
         ] {
             let mut value = value;
             if let (Some(response_id), Some(object)) = (response_id, value.as_object_mut()) {
-                object.insert("response_id".to_owned(), Value::String(response_id.to_owned()));
+                object.insert(
+                    "response_id".to_owned(),
+                    Value::String(response_id.to_owned()),
+                );
             }
             frames.push(direct_thinking_event_frame(event_type, value));
         }
@@ -556,12 +705,18 @@ fn rewrite_v3_direct_thinking_tag_sse_frames(
                 semantic.protocol.event_type.as_str(),
                 "response.completed" | "response.incomplete" | "response.failed"
             )
-        }) {
+        })
+    {
         return Err("thinking-tag compat requires a terminal Responses event".to_string());
     }
-    let wire = frames.iter().map(|frame| {
-        build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(frame).as_bytes().to_vec()
-    }).collect::<Vec<_>>();
+    let wire = frames
+        .iter()
+        .map(|frame| {
+            build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(frame)
+                .as_bytes()
+                .to_vec()
+        })
+        .collect::<Vec<_>>();
     Ok(rewrite_v3_direct_thinking_attempt(&wire)
         .map_or_else(|| wire.concat(), |(rewritten, _)| rewritten.concat()))
 }
@@ -569,10 +724,14 @@ fn rewrite_v3_direct_thinking_tag_sse_frames(
 fn v3_direct_sse_frame_semantic(
     frame: &SseTransportIn03ValidatedFrameStream,
 ) -> Option<crate::hub_v1::V3ResponsesSseSemanticObject> {
-    let data = frame.frame().fields().iter().find_map(|field| match field {
-        SseField::Named { name, value } if name == "data" && value != "[DONE]" => Some(value),
-        _ => None,
-    })?;
+    let data = frame
+        .frame()
+        .fields()
+        .iter()
+        .find_map(|field| match field {
+            SseField::Named { name, value } if name == "data" && value != "[DONE]" => Some(value),
+            _ => None,
+        })?;
     let mut value: Value = serde_json::from_str(data).ok()?;
     crate::hub_v1::normalize_v3_responses_function_call_arguments(&mut value).ok()?;
     crate::hub_v1::classify_v3_responses_sse_event(&value).ok()

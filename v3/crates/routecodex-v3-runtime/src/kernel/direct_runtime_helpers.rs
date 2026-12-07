@@ -1,25 +1,26 @@
-use super::direct_runtime_helpers_stream::{
-    candidate_key, policy_failure_output_with_observability, runtime_source,
-};
-use super::direct_state::{
-    V3ResponsesDirectRuntimeOutput,
-};
+#[cfg(test)]
+use super::direct_runtime_helpers_stream::policy_failure_output_with_observability;
+use super::direct_runtime_helpers_stream::{candidate_key, runtime_source};
+use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
-    BTreeMap, BTreeSet, V3ActiveKeyEpisode, V3Config05ManifestPublished,
-    V3Error01SourceRaised, V3Error05ExecutionAction, V3Error05ExecutionDecision,
-    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
-    V3ExternalErrorLink, V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureRecord,
-    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3ProviderResp14Raw,
-    V3ProviderResponseHeader, V3ProviderTerminalDisposition, V3RuntimeObservability, V3RuntimeProviderFailureEventSink,
-    V3RuntimeProviderFailureObservation, V3_ERROR_CHAIN_NODE_IDS, Value,
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    direct_runtime_helpers_stream, json, stream,
+    direct_runtime_helpers_stream, BTreeMap, BTreeSet, V3ActiveKeyEpisode,
+    V3Config05ManifestPublished, V3Error01SourceRaised, V3Error05ExecutionAction,
+    V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
+    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
+    V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation, Value,
+    V3_ERROR_CHAIN_NODE_IDS,
+};
+#[cfg(test)]
+use super::{
+    json, V3ExternalErrorLink, V3ProviderError, V3ProviderResponseHeader,
+    V3ProviderTerminalDisposition,
 };
 
 use crate::nodes::*;
 #[cfg(test)]
 use routecodex_v3_provider_responses::V3ProviderAvailabilityProjection;
-use futures_util::StreamExt;
 pub(crate) fn v3_direct_retired_continuation_error(
     body: &Value,
 ) -> Option<crate::shared_parts::V3DirectSourceError> {
@@ -117,7 +118,8 @@ pub(crate) fn v3_direct_selected_available_for_send(
 
 pub(crate) struct V3DirectProviderFailurePolicyResult {
     pub(crate) decision: V3Error05ExecutionDecision,
-    pub(crate) retry_selected: Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
+    pub(crate) retry_selected:
+        Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
     pub(crate) event: Option<V3RuntimeProviderFailureObservation>,
     pub(crate) durability_diagnostic: Option<V3RuntimeProviderFailureObservation>,
     /// health-neutral 瞬态失败（SSE 流内/挂起）：重试与切换不经过任何
