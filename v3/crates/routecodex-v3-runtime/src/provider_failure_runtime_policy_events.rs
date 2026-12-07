@@ -1,16 +1,21 @@
-struct V3RelayProviderFailurePolicyEventInput {
-    candidate: V3TargetCandidate,
-    status: u16,
-    error_type: Option<String>,
-    message: String,
-    health_record: V3ProviderFailureRecord,
-    action: &'static str,
-    next_provider_key: Option<String>,
-    wait_ms: Option<u64>,
-    diagnostic_source: V3Error01SourceRaised,
+use crate::provider_failure_runtime_policy::V3RelayProviderFailurePolicyEvent;
+use routecodex_v3_error::V3Error01SourceRaised;
+use routecodex_v3_provider_responses::V3ProviderFailureRecord;
+use routecodex_v3_target::V3TargetCandidate;
+
+pub(crate) struct V3RelayProviderFailurePolicyEventInput {
+    pub(crate) candidate: V3TargetCandidate,
+    pub(crate) status: u16,
+    pub(crate) error_type: Option<String>,
+    pub(crate) message: String,
+    pub(crate) health_record: V3ProviderFailureRecord,
+    pub(crate) action: &'static str,
+    pub(crate) next_provider_key: Option<String>,
+    pub(crate) wait_ms: Option<u64>,
+    pub(crate) diagnostic_source: V3Error01SourceRaised,
 }
 
-fn build_v3_relay_provider_failure_policy_event(
+pub(crate) fn build_v3_relay_provider_failure_policy_event(
     input: V3RelayProviderFailurePolicyEventInput,
 ) -> V3RelayProviderFailurePolicyEvent {
     V3RelayProviderFailurePolicyEvent {

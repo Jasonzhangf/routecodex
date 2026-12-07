@@ -1,8 +1,34 @@
+use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
+use crate::operation_runner::V3Err01SourceInput;
+#[cfg(test)]
+use crate::provider_failure_runtime_policy::{
+    execute_provider_health_probe, v3_relay_provider_policy_now_epoch_ms,
+};
+use crate::provider_failure_runtime_policy::{
+    apply_v3_internal_provider_failure_policy, classify_v3_provider_health_source_via_err02,
+    probe_v3_provider_global_target, raise_v3_source_via_err01, V3ProviderFailureRuntimeHealth,
+    V3ProviderHealthProbeFailure, V3ProviderProbeCancellationGuard,
+    V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
+};
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use routecodex_v3_config::V3Config05ManifestPublished;
+use routecodex_v3_error::{
+    build_v3_provider_failure_action_from_v3_error_02, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ExternalErrorLink,
+};
+use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderFailureAction};
+#[cfg(test)]
+use routecodex_v3_target::V3TargetCandidate;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
 type V3ManagedProbe =
     std::pin::Pin<Box<dyn Future<Output = Result<V3ProbeCompletion, String>> + Send>>;
 
 #[derive(Debug)]
-enum V3ProbeCompletion {
+pub(crate) enum V3ProbeCompletion {
     Superseded,
     Recovered,
     ProviderFailed,
@@ -114,7 +140,7 @@ mod probe_error_chain_tests {
     }
 }
 
-fn complete_v3_provider_health_probe(
+pub(crate) fn complete_v3_provider_health_probe(
     cancellation: &V3ProviderProbeCancellationGuard,
     result: Result<(), V3ProviderHealthProbeFailure>,
     now_ms: u64,
@@ -164,9 +190,9 @@ fn complete_v3_provider_health_probe(
 }
 
 #[derive(Clone, Debug)]
-struct V3ManagedProbeSender {
-    sender: tokio::sync::mpsc::Sender<V3ManagedProbe>,
-    capacity: std::sync::Arc<tokio::sync::Semaphore>,
+pub(crate) struct V3ManagedProbeSender {
+    pub(crate) sender: tokio::sync::mpsc::Sender<V3ManagedProbe>,
+    pub(crate) capacity: std::sync::Arc<tokio::sync::Semaphore>,
     diagnostics: Arc<std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>>,
 }
 
@@ -197,7 +223,7 @@ impl Drop for V3DiagnosticOwnership {
 
 #[cfg(test)]
 #[derive(Debug)]
-enum V3ProbeInitiation {
+pub(crate) enum V3ProbeInitiation {
     Completed,
     Initiated,
     AlreadyOwned,
@@ -410,7 +436,7 @@ impl V3ProviderFailureRuntimeHealth {
     }
 
     #[cfg(test)]
-    async fn initiate_cooldown_rescue_probe(
+    pub(crate) async fn initiate_cooldown_rescue_probe(
         &self,
         manifest: &V3Config05ManifestPublished,
         candidate: &V3TargetCandidate,

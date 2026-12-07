@@ -1,23 +1,22 @@
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use routecodex_v3_config::{
     V3Config05ManifestPublished, V3ProviderDispositionStepManifest,
     V3ProviderErrorActionPolicyManifest, V3ProviderErrorActionScope,
 };
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    build_v3_error_01_source_raised_internal, build_v3_provider_failure_action_from_v3_error_02,
-    build_v3_provider_global_failure_policy, is_v3_provider_pool_exhausted, V3Error01SourceRaised,
-    V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness, V3Error06ClientProjected,
-    V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind,
-    V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
-    V3ProviderHealthScope, V3ProviderTerminalDisposition,
+    build_v3_error_01_source_raised_internal, build_v3_provider_global_failure_policy,
+    is_v3_provider_pool_exhausted, V3Error01SourceRaised, V3Error05ExecutionDecision,
+    V3Error05RecoveryAdmissionWitness, V3Error06ClientProjected, V3ErrorActionScope,
+    V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
+    V3ExternalHttpWitness, V3ProviderFailureSessionScope, V3ProviderHealthScope,
+    V3ProviderTerminalDisposition,
 };
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderError,
     V3ProviderFailureAction, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
-    V3ProviderFailureRecord, V3ProviderHealthListenerScope, V3ProviderHealthStore,
-    V3ProviderKeyHealthProjection, V3ProviderRecoveryKind, V3ProviderSchedulingProjection,
-    V3ProviderSchedulingReader, V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
+    V3ProviderFailureRecord, V3ProviderHealthStore, V3ProviderRecoveryKind,
+    V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
+    V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionContext, V3Target09CandidateSetExpanded,
@@ -28,7 +27,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 pub(crate) mod account_rotation;
 
@@ -37,20 +36,27 @@ use crate::operation_runner::{
     run_v3_err01_source_raised_operator, run_v3_error_02_to_05_decision_operators,
     run_v3_error_06_terminal_projection_operator, V3Err01SourceInput,
 };
-use crate::provider_action_gate::{
-    V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
-    V3ProviderActionProviderScope,
-};
+use crate::provider_action_gate::V3ProviderActionGate;
 use crate::provider_error_policy_matching::provider_error_policy_matches_source_message;
 pub use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 pub(crate) use crate::provider_failure_global_probe::probe_v3_provider_global_target_impl;
+pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
+pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
+#[cfg(test)]
+pub(crate) use probe_lifecycle::V3ProbeInitiation;
+pub(crate) use {
+    events::{build_v3_relay_provider_failure_policy_event, V3RelayProviderFailurePolicyEventInput},
+    health::classify_v3_provider_health_source_via_err02,
+    probe_lifecycle::complete_v3_provider_health_probe,
+    configured::configured_retry_backoff_ms,
+};
 
-struct V3ProviderProbeCancellationGuard {
+pub(crate) struct V3ProviderProbeCancellationGuard {
     store: V3ProviderHealthStore,
     permit: routecodex_v3_provider_responses::V3ProviderHealthProbePermit,
 }
 
-const V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY: usize = 4;
+pub(crate) const V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY: usize = 4;
 
 #[derive(Debug)]
 pub enum V3ProviderHealthProbeFailure {
@@ -59,7 +65,7 @@ pub enum V3ProviderHealthProbeFailure {
     ConcurrencyBusy,
 }
 
-fn execute_provider_health_probe<F, Fut>(
+pub(crate) fn execute_provider_health_probe<F, Fut>(
     store: V3ProviderHealthStore,
     permit: routecodex_v3_provider_responses::V3ProviderHealthProbePermit,
     probe: F,
@@ -1188,7 +1194,7 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
 pub struct V3ProviderFailureRuntimeHealth {
     store: V3ProviderHealthStore,
     action_gate: V3ProviderActionGate,
-    probe_owner: std::sync::Arc<std::sync::Mutex<Option<V3ManagedProbeSender>>>,
+    probe_owner: std::sync::Arc<std::sync::Mutex<Option<probe_lifecycle::V3ManagedProbeSender>>>,
     observation_clock: Option<Arc<dyn V3ProviderHealthObservationClock>>,
     turn_limits: Arc<std::sync::Mutex<V3ConversationTurnLimits>>,
     pub(crate) learned_compat:
@@ -1416,8 +1422,10 @@ impl V3ProviderAvailabilityReader for V3SessionGlobalAvailabilityReader {
     }
 }
 
-include!("provider_failure_runtime_policy_health.rs");
-include!("provider_precool_hold.rs");
+#[path = "provider_failure_runtime_policy_health.rs"]
+mod health;
+#[path = "provider_precool_hold.rs"]
+mod precool_hold;
 
 impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
     fn from(store: V3ProviderHealthStore) -> Self {
@@ -2565,8 +2573,10 @@ pub(crate) fn resolve_v3_relay_target_outcome(
     }
 }
 
-include!("provider_cooldown_rescue.rs");
-include!("provider_probe_lifecycle.rs");
+#[path = "provider_cooldown_rescue.rs"]
+mod cooldown_rescue;
+#[path = "provider_probe_lifecycle.rs"]
+mod probe_lifecycle;
 
 fn target_resolution_source(
     stage: &'static str,
@@ -2633,9 +2643,11 @@ pub(crate) fn v3_relay_provider_candidate_key_parts_for_interface(
     )
 }
 
-include!("provider_failure_runtime_policy_events.rs");
+#[path = "provider_failure_runtime_policy_events.rs"]
+mod events;
 
-include!("provider_failure_runtime_policy_configured.rs");
+#[path = "provider_failure_runtime_policy_configured.rs"]
+mod configured;
 
 /// 瞬态失败（SSE 流内/挂起）同 provider 重试预算：与
 /// `V3_TRANSIENT_PROVIDER_RETRY_BUDGET` 一致（=2 次重试，

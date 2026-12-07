@@ -1,6 +1,8 @@
 use super::*;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
-use routecodex_v3_provider_responses::{V3ProviderIdentityRef, V3ProviderKeyRef};
+use routecodex_v3_provider_responses::{
+    V3ProviderIdentityRef, V3ProviderKeyRef, V3ProviderSchedulingProjection,
+};
 
 const PROVIDER: &str = "recovery-provider";
 const INTERFACE: &str = "responses";

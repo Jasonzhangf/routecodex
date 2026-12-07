@@ -1,5 +1,14 @@
+use crate::provider_failure_runtime_policy::{
+    v3_relay_provider_candidate_key_parts, V3ProviderFailureRuntimeHealth,
+};
+use routecodex_v3_provider_responses::{
+    V3ProviderFailureAction, V3ProviderFailurePolicy, V3ProviderFailureRecord,
+    V3ProviderRecoveryKind,
+};
+use routecodex_v3_error::V3ProviderFailureSessionScope;
+
 impl V3ProviderFailureRuntimeHealth {
-    fn defer_provider_health_action(
+    pub(crate) fn defer_provider_health_action(
         &self,
         scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
