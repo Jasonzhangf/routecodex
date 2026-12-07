@@ -52,7 +52,7 @@ const err01DiagnosticLeafSites = new Map([
   // Reconstruct the origin before running the operator, and build the two
   // typed diagnostic leaves when the operator itself fails. Running Error01 a
   // second time here would erase the original operator fault.
-  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::raise_v3_source_via_err01`, 4],
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::raise_v3_source_via_err01`, 3],
   [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::relay_error_operator_fault`, 1],
   [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::relay_error_operator_fault_from_err01_source`, 1],
   [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers.rs::build_v3_direct_source_raised_external`, 2],
