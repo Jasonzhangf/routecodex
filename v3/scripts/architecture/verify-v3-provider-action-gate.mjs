@@ -687,13 +687,24 @@ requireText(
 );
 for (const token of [
   'project_v3_client_disconnect',
-  'record_provider_action_failure',
   'last_candidate_terminal',
   'build_v3_relay_provider_error_05_decision',
   'terminal_projection_for',
   'provider_runtime_failure_stage',
 ]) {
   requireText(text.policy, files.policy, token);
+}
+// The action-gate failure entry is an inherent method of
+// V3ProviderFailureRuntimeHealth. It used to be spliced into policy.rs by
+// `include!`; the split into native modules moves the implementation into the
+// policy-owned health submodule, so ownership is satisfied by either file.
+if (
+  !text.policy.includes('record_provider_action_failure') &&
+  !text.policyHealth.includes('record_provider_action_failure')
+) {
+  failures.push(
+    `${files.policy} and ${files.policyHealth}: missing record_provider_action_failure`,
+  );
 }
 for (const forbidden of [
   'V3RelayProviderFailureDecision',
