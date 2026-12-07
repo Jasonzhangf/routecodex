@@ -33,7 +33,7 @@ if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
   failures.push(`${errorDecisionRel}: production decisions must execute the compiled Err02–Err05 slice`);
 }
 
-// Err01 single-entry gate: production Runtime code must raise Error01 sources
+// Err01 single-entry gate: production Runtime and Server code must raise Error01 sources
 // through the Err01 operator slice (`run_v3_err01_source_raised_operator`, or
 // its typed wrappers `raise_v3_source_via_err01` / `direct_plain_error`), never
 // by calling the raw `build_v3_error_01_*` constructors directly.
@@ -42,10 +42,11 @@ if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
 //   1. the Err01 operator implementation itself
 //      (`operation_runner/operators/err01_source_raised.rs`);
 //   2. `#[cfg(test)]` regions, inline `#[cfg(test)]` items and test files;
-//   3. the operator's own failure-diagnostic leaves below. The exception is
+//   3. the Runtime operator's own failure-diagnostic leaves below. The exception is
 //      pinned per call site (file + enclosing fn + max number of raw
 //      constructors), so a new raw call in the same function still fails.
 const err01RuntimeSrcRel = 'v3/crates/routecodex-v3-runtime/src';
+const err01ServerSrcRel = 'v3/crates/routecodex-v3-server/src';
 const err01OperatorImplRel = `${err01RuntimeSrcRel}/operation_runner/operators/err01_source_raised.rs`;
 const err01DiagnosticLeafSites = new Map([
   // Reconstruct the origin before running the operator, and build the two
@@ -166,7 +167,7 @@ function err01AliasedImportHits(lines, scopes) {
   }
   return hits;
 }
-for (const file of listRuntimeRustFiles(err01RuntimeSrcRel)) {
+for (const file of [err01RuntimeSrcRel, err01ServerSrcRel].flatMap(listRuntimeRustFiles)) {
   if (file === err01OperatorImplRel) continue;
   const lines = fs
     .readFileSync(path.join(root, file), 'utf8')
@@ -185,7 +186,9 @@ for (const file of listRuntimeRustFiles(err01RuntimeSrcRel)) {
     if (fn) {
       siteCounts.set(`${file}::${fn.name}`, (siteCounts.get(`${file}::${fn.name}`) ?? 0) + 1);
     }
-    const limit = fn ? err01DiagnosticLeafSites.get(`${file}::${fn.name}`) : undefined;
+    const limit = fn && file.startsWith(`${err01RuntimeSrcRel}/`)
+      ? err01DiagnosticLeafSites.get(`${file}::${fn.name}`)
+      : undefined;
     if (limit && (siteCounts.get(`${file}::${fn.name}`) ?? 0) <= limit) return;
     failures.push(
       `${file}:${line.line}: production code must raise Error01 through the Err01 operator`
