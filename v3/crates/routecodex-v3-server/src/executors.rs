@@ -35,20 +35,6 @@ pub async fn execute_v3_anthropic_messages_request(
     execute_v3_anthropic_relay_runtime_with_default_transport(manifest, input).await
 }
 
-pub async fn execute_v3_openai_chat_completions_request(
-    manifest: &V3Config05ManifestPublished,
-    input: V3OpenAiChatRelayRuntimeInput,
-) -> Result<V3OpenAiChatRelayRuntimeOutput, routecodex_v3_runtime::V3OpenAiChatRelayRuntimeError> {
-    execute_v3_openai_chat_relay_runtime_with_default_transport(manifest, input).await
-}
-
-pub async fn execute_v3_gemini_generate_content_request(
-    manifest: &V3Config05ManifestPublished,
-    input: V3GeminiRelayRuntimeInput,
-) -> Result<V3GeminiRelayRuntimeOutput, routecodex_v3_runtime::V3GeminiRelayRuntimeError> {
-    execute_v3_gemini_relay_runtime_with_default_transport(manifest, input).await
-}
-
 #[cfg(test)]
 pub(crate) fn append_v3_openai_chat_relay_sse_done(bytes: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(bytes.len() + 24);
@@ -67,13 +53,6 @@ pub(crate) fn build_v3_openai_chat_relay_json_sse_frame(
     frame.extend_from_slice(&bytes);
     frame.extend_from_slice(b"\n\n");
     Ok(append_v3_openai_chat_relay_sse_done(&frame))
-}
-
-pub async fn execute_v3_responses_relay_request(
-    manifest: &V3Config05ManifestPublished,
-    input: V3ResponsesRelayRuntimeInput,
-) -> Result<V3ResponsesRelayRuntimeOutput, routecodex_v3_runtime::V3ResponsesRelayRuntimeError> {
-    execute_v3_responses_relay_runtime_with_default_transport(manifest, input).await
 }
 
 pub(crate) fn responses_relay_output_response(
