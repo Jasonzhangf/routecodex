@@ -613,9 +613,8 @@ fn gemini_error_output_from_projection(
 ///
 /// 该 fn 是 Gemini 非 Gemini-wire 分支（原生 Gemini / OpenAI 兼容上游
 /// materialize 出来的 canonical JSON）与 wire 流式路径唯一的单帧客户端 SSE
-/// 投影入口：帧字节必须经 `ResponseStage::Frame` 算子取得，且字节真源是
-/// `FrameCommittedClientResponseJsonOperator::encode_sse_data`，禁止在 Gemini
-/// 目录内绕过算子手写 `data: {json}` 帧字节。
+/// 投影入口：帧字节由共享 `FrameCommittedClientResponseJsonOperator::encode_sse_data`
+/// encoder 产出，禁止在 Gemini 目录内绕过 encoder 手写 `data: {json}` 帧字节。
 ///
 /// 本 codec 只产语义帧，不建立 attempt 封口：完整 provider attempt 由 Relay
 /// 骨架用 manifest 编译出的真实 `V3AttemptBudget` 收集并封口
@@ -623,17 +622,9 @@ fn gemini_error_output_from_projection(
 /// 与 `frame_projected_sse_attempt`）。在此处自建预算/封口会与骨架构成
 /// N+1 双层封口，并使 request 作用域上限按帧实例化而失效。
 fn project_v3_gemini_client_sse_frame(client_response: Value) -> Result<Vec<u8>, String> {
-    crate::operation_runner::response::ResponseStage::Frame
-        .run(
-            client_response,
-            move |client_response| {
-                let frame =
-                    FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_response);
-                Ok((client_response, frame))
-            },
-            |reason| reason,
-        )
-        .map(|(_, frame)| frame)
+    Ok(FrameCommittedClientResponseJsonOperator::encode_sse_data(
+        &client_response,
+    ))
 }
 
 fn project_json_response(
@@ -798,9 +789,7 @@ fn project_json_response_with_source(
 struct V3GeminiSseState {
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     decoder: routecodex_v3_sse::SseIncrementalDecoder,
-    /// 逐帧待展开的客户端 SSE 帧字节队列：每个元素由 `ResponseStage::Frame`
-    /// 算子对单个 client 帧产出（字节真源
-    /// `FrameCommittedClientResponseJsonOperator::encode_sse_data`），按 FIFO
+    /// 逐帧待展开的客户端 SSE 帧字节队列：共享 encoder 产字节，按 FIFO
     /// 单帧级推送，禁止整条 collect 后一次性推送。
     ///
     /// 必须是队列而非单槽：一次 provider chunk 可能解码出多帧，单槽会让后一帧
