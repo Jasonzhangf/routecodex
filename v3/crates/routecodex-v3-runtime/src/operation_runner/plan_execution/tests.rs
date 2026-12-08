@@ -1,5 +1,6 @@
 use super::*;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_error::build_v3_error_01_source_raised;
 use serde_json::json;
 use std::time::Duration;
 

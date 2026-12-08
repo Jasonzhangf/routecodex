@@ -8,7 +8,7 @@ use crate::hub_v1::{
     V3HubInvocationSource, V3HubReqInbound01ClientRaw, V3HubReqInbound02Normalized,
 };
 use crate::nodes::V3Server03HttpRequestRaw;
-use routecodex_v3_error::{build_v3_error_01_source_raised, V3ErrorSourceKind};
+use routecodex_v3_error::V3ErrorSourceKind;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -37,12 +37,16 @@ pub(crate) enum V3DirectRequestIngressError<PE> {
 }
 
 fn resolve_target_runner_error(error: OperationRunnerError) -> V3ResolveTargetOperatorError {
-    V3ResolveTargetOperatorError::Typed(build_v3_error_01_source_raised(
+    match crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
         V3ErrorSourceKind::RuntimeFailure,
         "V3Router05RequestClassified",
         "resolve_target_operator_failed",
         error.message,
-    ))
+        crate::operation_runner::V3Err01SourceInput::Plain,
+    ) {
+        Ok((_, source)) => V3ResolveTargetOperatorError::Typed(source),
+        Err(fault) => V3ResolveTargetOperatorError::OperatorFault(fault),
+    }
 }
 
 /// Runs Direct normalization and target resolution in the canonical ingress
