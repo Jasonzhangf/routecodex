@@ -70,11 +70,130 @@ function listRuntimeRustFiles(relDir) {
   }
   return files;
 }
-function err01StripRust(text) {
-  return text
-    .replace(/\/\/.*$/gu, '')
-    .replace(/"(?:\\.|[^"\\])*"/gu, '""')
-    .replace(/'(?:\\.|[^'\\])'/gu, 'C');
+/**
+ * Produce a line- and column-preserving Rust code view for Err01 scanning.
+ *
+ * Comments and quoted literals are masked with spaces; every newline inside a
+ * multi-line comment or raw string is preserved, so original line numbers and
+ * columns stay valid. Parsing runs left to right, and a literal (including its
+ * prefix) is consumed before any slash inside it can start a comment. Rust forms
+ * covered here: line comments, nested-capable block comments, normal quoted
+ * strings with escapes, with optional `b`/`c` prefixes; raw strings with optional
+ * `b`/`c` prefixes and one or more `#` delimiters; and valid character literals
+ * with optional `b` prefix, without swallowing lifetimes or labels such as
+ * `'static` or `'label:`. Trivia is never deleted and tokens are never joined.
+ */
+function err01NormalizeRustSource(text) {
+  const out = text.split('');
+  let index = 0;
+  const blank = (from, to) => {
+    for (let cursor = from; cursor < to; cursor += 1) {
+      out[cursor] = text[cursor] === '\n' || text[cursor] === '\r' ? text[cursor] : ' ';
+    }
+  };
+  const hashCount = (from) => {
+    let count = 0;
+    while (from + count < text.length && text[from + count] === '#') count += 1;
+    return count;
+  };
+  while (index < text.length) {
+    const char = text[index];
+    const charAt = (offset) => text[index + offset];
+    const isStringPrefix = (offset) => {
+      const prefix = charAt(offset);
+      if (prefix !== 'b' && prefix !== 'c') return false;
+      return charAt(offset + 1) === '"' || (charAt(offset + 1) === 'r' && charAt(offset + 2) === '"')
+        || (charAt(offset + 1) === 'r' && charAt(offset + 2) === '#');
+    };
+    const prefixLength = char === 'b' || char === 'c' ? 1 : 0;
+    if ((char === '"' || char === 'r') || isStringPrefix(0)) {
+      const literalStart = index;
+      let cursor = index + prefixLength;
+      let raw = false;
+      let hashes = 0;
+      if (text[cursor] === 'r') {
+        raw = true;
+        cursor += 1;
+        hashes = hashCount(cursor);
+        cursor += hashes;
+      }
+      if (text[cursor] !== '"') {
+        index += 1;
+        continue;
+      }
+      cursor += 1;
+      let closed = false;
+      while (cursor < text.length) {
+        const current = text[cursor];
+        if (raw) {
+          if (current === '"' && hashCount(cursor + 1) >= hashes) {
+            cursor += 1 + hashes;
+            closed = true;
+            break;
+          }
+          cursor += 1;
+          continue;
+        }
+        if (current === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (current === '"') {
+          cursor += 1;
+          closed = true;
+          break;
+        }
+        cursor += 1;
+      }
+      if (!closed) {
+        // An unterminated literal is left untouched so real syntax errors stay
+        // visible instead of being masked as trivia.
+        index += 1;
+        continue;
+      }
+      blank(literalStart, cursor);
+      index = cursor;
+      continue;
+    }
+    if (char === "'") {
+      const literal = /^'(?:\\(?:u\{[0-9A-Fa-f_]{1,6}\}|x[0-9A-Fa-f]{2}|n|r|t|0|'|"|\\)|[^'\\])'(?![A-Za-z0-9_])/u
+        .exec(text.slice(index, index + 12));
+      if (literal) {
+        blank(index, index + literal[0].length);
+        index += literal[0].length;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (char === '/' && charAt(1) === '/') {
+      const end = text.indexOf('\n', index);
+      const stop = end === -1 ? text.length : end;
+      blank(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char === '/' && charAt(1) === '*') {
+      let depth = 1;
+      let cursor = index + 2;
+      while (cursor < text.length && depth > 0) {
+        if (text[cursor] === '/' && text[cursor + 1] === '*') {
+          depth += 1;
+          cursor += 2;
+        } else if (text[cursor] === '*' && text[cursor + 1] === '/') {
+          depth -= 1;
+          cursor += 2;
+        } else {
+          cursor += 1;
+        }
+      }
+      blank(index, cursor);
+      index = cursor;
+      continue;
+    }
+    index += 1;
+  }
+  return out.join('');
 }
 function isErr01TestSource(file) {
   return /(^|\/)tests?\//u.test(file)
@@ -103,7 +222,7 @@ function analyzeErr01Scopes(lines) {
   let pendingCfgTest = false;
   let openUseItem = false;
   for (let index = 0; index < lines.length; index += 1) {
-    const code = err01StripRust(lines[index].text);
+    const code = lines[index].text;
     depthAt[index] = depth;
     const modMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/u);
     const fnMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn\s+([A-Za-z0-9_]+)/u);
@@ -150,16 +269,16 @@ function err01EnclosingFn(scopes, index) {
  * `use` item that renames a raw `build_v3_error_01_*` symbol, including grouped
  * and multi-line forms.
  */
-function err01AliasedImportHits(lines, scopes) {
+function err01AliasedImportHits(lines) {
   const hits = [];
   for (let index = 0; index < lines.length; index += 1) {
-    const head = err01StripRust(lines[index].text);
+    const head = lines[index].text;
     if (!/^\s*(?:pub(?:\([^)]*\))?\s+)?use\b/u.test(head)) continue;
     let item = head;
     let end = index;
-    while (!/;\s*$/u.test(err01StripRust(lines[end].text)) && end + 1 < lines.length) {
+    while (!/;\s*$/u.test(lines[end].text) && end + 1 < lines.length) {
       end += 1;
-      item += ` ${err01StripRust(lines[end].text)}`;
+      item += ` ${lines[end].text}`;
     }
     if (!/build_v3_error_01_[A-Za-z0-9_]*\s+as\s+[A-Za-z0-9_]+/u.test(item)) continue;
     hits.push({ index, end, line: index + 1 });
@@ -169,8 +288,7 @@ function err01AliasedImportHits(lines, scopes) {
 }
 for (const file of [err01RuntimeSrcRel, err01ServerSrcRel].flatMap(listRuntimeRustFiles)) {
   if (file === err01OperatorImplRel) continue;
-  const lines = fs
-    .readFileSync(path.join(root, file), 'utf8')
+  const lines = err01NormalizeRustSource(fs.readFileSync(path.join(root, file), 'utf8'))
     .split('\n')
     .map((text, offset) => ({ text, line: offset + 1, file }));
   const testFile = isErr01TestSource(file);
@@ -183,7 +301,7 @@ for (const file of [err01RuntimeSrcRel, err01ServerSrcRel].flatMap(listRuntimeRu
     if (scopes.inUseItem[index]) return;
     // Count every raw constructor on the line, not just the line once: a second
     // raw call added beside an allowlisted one must still exceed the quota.
-    const rawCalls = (err01StripRust(line.text).match(/\bbuild_v3_error_01_/gu) ?? []).length;
+    const rawCalls = (line.text.match(/\bbuild_v3_error_01_/gu) ?? []).length;
     if (rawCalls === 0) return;
     const fn = err01EnclosingFn(scopes, index);
     if (fn?.cfgTest) return;
@@ -200,7 +318,7 @@ for (const file of [err01RuntimeSrcRel, err01ServerSrcRel].flatMap(listRuntimeRu
       + ` not the raw \`build_v3_error_01_*\` constructor (enclosing fn: ${fn?.name ?? '<module level>'})`,
     );
   });
-  for (const hit of err01AliasedImportHits(lines, scopes)) {
+  for (const hit of err01AliasedImportHits(lines)) {
     if (scopes.innerTest[hit.index]) continue;
     failures.push(
       `${file}:${hit.line}: production code must not import a raw \`build_v3_error_01_*\` constructor`
