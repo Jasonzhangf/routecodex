@@ -90,7 +90,6 @@ use routecodex_v3_runtime::{
     execute_v3_anthropic_relay_dry_run_runtime_with_client_headers,
     execute_v3_anthropic_relay_response_dry_run_runtime,
     execute_v3_anthropic_relay_runtime_with_default_transport,
-    execute_v3_anthropic_relay_runtime_with_default_transport_and_client_headers,
     execute_v3_foundation_pending_runtime, execute_v3_gemini_relay_runtime_with_default_transport,
     execute_v3_openai_chat_relay_runtime_with_default_transport,
     execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff,

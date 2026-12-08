@@ -35,19 +35,6 @@ pub async fn execute_v3_anthropic_messages_request(
     execute_v3_anthropic_relay_runtime_with_default_transport(manifest, input).await
 }
 
-pub async fn execute_v3_anthropic_messages_request_with_client_headers(
-    manifest: &V3Config05ManifestPublished,
-    input: V3AnthropicRelayRuntimeInput,
-    client_headers: Vec<V3AnthropicRelayClientHeader>,
-) -> Result<V3AnthropicRelayRuntimeOutput, routecodex_v3_runtime::V3AnthropicRelayRuntimeError> {
-    execute_v3_anthropic_relay_runtime_with_default_transport_and_client_headers(
-        manifest,
-        input,
-        client_headers,
-    )
-    .await
-}
-
 pub async fn execute_v3_openai_chat_completions_request(
     manifest: &V3Config05ManifestPublished,
     input: V3OpenAiChatRelayRuntimeInput,
