@@ -229,7 +229,7 @@ impl PlanExecutionOperator {
             entry_protocol,
             &allowed_modes,
         )
-        .map_err(Ok)
+        .map_err(crate::nodes::raise_v3_execution_11_protocol_decision_failure)
     }
 
     fn execute_plan(&self) -> PlanExecutionOperatorOutput {

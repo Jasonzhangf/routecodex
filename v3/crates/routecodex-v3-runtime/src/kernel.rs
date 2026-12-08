@@ -756,17 +756,18 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             );
         }
         let decision = match planned_decision.map(Ok).unwrap_or_else(|| {
-            crate::nodes::build_v3_execution_11_protocol_decision_from_v3_target_10(
+            build_v3_execution_11_protocol_decision_from_v3_target_10(
                 selected.clone(),
                 "responses",
                 &allowed_modes,
             )
+            .map_err(crate::nodes::raise_v3_execution_11_protocol_decision_failure)
         }) {
             Ok(decision) => decision,
             Err(source) => {
                 trace.push("V3Execution11ProtocolDecision");
                 return direct_runtime_helpers_stream::source_failure_output(
-                    Ok(source),
+                    source,
                     last_external_http.clone(),
                     trace,
                     &hook_registry,
