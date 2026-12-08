@@ -81,6 +81,36 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         Ok(String::new())
     }
 
+    /// 请求侧 compat 失败：分类与 typed Error01 source 仍归 Responses 原 owner
+    /// （`provider_request_relay_failure` 依 `V3ProviderCompatError::classification`
+    /// 决定 attempt_source 是否存在，进而决定 598 / 502）；本函数只把原 owner 的
+    /// 结论搬成骨架失败形状，不做二次判定。
+    fn request_compat_failure(
+        error: V3ProviderCompatError,
+    ) -> Option<super::relay_runtime_shared::V3RelayProviderFailure> {
+        // `ProviderCompat` 分支恒返回 Ok；provider 身份由骨架 selected 补，不在
+        // codec 侧复制。
+        let failure = provider_request_relay_failure(
+            V3ResponsesRelayRuntimeError::ProviderCompat(error),
+            "none",
+            None,
+        )
+        .ok()?;
+        let mut out = super::relay_runtime_shared::provider_request_failure(
+            failure.source_stage,
+            "provider_request_compat_error",
+            &failure.policy_error_message,
+        );
+        // 原 owner 决定的错误类型可能是 typed source code（载荷非法 / 边界违规），
+        // 逐字保留，不改写成通用类别。
+        out.client_response["error"]["code"] = Value::String(failure.policy_error_type);
+        out.status = failure.status;
+        out.provider_status = failure.provider_status;
+        out.attempt_source = failure.attempt_source;
+        out.error_operator_fault = failure.error_operator_fault;
+        Some(out)
+    }
+
     fn validate_client_payload(_payload: &Value) -> Result<(), V3RelayCoreError> {
         Ok(())
     }

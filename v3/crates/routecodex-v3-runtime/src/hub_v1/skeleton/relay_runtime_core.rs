@@ -1103,6 +1103,14 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         provider_request_failure(source_stage, error_type, error)
     }
 
+    /// 请求侧 compat 失败的协议覆载点。compat 分类（载荷边界违规 / 请求载荷非法 /
+    /// 其它）是协议语义，各自对应自己的 typed Error01 source，而
+    /// `request_failure_builder` 只拿得到 `Display`。默认 `None`：协议未覆写时仍走
+    /// 通用 request 失败形状，行为与覆写前逐字相同。
+    fn request_compat_failure(_error: V3ProviderCompatError) -> Option<V3RelayProviderFailure> {
+        None
+    }
+
     const BUFFERED_SSE_RESPONSE: bool = false;
 
     fn project_buffered_sse_response<'a>(
@@ -1719,11 +1727,12 @@ where
         );
         trace.push("V3HubReqTarget06Resolved");
         macro_rules! handle_provider_request_failure {
-            ($stage:expr, $kind:expr, $error:expr) => {{
+            // 已由协议自带 typed 分类装配好的失败（见 `request_compat_failure`）。
+            ($failure:expr $(,)?) => {{
                 let terminal_failure = active_failure!(
                     &failure_context,
                     selected,
-                    C::request_failure_builder($stage, $kind, $error),
+                    $failure,
                     &mut V3RelayProviderFailurePolicyState {
                         failed_candidates: &mut failed_candidates,
                         trace: &mut trace,
@@ -1743,6 +1752,9 @@ where
                 }
                 continue;
             }};
+            ($stage:expr, $kind:expr, $error:expr $(,)?) => {{
+                handle_provider_request_failure!(C::request_failure_builder($stage, $kind, $error))
+            }};
         }
         let outbound_graph = match run_v3_relay_request_outbound_graph(
             req06,
@@ -1756,16 +1768,31 @@ where
             &mut trace,
         ) {
             Ok(out) => out,
-            Err(V3RelayRequestGraphError::Projection(error)) => handle_provider_request_failure!(
-                "V3HubReqOutbound07ProviderSemantic",
-                "provider_request_projection_error",
-                error
-            ),
-            Err(V3RelayRequestGraphError::Compat(error)) => handle_provider_request_failure!(
-                "ProviderReqCompat06ProviderCompat",
-                "provider_request_compat_error",
-                error
-            ),
+            // 请求侧 compat 分类（载荷边界违规 / 请求载荷非法 / 其它）由
+            // `V3ProviderCompatError` 承载，是协议语义：先由 codec 按自身 typed
+            // 分类装配失败；未覆写时才退回通用 request 失败形状（与覆写前一致）。
+            // Projection 与 Compat 携带同一 typed 错误、在同一原 owner 判定
+            // 598/502，故走同一入口。
+            Err(V3RelayRequestGraphError::Projection(error)) => {
+                match C::request_compat_failure(error.clone()) {
+                    Some(failure) => handle_provider_request_failure!(failure),
+                    None => handle_provider_request_failure!(
+                        "V3HubReqOutbound07ProviderSemantic",
+                        "provider_request_projection_error",
+                        error
+                    ),
+                }
+            }
+            Err(V3RelayRequestGraphError::Compat(error)) => {
+                match C::request_compat_failure(error.clone()) {
+                    Some(failure) => handle_provider_request_failure!(failure),
+                    None => handle_provider_request_failure!(
+                        "ProviderReqCompat06ProviderCompat",
+                        "provider_request_compat_error",
+                        error
+                    ),
+                }
+            }
             Err(V3RelayRequestGraphError::Wire(error)) => handle_provider_request_failure!(
                 "V3ProviderReqOutbound08WirePayload",
                 "provider_request_wire_error",
