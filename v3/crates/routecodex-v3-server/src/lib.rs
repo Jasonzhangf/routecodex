@@ -90,16 +90,13 @@ use routecodex_v3_runtime::{
     execute_v3_anthropic_relay_dry_run_runtime_with_client_headers,
     execute_v3_anthropic_relay_response_dry_run_runtime,
     execute_v3_anthropic_relay_runtime_with_default_transport,
-    execute_v3_anthropic_relay_runtime_with_default_transport_and_client_headers,
-    execute_v3_foundation_pending_runtime, execute_v3_gemini_relay_runtime_with_default_transport,
-    execute_v3_openai_chat_relay_runtime_with_default_transport,
+    execute_v3_foundation_pending_runtime,
     execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff,
     execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,
     execute_v3_responses_relay_dry_run_orchestration_with_client_identity,
-    execute_v3_responses_relay_runtime_with_default_transport,
     execute_v3_responses_relay_runtime_with_default_transport_health,
     foundation_output_from_error_sdk_result, plan_v3_responses_protocol_execution_with_recovery,
     project_v3_anthropic_relay_runtime_failure, project_v3_debug_failure,
@@ -1429,6 +1426,7 @@ async fn health(State(state): State<Arc<V3ListenerState>>) -> Response<Body> {
                 "health_build_version_unavailable",
                 detail,
                 Some(598),
+                None,
             ) {
                 Ok(projected) => json_response(projected.status, projected.body),
                 Err(fault) => foundation_output_response(foundation_output_from_error_sdk_result(
@@ -1480,6 +1478,7 @@ async fn virtual_router_status(
                 "forbidden",
                 "forbidden",
                 Some(403),
+                None,
             ),
         );
     }
@@ -1509,6 +1508,7 @@ async fn virtual_router_status(
                 "virtual_router_diagnostics_failed",
                 message,
                 Some(500),
+                None,
             ),
         ),
     }
@@ -1530,6 +1530,7 @@ async fn virtual_router_dry_run(
                 "forbidden",
                 "forbidden",
                 Some(403),
+                None,
             ),
         );
     }
@@ -1572,6 +1573,7 @@ async fn virtual_router_dry_run(
                 "virtual_router_dry_run_failed",
                 message,
                 Some(500),
+                None,
             ),
         ),
     }

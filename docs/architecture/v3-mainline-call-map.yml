@@ -4665,9 +4665,9 @@ chains:
   - step_id: v3-openai-chat-relay-01
     from_node: V3OpenAiChatRelayRuntimeInput
     to_node: V3HubReqInbound01ClientRaw
-    caller_symbol: execute_v3_openai_chat_completions_request
-    caller_file: v3/crates/routecodex-v3-server/src/executors.rs
-    callee_symbol: execute_v3_openai_chat_relay_runtime_with_default_transport
+    caller_symbol: execute_v3_non_responses_protocol_branch
+    caller_file: v3/crates/routecodex-v3-server/src/handlers/non_responses.rs
+    callee_symbol: execute_v3_openai_chat_relay_runtime_with_active_keys
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
     status: anchored
     owner_feature_id: v3.openai_chat_relay_runtime_integration
@@ -4984,9 +4984,9 @@ chains:
   - step_id: v3-gemini-relay-01
     from_node: V3GeminiRelayRuntimeInput
     to_node: V3HubReqInbound01ClientRaw
-    caller_symbol: execute_v3_gemini_generate_content_request
-    caller_file: v3/crates/routecodex-v3-server/src/executors.rs
-    callee_symbol: execute_v3_gemini_relay_runtime_with_default_transport
+    caller_symbol: execute_v3_non_responses_protocol_branch
+    caller_file: v3/crates/routecodex-v3-server/src/handlers/non_responses.rs
+    callee_symbol: execute_v3_gemini_relay_runtime_with_active_keys
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
     status: anchored
     owner_feature_id: v3.gemini_relay_runtime_integration

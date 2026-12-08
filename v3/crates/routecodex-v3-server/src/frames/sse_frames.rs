@@ -82,6 +82,7 @@ pub(super) fn v3_sse_runtime_error_source_chunk_for_protocol(
         code,
         message,
         Some(status),
+        None,
     );
     // The typed error stays internal; Hyper must abort, not encode an error event.
     v3_post_commit_sse_sdk_result_io_error(result)
