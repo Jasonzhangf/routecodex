@@ -81,7 +81,7 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport(
     execute_v3_anthropic_relay_runtime(manifest, input, crate::default_responses_transport()).await
 }
 
-pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_provider_health(
+pub(crate) async fn execute_v3_anthropic_relay_runtime_with_default_transport_provider_health(
     manifest: &V3Config05ManifestPublished,
     input: V3AnthropicRelayRuntimeInput,
     provider_health: V3ProviderFailureRuntimeHealth,
@@ -110,7 +110,7 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_and_clien
     .await
 }
 
-pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_headers_provider_health(
+pub(crate) async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_headers_provider_health(
     manifest: &V3Config05ManifestPublished,
     input: V3AnthropicRelayRuntimeInput,
     client_headers: Vec<V3AnthropicRelayClientHeader>,
@@ -147,7 +147,7 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
     .await
 }
 
-pub async fn execute_v3_anthropic_relay_dry_run_runtime(
+pub(crate) async fn execute_v3_anthropic_relay_dry_run_runtime(
     manifest: &V3Config05ManifestPublished,
     input: V3AnthropicRelayRuntimeInput,
 ) -> crate::V3FoundationRuntimeOutput {
