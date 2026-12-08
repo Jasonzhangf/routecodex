@@ -5,7 +5,36 @@
 //! `cargo test -p routecodex-v3-server --test gemini_sse_attempt_public`).
 //!
 //! The test enters through the real HTTP `/v1/responses` endpoint of a spawned
-//! aggregate server and reaches one locally spawned controlled Gemini upstream.
+//! aggregate server. That endpoint is served by the Responses Relay runtime, so
+//! the server-side entry owner is
+//! `execute_v3_responses_relay_runtime_with_default_transport_health`
+//! (`v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs`,
+//! called from `v3/crates/routecodex-v3-server/src/endpoint_handlers.rs`), not
+//! the Gemini relay runtime. The selected provider is `type = "gemini"` and the
+//! controlled upstream only answers Gemini wire SSE
+//! (`POST /v1beta/models/:operation` with `:streamGenerateContent`), so the
+//! provider stream is materialized by the Responses Relay Gemini materializer
+//! (`hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs`
+//! `materialize_gemini_provider_events`).
+//!
+//! Scope boundary of *this* case: it does not drive the Gemini-native entry
+//! (`entry_protocol = "gemini"` →
+//! `execute_v3_gemini_relay_runtime_with_active_keys`) and does not exercise any
+//! `gemini_relay_runtime.rs` client SSE projection function — neither the
+//! non-Gemini-wire single-frame branch (`project_sse` with
+//! `provider_wire_protocol != Gemini` → `project_v3_gemini_client_sse_frame`)
+//! nor the Gemini-wire streaming branch (`project_sse_stream` →
+//! `enqueue_sse_client_chunks`). A `/v1/responses` case cannot substitute for
+//! them.
+//!
+//! The Gemini-native single-frame branch is covered by the second case in this
+//! file, `gemini_native_client_sse_single_frame_projection_public`, which posts
+//! to the real `/v1beta/models/<model>:streamGenerateContent` endpoint. An
+//! `openai_chat` provider makes `provider_wire_protocol != Gemini`, so
+//! `project_sse` takes the single-frame branch. The Gemini-wire streaming
+//! branch is covered by
+//! `v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs`.
+//!
 //! The upstream emits strict standard Gemini SSE chunks in separate transport
 //! chunks and refuses to answer unless the request carries the standard Gemini
 //! shape. No live provider is contacted.
@@ -517,12 +546,155 @@ async fn send_sse(
     Ok((status, String::from_utf8_lossy(&received).into_owned()))
 }
 
+/// Data payloads of every SSE event the client receives.
+///
+/// An event is dispatched only when its block is closed by a blank line, so a
+/// trailing `data:` line without that terminator stays buffered and is not an
+/// event the client can consume. Every dispatched event is counted here —
+/// `[DONE]`, non-JSON and multi-line payloads included — because filtering at
+/// this layer would let an extra frame escape a "exactly one frame" assertion.
+/// Only `sse_events` narrows to JSON business events.
+///
+/// Per the SSE spec only a non-empty data buffer dispatches an event, and the
+/// final LF of that buffer is removed. A block with no data field dispatches
+/// nothing, while `data:` and a bare `data` line each dispatch one empty
+/// payload. A leading BOM is stripped so the first field name is still read as
+/// `data`.
+fn sse_data_payloads(text: &str) -> Vec<String> {
+    // A leading BOM is not part of the first field name.
+    let normalized = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let mut lines: Vec<&str> = normalized.split('\n').collect();
+    // A trailing terminator leaves a final element with no line terminator of
+    // its own; it is not the blank line that closes an event.
+    if normalized.ends_with('\n') {
+        lines.pop();
+    }
+    let mut dispatched = Vec::new();
+    let mut data = String::new();
+    for line in lines {
+        if line.is_empty() {
+            // The spec dispatches only a non-empty data buffer, then drops the
+            // final LF. A block with no data field therefore dispatches nothing,
+            // while `data:` (or a bare `data`) dispatches one empty payload.
+            if !data.is_empty() {
+                data.pop();
+                dispatched.push(std::mem::take(&mut data));
+            }
+            continue;
+        }
+        // A line without a colon is a field whose value is the empty string,
+        // so a bare `data` line still contributes to the data buffer.
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        if field == "data" {
+            data.push_str(value);
+            data.push('\n');
+        }
+    }
+    dispatched
+}
+
 fn sse_events(text: &str) -> Vec<Value> {
-    text.lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter(|data| *data != "[DONE]")
+    sse_data_payloads(text)
+        .iter()
         .filter_map(|data| serde_json::from_str::<Value>(data).ok())
         .collect()
+}
+
+/// Every legal SSE data form must count as one event each: the optional space
+/// after `data:`, and CRLF, LF and bare CR line terminators. Every dispatched
+/// event is counted, including `[DONE]`; only the JSON view filters.
+#[test]
+fn sse_data_payloads_counts_every_legal_data_form() {
+    let lf = "data: {\"a\":1}\n\ndata:{\"b\":2}\n\ndata: [DONE]\n\n: keepalive\n";
+    assert_eq!(
+        sse_data_payloads(lf),
+        vec!["{\"a\":1}", "{\"b\":2}", "[DONE]"]
+    );
+    assert_eq!(sse_events(lf).len(), 2);
+
+    let crlf = "data: {\"a\":1}\r\n\r\ndata:{\"b\":2}\r\n\r\n";
+    assert_eq!(sse_data_payloads(crlf), vec!["{\"a\":1}", "{\"b\":2}"]);
+
+    // A bare CR is a legal terminator. Splitting only on LF would merge these
+    // two frames into one and let a second frame escape the count.
+    let cr = ": keepalive\rdata:{\"a\":1}\r\rdata:{\"b\":2}\r\r";
+    assert_eq!(sse_data_payloads(cr), vec!["{\"a\":1}", "{\"b\":2}"]);
+}
+
+/// The counter must not drop a dispatched event just because its payload is
+/// empty or a sentinel: an extra `[DONE]`, an extra empty `data:` event and a
+/// multi-field block that contains an empty field are all events the client
+/// receives, so they must reach the frame count.
+#[test]
+fn sse_data_payloads_counts_sentinels_and_empty_fields() {
+    let sentinel = "data: {\"a\":1}\n\ndata: [DONE]\n\ndata: {\"b\":2}\n\n";
+    assert_eq!(
+        sse_data_payloads(sentinel),
+        vec!["{\"a\":1}", "[DONE]", "{\"b\":2}"]
+    );
+
+    let non_json = "data: {\"a\":1}\n\ndata: [DONE]\n\ndata: [DONE]\n\n";
+    assert_eq!(
+        sse_data_payloads(non_json),
+        vec!["{\"a\":1}", "[DONE]", "[DONE]"]
+    );
+
+    // An empty data line joins as an empty field: the block still dispatches
+    // one event, and the joined payload keeps both fields.
+    assert_eq!(
+        sse_data_payloads("data: {\"a\":1}\ndata:\n\n"),
+        vec!["{\"a\":1}\n"]
+    );
+    assert_eq!(sse_data_payloads("data:\n\n"), vec![""]);
+
+    // A field line without a colon has an empty value, so a bare `data` line is
+    // still one dispatched (empty) event.
+    assert_eq!(sse_data_payloads("data\n\n"), vec![""]);
+
+    // A leading BOM must not hide the first event from the count.
+    assert_eq!(
+        sse_data_payloads("\u{feff}data: {\"a\":1}\n\n"),
+        vec!["{\"a\":1}"]
+    );
+    assert_eq!(
+        sse_data_payloads("\u{feff}data: {\"a\":1}\n\ndata: {\"b\":2}\n\n"),
+        vec!["{\"a\":1}", "{\"b\":2}"]
+    );
+
+    // Only the final LF of the data buffer is removed; inner ones stay.
+    assert_eq!(sse_data_payloads("data: a\ndata: b\n\n"), vec!["a\nb"]);
+}
+
+/// Negative witness for the frame counter: an SSE event reaches the client only
+/// after its block is closed by a blank line. A body that ends mid-event — or
+/// that carries a second unterminated `data:` line — delivers nothing (or just
+/// the completed events), so a "exactly one frame" assertion cannot be
+/// satisfied by bytes the client would never dispatch.
+#[test]
+fn sse_data_payloads_ignores_events_the_client_cannot_receive() {
+    // No blank line at all: the whole payload is still buffered.
+    assert!(sse_data_payloads("data: {\"a\":1}\n").is_empty());
+    assert!(sse_data_payloads("data: {\"a\":1}").is_empty());
+
+    // One dispatched event, then a second unterminated line: only the first is
+    // a frame the client can receive.
+    assert_eq!(
+        sse_data_payloads("data: {\"a\":1}\n\ndata: {\"b\":2}\n"),
+        vec!["{\"a\":1}"]
+    );
+
+    // Multiple data lines of one block join into a single dispatched event.
+    assert_eq!(
+        sse_data_payloads("data: {\"a\":\ndata: 1}\n\n"),
+        vec!["{\"a\":\n1}"]
+    );
 }
 
 fn terminal_response(events: &[Value]) -> Option<&Value> {
@@ -759,4 +931,384 @@ async fn gemini_sse_complete_attempt_buffering_and_late_error_public() {
         "Gemini SSE complete-attempt violations:\n{}",
         violations.join("\n")
     );
+}
+
+/// The controlled openai_chat upstream answers the Chat wire shape that the
+/// Gemini relay emits when the selected provider is not Gemini-wire, and it
+/// records the request it received so the test can prove the runtime actually
+/// selected that provider.
+#[derive(Clone)]
+struct ChatUpstreamState {
+    captures: mpsc::UnboundedSender<Value>,
+}
+
+async fn controlled_chat_upstream(
+    State(state): State<ChatUpstreamState>,
+    uri: Uri,
+    Json(body): Json<Value>,
+) -> Response<Body> {
+    if !uri.path().ends_with("/chat/completions") {
+        return not_found();
+    }
+    state
+        .captures
+        .send(json!({"path": uri.path(), "body": body.clone()}))
+        .unwrap();
+    // Two Chat SSE JSON events, followed by the separate `[DONE]` event. They
+    // are assembled into one response body, which `stream::once` yields only
+    // once, so this is not two network chunks. The Gemini relay materializes
+    // this whole attempt into ONE client frame, so a per-event byte copier
+    // cannot produce these bytes.
+    let chunks = [
+        json!({"id":"chat-gemini-single","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"single frame body"}}]}),
+        json!({"id":"chat-gemini-single","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":USAGE_TOTAL}}),
+    ];
+    let text = chunks
+        .into_iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .collect::<String>()
+        + "data: [DONE]\n\n";
+    let stream = futures_util::stream::once(async move {
+        Ok::<Vec<u8>, std::convert::Infallible>(text.into_bytes())
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn spawn_chat_upstream() -> (String, mpsc::UnboundedReceiver<Value>, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (captures_tx, captures_rx) = mpsc::unbounded_channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(controlled_chat_upstream))
+        .with_state(ChatUpstreamState {
+            captures: captures_tx,
+        });
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+    (format!("http://{address}/v1"), captures_rx, shutdown_tx)
+}
+
+/// A server whose entry protocol is Gemini and whose selected provider is
+/// `openai_chat`. That combination makes `provider_wire_protocol != Gemini`, so
+/// `gemini_relay_runtime::project_sse` takes the single-frame branch that calls
+/// `project_v3_gemini_client_sse_frame`.
+fn native_gemini_manifest_with_budget(
+    server_port: u16,
+    upstream_base_url: &str,
+    attempt_max_bytes: Option<usize>,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
+    let source = format!(
+        r#"
+version = 3
+{hub_v1_declaration}
+
+[servers.native]
+bind = "127.0.0.1"
+port = {server_port}
+routing_group = "native"
+endpoints = ["gemini"]
+{server_execution}
+
+[providers.chat]
+type = "openai_chat"
+base_url = "{upstream_base_url}"
+default_model = "{WIRE_MODEL}"
+auth = {{ type = "api_key", entries = [{{ alias = "controlled", env = "V3_GEMINI_SSE_PUBLIC_KEY" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+responses = {{ process = "chat", streaming = "always" }}
+
+[providers.chat.models.{WIRE_MODEL}]
+wire_name = "{WIRE_MODEL}"
+aliases = ["{CLIENT_MODEL}"]
+supports_streaming = true
+capabilities = ["text"]
+
+[route_groups.native.pools.client]
+selection = {{ strategy = "priority" }}
+match = {{ precedence = 10, entry_protocol = "gemini", models = ["{CLIENT_MODEL}"] }}
+targets = [{{ kind = "provider_model", provider = "chat", model = "{WIRE_MODEL}", key = "controlled", priority = 1 }}]
+
+[route_groups.native.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "chat", model = "{WIRE_MODEL}", key = "controlled", priority = 1 }}]
+"#,
+        hub_v1_declaration = hub_v1_fixture::hub_v1_test_declaration(),
+        server_execution = hub_v1_fixture::hub_v1_server_execution("native"),
+    );
+    let mut manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let store = &mut manifest
+        .servers
+        .get_mut("native")
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .attempt_store;
+    store.residence_timeout_ms = 5_000;
+    if let Some(attempt_max_bytes) = attempt_max_bytes {
+        // attempt <= request <= process must hold; the caller passes a budget
+        // that cannot hold the projected terminal frame.
+        store.attempt_max_bytes = attempt_max_bytes;
+        store.request_max_bytes = attempt_max_bytes;
+        store.process_max_bytes = attempt_max_bytes;
+    }
+    manifest
+}
+
+/// Public entry for the Gemini client single-frame projection.
+///
+/// The client posts native Gemini SSE to
+/// `/v1beta/models/<model>:streamGenerateContent` of a spawned aggregate server.
+/// The entry protocol is Gemini and the selected provider is `openai_chat`, so
+/// the Gemini relay runtime takes its non-Gemini-wire branch and projects the
+/// complete Chat attempt into exactly one Gemini client frame through
+/// `project_v3_gemini_client_sse_frame`.
+///
+/// Two contracts are asserted, and nothing else is claimed here:
+///
+/// 1. Frame bytes: the client receives exactly ONE `data: {...}` frame carrying
+///    the provider business content, and that frame is Gemini-shaped
+///    (`candidates[0].content.parts[0].text`). The upstream answers with two
+///    Chat SSE events plus `[DONE]` in a single response body, which cannot
+///    become one frame by per-event byte copying, so this is real evidence for
+///    the single-frame projection rather than a streaming pass-through.
+/// 2. No committed stream without a seal: the same request is repeated with an
+///    attempt budget too small to hold the provider attempt. That attempt is
+///    rejected by the attempt store (`LocalResourceExhausted`) and the relay
+///    turns the local failure into a detectable terminal response, so the
+///    client receives no `data:` frame and no provider business text. A clean
+///    empty 2xx body or an unexplained read error would also count as no frame,
+///    so this case additionally requires either a non-2xx terminal status or a
+///    transport failure recorded by the helper.
+///
+///    Boundary, stated exactly: this second half proves the observable
+///    "no seal → no client frame" behaviour on the budget-exhaustion path. It
+///    does NOT reach the `seal_after_validated_terminal` terminal-index check,
+///    because the over-budget attempt already fails at `push` before any
+///    terminal could be marked. The terminal-index check is covered by the
+///    builder-level negative contracts in
+///    `v3/crates/routecodex-v3-runtime/src/execution_control/tests.rs`
+///    (`seal_with_frames_but_without_terminal_mark_is_rejected`,
+///    `seal_after_exhausted_attempt_budget_yields_no_committed_stream`,
+///    `seal_without_any_frame_is_rejected_and_yields_no_committed_stream`).
+#[tokio::test]
+async fn gemini_native_client_sse_single_frame_projection_public() {
+    let _guard = TEST_LOCK.lock().await;
+    let _home = TestHomeGuard::new("native-single-frame");
+    std::env::set_var("V3_GEMINI_SSE_PUBLIC_KEY", "fixture-key");
+
+    let mut violations = Vec::new();
+
+    // 1. Frame bytes: the real native Gemini entry must project the complete
+    // Chat attempt into exactly one Gemini client frame.
+    let (status, content_type, text, paths, transport_failed) = send_native_gemini_sse(None).await;
+    eprintln!("EVIDENCE_gemini_NATIVE_SINGLE_FRAME_UPSTREAM_PATHS={paths:?}");
+    if !paths.iter().any(|path| path.ends_with("/chat/completions")) {
+        violations.push(format!(
+            "the selected openai_chat provider must receive the provider request: {paths:?}"
+        ));
+    }
+
+    if status != Some(StatusCode::OK) || transport_failed {
+        violations.push(format!(
+            "the native success branch must be a clean HTTP 200 SSE response without a transport \
+             failure: status={status:?} transport_failed={transport_failed}: {text}"
+        ));
+    }
+    if !content_type.starts_with("text/event-stream") {
+        violations.push(format!(
+            "native Gemini streamGenerateContent must return SSE, got {content_type:?}"
+        ));
+    }
+
+    // 1. Exactly one `data:` frame, and it is Gemini-shaped.
+    let frames = sse_data_payloads(&text);
+    if frames.len() != 1 {
+        violations.push(format!(
+            "the single-frame projection must emit exactly one client frame, got {}: {text}",
+            frames.len()
+        ));
+    }
+    let frame = frames
+        .first()
+        .and_then(|frame| serde_json::from_str::<Value>(frame).ok());
+    match &frame {
+        Some(frame) => {
+            if frame.get("type").is_some() {
+                violations.push(format!(
+                    "a Gemini-native client frame must not carry a Responses event type: {frame}"
+                ));
+            }
+            let frame_text = frame
+                .pointer("/candidates/0/content/parts/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if frame_text != "single frame body" {
+                violations.push(format!(
+                    "the single client frame must carry the provider business text: {frame}"
+                ));
+            }
+        }
+        None => violations.push(format!(
+            "the single client frame must be a Gemini JSON frame: {text}"
+        )),
+    }
+
+    // 2. An attempt rejected by the attempt store must deliver no client frame:
+    // the relay turns the local store failure into a terminal error, so no
+    // `data:` frame and no provider business text may reach the client.
+    // (The `seal_after_validated_terminal` terminal-index check itself is
+    // covered by the builder-level negatives in `execution_control::tests`:
+    // an over-budget attempt already fails at `push`, before any terminal mark.)
+    let (status, _content_type, text, paths_over_budget, transport_failed) =
+        send_native_gemini_sse(Some(64)).await;
+    eprintln!("EVIDENCE_gemini_NATIVE_OVER_BUDGET_CLIENT={text}");
+    eprintln!(
+        "EVIDENCE_gemini_NATIVE_OVER_BUDGET_STATUS={status:?} TRANSPORT_FAILED={transport_failed} \
+         PATHS={paths_over_budget:?}"
+    );
+    let over_budget_frames = sse_data_payloads(&text);
+    if let Some(frame) = over_budget_frames.first() {
+        violations.push(format!(
+            "an attempt that could not be sealed must deliver no client frame: {frame}"
+        ));
+    }
+    if text.contains("single frame body") {
+        violations.push(format!(
+            "an unsealable attempt must not leak provider business content: {text}"
+        ));
+    }
+    // An unsealable attempt must terminate detectably: either an upstream
+    // terminal HTTP status from the relay's typed failure projection or a
+    // recorded transport failure. A clean empty 2xx body would also contain no
+    // frame, but it is not evidence that the over-budget attempt was rejected,
+    // so it fails this case.
+    if !(status.is_some_and(|status| status.is_server_error()) || transport_failed) {
+        violations.push(format!(
+            "an over-budget attempt must not deliver a clean 2xx empty response: \
+             status={status:?} transport_failed={transport_failed}: {text}"
+        ));
+    }
+    if !paths_over_budget
+        .iter()
+        .any(|path| path.ends_with("/chat/completions"))
+    {
+        violations.push(format!(
+            "the over-budget request must still reach the selected provider: {paths_over_budget:?}"
+        ));
+    }
+
+    std::env::remove_var("V3_GEMINI_SSE_PUBLIC_KEY");
+    assert!(
+        violations.is_empty(),
+        "Gemini native single-frame violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Post the native Gemini streaming payload to a freshly spawned aggregate
+/// server whose selected provider is `openai_chat`, and return the client
+/// response status (`None` only when the request itself failed before a
+/// response head), content type, whole received body, the provider paths that
+/// were reached, and whether a non-timeout request or response-body transport
+/// error was observed. A transport error is not clean EOF: callers must use
+/// `transport_failed` to distinguish it from a complete empty body. Genuine
+/// timeouts are not contract evidence, so they are not recorded here.
+async fn send_native_gemini_sse(
+    attempt_max_bytes: Option<usize>,
+) -> (Option<StatusCode>, String, String, Vec<String>, bool) {
+    let (base_url, mut captures, upstream_shutdown) = spawn_chat_upstream().await;
+    let handle = spawn_v3_server_aggregate(native_gemini_manifest_with_budget(
+        test_ports::free_port(),
+        &base_url,
+        attempt_max_bytes,
+    ))
+    .await
+    .unwrap();
+    let endpoint = format!(
+        "http://{}/v1beta/models/{CLIENT_MODEL}:streamGenerateContent",
+        handle.listeners[0].addr
+    );
+    let payload = json!({
+        "contents": [{"role": "user", "parts": [{"text": "native single frame"}]}],
+        "stream": true
+    });
+
+    let (status, content_type, received, transport_failed) = match http_client()
+        .post(&endpoint)
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(response) => {
+            let status = Some(response.status());
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            let mut body = response.bytes_stream();
+            let mut received = Vec::new();
+            let mut transport_failed = false;
+            let collect = async {
+                while let Some(chunk) = body.next().await {
+                    match chunk {
+                        Ok(chunk) => received.extend_from_slice(&chunk),
+                        Err(error) if error.is_timeout() => {
+                            panic!(
+                                    "the native Gemini body must not end on a transport timeout: {error}"
+                                )
+                        }
+                        Err(error) => {
+                            // Keep every byte received before the failure. The caller
+                            // must combine them with `transport_failed`; they are not
+                            // a clean EOF.
+                            eprintln!("EVIDENCE_gemini_NATIVE_BODY_TRANSPORT_ERROR={error}");
+                            transport_failed = true;
+                            break;
+                        }
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), collect)
+                .await
+                .expect("the committed Gemini SSE channel must terminate or complete");
+            (status, content_type, received, transport_failed)
+        }
+        Err(error) if error.is_timeout() => {
+            panic!("the native Gemini entry must answer before the transport timeout: {error}")
+        }
+        Err(error) => {
+            eprintln!("EVIDENCE_gemini_NATIVE_REQUEST_TRANSPORT_ERROR={error}");
+            // A request error can happen before a response head, but it
+            // must not skip capture collection or upstream shutdown. It
+            // is transport failure, never clean EOF.
+            (None, String::new(), Vec::new(), true)
+        }
+    };
+    let text = String::from_utf8_lossy(&received).into_owned();
+    eprintln!("EVIDENCE_gemini_NATIVE_SINGLE_FRAME_CLIENT={text}");
+
+    let paths: Vec<String> = capture_all(&mut captures)
+        .await
+        .iter()
+        .filter_map(|capture| capture["path"].as_str().map(str::to_string))
+        .collect();
+
+    handle.shutdown().await;
+    let _ = upstream_shutdown.send(());
+    (status, content_type, text, paths, transport_failed)
 }
