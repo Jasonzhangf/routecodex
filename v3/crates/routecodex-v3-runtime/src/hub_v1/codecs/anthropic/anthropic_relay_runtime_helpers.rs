@@ -408,45 +408,27 @@ fn provider_runtime_failure(error: V3ProviderError, provider_id: &str) -> V3Rela
 
 fn provider_failure_output(
     failure: V3RelayProviderFailure,
-    mut trace: Vec<&'static str>,
+    trace: Vec<&'static str>,
     provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3AnthropicRelayRuntimeOutput {
-    if let Some(fault) = failure.error_operator_fault {
-        let terminal_disposition =
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition,
-                None,
-            );
-        return V3AnthropicRelayRuntimeOutput {
-            status: 599,
-            terminal_disposition: Some(terminal_disposition),
-            client_response: Value::Null,
-            client_body: V3AnthropicRelayClientBody::Json,
-            node_trace: trace,
-            error_chain: None,
-            observability: None,
-            provider_failure_attempts,
-            diagnostic_source: Some(*fault.policy_failure),
-            diagnostic_cause: fault.original_source.map(|s| *s),
-            stream_observation: None,
-            provider_snapshots: None,
-        };
-    }
-    let projected = failure
-        .terminal_projection
-        .expect("terminal Anthropic provider failure must carry typed Error06 projection");
-    trace.push("V3Error06ClientProjected");
+    let out = crate::hub_v1::relay_failure_output::assemble_relay_failure_output(
+        failure.error_operator_fault,
+        failure.terminal_projection,
+        failure.terminal_disposition,
+        trace,
+        "terminal Anthropic provider failure must carry typed Error06 projection",
+    );
     V3AnthropicRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: failure.terminal_disposition,
-        client_response: projected.body,
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_response: out.body,
         client_body: V3AnthropicRelayClientBody::Json,
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability: None,
         provider_failure_attempts,
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation: None,
         provider_snapshots: None,
     }

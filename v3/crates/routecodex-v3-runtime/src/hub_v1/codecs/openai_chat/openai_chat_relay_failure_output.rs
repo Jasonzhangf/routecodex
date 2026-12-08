@@ -2,51 +2,30 @@ use super::*;
 
 pub(super) fn provider_failure_output(
     failure: V3RelayProviderFailure,
-    mut trace: Vec<&'static str>,
+    trace: Vec<&'static str>,
     provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3OpenAiChatRelayRuntimeOutput {
-    if let Some(fault) = failure.error_operator_fault {
-        return V3OpenAiChatRelayRuntimeOutput {
-            status: 599,
-            terminal_disposition: Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition,
-                    None,
-                ),
-            ),
-            client_body: V3OpenAiChatRelayClientBody::Json(Value::Null),
-            node_trace: trace,
-            error_chain: None,
-            error_class: None,
-            error_detail: None,
-            observability: None,
-            stream_observation: None,
-            provider_snapshots: None,
-            provider_failure_attempts,
-            diagnostic_source: Some(*fault.policy_failure),
-            diagnostic_cause: fault.original_source.map(|s| *s),
-        };
-    }
-    let projected = failure
-        .terminal_projection
-        .expect("terminal OpenAI Chat provider failure must carry typed Error06 projection");
-    let error_class = projected.error_class;
-    let error_detail = projected.error_detail.clone();
-    trace.push("V3Error06ClientProjected");
+    let out = crate::hub_v1::relay_failure_output::assemble_relay_failure_output(
+        failure.error_operator_fault,
+        failure.terminal_projection,
+        failure.terminal_disposition,
+        trace,
+        "terminal OpenAI Chat provider failure must carry typed Error06 projection",
+    );
     V3OpenAiChatRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: failure.terminal_disposition,
-        client_body: V3OpenAiChatRelayClientBody::Json(projected.body),
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
-        error_class: Some(error_class),
-        error_detail: Some(error_detail),
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_body: V3OpenAiChatRelayClientBody::Json(out.body),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
+        error_class: out.error_class,
+        error_detail: out.error_detail,
         observability: None,
         stream_observation: None,
         provider_snapshots: None,
         provider_failure_attempts,
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
     }
 }
 
