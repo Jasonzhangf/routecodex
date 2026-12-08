@@ -17,20 +17,23 @@
 //! (`hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs`
 //! `materialize_gemini_provider_events`).
 //!
-//! Scope boundary: this test does not drive the Gemini-native entry
+//! Scope boundary of *this* case: it does not drive the Gemini-native entry
 //! (`entry_protocol = "gemini"` →
 //! `execute_v3_gemini_relay_runtime_with_active_keys`) and does not exercise any
 //! `gemini_relay_runtime.rs` client SSE projection function — neither the
 //! non-Gemini-wire single-frame branch (`project_sse` with
 //! `provider_wire_protocol != Gemini` → `project_v3_gemini_client_sse_frame`)
 //! nor the Gemini-wire streaming branch (`project_sse_stream` →
-//! `enqueue_sse_client_chunks`). Those branches are owned by the Gemini relay
-//! runtime tests in
-//! `v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs`
-//! (for the single-frame branch:
-//! `cross_protocol_upstream_sse_reaches_gemini_client_frame_contract`), which
-//! call that runtime directly with a Gemini endpoint path. A `/v1/responses`
-//! case here cannot substitute for them.
+//! `enqueue_sse_client_chunks`). A `/v1/responses` case cannot substitute for
+//! them.
+//!
+//! The Gemini-native single-frame branch is covered by the second case in this
+//! file, `gemini_native_client_sse_single_frame_projection_public`, which posts
+//! to the real `/v1beta/models/<model>:streamGenerateContent` endpoint. An
+//! `openai_chat` provider makes `provider_wire_protocol != Gemini`, so
+//! `project_sse` takes the single-frame branch. The Gemini-wire streaming
+//! branch is covered by
+//! `v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs`.
 //!
 //! The upstream emits strict standard Gemini SSE chunks in separate transport
 //! chunks and refuses to answer unless the request carries the standard Gemini
@@ -785,4 +788,334 @@ async fn gemini_sse_complete_attempt_buffering_and_late_error_public() {
         "Gemini SSE complete-attempt violations:\n{}",
         violations.join("\n")
     );
+}
+
+/// The controlled openai_chat upstream answers the Chat wire shape that the
+/// Gemini relay emits when the selected provider is not Gemini-wire, and it
+/// records the request it received so the test can prove the runtime actually
+/// selected that provider.
+#[derive(Clone)]
+struct ChatUpstreamState {
+    captures: mpsc::UnboundedSender<Value>,
+}
+
+async fn controlled_chat_upstream(
+    State(state): State<ChatUpstreamState>,
+    uri: Uri,
+    Json(body): Json<Value>,
+) -> Response<Body> {
+    if !uri.path().ends_with("/chat/completions") {
+        return not_found();
+    }
+    state
+        .captures
+        .send(json!({"path": uri.path(), "body": body.clone()}))
+        .unwrap();
+    // Two transport chunks: business content, then the Chat terminal. The
+    // Gemini relay materializes this whole attempt into ONE client frame, so a
+    // per-chunk projector cannot produce these bytes.
+    let chunks = [
+        json!({"id":"chat-gemini-single","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"single frame body"}}]}),
+        json!({"id":"chat-gemini-single","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":USAGE_TOTAL}}),
+    ];
+    let text = chunks
+        .into_iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .collect::<String>()
+        + "data: [DONE]\n\n";
+    let stream = futures_util::stream::once(async move {
+        Ok::<Vec<u8>, std::convert::Infallible>(text.into_bytes())
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn spawn_chat_upstream() -> (String, mpsc::UnboundedReceiver<Value>, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (captures_tx, captures_rx) = mpsc::unbounded_channel();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(controlled_chat_upstream))
+        .with_state(ChatUpstreamState {
+            captures: captures_tx,
+        });
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+    (format!("http://{address}/v1"), captures_rx, shutdown_tx)
+}
+
+/// A server whose entry protocol is Gemini and whose selected provider is
+/// `openai_chat`. That combination makes `provider_wire_protocol != Gemini`, so
+/// `gemini_relay_runtime::project_sse` takes the single-frame branch that calls
+/// `project_v3_gemini_client_sse_frame`.
+fn native_gemini_manifest_with_budget(
+    server_port: u16,
+    upstream_base_url: &str,
+    attempt_max_bytes: Option<usize>,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
+    let source = format!(
+        r#"
+version = 3
+{hub_v1_declaration}
+
+[servers.native]
+bind = "127.0.0.1"
+port = {server_port}
+routing_group = "native"
+endpoints = ["gemini"]
+{server_execution}
+
+[providers.chat]
+type = "openai_chat"
+base_url = "{upstream_base_url}"
+default_model = "{WIRE_MODEL}"
+auth = {{ type = "api_key", entries = [{{ alias = "controlled", env = "V3_GEMINI_SSE_PUBLIC_KEY" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+responses = {{ process = "chat", streaming = "always" }}
+
+[providers.chat.models.{WIRE_MODEL}]
+wire_name = "{WIRE_MODEL}"
+aliases = ["{CLIENT_MODEL}"]
+supports_streaming = true
+capabilities = ["text"]
+
+[route_groups.native.pools.client]
+selection = {{ strategy = "priority" }}
+match = {{ precedence = 10, entry_protocol = "gemini", models = ["{CLIENT_MODEL}"] }}
+targets = [{{ kind = "provider_model", provider = "chat", model = "{WIRE_MODEL}", key = "controlled", priority = 1 }}]
+
+[route_groups.native.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "chat", model = "{WIRE_MODEL}", key = "controlled", priority = 1 }}]
+"#,
+        hub_v1_declaration = hub_v1_fixture::hub_v1_test_declaration(),
+        server_execution = hub_v1_fixture::hub_v1_server_execution("native"),
+    );
+    let mut manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let store = &mut manifest
+        .servers
+        .get_mut("native")
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .attempt_store;
+    store.residence_timeout_ms = 5_000;
+    if let Some(attempt_max_bytes) = attempt_max_bytes {
+        // attempt <= request <= process must hold; the caller passes a budget
+        // that cannot hold the projected terminal frame.
+        store.attempt_max_bytes = attempt_max_bytes;
+        store.request_max_bytes = attempt_max_bytes;
+        store.process_max_bytes = attempt_max_bytes;
+    }
+    manifest
+}
+
+/// Public entry for the Gemini client single-frame projection.
+///
+/// The client posts native Gemini SSE to
+/// `/v1beta/models/<model>:streamGenerateContent` of a spawned aggregate server.
+/// The entry protocol is Gemini and the selected provider is `openai_chat`, so
+/// the Gemini relay runtime takes its non-Gemini-wire branch and projects the
+/// complete Chat attempt into exactly one Gemini client frame through
+/// `project_v3_gemini_client_sse_frame`.
+///
+/// Two contracts are asserted, and nothing else is claimed here:
+///
+/// 1. Frame bytes: the client receives exactly ONE `data: {...}` frame carrying
+///    the provider business content, and that frame is Gemini-shaped
+///    (`candidates[0].content.parts[0].text`). Two provider transport chunks
+///    cannot become one frame by per-chunk byte copying, so this is real
+///    evidence for the single-frame projection rather than a streaming
+///    pass-through.
+/// 2. No committed stream without a seal: the same request is repeated with an
+///    attempt budget too small to hold the provider attempt. That attempt is
+///    rejected by the attempt store (`LocalResourceExhausted`) and the relay
+///    turns the local failure into a terminal error, so the client receives no
+///    `data:` frame and no provider business text.
+///
+///    Boundary, stated exactly: this second half proves the observable
+///    "no seal → no client frame" behaviour on the budget-exhaustion path. It
+///    does NOT reach the `seal_after_validated_terminal` terminal-index check,
+///    because the over-budget attempt already fails at `push` before any
+///    terminal could be marked. The terminal-index check is covered by the
+///    builder-level negative contracts in
+///    `v3/crates/routecodex-v3-runtime/src/execution_control/tests.rs`
+///    (`seal_with_frames_but_without_terminal_mark_is_rejected`,
+///    `seal_after_exhausted_attempt_budget_yields_no_committed_stream`,
+///    `seal_without_any_frame_is_rejected_and_yields_no_committed_stream`).
+#[tokio::test]
+async fn gemini_native_client_sse_single_frame_projection_public() {
+    let _guard = TEST_LOCK.lock().await;
+    let _home = TestHomeGuard::new("native-single-frame");
+    std::env::set_var("V3_GEMINI_SSE_PUBLIC_KEY", "fixture-key");
+
+    let mut violations = Vec::new();
+
+    // 1. Frame bytes: the real native Gemini entry must project the complete
+    // Chat attempt into exactly one Gemini client frame.
+    let (status, content_type, text, paths) = send_native_gemini_sse(None).await;
+    eprintln!("EVIDENCE_gemini_NATIVE_SINGLE_FRAME_UPSTREAM_PATHS={paths:?}");
+    if !paths.iter().any(|path| path.ends_with("/chat/completions")) {
+        violations.push(format!(
+            "the selected openai_chat provider must receive the provider request: {paths:?}"
+        ));
+    }
+
+    if status != StatusCode::OK {
+        violations.push(format!("native Gemini SSE returned {status}: {text}"));
+    }
+    if !content_type.starts_with("text/event-stream") {
+        violations.push(format!(
+            "native Gemini streamGenerateContent must return SSE, got {content_type:?}"
+        ));
+    }
+
+    // 1. Exactly one `data:` frame, and it is Gemini-shaped.
+    let frames: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .collect();
+    if frames.len() != 1 {
+        violations.push(format!(
+            "the single-frame projection must emit exactly one client frame, got {}: {text}",
+            frames.len()
+        ));
+    }
+    let frame = frames
+        .first()
+        .and_then(|frame| serde_json::from_str::<Value>(frame).ok());
+    match &frame {
+        Some(frame) => {
+            if frame.get("type").is_some() {
+                violations.push(format!(
+                    "a Gemini-native client frame must not carry a Responses event type: {frame}"
+                ));
+            }
+            let frame_text = frame
+                .pointer("/candidates/0/content/parts/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if frame_text != "single frame body" {
+                violations.push(format!(
+                    "the single client frame must carry the provider business text: {frame}"
+                ));
+            }
+        }
+        None => violations.push(format!(
+            "the single client frame must be a Gemini JSON frame: {text}"
+        )),
+    }
+
+    // 2. An attempt rejected by the attempt store must deliver no client frame:
+    // the relay turns the local store failure into a terminal error, so no
+    // `data:` frame and no provider business text may reach the client.
+    // (The `seal_after_validated_terminal` terminal-index check itself is
+    // covered by the builder-level negatives in `execution_control::tests`:
+    // an over-budget attempt already fails at `push`, before any terminal mark.)
+    let (_status, _content_type, text, paths_over_budget) = send_native_gemini_sse(Some(64)).await;
+    eprintln!("EVIDENCE_gemini_NATIVE_OVER_BUDGET_CLIENT={text}");
+    let over_budget_frames: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .collect();
+    if let Some(frame) = over_budget_frames.first() {
+        violations.push(format!(
+            "an attempt that could not be sealed must deliver no client frame: {frame}"
+        ));
+    }
+    if text.contains("single frame body") {
+        violations.push(format!(
+            "an unsealable attempt must not leak provider business content: {text}"
+        ));
+    }
+    if !paths_over_budget
+        .iter()
+        .any(|path| path.ends_with("/chat/completions"))
+    {
+        violations.push(format!(
+            "the over-budget request must still reach the selected provider: {paths_over_budget:?}"
+        ));
+    }
+
+    std::env::remove_var("V3_GEMINI_SSE_PUBLIC_KEY");
+    assert!(
+        violations.is_empty(),
+        "Gemini native single-frame violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// Post the native Gemini streaming payload to a freshly spawned aggregate
+/// server whose selected provider is `openai_chat`, and return the client
+/// status, content type, whole body and the provider paths that were reached.
+async fn send_native_gemini_sse(
+    attempt_max_bytes: Option<usize>,
+) -> (StatusCode, String, String, Vec<String>) {
+    let (base_url, mut captures, upstream_shutdown) = spawn_chat_upstream().await;
+    let handle = spawn_v3_server_aggregate(native_gemini_manifest_with_budget(
+        test_ports::free_port(),
+        &base_url,
+        attempt_max_bytes,
+    ))
+    .await
+    .unwrap();
+    let endpoint = format!(
+        "http://{}/v1beta/models/{CLIENT_MODEL}:streamGenerateContent",
+        handle.listeners[0].addr
+    );
+    let payload = json!({
+        "contents": [{"role": "user", "parts": [{"text": "native single frame"}]}],
+        "stream": true
+    });
+
+    let response = http_client()
+        .post(&endpoint)
+        .json(&payload)
+        .send()
+        .await
+        .expect("native Gemini SSE entry must answer");
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let mut body = response.bytes_stream();
+    let mut received = Vec::new();
+    let collect = async {
+        while let Some(chunk) = body.next().await {
+            match chunk {
+                Ok(chunk) => received.extend_from_slice(&chunk),
+                Err(_) => break,
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), collect)
+        .await
+        .expect("the committed Gemini SSE channel must terminate or complete");
+    let text = String::from_utf8_lossy(&received).into_owned();
+    eprintln!("EVIDENCE_gemini_NATIVE_SINGLE_FRAME_CLIENT={text}");
+
+    let paths: Vec<String> = capture_all(&mut captures)
+        .await
+        .iter()
+        .filter_map(|capture| capture["path"].as_str().map(str::to_string))
+        .collect();
+
+    handle.shutdown().await;
+    let _ = upstream_shutdown.send(());
+    (status, content_type, text, paths)
 }
