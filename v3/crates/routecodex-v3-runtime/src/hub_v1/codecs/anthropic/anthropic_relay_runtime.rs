@@ -81,21 +81,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport(
     execute_v3_anthropic_relay_runtime(manifest, input, crate::default_responses_transport()).await
 }
 
-pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_provider_health(
-    manifest: &V3Config05ManifestPublished,
-    input: V3AnthropicRelayRuntimeInput,
-    provider_health: V3ProviderFailureRuntimeHealth,
-) -> Result<V3AnthropicRelayRuntimeOutput, V3AnthropicRelayRuntimeError> {
-    execute_v3_anthropic_relay_runtime_with_client_headers_provider_health(
-        manifest,
-        input,
-        crate::default_responses_transport(),
-        Vec::new(),
-        provider_health,
-    )
-    .await
-}
-
 pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_and_client_headers(
     manifest: &V3Config05ManifestPublished,
     input: V3AnthropicRelayRuntimeInput,
@@ -106,22 +91,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_and_clien
         input,
         crate::default_responses_transport(),
         client_headers,
-    )
-    .await
-}
-
-pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_headers_provider_health(
-    manifest: &V3Config05ManifestPublished,
-    input: V3AnthropicRelayRuntimeInput,
-    client_headers: Vec<V3AnthropicRelayClientHeader>,
-    provider_health: V3ProviderFailureRuntimeHealth,
-) -> Result<V3AnthropicRelayRuntimeOutput, V3AnthropicRelayRuntimeError> {
-    execute_v3_anthropic_relay_runtime_with_client_headers_provider_health(
-        manifest,
-        input,
-        crate::default_responses_transport(),
-        client_headers,
-        provider_health,
     )
     .await
 }
@@ -145,14 +114,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
         None,
     )
     .await
-}
-
-pub async fn execute_v3_anthropic_relay_dry_run_runtime(
-    manifest: &V3Config05ManifestPublished,
-    input: V3AnthropicRelayRuntimeInput,
-) -> crate::V3FoundationRuntimeOutput {
-    execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(manifest, input, Vec::new())
-        .await
 }
 
 pub async fn execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(

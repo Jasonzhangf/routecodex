@@ -2572,7 +2572,7 @@ features:
   - v3-openai-chat-relay-17
   - v3-chat-direct-relay-handoff-01
   entry_symbols:
-  - execute_v3_openai_chat_completions_request
+  - execute_v3_openai_chat_relay_runtime_with_active_keys
   - execute_v3_openai_chat_direct_server_outcome
   - execute_v3_openai_chat_relay_runtime_with_default_transport
   - execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff
@@ -3167,7 +3167,7 @@ features:
   - v3-gemini-relay-16
   - v3-gemini-relay-17
   entry_symbols:
-  - execute_v3_gemini_generate_content_request
+  - execute_v3_gemini_relay_runtime_with_active_keys
   - execute_v3_gemini_relay_runtime_with_default_transport
   - execute_v3_gemini_relay_runtime
   - build_v3_gemini_transport_09
@@ -3371,7 +3371,7 @@ features:
   - execute_v3_responses_relay_dry_run_runtime
   - execute_v3_responses_relay_dry_run_orchestration_outcome
   - V3ProviderRequestDryRunNoNetworkTransport
-  - execute_v3_responses_relay_request
+  - execute_v3_responses_relay_runtime_with_default_transport_health
   - responses_relay_output_response
   - is_v3_responses_provider_response_failure
   - provider_response_hook_failure
