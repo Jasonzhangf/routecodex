@@ -1391,6 +1391,44 @@ impl ResponsesTransport for ResponsesOutputCapTransport {
     }
 }
 
+struct ResponsesJsonIncompleteTransport {
+    provider_ids: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ResponsesTransport for ResponsesJsonIncompleteTransport {
+    async fn send(
+        &self,
+        request: V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        self.provider_ids
+            .lock()
+            .unwrap()
+            .push(request.provider_id().to_string());
+        // A Responses-wire provider that reports its own truncation in a JSON
+        // body while the client asked for SSE. The semantic status lives in the
+        // provider body, so client framing must not replace it before the
+        // closeout reads lifecycle observability.
+        Ok(V3ProviderResp14Raw::from_json(
+            request.request_id(),
+            request.provider_id(),
+            200,
+            vec![V3ProviderResponseHeader {
+                name: "content-type".to_string(),
+                value: b"application/json".to_vec(),
+            }],
+            serde_json::to_vec(&json!({
+                "id":"resp_json_incomplete",
+                "status":"incomplete",
+                "incomplete_details":{"reason":"max_output_tokens"},
+                "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"capped-partial-output"}]}],
+                "usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}
+            }))
+            .unwrap(),
+        ))
+    }
+}
+
 struct ResponsesDuplicateToolIdentityThenSuccessTransport {
     captures: Mutex<Vec<(String, Value)>>,
     stream_response: bool,
@@ -1984,6 +2022,14 @@ async fn responses_relay_content_filter_incomplete_preserves_output_without_rese
 
     assert_eq!(output.status, 200);
     assert_eq!(
+        output
+            .observability
+            .as_ref()
+            .and_then(|observability| observability.response_status.as_deref()),
+        Some("incomplete"),
+        "JSON closeout observability must retain the provider's semantic status"
+    );
+    assert_eq!(
         transport.provider_ids.lock().unwrap().as_slice(),
         ["limited"]
     );
@@ -2169,6 +2215,14 @@ async fn responses_relay_openai_chat_empty_content_filter_sse_terminal_is_forwar
         "content_filter terminal must not reselect: {:?}",
         output.node_trace
     );
+    assert_eq!(
+        output
+            .observability
+            .as_ref()
+            .and_then(|observability| observability.response_status.as_deref()),
+        Some("incomplete"),
+        "buffered SSE observability must retain the provider's semantic status"
+    );
     let V3ResponsesRelayClientBody::Sse(mut stream) = output.client_body else {
         panic!("expected Responses SSE client body");
     };
@@ -2180,6 +2234,72 @@ async fn responses_relay_openai_chat_empty_content_filter_sse_terminal_is_forwar
     assert!(text.contains("event: response.incomplete"), "{text}");
     assert!(text.contains("\"reason\":\"content_filter\""), "{text}");
     assert!(!text.contains("provider_empty_visible_output"), "{text}");
+}
+
+#[tokio::test]
+async fn responses_relay_json_incomplete_keeps_semantic_status_for_sse_client() {
+    let server_id = "responses_json_incomplete";
+    let manifest = responses_reselect_manifest_for_scope(server_id);
+    let transport = ResponsesJsonIncompleteTransport {
+        provider_ids: Mutex::new(Vec::new()),
+    };
+    let output = execute_v3_responses_relay_runtime(
+        &manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: server_id.into(),
+            failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                "test-server",
+                "test-group",
+                concat!(module_path!(), ":", line!()),
+            )
+            .expect("test provider failure session scope"),
+            request_id: "req-responses-json-incomplete-sse-client".into(),
+            payload: json!({
+                "model":"client-responses",
+                "input":"provider reports its own truncation in JSON",
+                "stream":true
+            }),
+        },
+        &transport,
+    )
+    .await
+    .expect("a JSON incomplete response is representable for an SSE client");
+
+    assert_eq!(output.status, 200, "{output:?}");
+    assert!(output.error_chain.is_none(), "{output:?}");
+    assert_eq!(
+        transport.provider_ids.lock().unwrap().as_slice(),
+        ["limited"],
+        "an admitted JSON incomplete response must not reselect"
+    );
+    let observability = output
+        .observability
+        .as_ref()
+        .expect("successful closeout must keep console observability");
+    assert_eq!(observability.transport, "sse");
+    assert_eq!(
+        observability.response_status.as_deref(),
+        Some("incomplete"),
+        "client SSE framing must not replace the provider's semantic status"
+    );
+    assert_eq!(
+        observability
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.output_tokens),
+        Some(2),
+        "usage must be read from the semantic body, not the framed client body"
+    );
+    let V3ResponsesRelayClientBody::Sse(mut stream) = output.client_body else {
+        panic!("expected Responses SSE client body");
+    };
+    let mut forwarded = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        forwarded.extend(chunk);
+    }
+    let text = String::from_utf8(forwarded).unwrap();
+    assert!(text.contains("event: response.incomplete"), "{text}");
+    assert!(text.contains("\"reason\":\"max_output_tokens\""), "{text}");
 }
 
 #[tokio::test]

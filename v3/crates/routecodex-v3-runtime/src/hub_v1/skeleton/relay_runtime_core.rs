@@ -2138,56 +2138,61 @@ where
                         "provider_response_empty".to_string(),
                     ))
                 };
-                let (client_response, framed_stream) = match projection.and_then(|response| {
-                    C::frame_buffered_response(response, transport_intent, &attempt_budget)
-                }) {
-                    Ok(client_response) => client_response,
-                    Err(error @ V3RelayCoreError::ExecutionControlResponse(_)) => {
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        let (mut failure, response_processing_code) = if !has_business_content {
-                            (
-                                provider_request_failure(
-                                    "V3ProviderRespInbound01Raw",
-                                    "provider_response_empty",
-                                    "provider returned no deliverable business content",
-                                ),
-                                None,
-                            )
-                        } else {
-                            C::json_projection_failure(
-                                error,
-                                request_id,
-                                &selected_target_provider_id,
-                            )
-                        };
-                        failure.provider_status = Some(provider_status);
-                        if let Some(failure) = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                            response_processing_code,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?
-                        {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
+                let (client_response, framed_stream, semantic_response) =
+                    match projection.and_then(|response| {
+                        // 语义状态必须早于客户端帧化读取：SSE 客户端帧化会把语义体
+                        // 换成 Null，之后再读只能得到缺失。这里只保留只读快照。
+                        let semantic = response.clone();
+                        C::frame_buffered_response(response, transport_intent, &attempt_budget)
+                            .map(|(response, stream)| (response, stream, semantic))
+                    }) {
+                        Ok(closeout) => closeout,
+                        Err(error @ V3RelayCoreError::ExecutionControlResponse(_)) => {
+                            return Err(error);
                         }
-                        continue;
-                    }
-                };
+                        Err(error) => {
+                            let (mut failure, response_processing_code) = if !has_business_content {
+                                (
+                                    provider_request_failure(
+                                        "V3ProviderRespInbound01Raw",
+                                        "provider_response_empty",
+                                        "provider returned no deliverable business content",
+                                    ),
+                                    None,
+                                )
+                            } else {
+                                C::json_projection_failure(
+                                    error,
+                                    request_id,
+                                    &selected_target_provider_id,
+                                )
+                            };
+                            failure.provider_status = Some(provider_status);
+                            if let Some(failure) = active_failure!(
+                                &failure_context,
+                                selected,
+                                failure,
+                                &mut V3RelayProviderFailurePolicyState {
+                                    failed_candidates: &mut failed_candidates,
+                                    trace: &mut trace,
+                                    last_external_http: &mut last_external_http,
+                                },
+                                &mut retry_selected,
+                                failure_events,
+                                response_processing_code,
+                            )
+                            .await
+                            .map_err(V3RelayCoreError::Target)?
+                            {
+                                return Ok(C::assemble_failure_output(
+                                    failure,
+                                    trace,
+                                    std::mem::take(failure_events),
+                                ));
+                            }
+                            continue;
+                        }
+                    };
                 if framed_stream.is_some() {
                     trace.push("V3ServerRespOutbound06ClientFrame");
                 }
@@ -2227,13 +2232,21 @@ where
                     },
                 );
                 observability.provider_status = Some(provider_status);
-                observability.response_status = Some("completed".to_string());
+                // 语义体（帧化前）才是 lifecycle 状态的权威来源：SSE 客户端的
+                // 客户端帧化会把语义体换成 Null，之后读取只能得到缺失，会把
+                // `incomplete` 之类的真实终态误报成 completed。
+                observability.response_status = semantic_response
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|status| !status.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| Some("completed".to_string()));
                 // Attempt display counts the selected candidate round plus the
                 // failures already recorded for this request; it never adds a send.
                 observability.attempts =
                     Some(selected.attempts.saturating_add(failure_events.len()));
-                observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
-                observability.usage = extract_v3_runtime_usage_summary(&client_response);
+                observability.finish_reason = read_v3_runtime_finish_reason(&semantic_response);
+                observability.usage = extract_v3_runtime_usage_summary(&semantic_response);
                 observability.timing =
                     runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
                 if let Some(pending) = route_policy_pending.as_ref() {
@@ -2375,50 +2388,54 @@ where
                 )
                 .await
                 .and_then(|(response, observation)| {
+                    // 语义状态必须在客户端帧化之前捕获：SSE 客户端帧化会把语义体
+                    // 换成 Null，之后再读只能得到缺失。
+                    let semantic = response.clone();
                     C::frame_buffered_response(response, transport_intent, &attempt_budget)
-                        .map(|(response, stream)| (response, stream, observation))
+                        .map(|(response, stream)| (response, stream, observation, semantic))
                 });
-                let (client_response, framed_stream, stream_observation) = match projected {
-                    Ok(closeout) => closeout,
-                    Err(error @ V3RelayCoreError::ExecutionControlResponse(_)) => {
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        let (mut failure, response_processing_code) =
-                            C::buffered_sse_closeout_failure(
-                                error,
-                                chunks,
-                                request_id,
-                                &selected_target_provider_id,
-                                provider_wire_protocol,
-                            )
-                            .await;
-                        failure.provider_status = Some(provider_status);
-                        if let Some(failure) = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                            response_processing_code,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?
-                        {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
+                let (client_response, framed_stream, stream_observation, semantic_response) =
+                    match projected {
+                        Ok(closeout) => closeout,
+                        Err(error @ V3RelayCoreError::ExecutionControlResponse(_)) => {
+                            return Err(error);
                         }
-                        continue;
-                    }
-                };
+                        Err(error) => {
+                            let (mut failure, response_processing_code) =
+                                C::buffered_sse_closeout_failure(
+                                    error,
+                                    chunks,
+                                    request_id,
+                                    &selected_target_provider_id,
+                                    provider_wire_protocol,
+                                )
+                                .await;
+                            failure.provider_status = Some(provider_status);
+                            if let Some(failure) = active_failure!(
+                                &failure_context,
+                                selected,
+                                failure,
+                                &mut V3RelayProviderFailurePolicyState {
+                                    failed_candidates: &mut failed_candidates,
+                                    trace: &mut trace,
+                                    last_external_http: &mut last_external_http,
+                                },
+                                &mut retry_selected,
+                                failure_events,
+                                response_processing_code,
+                            )
+                            .await
+                            .map_err(V3RelayCoreError::Target)?
+                            {
+                                return Ok(C::assemble_failure_output(
+                                    failure,
+                                    trace,
+                                    std::mem::take(failure_events),
+                                ));
+                            }
+                            continue;
+                        }
+                    };
                 if framed_stream.is_some() {
                     trace.push("V3ServerRespOutbound06ClientFrame");
                 }
@@ -2467,9 +2484,10 @@ where
                 // provider finish reason). The client body stays authoritative;
                 // the side-channel is only a fallback, and absence stays absence.
                 let observation_snapshot = stream_observation.snapshot().ok();
-                // The finalized Hub semantics own the lifecycle status; a framed
-                // client body carries none, so the typed observation supplies it.
-                observability.response_status = client_response
+                // The finalized Hub semantics own the lifecycle status; the client
+                // frame carries none, so read the pre-framing semantic body first
+                // and use the typed observation only as a fallback.
+                observability.response_status = semantic_response
                     .get("status")
                     .and_then(Value::as_str)
                     .filter(|status| !status.trim().is_empty())
@@ -2480,13 +2498,13 @@ where
                             .and_then(|snapshot| snapshot.response_status.clone())
                     })
                     .or_else(|| Some("completed".to_string()));
-                observability.finish_reason = read_v3_runtime_finish_reason(&client_response)
+                observability.finish_reason = read_v3_runtime_finish_reason(&semantic_response)
                     .or_else(|| {
                         observation_snapshot
                             .as_ref()
                             .and_then(|snapshot| snapshot.finish_reason.clone())
                     });
-                observability.usage = extract_v3_runtime_usage_summary(&client_response)
+                observability.usage = extract_v3_runtime_usage_summary(&semantic_response)
                     .or_else(|| observation_snapshot.and_then(|snapshot| snapshot.usage));
                 observability.timing =
                     runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");

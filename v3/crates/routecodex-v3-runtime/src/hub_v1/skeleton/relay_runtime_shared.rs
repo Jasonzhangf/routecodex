@@ -398,12 +398,25 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         .terminal_projection
         .as_ref()
         .map(|projection| projection.diagnostic_source.clone());
-    // 协议 owner 已产出的 typed attempt source（如 Responses 的 598/599
-    // internal transport）必须原样进入策略：它是唯一能区分「请求通道失败」
-    // 「响应通道失败」与真实 provider HTTP 错误的证据，不能按 stage 重建。
-    let active_source = terminal_source
+    // 协议 owner 已产出的 typed attempt source 只在策略本就需要它的两条通道
+    // 原样进入：活跃 key 轮转，以及注册的 response-processing 通道
+    // （Responses 的 598/599 internal transport）。后者是唯一能区分「请求通道
+    // 失败」「响应通道失败」与真实 provider HTTP 错误的证据。其余来源仍按
+    // stage 重建，避免把 ClientDisconnect / InvalidRequest / TargetPoolExhausted
+    // 等非 provider 语义送进 provider 策略（Error05 会拒绝该通道）。
+    let response_processing_source = failure
+        .attempt_source
         .clone()
-        .or_else(|| failure.attempt_source.clone());
+        .filter(routecodex_v3_error::is_v3_recoverable_response_processing_source);
+    let active_source = if active_keys.is_some() && episode.is_some() {
+        terminal_source
+            .clone()
+            .or_else(|| failure.attempt_source.clone())
+    } else if response_processing_code.is_some() {
+        failure.attempt_source.clone()
+    } else {
+        response_processing_source
+    };
     let mut result = match crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
         context,
         selected.clone(),
