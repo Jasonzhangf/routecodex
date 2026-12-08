@@ -2710,8 +2710,16 @@ fn global_availability_projection(
     }
 }
 
-include!("health/runtime_projection.rs");
-include!("health/legacy_api.rs");
+mod legacy_api;
+mod runtime_projection;
+
+use runtime_projection::{
+    availability_scope_keys, complete_provider_probe_success_at_generation,
+    has_expired_session_state, key_blocks_availability, key_health_projection,
+    provider_failure_session_key_for_interface, provider_failure_session_scope_label,
+    provider_key_label, record_adaptive_success, record_health_delta, remove_expired_session_state,
+    upsert_provider_cooldown_probe, upsert_provider_cooldown_probe_with_interval,
+};
 
 #[cfg(any(test, feature = "test-health-observer"))]
 pub mod test_observer;
