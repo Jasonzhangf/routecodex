@@ -546,12 +546,46 @@ async fn send_sse(
     Ok((status, String::from_utf8_lossy(&received).into_owned()))
 }
 
+/// SSE data payloads of one client body. The SSE spec allows `data:` with or
+/// without the single optional space after the colon, and allows CRLF, LF or a
+/// bare CR as the line terminator. Every one of those forms still carries one
+/// data event, so all legal line terminators are split here; otherwise a
+/// CR-delimited body could hide a frame from the count. `[DONE]` and empty
+/// payloads are not data events.
+fn sse_data_payloads(text: &str) -> Vec<&str> {
+    text.split(['\n', '\r'])
+        .filter_map(|line| {
+            line.strip_prefix("data:")
+                .map(|data| data.strip_prefix(' ').unwrap_or(data))
+        })
+        .filter(|data| !data.is_empty() && *data != "[DONE]")
+        .collect()
+}
+
 fn sse_events(text: &str) -> Vec<Value> {
-    text.lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter(|data| *data != "[DONE]")
+    sse_data_payloads(text)
+        .into_iter()
         .filter_map(|data| serde_json::from_str::<Value>(data).ok())
         .collect()
+}
+
+/// Every legal SSE data form must count as one event each: the optional space
+/// after `data:`, and CRLF, LF and bare CR line terminators. The frame-count
+/// assertions above would otherwise pass while an extra frame used a form this
+/// parser skipped.
+#[test]
+fn sse_data_payloads_counts_every_legal_data_form() {
+    let lf = "data: {\"a\":1}\n\ndata:{\"b\":2}\n\ndata: [DONE]\n\n: keepalive\n";
+    assert_eq!(sse_data_payloads(lf), vec!["{\"a\":1}", "{\"b\":2}"]);
+    assert_eq!(sse_events(lf).len(), 2);
+
+    let crlf = "data: {\"a\":1}\r\n\r\ndata:{\"b\":2}\r\n\r\n";
+    assert_eq!(sse_data_payloads(crlf), vec!["{\"a\":1}", "{\"b\":2}"]);
+
+    // A bare CR is a legal terminator. Splitting only on LF would merge these
+    // two frames into one and let a second frame escape the count.
+    let cr = ": keepalive\rdata:{\"a\":1}\r\rdata:{\"b\":2}\r\r";
+    assert_eq!(sse_data_payloads(cr), vec!["{\"a\":1}", "{\"b\":2}"]);
 }
 
 fn terminal_response(events: &[Value]) -> Option<&Value> {
@@ -811,9 +845,11 @@ async fn controlled_chat_upstream(
         .captures
         .send(json!({"path": uri.path(), "body": body.clone()}))
         .unwrap();
-    // Two transport chunks: business content, then the Chat terminal. The
-    // Gemini relay materializes this whole attempt into ONE client frame, so a
-    // per-chunk projector cannot produce these bytes.
+    // Two Chat SSE JSON events, followed by the separate `[DONE]` event. They
+    // are assembled into one response body, which `stream::once` yields only
+    // once, so this is not two network chunks. The Gemini relay materializes
+    // this whole attempt into ONE client frame, so a per-event byte copier
+    // cannot produce these bytes.
     let chunks = [
         json!({"id":"chat-gemini-single","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"single frame body"}}]}),
         json!({"id":"chat-gemini-single","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":USAGE_TOTAL}}),
@@ -935,15 +971,18 @@ targets = [{{ kind = "provider_model", provider = "chat", model = "{WIRE_MODEL}"
 ///
 /// 1. Frame bytes: the client receives exactly ONE `data: {...}` frame carrying
 ///    the provider business content, and that frame is Gemini-shaped
-///    (`candidates[0].content.parts[0].text`). Two provider transport chunks
-///    cannot become one frame by per-chunk byte copying, so this is real
-///    evidence for the single-frame projection rather than a streaming
-///    pass-through.
+///    (`candidates[0].content.parts[0].text`). The upstream answers with two
+///    Chat SSE events plus `[DONE]` in a single response body, which cannot
+///    become one frame by per-event byte copying, so this is real evidence for
+///    the single-frame projection rather than a streaming pass-through.
 /// 2. No committed stream without a seal: the same request is repeated with an
 ///    attempt budget too small to hold the provider attempt. That attempt is
 ///    rejected by the attempt store (`LocalResourceExhausted`) and the relay
-///    turns the local failure into a terminal error, so the client receives no
-///    `data:` frame and no provider business text.
+///    turns the local failure into a detectable terminal response, so the
+///    client receives no `data:` frame and no provider business text. A clean
+///    empty 2xx body or an unexplained read error would also count as no frame,
+///    so this case additionally requires either a non-2xx terminal status or a
+///    transport failure recorded by the helper.
 ///
 ///    Boundary, stated exactly: this second half proves the observable
 ///    "no seal → no client frame" behaviour on the budget-exhaustion path. It
@@ -965,7 +1004,7 @@ async fn gemini_native_client_sse_single_frame_projection_public() {
 
     // 1. Frame bytes: the real native Gemini entry must project the complete
     // Chat attempt into exactly one Gemini client frame.
-    let (status, content_type, text, paths) = send_native_gemini_sse(None).await;
+    let (status, content_type, text, paths, transport_failed) = send_native_gemini_sse(None).await;
     eprintln!("EVIDENCE_gemini_NATIVE_SINGLE_FRAME_UPSTREAM_PATHS={paths:?}");
     if !paths.iter().any(|path| path.ends_with("/chat/completions")) {
         violations.push(format!(
@@ -973,8 +1012,11 @@ async fn gemini_native_client_sse_single_frame_projection_public() {
         ));
     }
 
-    if status != StatusCode::OK {
-        violations.push(format!("native Gemini SSE returned {status}: {text}"));
+    if status != Some(StatusCode::OK) || transport_failed {
+        violations.push(format!(
+            "the native success branch must be a clean HTTP 200 SSE response without a transport \
+             failure: status={status:?} transport_failed={transport_failed}: {text}"
+        ));
     }
     if !content_type.starts_with("text/event-stream") {
         violations.push(format!(
@@ -983,10 +1025,7 @@ async fn gemini_native_client_sse_single_frame_projection_public() {
     }
 
     // 1. Exactly one `data:` frame, and it is Gemini-shaped.
-    let frames: Vec<&str> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .collect();
+    let frames = sse_data_payloads(&text);
     if frames.len() != 1 {
         violations.push(format!(
             "the single-frame projection must emit exactly one client frame, got {}: {text}",
@@ -1024,12 +1063,14 @@ async fn gemini_native_client_sse_single_frame_projection_public() {
     // (The `seal_after_validated_terminal` terminal-index check itself is
     // covered by the builder-level negatives in `execution_control::tests`:
     // an over-budget attempt already fails at `push`, before any terminal mark.)
-    let (_status, _content_type, text, paths_over_budget) = send_native_gemini_sse(Some(64)).await;
+    let (status, _content_type, text, paths_over_budget, transport_failed) =
+        send_native_gemini_sse(Some(64)).await;
     eprintln!("EVIDENCE_gemini_NATIVE_OVER_BUDGET_CLIENT={text}");
-    let over_budget_frames: Vec<&str> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .collect();
+    eprintln!(
+        "EVIDENCE_gemini_NATIVE_OVER_BUDGET_STATUS={status:?} TRANSPORT_FAILED={transport_failed} \
+         PATHS={paths_over_budget:?}"
+    );
+    let over_budget_frames = sse_data_payloads(&text);
     if let Some(frame) = over_budget_frames.first() {
         violations.push(format!(
             "an attempt that could not be sealed must deliver no client frame: {frame}"
@@ -1038,6 +1079,17 @@ async fn gemini_native_client_sse_single_frame_projection_public() {
     if text.contains("single frame body") {
         violations.push(format!(
             "an unsealable attempt must not leak provider business content: {text}"
+        ));
+    }
+    // An unsealable attempt must terminate detectably: either an upstream
+    // terminal HTTP status from the relay's typed failure projection or a
+    // recorded transport failure. A clean empty 2xx body would also contain no
+    // frame, but it is not evidence that the over-budget attempt was rejected,
+    // so it fails this case.
+    if !(status.is_some_and(|status| status.is_server_error()) || transport_failed) {
+        violations.push(format!(
+            "an over-budget attempt must not deliver a clean 2xx empty response: \
+             status={status:?} transport_failed={transport_failed}: {text}"
         ));
     }
     if !paths_over_budget
@@ -1059,10 +1111,15 @@ async fn gemini_native_client_sse_single_frame_projection_public() {
 
 /// Post the native Gemini streaming payload to a freshly spawned aggregate
 /// server whose selected provider is `openai_chat`, and return the client
-/// status, content type, whole body and the provider paths that were reached.
+/// response status (`None` only when the request itself failed before a
+/// response head), content type, whole received body, the provider paths that
+/// were reached, and whether a non-timeout request or response-body transport
+/// error was observed. A transport error is not clean EOF: callers must use
+/// `transport_failed` to distinguish it from a complete empty body. Genuine
+/// timeouts are not contract evidence, so they are not recorded here.
 async fn send_native_gemini_sse(
     attempt_max_bytes: Option<usize>,
-) -> (StatusCode, String, String, Vec<String>) {
+) -> (Option<StatusCode>, String, String, Vec<String>, bool) {
     let (base_url, mut captures, upstream_shutdown) = spawn_chat_upstream().await;
     let handle = spawn_v3_server_aggregate(native_gemini_manifest_with_budget(
         test_ports::free_port(),
@@ -1080,32 +1137,59 @@ async fn send_native_gemini_sse(
         "stream": true
     });
 
-    let response = http_client()
+    let (status, content_type, received, transport_failed) = match http_client()
         .post(&endpoint)
         .json(&payload)
         .send()
         .await
-        .expect("native Gemini SSE entry must answer");
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let mut body = response.bytes_stream();
-    let mut received = Vec::new();
-    let collect = async {
-        while let Some(chunk) = body.next().await {
-            match chunk {
-                Ok(chunk) => received.extend_from_slice(&chunk),
-                Err(_) => break,
-            }
+    {
+        Ok(response) => {
+            let status = Some(response.status());
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            let mut body = response.bytes_stream();
+            let mut received = Vec::new();
+            let mut transport_failed = false;
+            let collect = async {
+                while let Some(chunk) = body.next().await {
+                    match chunk {
+                        Ok(chunk) => received.extend_from_slice(&chunk),
+                        Err(error) if error.is_timeout() => {
+                            panic!(
+                                    "the native Gemini body must not end on a transport timeout: {error}"
+                                )
+                        }
+                        Err(error) => {
+                            // Keep every byte received before the failure. The caller
+                            // must combine them with `transport_failed`; they are not
+                            // a clean EOF.
+                            eprintln!("EVIDENCE_gemini_NATIVE_BODY_TRANSPORT_ERROR={error}");
+                            transport_failed = true;
+                            break;
+                        }
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), collect)
+                .await
+                .expect("the committed Gemini SSE channel must terminate or complete");
+            (status, content_type, received, transport_failed)
+        }
+        Err(error) if error.is_timeout() => {
+            panic!("the native Gemini entry must answer before the transport timeout: {error}")
+        }
+        Err(error) => {
+            eprintln!("EVIDENCE_gemini_NATIVE_REQUEST_TRANSPORT_ERROR={error}");
+            // A request error can happen before a response head, but it
+            // must not skip capture collection or upstream shutdown. It
+            // is transport failure, never clean EOF.
+            (None, String::new(), Vec::new(), true)
         }
     };
-    tokio::time::timeout(Duration::from_secs(15), collect)
-        .await
-        .expect("the committed Gemini SSE channel must terminate or complete");
     let text = String::from_utf8_lossy(&received).into_owned();
     eprintln!("EVIDENCE_gemini_NATIVE_SINGLE_FRAME_CLIENT={text}");
 
@@ -1117,5 +1201,5 @@ async fn send_native_gemini_sse(
 
     handle.shutdown().await;
     let _ = upstream_shutdown.send(());
-    (status, content_type, text, paths)
+    (status, content_type, text, paths, transport_failed)
 }
