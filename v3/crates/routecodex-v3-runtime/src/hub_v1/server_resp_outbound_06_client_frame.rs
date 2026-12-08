@@ -28,18 +28,33 @@ where
     ResponseStage::Frame.run(client_semantic_response, frame_sse_fn, |error| error)
 }
 
+/// 用 `routecodex-v3-sse` 的单一字段编码器产出单 `data` 帧字节。
+///
+/// `NamedSeparated` 复刻 Hub 既有 wire 形态（冒号后恒写一个空格），
+/// 因此 `data: [DONE]\n\n` / `data: {payload}\n\n` 逐字节不变。
+fn encode_single_data_frame(value: &str) -> Vec<u8> {
+    let decoded = build_v3_sse_transport_in_02_from_fields(vec![SseField::NamedSeparated {
+        name: "data".to_owned(),
+        value: value.to_owned(),
+    }])
+    .expect("a synthetic single NamedSeparated data field is always a valid SSE frame");
+    let validated = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(decoded)
+        .expect("a synthetic single NamedSeparated data field always validates");
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes()
+}
+
 impl FrameCommittedClientResponseJsonOperator<fn(Value) -> Result<Value, String>> {
     /// OpenAI Chat / Direct 客户端协议 `[DONE]` 终帧字节的唯一真源。
     ///
     /// 所有需要向客户端补发 SSE `[DONE]` 终结帧的路径（OpenAI Chat relay、
-    /// Direct chat relay）都必须通过本关联函数取字节，禁止再手写
-    /// `b"data: [DONE]\n\n"` 字面量。
+    /// Direct chat relay）都必须通过本关联函数取字节，禁止再手写该帧字面量。
+    /// 字节由 `routecodex-v3-sse` 的单一字段编码器产出。
     pub(crate) fn seal_done_sentinel() -> Vec<u8> {
-        b"data: [DONE]\n\n".to_vec()
+        encode_single_data_frame("[DONE]")
     }
 
     pub(crate) fn encode_sse_data(payload: &Value) -> Vec<u8> {
-        format!("data: {payload}\n\n").into_bytes()
+        encode_single_data_frame(&payload.to_string())
     }
 
     pub(crate) fn encode_sse_event(
@@ -220,5 +235,51 @@ mod tests {
             )
             .expect_err("a function call without call_id cannot be framed");
         assert!(error.contains("missing call_id"), "{error}");
+    }
+
+    /// Hub 客户端帧的字节金标准：改后必须与改前的 `b"data: [DONE]\n\n"`
+    /// 和 `format!("data: {payload}\n\n")` 逐字节相同。
+    #[test]
+    fn hub_client_frames_are_encoded_by_the_shared_sse_encoder() {
+        assert_eq!(
+            FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+            b"data: [DONE]\n\n".to_vec()
+        );
+        assert_eq!(
+            FrameCommittedClientResponseJsonOperator::encode_sse_data(&json!({"a":1})),
+            b"data: {\"a\":1}\n\n".to_vec()
+        );
+        assert_eq!(
+            FrameCommittedClientResponseJsonOperator::encode_sse_data(&json!("x")),
+            b"data: \"x\"\n\n".to_vec()
+        );
+        let event_payload = json!({"type":"response.completed"});
+        let event_frame = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
+            build_v3_sse_transport_in_02_from_fields(vec![
+                SseField::Named {
+                    name: "event".into(),
+                    value: "response.completed".into(),
+                },
+                SseField::Named {
+                    name: "data".into(),
+                    value: String::new(),
+                },
+            ])
+            .expect("synthetic event frame fields must build"),
+        )
+        .expect("synthetic event frame fields must validate");
+        let expected = format!(
+            "event: {}\ndata: {}\n\n",
+            "response.completed", event_payload
+        )
+        .into_bytes();
+        assert_eq!(
+            FrameCommittedClientResponseJsonOperator::encode_sse_event(
+                &event_frame,
+                &event_payload
+            )
+            .expect("event frame must encode"),
+            expected
+        );
     }
 }

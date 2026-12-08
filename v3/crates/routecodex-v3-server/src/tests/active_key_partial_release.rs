@@ -10,7 +10,7 @@ fn releasing_one_listener_closes_its_control_and_preserves_its_peer() {
         .enable_all()
         .build()
         .unwrap();
-    let _home = runtime.block_on(LOCK.lock());
+    let home = runtime.block_on(LOCK.lock());
     let result = runtime.block_on(async {
         let bind = assigned_ipv4().unwrap();
         let reserve = std::net::TcpListener::bind((bind, 0)).unwrap();
@@ -67,6 +67,8 @@ fn releasing_one_listener_closes_its_control_and_preserves_its_peer() {
         (released,business_closed,selected_control_closed,selected_record_removed,peer_business,
             peer_status,peer_release,replacement_control,replacement_status,cleanup)
     });
+    drop(runtime);
+    drop(home);
     assert!(
         result.9,
         "all owned listeners, companions, records, Admin and upstream must close"
