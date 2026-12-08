@@ -552,19 +552,43 @@ async fn send_sse(
 /// data event, so all legal line terminators are split here; otherwise a
 /// CR-delimited body could hide a frame from the count. `[DONE]` and empty
 /// payloads are not data events.
-fn sse_data_payloads(text: &str) -> Vec<&str> {
-    text.split(['\n', '\r'])
-        .filter_map(|line| {
-            line.strip_prefix("data:")
-                .map(|data| data.strip_prefix(' ').unwrap_or(data))
-        })
-        .filter(|data| !data.is_empty() && *data != "[DONE]")
-        .collect()
+/// Data payloads of the SSE events the client can actually receive.
+///
+/// An SSE event is dispatched only when its block is closed by a blank line.
+/// A trailing `data:` line without that terminator stays buffered and never
+/// reaches the client, so counting raw `data:` lines would let a body the
+/// client cannot consume satisfy a "one frame" assertion.
+fn sse_data_payloads(text: &str) -> Vec<String> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<&str> = normalized.split('\n').collect();
+    // A trailing terminator leaves a final element with no line terminator of
+    // its own; it is not the blank line that closes an event.
+    if normalized.ends_with('\n') {
+        lines.pop();
+    }
+    let mut dispatched = Vec::new();
+    let mut data: Vec<&str> = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            if !data.is_empty() {
+                dispatched.push(data.join("\n"));
+                data.clear();
+            }
+            continue;
+        }
+        if let Some(payload) = line.strip_prefix("data:") {
+            let payload = payload.strip_prefix(' ').unwrap_or(payload);
+            if !payload.is_empty() && payload != "[DONE]" {
+                data.push(payload);
+            }
+        }
+    }
+    dispatched
 }
 
 fn sse_events(text: &str) -> Vec<Value> {
     sse_data_payloads(text)
-        .into_iter()
+        .iter()
         .filter_map(|data| serde_json::from_str::<Value>(data).ok())
         .collect()
 }
@@ -586,6 +610,31 @@ fn sse_data_payloads_counts_every_legal_data_form() {
     // two frames into one and let a second frame escape the count.
     let cr = ": keepalive\rdata:{\"a\":1}\r\rdata:{\"b\":2}\r\r";
     assert_eq!(sse_data_payloads(cr), vec!["{\"a\":1}", "{\"b\":2}"]);
+}
+
+/// Negative witness for the frame counter: an SSE event reaches the client only
+/// after its block is closed by a blank line. A body that ends mid-event — or
+/// that carries a second unterminated `data:` line — delivers nothing (or just
+/// the completed events), so a "exactly one frame" assertion cannot be
+/// satisfied by bytes the client would never dispatch.
+#[test]
+fn sse_data_payloads_ignores_events_the_client_cannot_receive() {
+    // No blank line at all: the whole payload is still buffered.
+    assert!(sse_data_payloads("data: {\"a\":1}\n").is_empty());
+    assert!(sse_data_payloads("data: {\"a\":1}").is_empty());
+
+    // One dispatched event, then a second unterminated line: only the first is
+    // a frame the client can receive.
+    assert_eq!(
+        sse_data_payloads("data: {\"a\":1}\n\ndata: {\"b\":2}\n"),
+        vec!["{\"a\":1}"]
+    );
+
+    // Multiple data lines of one block join into a single dispatched event.
+    assert_eq!(
+        sse_data_payloads("data: {\"a\":\ndata: 1}\n\n"),
+        vec!["{\"a\":\n1}"]
+    );
 }
 
 fn terminal_response(events: &[Value]) -> Option<&Value> {
