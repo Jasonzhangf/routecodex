@@ -52,6 +52,31 @@ const mutations = [
     expect: /production decisions must execute the compiled Err02–Err05 slice/u,
   },
   {
+    name: 'err01-direct-constructor-bypass',
+    mutate(tmp) {
+      fs.writeFileSync(
+        path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/err01_gate_probe.rs'),
+        'fn err01_gate_probe() {\n'
+        + '    let _ = routecodex_v3_error::build_v3_error_01_source_raised(routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure, "probe", "probe", "probe");\n'
+        + '}\n',
+      );
+    },
+    expect: /err01_gate_probe\.rs:2: production code must raise Error01 through the Err01 operator/u,
+  },
+  {
+    name: 'err01-comment-separated-aliased-constructor-import',
+    mutate(tmp) {
+      fs.writeFileSync(
+        path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/err01_gate_probe.rs'),
+        'use routecodex_v3_error::build_v3_error_01_source_raised/* trivia */as err01_probe_raise;\n'
+        + 'fn err01_gate_probe() {\n'
+        + '    let _ = err01_probe_raise(routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure, "probe", "probe", "probe");\n'
+        + '}\n',
+      );
+    },
+    expect: /err01_gate_probe\.rs:1: production code must not import a raw .* constructor under an alias/u,
+  },
+  {
     name: 'external-direct-codec-can-skip-the-shared-outbound-runner',
     mutate(tmp) {
       const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs');

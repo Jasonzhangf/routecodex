@@ -33,6 +33,300 @@ if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
   failures.push(`${errorDecisionRel}: production decisions must execute the compiled Err02–Err05 slice`);
 }
 
+// Err01 single-entry gate: production Runtime and Server code must raise Error01 sources
+// through the Err01 operator slice (`run_v3_err01_source_raised_operator`, or
+// its typed wrappers `raise_v3_source_via_err01` / `direct_plain_error`), never
+// by calling the raw `build_v3_error_01_*` constructors directly.
+//
+// Legal domains (exhaustive, by construction — not a blanket relaxation):
+//   1. the Err01 operator implementation itself
+//      (`operation_runner/operators/err01_source_raised.rs`);
+//   2. `#[cfg(test)]` regions, inline `#[cfg(test)]` items and test files;
+//   3. the Runtime operator's own failure-diagnostic leaves below. The exception is
+//      pinned per call site (file + enclosing fn + max number of raw
+//      constructors), so a new raw call in the same function still fails.
+const err01RuntimeSrcRel = 'v3/crates/routecodex-v3-runtime/src';
+const err01ServerSrcRel = 'v3/crates/routecodex-v3-server/src';
+const err01OperatorImplRel = `${err01RuntimeSrcRel}/operation_runner/operators/err01_source_raised.rs`;
+const err01DiagnosticLeafSites = new Map([
+  // Reconstruct the origin before running the operator, and build the two
+  // typed diagnostic leaves when the operator itself fails. Running Error01 a
+  // second time here would erase the original operator fault.
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::raise_v3_source_via_err01`, 3],
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::relay_error_operator_fault`, 1],
+  [`${err01RuntimeSrcRel}/provider_failure_runtime_policy.rs::relay_error_operator_fault_from_err01_source`, 1],
+  [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers.rs::build_v3_direct_source_raised_external`, 2],
+  [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers.rs::direct_policy_failure`, 1],
+  [`${err01RuntimeSrcRel}/kernel/direct_runtime_helpers_stream.rs::sdk_fault_leaf_source`, 1],
+]);
+function listRuntimeRustFiles(relDir) {
+  const absolute = path.join(root, relDir);
+  const entries = fs.readdirSync(absolute, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const rel = `${relDir}/${entry.name}`;
+    if (entry.isDirectory()) files.push(...listRuntimeRustFiles(rel));
+    else if (entry.name.endsWith('.rs')) files.push(rel);
+  }
+  return files;
+}
+/**
+ * Produce a line- and column-preserving Rust code view for Err01 scanning.
+ *
+ * Comments and quoted literals are masked with spaces; every newline inside a
+ * multi-line comment or raw string is preserved, so original line numbers and
+ * columns stay valid. Parsing runs left to right, and a literal (including its
+ * prefix) is consumed before any slash inside it can start a comment. Rust forms
+ * covered here: line comments, nested-capable block comments, normal quoted
+ * strings with escapes, with optional `b`/`c` prefixes; raw strings with optional
+ * `b`/`c` prefixes and one or more `#` delimiters; and valid character literals
+ * with optional `b` prefix, without swallowing lifetimes or labels such as
+ * `'static` or `'label:`. Trivia is never deleted and tokens are never joined.
+ */
+function err01NormalizeRustSource(text) {
+  const out = text.split('');
+  let index = 0;
+  const blank = (from, to) => {
+    for (let cursor = from; cursor < to; cursor += 1) {
+      out[cursor] = text[cursor] === '\n' || text[cursor] === '\r' ? text[cursor] : ' ';
+    }
+  };
+  const hashCount = (from) => {
+    let count = 0;
+    while (from + count < text.length && text[from + count] === '#') count += 1;
+    return count;
+  };
+  while (index < text.length) {
+    const char = text[index];
+    const charAt = (offset) => text[index + offset];
+    const isStringPrefix = (offset) => {
+      const prefix = charAt(offset);
+      if (prefix !== 'b' && prefix !== 'c') return false;
+      return charAt(offset + 1) === '"' || (charAt(offset + 1) === 'r' && charAt(offset + 2) === '"')
+        || (charAt(offset + 1) === 'r' && charAt(offset + 2) === '#');
+    };
+    const prefixLength = char === 'b' || char === 'c' ? 1 : 0;
+    if ((char === '"' || char === 'r') || isStringPrefix(0)) {
+      const literalStart = index;
+      let cursor = index + prefixLength;
+      let raw = false;
+      let hashes = 0;
+      if (text[cursor] === 'r') {
+        raw = true;
+        cursor += 1;
+        hashes = hashCount(cursor);
+        cursor += hashes;
+      }
+      if (text[cursor] !== '"') {
+        index += 1;
+        continue;
+      }
+      cursor += 1;
+      let closed = false;
+      while (cursor < text.length) {
+        const current = text[cursor];
+        if (raw) {
+          if (current === '"' && hashCount(cursor + 1) >= hashes) {
+            cursor += 1 + hashes;
+            closed = true;
+            break;
+          }
+          cursor += 1;
+          continue;
+        }
+        if (current === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (current === '"') {
+          cursor += 1;
+          closed = true;
+          break;
+        }
+        cursor += 1;
+      }
+      if (!closed) {
+        // An unterminated literal is left untouched so real syntax errors stay
+        // visible instead of being masked as trivia.
+        index += 1;
+        continue;
+      }
+      blank(literalStart, cursor);
+      index = cursor;
+      continue;
+    }
+    if (char === "'") {
+      const literal = /^'(?:\\(?:u\{[0-9A-Fa-f_]{1,6}\}|x[0-9A-Fa-f]{2}|n|r|t|0|'|"|\\)|[^'\\])'(?![A-Za-z0-9_])/u
+        .exec(text.slice(index, index + 12));
+      if (literal) {
+        blank(index, index + literal[0].length);
+        index += literal[0].length;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (char === '/' && charAt(1) === '/') {
+      const end = text.indexOf('\n', index);
+      const stop = end === -1 ? text.length : end;
+      blank(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char === '/' && charAt(1) === '*') {
+      let depth = 1;
+      let cursor = index + 2;
+      while (cursor < text.length && depth > 0) {
+        if (text[cursor] === '/' && text[cursor + 1] === '*') {
+          depth += 1;
+          cursor += 2;
+        } else if (text[cursor] === '*' && text[cursor + 1] === '/') {
+          depth -= 1;
+          cursor += 2;
+        } else {
+          cursor += 1;
+        }
+      }
+      blank(index, cursor);
+      index = cursor;
+      continue;
+    }
+    index += 1;
+  }
+  return out.join('');
+}
+function isErr01TestSource(file) {
+  return /(^|\/)tests?\//u.test(file)
+    || /(^|\/)tests?\.rs$/u.test(file)
+    || /_tests?\.rs$/u.test(file);
+}
+/**
+ * Classify every line once: brace depth, enclosing `fn` (name, opening depth,
+ * whether that fn is inline `#[cfg(test)]`), and whether the line sits in a
+ * `#[cfg(test)]` mod.
+ *
+ * Two rules keep this exact:
+ *   - a cfg attribute belongs to the item that immediately follows it, so the
+ *     pending flag is consumed by the very next item and never carried to a
+ *     later one (a `#[cfg(test)] use …` must not mark the next fn as test);
+ *   - depth accumulates on every line, so multi-line `use { … }` braces are
+ *     counted and mod/fn scope pops stay aligned.
+ */
+function analyzeErr01Scopes(lines) {
+  const depthAt = new Array(lines.length).fill(0);
+  const fnAt = new Array(lines.length).fill(null);
+  const innerTest = new Array(lines.length).fill(false);
+  const inUseItem = new Array(lines.length).fill(false);
+  const modStack = [];
+  let depth = 0;
+  let pendingCfgTest = false;
+  let openUseItem = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const code = lines[index].text;
+    depthAt[index] = depth;
+    const modMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/u);
+    const fnMatch = code.match(/^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn\s+([A-Za-z0-9_]+)/u);
+    const useStart = /^\s*(?:pub(?:\([^)]*\))?\s+)?use\b/u.test(code);
+    if (openUseItem) {
+      // Continuation lines of a multi-line `use` item: the pending cfg flag was
+      // already consumed by the item head, so nothing to do here.
+      inUseItem[index] = true;
+      if (/;\s*$/u.test(code)) openUseItem = false;
+    } else if (useStart) {
+      openUseItem = !/;\s*$/u.test(code);
+      inUseItem[index] = true;
+      pendingCfgTest = false;
+    } else if (/^\s*#\s*\[/u.test(code)) {
+      if (/^\s*#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$/u.test(code)) pendingCfgTest = true;
+    } else if (/^\s*$/u.test(code)) {
+      // Blank lines do not break an attribute/item pairing.
+    } else if (modMatch) {
+      modStack.push({ openDepth: depth, cfgTest: pendingCfgTest });
+      pendingCfgTest = false;
+    } else if (fnMatch) {
+      fnAt[index] = { name: fnMatch[1], openDepth: depth, cfgTest: pendingCfgTest };
+      pendingCfgTest = false;
+    } else {
+      pendingCfgTest = false;
+    }
+    depth += (code.match(/\{/gu) ?? []).length - (code.match(/\}/gu) ?? []).length;
+    while (modStack.length && depth <= modStack[modStack.length - 1].openDepth) modStack.pop();
+    innerTest[index] = modStack.some((frame) => frame.cfgTest);
+  }
+  return { depthAt, fnAt, innerTest, inUseItem };
+}
+function err01EnclosingFn(scopes, index) {
+  for (let cursor = index; cursor >= 0; cursor -= 1) {
+    const fn = scopes.fnAt[cursor];
+    if (!fn) continue;
+    // A hit is inside the fn only while still deeper than the fn's opening depth.
+    return scopes.depthAt[index] > fn.openDepth ? fn : null;
+  }
+  return null;
+}
+/**
+ * Alias imports defeat a text scan of the constructor name, so reject any
+ * `use` item that renames a raw `build_v3_error_01_*` symbol, including grouped
+ * and multi-line forms.
+ */
+function err01AliasedImportHits(lines) {
+  const hits = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const head = lines[index].text;
+    if (!/^\s*(?:pub(?:\([^)]*\))?\s+)?use\b/u.test(head)) continue;
+    let item = head;
+    let end = index;
+    while (!/;\s*$/u.test(lines[end].text) && end + 1 < lines.length) {
+      end += 1;
+      item += ` ${lines[end].text}`;
+    }
+    if (!/build_v3_error_01_[A-Za-z0-9_]*\s+as\s+[A-Za-z0-9_]+/u.test(item)) continue;
+    hits.push({ index, end, line: index + 1 });
+    index = end;
+  }
+  return hits;
+}
+for (const file of [err01RuntimeSrcRel, err01ServerSrcRel].flatMap(listRuntimeRustFiles)) {
+  if (file === err01OperatorImplRel) continue;
+  const lines = err01NormalizeRustSource(fs.readFileSync(path.join(root, file), 'utf8'))
+    .split('\n')
+    .map((text, offset) => ({ text, line: offset + 1, file }));
+  const testFile = isErr01TestSource(file);
+  if (testFile) continue;
+  const scopes = analyzeErr01Scopes(lines);
+  const siteCounts = new Map();
+  lines.forEach((line, index) => {
+    if (!line.text.includes('build_v3_error_01_')) return;
+    if (scopes.innerTest[index]) return;
+    if (scopes.inUseItem[index]) return;
+    // Count every raw constructor on the line, not just the line once: a second
+    // raw call added beside an allowlisted one must still exceed the quota.
+    const rawCalls = (line.text.match(/\bbuild_v3_error_01_/gu) ?? []).length;
+    if (rawCalls === 0) return;
+    const fn = err01EnclosingFn(scopes, index);
+    if (fn?.cfgTest) return;
+    if (fn) {
+      siteCounts.set(`${file}::${fn.name}`, (siteCounts.get(`${file}::${fn.name}`) ?? 0) + rawCalls);
+    }
+    const limit = fn && file.startsWith(`${err01RuntimeSrcRel}/`)
+      ? err01DiagnosticLeafSites.get(`${file}::${fn.name}`)
+      : undefined;
+    if (limit && (siteCounts.get(`${file}::${fn.name}`) ?? 0) <= limit) return;
+    failures.push(
+      `${file}:${line.line}: production code must raise Error01 through the Err01 operator`
+      + ' (`run_v3_err01_source_raised_operator` / `raise_v3_source_via_err01`),'
+      + ` not the raw \`build_v3_error_01_*\` constructor (enclosing fn: ${fn?.name ?? '<module level>'})`,
+    );
+  });
+  for (const hit of err01AliasedImportHits(lines)) {
+    if (scopes.innerTest[hit.index]) continue;
+    failures.push(
+      `${file}:${hit.line}: production code must not import a raw \`build_v3_error_01_*\` constructor`
+      + ' under an alias; call the Err01 operator slice instead',
+    );
+  }
+}
+
 function loadYaml(rel) {
   return YAML.parse(fs.readFileSync(path.join(root, rel), 'utf8')) ?? {};
 }
