@@ -595,7 +595,7 @@ fn websocket_event_to_sse(
 fn provider_sse_frame(fields: &[(&str, &str)]) -> Vec<u8> {
     let fields = fields
         .iter()
-        .map(|(name, value)| SseField::Named {
+        .map(|(name, value)| SseField::NamedSeparated {
             name: (*name).to_owned(),
             value: (*value).to_owned(),
         })

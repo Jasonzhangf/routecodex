@@ -606,11 +606,11 @@ fn direct_thinking_event_frame(event_type: &str, value: Value) -> Vec<u8> {
     let data = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned());
     let frame = routecodex_v3_sse::build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
         routecodex_v3_sse::build_v3_sse_transport_in_02_from_fields(vec![
-            SseField::Named {
+            SseField::NamedSeparated {
                 name: "event".to_owned(),
                 value: event_type.to_owned(),
             },
-            SseField::Named {
+            SseField::NamedSeparated {
                 name: "data".to_owned(),
                 value: data,
             },

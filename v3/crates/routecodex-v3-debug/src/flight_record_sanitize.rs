@@ -296,12 +296,16 @@ impl FlightRecordSanitizer {
         self.discover(&value);
         self.sanitize_value(&mut value);
         let sanitized = serde_json::to_vec(&value).map_err(|_| "artifact serialization failed")?;
-        let mut line = String::with_capacity(data.len() + sanitized.len());
-        line.push_str("data:");
-        line.push_str(&data[..data.len() - data.trim_start().len()]);
-        line.push_str(std::str::from_utf8(&sanitized).map_err(|_| "artifact is not UTF-8")?);
-        line.push_str(&data[data.trim_end().len()..]);
-        Ok(line)
+        let head = &line[..line.len() - data.len()];
+        let lead = &data[..data.len() - data.trim_start().len()];
+        let trail = &data[data.trim_end().len()..];
+        let sanitized = std::str::from_utf8(&sanitized).map_err(|_| "artifact is not UTF-8")?;
+        let mut output = String::with_capacity(line.len() + sanitized.len());
+        output.push_str(head);
+        output.push_str(lead);
+        output.push_str(sanitized);
+        output.push_str(trail);
+        Ok(output)
     }
 }
 

@@ -580,15 +580,6 @@ async fn websocket_v2_binary_events_project_as_equivalent_sse_and_errors_never_f
     let text = String::from_utf8(body.clone()).unwrap();
     assert!(text.contains("event: response.completed\n"));
     assert!(text.contains("data: [DONE]\n\n"));
-    let completed = json!({
-        "type":"response.completed",
-        "response":{
-            "id":"resp_ws_1",
-            "status":"completed",
-            "output":[{"type":"function_call","call_id":"call_ws_1","name":"lookup","arguments":"{}"}]
-        }
-    })
-    .to_string();
     let frames = provider_frames(&body);
     assert_eq!(
         frames.len(),
@@ -597,7 +588,7 @@ async fn websocket_v2_binary_events_project_as_equivalent_sse_and_errors_never_f
     );
     assert_eq!(
         frames[0],
-        format!("event: response.completed\ndata: {completed}\n\n").into_bytes()
+        b"event: response.completed\ndata: {\"response\":{\"id\":\"resp_ws_1\",\"output\":[{\"arguments\":\"{}\",\"call_id\":\"call_ws_1\",\"name\":\"lookup\",\"type\":\"function_call\"}],\"status\":\"completed\"},\"type\":\"response.completed\"}\n\n".to_vec()
     );
     assert_eq!(frames[1], b"data: [DONE]\n\n".to_vec());
 

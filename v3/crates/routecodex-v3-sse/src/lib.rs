@@ -192,7 +192,17 @@ impl SseTransportLifecycle {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseField {
     Comment(String),
-    Named { name: String, value: String },
+    Named {
+        name: String,
+        value: String,
+    },
+    /// `name: value`，冒号后**恒写一个分隔空格**；value 为空时写 `name: `。
+    /// 用于既有 wire 形态本就带空格的适配层（provider 入站帧、Direct 兼容帧）。
+    /// `Named` 保持 `name: value` / 空值 `name:` 的既有解码器形态，二者不可互换。
+    NamedSeparated {
+        name: String,
+        value: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,10 +388,17 @@ pub fn build_sse_transport_out_04_from_sse_transport_in_03(
                 output.extend_from_slice(value.as_bytes());
             }
             SseField::Named { name, value } => {
-                // 冒号后恒写出一个分隔空格（`name: value`），空值也保持
-                // `name: `。这是既有 wire 形态（`format!("{k}: {v}\n")`）的
-                // 字节等价要求：空事件名等非规范上游帧不得因收敛编码 owner
-                // 而改变一个字节。
+                output.extend_from_slice(name.as_bytes());
+                output.push(b':');
+                if !value.is_empty() {
+                    output.push(b' ');
+                    output.extend_from_slice(value.as_bytes());
+                }
+            }
+            // 冒号后恒写出一个分隔空格（空值也保持 `name: `）：复刻既有
+            // 适配层 wire 形态（`format!("{k}: {v}\n")`）的字节等价要求，
+            // 上游空事件名等非规范帧不得因收敛编码 owner 改变一个字节。
+            SseField::NamedSeparated { name, value } => {
                 output.extend_from_slice(name.as_bytes());
                 output.extend_from_slice(b": ");
                 output.extend_from_slice(value.as_bytes());
@@ -740,31 +757,16 @@ mod tests {
         );
     }
 
-    /// 字段编码器冒号后恒有一个分隔空格：空字段值不得被裁剪，
-    /// `event: \n` 必须逐字节等于既有 wire 形态（上游可能发出空事件名）。
+    /// `Named` 保持解码器既有形态：冒号后仅在 value 非空时写一个空格。
     #[test]
-    fn field_encoder_always_writes_one_space_after_the_colon() {
+    fn named_field_keeps_the_existing_colon_form() {
         for (field, expected) in [
             (
                 SseField::Named {
-                    name: "event".into(),
+                    name: "data".into(),
                     value: String::new(),
                 },
-                b"event: \n\n".as_slice(),
-            ),
-            (
-                SseField::Named {
-                    name: "event".into(),
-                    value: "response.completed".into(),
-                },
-                b"event: response.completed\n\n".as_slice(),
-            ),
-            (
-                SseField::Named {
-                    name: "event".into(),
-                    value: " ".into(),
-                },
-                b"event:  \n\n".as_slice(),
+                b"data:\n\n".as_slice(),
             ),
             (
                 SseField::Named {
@@ -773,10 +775,61 @@ mod tests {
                 },
                 b"data: [DONE]\n\n".as_slice(),
             ),
+            (
+                SseField::Named {
+                    name: "event".into(),
+                    value: "response.completed".into(),
+                },
+                b"event: response.completed\n\n".as_slice(),
+            ),
             (SseField::Comment("c".into()), b":c\n\n".as_slice()),
         ] {
             let frame = build_sse_transport_in_03_from_sse_transport_in_02(
-                build_sse_transport_in_02_from_fields(vec![field.clone()]).unwrap(),
+                build_sse_transport_in_02_from_fields(vec![field]).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                build_sse_transport_out_04_from_sse_transport_in_03(&frame).as_bytes(),
+                expected
+            );
+        }
+    }
+
+    /// `NamedSeparated` 复刻 provider/Direct 适配层的既有形态：冒号后恒写一个空格。
+    #[test]
+    fn named_separated_field_always_writes_one_space_after_the_colon() {
+        for (field, expected) in [
+            (
+                SseField::NamedSeparated {
+                    name: "event".into(),
+                    value: String::new(),
+                },
+                b"event: \n\n".as_slice(),
+            ),
+            (
+                SseField::NamedSeparated {
+                    name: "event".into(),
+                    value: " ".into(),
+                },
+                b"event:  \n\n".as_slice(),
+            ),
+            (
+                SseField::NamedSeparated {
+                    name: "event".into(),
+                    value: "response.completed".into(),
+                },
+                b"event: response.completed\n\n".as_slice(),
+            ),
+            (
+                SseField::NamedSeparated {
+                    name: "data".into(),
+                    value: "[DONE]".into(),
+                },
+                b"data: [DONE]\n\n".as_slice(),
+            ),
+        ] {
+            let frame = build_sse_transport_in_03_from_sse_transport_in_02(
+                build_sse_transport_in_02_from_fields(vec![field]).unwrap(),
             )
             .unwrap();
             assert_eq!(
