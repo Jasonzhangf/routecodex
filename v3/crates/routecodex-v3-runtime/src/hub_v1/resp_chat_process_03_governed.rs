@@ -21,13 +21,7 @@ pub(crate) use tool_markup::harvest_chat_text;
 mod refill;
 pub(crate) use refill::*;
 
-#[path = "operators/chat_process_resp/resp_chat_process_03_governed_provider_identity.rs"]
-mod provider_identity;
-use provider_identity::is_v3_provider_model_identity_instruction;
-pub(crate) use provider_identity::{
-    scrub_v3_provider_model_identity_instructions,
-    scrub_v3_provider_model_identity_instructions_from_typed_sse,
-};
+include!("operators/chat_process_resp/resp_chat_process_03_governed_provider_identity.rs");
 
 crate::operation_runner::define_graph_callback_operator!(
     GovernChatResponseGraphOperator,
