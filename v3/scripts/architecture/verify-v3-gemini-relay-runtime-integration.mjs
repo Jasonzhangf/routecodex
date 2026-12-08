@@ -15,12 +15,14 @@ const failures = [];
 const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs';
 const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
 const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs';
+const relayIngressPath = 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs';
 const codecPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs';
 const hubPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs';
 const testsPath = 'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs';
 const designPath = 'docs/goals/v3-gemini-relay-runtime-integration-test-design.md';
 const serverPath = 'v3/crates/routecodex-v3-server/src/lib.rs';
 const serverExecutorsPath = 'v3/crates/routecodex-v3-server/src/executors.rs';
+const nonResponsesHandlerPath = 'v3/crates/routecodex-v3-server/src/handlers/non_responses.rs';
 const endpointHandlersPath = 'v3/crates/routecodex-v3-server/src/endpoint_handlers.rs';
 const serverTestsPath = 'v3/crates/routecodex-v3-server/tests/gemini_relay_controlled.rs';
 const configValidatePath = 'v3/crates/routecodex-v3-config/src/validate.rs';
@@ -39,6 +41,7 @@ const packagePath = 'package.json';
 const runtime = read(runtimePath);
 const relayCore = read(relayCorePath);
 const relayShared = read(relaySharedPath);
+const relayIngress = read(relayIngressPath);
 const runtimeSurface = `${runtime}\n${relayCore}\n${relayShared}`;
 const codec = read(codecPath);
 const hub = read(hubPath);
@@ -46,8 +49,9 @@ const tests = read(testsPath);
 const design = read(designPath);
 const server = read(serverPath);
 const serverExecutors = read(serverExecutorsPath);
+const nonResponsesHandler = read(nonResponsesHandlerPath);
 const endpointHandlers = read(endpointHandlersPath);
-const serverSurface = `${server}\n${serverExecutors}\n${endpointHandlers}`;
+const serverSurface = `${server}\n${serverExecutors}\n${nonResponsesHandler}\n${endpointHandlers}`;
 const serverTests = read(serverTestsPath);
 const configValidate = read(configValidatePath);
 const configTests = read(configTestsPath);
@@ -102,7 +106,7 @@ for (const node of [
   'V3HubRespChatProcess03Governed',
   'V3HubRespOutbound05ClientSemantic',
   'V3ServerRespOutbound06ClientFrame',
-]) requireText(runtimeSurface, `${runtimePath}+${relayCorePath}+${relaySharedPath}`, 'trace.push("' + node + '")');
+]) requireText(`${runtimeSurface}\n${relayIngress}`, `${runtimePath}+${relayCorePath}+${relaySharedPath}+${relayIngressPath}`, 'trace.push("' + node + '")');
 
 for (const phrase of [
   'json_runtime_executes_one_hub_lifecycle_and_preserves_gemini_semantics',
@@ -128,7 +132,7 @@ for (const phrase of ['White-box Matrix', 'Runtime Module Black-box', 'Server Lo
 
 for (const [text, owner, phrases] of [
   [functionMap, functionMapPath, ['feature_id: v3.gemini_relay_runtime_integration', 'v3.gemini.client_sse_stream']],
-  [mainlineMap, mainlineMapPath, ['chain_id: v3.gemini_relay.controlled_runtime', 'v3-gemini-relay-15', 'execute_v3_gemini_generate_content_request']],
+  [mainlineMap, mainlineMapPath, ['chain_id: v3.gemini_relay.controlled_runtime', 'v3-gemini-relay-15', 'execute_v3_non_responses_protocol_branch', 'execute_v3_gemini_relay_runtime_with_active_keys']],
   [resourceMap, resourceMapPath, ['resource_id: v3.gemini.client_sse_stream', 'allowed_readers: [gemini_relay_output_response]']],
   [verificationMap, verificationMapPath, ['feature_id: v3.gemini_relay_runtime_integration', 'malformed SSE JSON non-terminal stream end and frames after terminal finishReason', 'fail explicitly']],
   [manifest, manifestPath, ['lifecycle_id: v3.gemini_relay.controlled_runtime', 'V3ServerRespOutbound06ClientFrame', 'v3-gemini-relay-15']],
@@ -144,8 +148,8 @@ for (const phrase of [
   'V3Server16Body::Sse(client_stream) => v3_live_client_sse_body(',
   'entry_protocol_binding_for_endpoint(&path)',
   'entry_protocol == "gemini"',
-  'execute_v3_gemini_generate_content_request',
-]) requireText(serverSurface, `${serverPath}+${serverExecutorsPath}+${endpointHandlersPath}`, phrase);
+  'execute_v3_gemini_relay_runtime_with_active_keys',
+]) requireText(serverSurface, `${serverPath}+${serverExecutorsPath}+${nonResponsesHandlerPath}+${endpointHandlersPath}`, phrase);
 for (const phrase of [
   'expected_entry_protocol_execution_mode',
   'gemini entry protocol must be direct or relay',
