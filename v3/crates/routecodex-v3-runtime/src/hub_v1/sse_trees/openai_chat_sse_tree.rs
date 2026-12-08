@@ -753,34 +753,8 @@ pub fn rewrite_v3_openai_chat_sse_content(
     }
 }
 
-pub fn project_v3_openai_chat_sse_choice_json(choice: &V3OpenAiChatSseChoice) -> Value {
-    choice.to_normalized_value()
-}
-
-pub fn project_v3_openai_chat_sse_choice_sse(
-    event_name: Option<String>,
-    choice: &V3OpenAiChatSseChoice,
-) -> Result<Vec<u8>, V3OpenAiChatSseTreeError> {
-    let data_json = serde_json::to_string(&project_v3_openai_chat_sse_choice_json(choice))
-        .map_err(|error| V3OpenAiChatSseTreeError::Projection(error.to_string()))?;
-    crate::sse_object_pipeline::SseObjectFrame::from_event_json(event_name, data_json)
-        .and_then(|object| object.encode_sse())
-        .map_err(|error| V3OpenAiChatSseTreeError::Projection(error.to_string()))
-}
-
 pub fn project_v3_openai_chat_sse_chunk_json(semantic: &V3OpenAiChatSseSemanticObject) -> Value {
     semantic.to_normalized_value()
-}
-
-pub fn project_v3_openai_chat_sse_chunk_sse(
-    event_name: Option<String>,
-    semantic: &V3OpenAiChatSseSemanticObject,
-) -> Result<Vec<u8>, V3OpenAiChatSseTreeError> {
-    let data_json = serde_json::to_string(&project_v3_openai_chat_sse_chunk_json(semantic))
-        .map_err(|error| V3OpenAiChatSseTreeError::Projection(error.to_string()))?;
-    crate::sse_object_pipeline::SseObjectFrame::from_event_json(event_name, data_json)
-        .and_then(|object| object.encode_sse())
-        .map_err(|error| V3OpenAiChatSseTreeError::Projection(error.to_string()))
 }
 
 fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChatSseTreeError> {

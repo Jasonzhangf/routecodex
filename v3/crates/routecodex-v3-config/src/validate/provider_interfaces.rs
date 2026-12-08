@@ -1,4 +1,8 @@
-fn normalize_v3_provider_compatibility_profile(profile: Option<String>) -> Option<String> {
+use super::*;
+
+pub(super) fn normalize_v3_provider_compatibility_profile(
+    profile: Option<String>,
+) -> Option<String> {
     profile
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -10,7 +14,9 @@ fn normalize_v3_provider_compatibility_profile(profile: Option<String>) -> Optio
 /// `responses:deepseek-console-go`（Console Go 网关工具映射 + 交错工具段
 /// reasoning 注入契约）和 cc-sol 的 `responses:thinking-tags`（direct
 /// 当前轮 thinking tag / reasoning_content 投影）。
-fn resolve_v3_native_provider_default_compatibility_profile(provider_id: &str) -> Option<String> {
+pub(super) fn resolve_v3_native_provider_default_compatibility_profile(
+    provider_id: &str,
+) -> Option<String> {
     match provider_id.trim() {
         "opencode-go" => Some("responses:deepseek-console-go".to_string()),
         "cc-sol" => Some("responses:thinking-tags".to_string()),
@@ -62,7 +68,7 @@ fn compile_provider_responses(
 
 const PROVIDER_INTERFACE_TYPES: [&str; 4] = ["responses", "anthropic", "gemini", "openai_chat"];
 
-fn compile_provider_interfaces(
+pub(super) fn compile_provider_interfaces(
     provider_id: &str,
     legacy_provider_type: String,
     legacy_base_url: String,

@@ -1446,4 +1446,23 @@ pub struct V3ProviderErrorActionManifest {
     pub provider_global_failure: bool,
 }
 
-include!("types/route_manifest.rs");
+fn default_true() -> bool {
+    true
+}
+
+fn default_hub_v1_skeleton() -> String {
+    "hub_v1".to_string()
+}
+
+fn default_all_entry_protocols() -> Vec<String> {
+    vec![
+        "responses".to_string(),
+        "anthropic".to_string(),
+        "gemini".to_string(),
+        "openai_chat".to_string(),
+    ]
+}
+
+mod route_manifest;
+
+pub use route_manifest::*;

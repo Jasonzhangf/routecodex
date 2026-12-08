@@ -1,3 +1,5 @@
+use super::*;
+
 impl V3ProviderSchedulingReader for V3ProviderHealthStore {
     fn scheduling_projection_for_interface(
         &self,
@@ -77,7 +79,7 @@ impl V3ProviderSchedulingReader for V3ProviderHealthStore {
     }
 }
 
-fn key_health_projection(
+pub(super) fn key_health_projection(
     state: &V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
     now_ms: u64,
@@ -112,7 +114,7 @@ fn key_health_projection(
     }
 }
 
-fn record_health_delta(history: &mut V3ProviderAdaptiveHistory, delta: i32) {
+pub(super) fn record_health_delta(history: &mut V3ProviderAdaptiveHistory, delta: i32) {
     let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
     let (min_score, max_score) = policy.score_clamp_milli;
     history.score_milli = (i64::from(history.score_milli) + i64::from(delta))
@@ -121,7 +123,7 @@ fn record_health_delta(history: &mut V3ProviderAdaptiveHistory, delta: i32) {
 
 /// A cooled identity can be selected for a business recovery trial after the
 /// minimum and cadence pass. Acquisition still checks ownership under the lock.
-fn key_blocks_availability(
+pub(super) fn key_blocks_availability(
     state: &V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
     now_ms: u64,
@@ -142,14 +144,18 @@ fn key_blocks_availability(
         return false;
     };
     if key.model_id.is_none() && state.auth_key_cooldowns.contains_key(key) {
-        return probe.blocked_until_ms.is_some_and(|deadline| deadline > now_ms);
+        return probe
+            .blocked_until_ms
+            .is_some_and(|deadline| deadline > now_ms);
     }
     if probe.cooldown_cause
         == Some(crate::global_cooldown::V3ProviderCooldownFailureClass::RateLimit)
     {
         // The short 429 hold remains timer-only. It must never become an
         // exclusive business-recovery trial.
-        return probe.blocked_until_ms.is_some_and(|deadline| deadline > now_ms);
+        return probe
+            .blocked_until_ms
+            .is_some_and(|deadline| deadline > now_ms);
     }
     probe.active_probe.is_some()
         || probe
@@ -160,14 +166,14 @@ fn key_blocks_availability(
             .is_some_and(|deadline| deadline > now_ms)
 }
 
-fn provider_failure_session_scope_label(key: &V3ProviderFailureSessionKey) -> String {
+pub(super) fn provider_failure_session_scope_label(key: &V3ProviderFailureSessionKey) -> String {
     format!(
         "provider_failure_session:{}:{}:{}:{}",
         key.server_id, key.routing_group, key.session_id, key.provider_runtime_identity
     )
 }
 
-fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool {
+pub(super) fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool {
     const SESSION_STATE_IDLE_TTL_MS: u64 = 30 * 60_000;
     state
         .cooldowns
@@ -188,7 +194,7 @@ fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool
         })
 }
 
-fn remove_expired_session_state(state: &mut V3ProviderHealthState, now_ms: u64) {
+pub(super) fn remove_expired_session_state(state: &mut V3ProviderHealthState, now_ms: u64) {
     const SESSION_STATE_IDLE_TTL_MS: u64 = 30 * 60_000;
     state
         .cooldowns
@@ -212,7 +218,7 @@ fn remove_expired_session_state(state: &mut V3ProviderHealthState, now_ms: u64) 
     });
 }
 
-fn availability_scope_keys(
+pub(super) fn availability_scope_keys(
     provider_id: &str,
     interface_id: &str,
     auth_alias: Option<&str>,
@@ -277,7 +283,7 @@ fn provider_key_scope_label(
     )
 }
 
-fn provider_key_label(
+pub(super) fn provider_key_label(
     provider_id: &str,
     interface_id: &str,
     auth_alias: Option<&str>,
@@ -292,7 +298,7 @@ fn provider_key_label(
     )
 }
 
-fn provider_failure_session_key_for_interface(
+pub(super) fn provider_failure_session_key_for_interface(
     failure_session_scope: &V3ProviderFailureSessionScope,
     provider_id: &str,
     interface_id: &str,
@@ -316,7 +322,7 @@ fn provider_failure_session_key_for_interface(
     }
 }
 
-fn upsert_provider_cooldown_probe(
+pub(super) fn upsert_provider_cooldown_probe(
     state: &mut V3ProviderHealthState,
     provider_id: &str,
     interface_id: &str,
@@ -342,7 +348,7 @@ fn upsert_provider_cooldown_probe(
     );
 }
 
-fn record_adaptive_success(
+pub(super) fn record_adaptive_success(
     state: &mut V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
     now_ms: u64,
@@ -367,7 +373,7 @@ fn record_adaptive_success(
     history.probe_failure_count = 0;
 }
 
-fn complete_provider_probe_success_at_generation(
+pub(super) fn complete_provider_probe_success_at_generation(
     state: &mut V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
     now_ms: u64,
@@ -410,7 +416,7 @@ fn complete_provider_probe_success_at_generation(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn upsert_provider_cooldown_probe_with_interval(
+pub(super) fn upsert_provider_cooldown_probe_with_interval(
     state: &mut V3ProviderHealthState,
     provider_id: &str,
     interface_id: &str,

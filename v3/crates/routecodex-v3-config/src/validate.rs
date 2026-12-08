@@ -820,7 +820,12 @@ fn collect_providers_using_default_model(
     providers
 }
 
-include!("validate/provider_interfaces.rs");
+mod provider_interfaces;
+
+use provider_interfaces::{
+    compile_provider_interfaces, normalize_v3_provider_compatibility_profile,
+    resolve_v3_native_provider_default_compatibility_profile,
+};
 
 fn compile_provider_health(
     provider_id: &str,
@@ -1599,7 +1604,9 @@ pub(crate) fn compile_debug(
     })
 }
 
-include!("validate/provider_error_policy.rs");
+mod provider_error_policy;
+
+use provider_error_policy::{compile_error, validate_selection_weight};
 
 fn compile_admin_webui(
     authoring: V3AdminWebuiAuthoringConfig,

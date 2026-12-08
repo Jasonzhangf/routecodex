@@ -1,6 +1,16 @@
 use super::*;
 use serde_json::json;
 
+fn encode_event_json(event: Option<String>, value: &serde_json::Value) -> Vec<u8> {
+    crate::sse_object_pipeline::SseObjectFrame::from_event_json(
+        event,
+        serde_json::to_string(value).unwrap(),
+    )
+    .unwrap()
+    .encode_sse()
+    .unwrap()
+}
+
 #[test]
 fn responses_tool_values_remain_lossless_in_items_and_done_events() {
     let values = [
@@ -314,10 +324,11 @@ fn responses_normalized_item_projects_to_json_and_sse() {
         "provider_extension":{"keep":true}
     });
     let item = classify_v3_responses_sse_output_item(&input).unwrap();
-    assert_eq!(project_v3_responses_sse_item_json(&item), input);
-    let bytes =
-        project_v3_responses_sse_item_sse(Some("response.output_item.done".to_owned()), &item)
-            .unwrap();
+    assert_eq!(item.to_normalized_value(), input);
+    let bytes = encode_event_json(
+        Some("response.output_item.done".to_owned()),
+        &item.to_normalized_value(),
+    );
     let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
         routecodex_v3_sse::SseTransportLimits::default(),
     );
@@ -352,11 +363,10 @@ fn responses_semantic_event_projection_preserves_event_envelope() {
         Some(V3ResponsesSseContentKind::OutputText)
     );
     assert_eq!(project_v3_responses_sse_event_json(&semantic), input);
-    let bytes = project_v3_responses_sse_event_sse(
+    let bytes = encode_event_json(
         Some("response.output_text.delta".to_owned()),
-        &semantic,
-    )
-    .unwrap();
+        &semantic.to_normalized_value(),
+    );
     let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
         routecodex_v3_sse::SseTransportLimits::default(),
     );
@@ -571,9 +581,10 @@ fn responses_reasoning_content_survives_output_item_done_sse_round_trip() {
     });
 
     let item = classify_v3_responses_sse_output_item(&reasoning).unwrap();
-    let bytes =
-        project_v3_responses_sse_item_sse(Some("response.output_item.done".to_owned()), &item)
-            .unwrap();
+    let bytes = encode_event_json(
+        Some("response.output_item.done".to_owned()),
+        &item.to_normalized_value(),
+    );
     let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
         routecodex_v3_sse::SseTransportLimits::default(),
     );
@@ -667,9 +678,10 @@ fn responses_reasoning_content_round_trips_all_json_shapes_losslessly() {
             expected_content.as_ref(),
             "{label}: SSE item must preserve reasoning.content presence and exact JSON value"
         );
-        let bytes =
-            project_v3_responses_sse_item_sse(Some("response.output_item.done".to_owned()), &item)
-                .unwrap_or_else(|error| panic!("{label}: SSE item must project: {error:?}"));
+        let bytes = encode_event_json(
+            Some("response.output_item.done".to_owned()),
+            &item.to_normalized_value(),
+        );
         let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
             routecodex_v3_sse::SseTransportLimits::default(),
         );

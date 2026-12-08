@@ -50,32 +50,6 @@ pub fn rewrite_v3_responses_sse_content(
     Ok(item)
 }
 
-pub fn project_v3_responses_sse_item_json(item: &V3ResponsesSseOutputItem) -> Value {
-    item.to_normalized_value()
-}
-
-pub fn project_v3_responses_sse_item_sse(
-    event_name: Option<String>,
-    item: &V3ResponsesSseOutputItem,
-) -> Result<Vec<u8>, V3ResponsesSseTreeError> {
-    let data_json = serde_json::to_string(&project_v3_responses_sse_item_json(item))
-        .map_err(|error| V3ResponsesSseTreeError::Projection(error.to_string()))?;
-    crate::sse_object_pipeline::SseObjectFrame::from_event_json(event_name, data_json)
-        .and_then(|object| object.encode_sse())
-        .map_err(|error| V3ResponsesSseTreeError::Projection(error.to_string()))
-}
-
 pub fn project_v3_responses_sse_event_json(semantic: &V3ResponsesSseSemanticObject) -> Value {
     semantic.to_normalized_value()
-}
-
-pub fn project_v3_responses_sse_event_sse(
-    event_name: Option<String>,
-    semantic: &V3ResponsesSseSemanticObject,
-) -> Result<Vec<u8>, V3ResponsesSseTreeError> {
-    let data_json = serde_json::to_string(&project_v3_responses_sse_event_json(semantic))
-        .map_err(|error| V3ResponsesSseTreeError::Projection(error.to_string()))?;
-    crate::sse_object_pipeline::SseObjectFrame::from_event_json(event_name, data_json)
-        .and_then(|object| object.encode_sse())
-        .map_err(|error| V3ResponsesSseTreeError::Projection(error.to_string()))
 }
