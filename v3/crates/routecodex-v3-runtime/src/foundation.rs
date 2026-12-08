@@ -73,7 +73,14 @@ pub struct V3FoundationRuntimeOutput {
     pub diagnostic_cause: Option<V3Error01SourceRaised>,
 }
 
-pub trait V3ServerBoundaryErrorProjection {
+mod boundary_projection_sealed {
+    pub trait Sealed {}
+}
+
+impl boundary_projection_sealed::Sealed for () {}
+impl boundary_projection_sealed::Sealed for Option<u16> {}
+
+pub trait V3ServerBoundaryErrorProjection: boundary_projection_sealed::Sealed {
     type Output;
 
     fn project(
@@ -702,7 +709,28 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn source_only_projection_executes_only_err01_once() {
-        // SDK journal counters are process-global; run with --test-threads=1.
+        // The SDK journal recorder is process-wide. Run this case alone in a
+        // child so other tests cannot register an Err01 event in its window.
+        if std::env::var_os("ROUTECODEX_V3_FOUNDATION_ERR01_COUNT_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "foundation::tests::source_only_projection_executes_only_err01_once",
+                    "--nocapture",
+                ])
+                .env("ROUTECODEX_V3_FOUNDATION_ERR01_COUNT_CHILD", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            print!("{stdout}");
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "focused Err01 count test failed: {stdout}\n{stderr}"
+            );
+            return;
+        }
+
         let before = crate::operation_runner::v3_test_error_operator_executions();
         project_v3_server_boundary_error_via_sdk(
             V3ErrorSourceKind::ClientDisconnect,
@@ -714,6 +742,7 @@ mod tests {
         )
         .expect("source-only projection must succeed");
         let after = crate::operation_runner::v3_test_error_operator_executions();
+        println!("source-only SDK Err01 delta: {}", after[0] - before[0]);
         assert_eq!(after[0] - before[0], 1, "Err01 must execute exactly once");
         assert_eq!(&after[1..], &before[1..], "Err02..06 must not execute");
     }

@@ -1432,7 +1432,12 @@ pub(crate) fn emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
                 context,
                 status,
                 None,
-                V3ObsErrorProjection::default(),
+                V3ObsErrorProjection {
+                    terminal_disposition: Some(
+                        &routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
+                    ),
+                    ..Default::default()
+                },
             ) {
                 emit_v3_webui_projection_failure(context, &error);
             }
@@ -2061,6 +2066,17 @@ mod direct_sse_observability_none_tests {
             state.webui_observability.rows().unwrap().len(),
             1,
             "the existing SDK fault WebUI row must still be recorded"
+        );
+        let rows = state.webui_observability.rows().unwrap();
+        let row = rows
+            .get(&build_v3_obs_request_key(
+                7777,
+                "req-direct-sse-external-sdk-fault",
+            ))
+            .expect("the SDK fault lane must record its terminal row");
+        assert_eq!(
+            row.meta.provider_status, None,
+            "an SDK fault has no provider witness; the local 599 must not become provider_status: {row:?}"
         );
         std::fs::remove_file(&log_file).unwrap();
     }
