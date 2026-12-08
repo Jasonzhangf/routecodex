@@ -180,8 +180,10 @@ fn strip_test_ansi(input: &str) -> String {
 }
 
 fn test_v3_console_log_file(name: &str) -> PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     std::env::temp_dir().join(format!(
-        "routecodex-v3-{name}-{}-{}.log",
+        "routecodex-v3-{name}-{}-{}-{seq}.log",
         std::process::id(),
         console_timestamp_hhmmss()
     ))
