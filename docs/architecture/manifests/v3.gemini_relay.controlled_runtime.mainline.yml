@@ -3,8 +3,8 @@ summary: "Controlled Gemini /v1beta/models/:model/generateContent Relay through 
 owner_feature_id: v3.gemini_relay_runtime_integration
 entrypoint:
   node_id: V3GeminiRelayRuntimeInput
-  symbol: execute_v3_gemini_generate_content_request
-  source: v3/crates/routecodex-v3-server/src/lib.rs
+  symbol: execute_v3_gemini_relay_runtime_with_active_keys
+  source: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
 return_path:
   node_id: V3ServerRespOutbound06ClientFrame
   symbol: gemini_relay_output_response

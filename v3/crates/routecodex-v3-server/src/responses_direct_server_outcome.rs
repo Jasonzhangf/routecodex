@@ -259,6 +259,7 @@ async fn execute_responses_direct_server_outcome_inner(
                     "provider_transport_handoff_scope_incomplete",
                     message,
                     Some(598),
+                    None,
                 ),
             );
             return V3ResponsesDirectServerOutcome::DirectFrame(
@@ -280,6 +281,7 @@ async fn execute_responses_direct_server_outcome_inner(
                     "provider_transport_handoff_scope_incomplete",
                     "Responses direct handoff is missing pipeline_id",
                     Some(598),
+                    None,
                 ),
             );
             return V3ResponsesDirectServerOutcome::DirectFrame(
@@ -306,6 +308,7 @@ async fn execute_responses_direct_server_outcome_inner(
                     "provider_transport_handoff_scope_incomplete",
                     message,
                     Some(598),
+                    None,
                 ),
             );
             return V3ResponsesDirectServerOutcome::DirectFrame(

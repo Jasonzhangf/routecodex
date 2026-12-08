@@ -113,6 +113,7 @@ async fn server_boundary_sdk_result_reaches_front_consumer_with_original_source(
         "anthropic_client_headers_invalid",
         "synthetic invalid Anthropic client headers",
         Some(598),
+        None,
     )
     .expect("a plain Server boundary source must project through Error01..Error06");
     let source = projected.diagnostic_source.clone();
