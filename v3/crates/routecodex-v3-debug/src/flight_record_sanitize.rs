@@ -249,36 +249,68 @@ impl FlightRecordSanitizer {
         serde_json::to_vec_pretty(&value).map_err(|_| "artifact serialization failed")
     }
 
+    /// Recognizes provider SSE frames and replaces only the bytes of a JSON
+    /// data payload. Every other byte of the recorded frame - field names,
+    /// prefixes, `data: [DONE]`, line endings and delimiters - is copied
+    /// verbatim, so this artifact stays a reader of the wire and never a
+    /// second producer of SSE frame syntax.
     pub fn sse(&mut self, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
         let text = std::str::from_utf8(bytes).map_err(|_| "artifact is not UTF-8")?;
-        let mut output = String::new();
-        for line in text.lines() {
-            if let Some(data) = line.strip_prefix("data:") {
-                let data = data.trim();
-                if data == "[DONE]" {
-                    output.push_str("data: [DONE]");
-                } else {
-                    output.push_str("data: ");
-                    output.push_str(
-                        std::str::from_utf8(&self.json(data.as_bytes())?)
-                            .map_err(|_| "artifact is not UTF-8")?
-                            .replace('\n', "")
-                            .as_str(),
-                    );
-                }
-            } else if line.is_empty()
-                || line.starts_with("event:")
-                || line.starts_with("id:")
-                || line.starts_with("retry:")
-                || line.starts_with(':')
-            {
-                output.push_str(&self.clean_text(line));
-            } else {
-                return Err("unrecognized SSE artifact");
-            }
-            output.push('\n');
+        let mut output = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(position) = rest.find('\n') {
+            // Keep each line's own terminator: `\r\n` stays `\r\n`.
+            let line = rest[..position]
+                .strip_suffix('\r')
+                .unwrap_or(&rest[..position]);
+            output.push_str(&self.sse_line(line)?);
+            output.push_str(&rest[line.len()..=position]);
+            rest = &rest[position + 1..];
+        }
+        if !rest.is_empty() {
+            output.push_str(&self.sse_line(rest)?);
         }
         Ok(output.into_bytes())
+    }
+
+    /// Only the JSON payload of a non-terminal `data:` line is re-serialized.
+    fn sse_line(&mut self, line: &str) -> Result<String, &'static str> {
+        let Some(data) = line.strip_prefix("data:") else {
+            // Frame syntax (`:`, `event:`, `id:`, `retry:` and their
+            // delimiters) is copied through verbatim; only value bodies may be
+            // scrubbed, so a learned secret can never rewrite a field name.
+            if line.is_empty() {
+                return Ok(String::new());
+            }
+            if let Some(comment) = line.strip_prefix(':') {
+                return Ok(format!(":{}", self.clean_text(comment)));
+            }
+            for prefix in ["event:", "id:", "retry:"] {
+                if let Some(value) = line.strip_prefix(prefix) {
+                    return Ok(format!("{prefix}{}", self.clean_text(value)));
+                }
+            }
+            return Err("unrecognized SSE artifact");
+        };
+        let payload = data.trim();
+        if payload == "[DONE]" {
+            return Ok(line.to_owned());
+        }
+        let mut value: Value =
+            serde_json::from_str(payload).map_err(|_| "artifact is not valid JSON")?;
+        self.discover(&value);
+        self.sanitize_value(&mut value);
+        let sanitized = serde_json::to_vec(&value).map_err(|_| "artifact serialization failed")?;
+        let head = &line[..line.len() - data.len()];
+        let lead = &data[..data.len() - data.trim_start().len()];
+        let trail = &data[data.trim_end().len()..];
+        let sanitized = std::str::from_utf8(&sanitized).map_err(|_| "artifact is not UTF-8")?;
+        let mut output = String::with_capacity(line.len() + sanitized.len());
+        output.push_str(head);
+        output.push_str(lead);
+        output.push_str(sanitized);
+        output.push_str(trail);
+        Ok(output)
     }
 }
 
@@ -337,5 +369,55 @@ mod tests {
         assert_eq!(value["key"], REDACTED);
         assert_eq!(value["key_alias"], "public-alias");
         assert_eq!(value["max_tokens"], 42);
+    }
+
+    #[test]
+    fn sse_preserves_recorded_frame_syntax_and_redacts_only_payload() {
+        let mut sanitizer = FlightRecordSanitizer::default();
+        let input = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\",\"api_key\":\"sk-frame-secret\"}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let output = String::from_utf8(sanitizer.sse(input.as_bytes()).unwrap()).unwrap();
+
+        // Frame structure, field names, `[DONE]` and line endings are recorded
+        // bytes: they must survive byte-exactly, including CRLF and the blank
+        // line that terminates each frame. Only the JSON payload is replaced.
+        let payload =
+            "{\"api_key\":\"[REDACTED]\",\"delta\":\"hi\",\"type\":\"response.output_text.delta\"}";
+        assert_eq!(
+            output,
+            format!(
+                "event: response.output_text.delta\r\ndata: {payload}\r\n\r\ndata: [DONE]\r\n\r\n"
+            )
+        );
+        assert!(!output.contains("sk-frame-secret"), "{output}");
+    }
+
+    #[test]
+    fn sse_keeps_compact_payload_and_crlf_free_frames_byte_exact() {
+        let mut sanitizer = FlightRecordSanitizer::default();
+        let input = b"data: {\"type\":\"response.completed\",\"headers\":{\"authorization\":\"Bearer leaked-token\"}}\n\ndata: [DONE]\n\n";
+        let output = String::from_utf8(sanitizer.sse(input).unwrap()).unwrap();
+        assert_eq!(
+            output,
+            "data: {\"headers\":{\"authorization\":\"[REDACTED]\"},\"type\":\"response.completed\"}\n\ndata: [DONE]\n\n"
+        );
+        assert!(!output.contains("leaked-token"), "{output}");
+    }
+
+    /// A secret learned from an earlier artifact must never let the sanitizer
+    /// rewrite SSE frame syntax. Field names, their `:` delimiters and the
+    /// comment marker are recorded bytes: only value bodies may be scrubbed.
+    #[test]
+    fn sse_never_rewrites_field_names_learned_as_secrets() {
+        let mut sanitizer = FlightRecordSanitizer::default();
+        // A credential field whose *value* reads like an SSE field name. The
+        // sanitizer records "event" as a known secret, so passing the whole
+        // structural line through clean_text would rewrite the field name.
+        let first = br#"data: {"api_key":"event"}"#;
+        let _ = sanitizer.sse(first).unwrap();
+
+        let output = String::from_utf8(sanitizer.sse(b"event: delta\n\n").unwrap()).unwrap();
+
+        assert!(output.starts_with("event: "), "{output}");
+        assert!(!output.contains("[REDACTED]:"), "{output}");
     }
 }
