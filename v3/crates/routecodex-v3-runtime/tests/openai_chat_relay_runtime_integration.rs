@@ -444,14 +444,40 @@ async fn shared_relay_first_frame_deadline_projects_typed_failure_after_reselect
     ));
 }
 
-struct ClientDisconnectTransport;
+#[derive(Default)]
+struct ClientDisconnectRecorder {
+    dispatched_provider_ids: Mutex<Vec<String>>,
+    dispatched_request_ids: Mutex<Vec<String>>,
+}
+
+impl ClientDisconnectRecorder {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn dispatched_provider_ids(&self) -> Vec<String> {
+        self.dispatched_provider_ids.lock().unwrap().clone()
+    }
+
+    fn dispatched_request_ids(&self) -> Vec<String> {
+        self.dispatched_request_ids.lock().unwrap().clone()
+    }
+}
 
 #[async_trait]
-impl ResponsesTransport for ClientDisconnectTransport {
+impl ResponsesTransport for ClientDisconnectRecorder {
     async fn send(
         &self,
         request: V3Transport13ResponsesHttpRequest,
     ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        self.dispatched_provider_ids
+            .lock()
+            .unwrap()
+            .push(request.provider_id().to_string());
+        self.dispatched_request_ids
+            .lock()
+            .unwrap()
+            .push(request.request_id().to_string());
         Err(V3ProviderError::ClientDisconnect {
             request_id: request.request_id().to_string(),
             provider_id: request.provider_id().to_string(),
@@ -536,8 +562,37 @@ async fn client_disconnect_is_typed_terminal_and_does_not_mutate_health_or_actio
     let manifest = manifest();
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
+    // Absorb the process-wide one-time cost (graph compilation, field-profile
+    // parsing, first artifact page-in) outside the measured window. Taking it
+    // here as a separate, discarded request keeps the per-iteration `elapsed`
+    // a true measure of the client-disconnect terminal path instead of runtime
+    // startup. The warm-up request is not counted against the recorded sends,
+    // and the <500ms assertion below is unchanged.
+    let _ = execute_v3_openai_chat_relay_runtime_with_provider_health(
+        &manifest,
+        V3OpenAiChatRelayRuntimeInput {
+            server_id: "controlled".into(),
+            failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                "test-server",
+                "test-group",
+                concat!(module_path!(), ":warmup"),
+            )
+            .expect("warm-up provider failure session scope"),
+            request_id: "req-client-disconnect-warmup".into(),
+            payload: json!({
+                "model":"chat-client-alias",
+                "messages":[{"role":"user","content":"disconnect"}],
+                "stream":false
+            }),
+        },
+        &ClientDisconnectRecorder::new(),
+        provider_health.runtime_health(),
+    )
+    .await;
     for index in 0..3 {
+        let transport = ClientDisconnectRecorder::new();
         let started = Instant::now();
+        let request_id = format!("req-client-disconnect-{index}");
         let output = execute_v3_openai_chat_relay_runtime_with_provider_health(
             &manifest,
             V3OpenAiChatRelayRuntimeInput {
@@ -548,14 +603,14 @@ async fn client_disconnect_is_typed_terminal_and_does_not_mutate_health_or_actio
                     concat!(module_path!(), ":", line!()),
                 )
                 .expect("test provider failure session scope"),
-                request_id: format!("req-client-disconnect-{index}"),
+                request_id: request_id.clone(),
                 payload: json!({
                     "model":"chat-client-alias",
                     "messages":[{"role":"user","content":"disconnect"}],
                     "stream":false
                 }),
             },
-            &ClientDisconnectTransport,
+            &transport,
             provider_health.runtime_health(),
         )
         .await
@@ -565,6 +620,31 @@ async fn client_disconnect_is_typed_terminal_and_does_not_mutate_health_or_actio
             started.elapsed() < Duration::from_millis(500),
             "client disconnect entered the provider action wait gate"
         );
+        // The terminal keeps the client-disconnect source; it is not rewritten as
+        // a provider HTTP/transport failure on the way out.
+        let source = output
+            .diagnostic_source
+            .as_ref()
+            .expect("client disconnect keeps its typed Error01 source");
+        assert_eq!(
+            source.source_kind,
+            routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect
+        );
+        // A client-owned terminal carries no provider failure evidence, so the
+        // request never gained a provider attempt through policy or reselect.
+        assert!(output.provider_failure_attempts.is_empty());
+        assert_eq!(
+            transport.dispatched_provider_ids(),
+            vec!["controlled".to_string()]
+        );
+        assert_eq!(
+            transport.dispatched_request_ids(),
+            vec![request_id],
+            "the disconnect terminal must not retry or reselect the provider"
+        );
+        // The provider action gate owns one availability generation; a client
+        // disconnect must not advance it.
+        assert_eq!(provider_health.store().availability_generation(), 0);
     }
 
     let availability = provider_health.store().availability(
