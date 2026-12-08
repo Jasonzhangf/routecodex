@@ -546,12 +546,6 @@ async fn send_sse(
     Ok((status, String::from_utf8_lossy(&received).into_owned()))
 }
 
-/// SSE data payloads of one client body. The SSE spec allows `data:` with or
-/// without the single optional space after the colon, and allows CRLF, LF or a
-/// bare CR as the line terminator. Every one of those forms still carries one
-/// data event, so all legal line terminators are split here; otherwise a
-/// CR-delimited body could hide a frame from the count. `[DONE]` and empty
-/// payloads are not data events.
 /// Data payloads of every SSE event the client receives.
 ///
 /// An event is dispatched only when its block is closed by a blank line, so a
@@ -561,11 +555,18 @@ async fn send_sse(
 /// this layer would let an extra frame escape a "exactly one frame" assertion.
 /// Only `sse_events` narrows to JSON business events.
 ///
-/// Per the SSE spec a block whose data buffer is still empty dispatches no
-/// event, so a lone `data:` line adds nothing; an empty data line inside a
-/// block is kept and joined like any other.
+/// Per the SSE spec only a non-empty data buffer dispatches an event, and the
+/// final LF of that buffer is removed. A block with no data field dispatches
+/// nothing, while `data:` and a bare `data` line each dispatch one empty
+/// payload. A leading BOM is stripped so the first field name is still read as
+/// `data`.
 fn sse_data_payloads(text: &str) -> Vec<String> {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    // A leading BOM is not part of the first field name.
+    let normalized = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let mut lines: Vec<&str> = normalized.split('\n').collect();
     // A trailing terminator leaves a final element with no line terminator of
     // its own; it is not the blank line that closes an event.
@@ -573,21 +574,27 @@ fn sse_data_payloads(text: &str) -> Vec<String> {
         lines.pop();
     }
     let mut dispatched = Vec::new();
-    let mut data: Vec<&str> = Vec::new();
-    let mut saw_data_line = false;
+    let mut data = String::new();
     for line in lines {
         if line.is_empty() {
-            if saw_data_line {
-                let payload = data.join("\n");
-                dispatched.push(payload);
-                data.clear();
-                saw_data_line = false;
+            // The spec dispatches only a non-empty data buffer, then drops the
+            // final LF. A block with no data field therefore dispatches nothing,
+            // while `data:` (or a bare `data`) dispatches one empty payload.
+            if !data.is_empty() {
+                data.pop();
+                dispatched.push(std::mem::take(&mut data));
             }
             continue;
         }
-        if let Some(payload) = line.strip_prefix("data:") {
-            data.push(payload.strip_prefix(' ').unwrap_or(payload));
-            saw_data_line = true;
+        // A line without a colon is a field whose value is the empty string,
+        // so a bare `data` line still contributes to the data buffer.
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        if field == "data" {
+            data.push_str(value);
+            data.push('\n');
         }
     }
     dispatched
@@ -646,6 +653,23 @@ fn sse_data_payloads_counts_sentinels_and_empty_fields() {
         vec!["{\"a\":1}\n"]
     );
     assert_eq!(sse_data_payloads("data:\n\n"), vec![""]);
+
+    // A field line without a colon has an empty value, so a bare `data` line is
+    // still one dispatched (empty) event.
+    assert_eq!(sse_data_payloads("data\n\n"), vec![""]);
+
+    // A leading BOM must not hide the first event from the count.
+    assert_eq!(
+        sse_data_payloads("\u{feff}data: {\"a\":1}\n\n"),
+        vec!["{\"a\":1}"]
+    );
+    assert_eq!(
+        sse_data_payloads("\u{feff}data: {\"a\":1}\n\ndata: {\"b\":2}\n\n"),
+        vec!["{\"a\":1}", "{\"b\":2}"]
+    );
+
+    // Only the final LF of the data buffer is removed; inner ones stay.
+    assert_eq!(sse_data_payloads("data: a\ndata: b\n\n"), vec!["a\nb"]);
 }
 
 /// Negative witness for the frame counter: an SSE event reaches the client only
