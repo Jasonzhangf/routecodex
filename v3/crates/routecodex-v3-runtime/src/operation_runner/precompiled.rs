@@ -323,6 +323,22 @@ impl PreparedOperationRunner {
             (V3OperationGraph::Error, &error_graph),
         ] {
             for node in &graph.nodes {
+                if node.iterator != pipeline_runtime::IteratorKind::Whole
+                    || node.input_selector.predicate.is_some()
+                    || !node.input_selector.include.is_empty()
+                    || !node.input_selector.exclude.is_empty()
+                    || node.output_selector.predicate.is_some()
+                    || !node.output_selector.include.is_empty()
+                    || !node.output_selector.exclude.is_empty()
+                {
+                    // The typed single-node entry drives the operator directly, so a
+                    // node that relied on DAGpipe selectors or item iteration would
+                    // silently change meaning. Refuse to compile instead.
+                    return Err(OperationRunnerError::new(format!(
+                        "operation node `{}` must declare an empty selector and whole-value iteration",
+                        node.id
+                    )));
+                }
                 let prepared = prepare_node_slice(graph, node)?;
                 let slot = slots
                     .get(&(node.operator.clone(), node.operator_version.clone()))
@@ -694,26 +710,29 @@ static ERROR_COMPLETIONS: [std::sync::atomic::AtomicU64; 6] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 #[cfg(feature = "test-hooks")]
-fn record_error_completions(journal: &[Event]) {
-    use std::sync::atomic::Ordering;
+fn record_error_completion(node_id: &str) {
+    if let Some(index) = [
+        "error_err01_source_raised",
+        "error_err02_classified",
+        "error_err03_target_local_action",
+        "error_err04_target_exhaustion",
+        "error_err05_execution_decision",
+        "error_err06_client_projected",
+    ]
+    .iter()
+    .position(|stage| *stage == node_id)
+    {
+        ERROR_COMPLETIONS[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
+#[cfg(feature = "test-hooks")]
+fn record_error_completions(journal: &[Event]) {
     for event in journal {
         let Event::NodeCompleted { node_id, .. } = event else {
             continue;
         };
-        if let Some(index) = [
-            "error_err01_source_raised",
-            "error_err02_classified",
-            "error_err03_target_local_action",
-            "error_err04_target_exhaustion",
-            "error_err05_execution_decision",
-            "error_err06_client_projected",
-        ]
-        .iter()
-        .position(|stage| *stage == node_id.as_str())
-        {
-            ERROR_COMPLETIONS[index].fetch_add(1, Ordering::Relaxed);
-        }
+        record_error_completion(node_id);
     }
 }
 
@@ -727,6 +746,21 @@ pub fn v3_test_error_operator_executions() -> [u64; 6] {
 
 pub(super) type NodeCallback = Box<dyn FnOnce(Value) -> Result<Value, String> + Send>;
 
+fn value_type_accepts(schema: &ValueType, value: &Value) -> bool {
+    match schema {
+        ValueType::Any => true,
+        ValueType::Null => value.is_null(),
+        ValueType::Boolean => value.is_boolean(),
+        ValueType::Number => value.is_number(),
+        ValueType::String => value.is_string(),
+        ValueType::Array => value.is_array(),
+        ValueType::ArrayOf(item_type) => value
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| value_type_accepts(item_type, item))),
+        ValueType::Object => value.is_object(),
+    }
+}
+
 pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
     kind: V3OperationGraph,
     input: Value,
@@ -736,73 +770,93 @@ pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
     bind: impl FnOnce(NodeCallback) -> (&'static str, Box<dyn Operator>),
     runner_error: impl FnOnce(String) -> E,
 ) -> Result<(Value, T), E> {
-    let result = Arc::new(Mutex::new(None));
-    let outcome = Arc::clone(&result);
-    let callback = Box::new(move |input| {
+    let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
+    let carrier = Arc::clone(&outcome);
+    let callback = Box::new(move |input: Value| {
         let (typed, payload) = match operation(input) {
             Ok((payload, typed)) => (Ok(typed), Ok(payload)),
             Err(error) => (Err(error), Err("typed operation failed".to_owned())),
         };
-        *outcome
+        *carrier
             .lock()
             .map_err(|_| "typed operation outcome is poisoned".to_owned())? = Some(typed);
         payload
     });
-    let (node, operator) = bind(callback);
-    let output = run_precompiled_node(kind, node, input, operator, origin_kind, trace);
-    let typed = result.lock().ok().and_then(|mut value| value.take());
-    match (output, typed) {
-        (Ok(payload), Some(Ok(typed))) => Ok((payload, typed)),
-        (_, Some(Err(error))) => Err(error),
-        (Err(error), _) => Err(runner_error(error.to_string())),
-        _ => Err(runner_error(format!("{node} omitted its typed outcome"))),
-    }
-}
-
-pub(super) fn run_precompiled_node(
-    kind: V3OperationGraph,
-    node_id: &'static str,
-    input: Value,
-    operator: Box<dyn Operator>,
-    origin_kind: Option<V3RequestOriginKind>,
-    trace: Option<&mut Vec<&'static str>>,
-) -> Result<Value, OperationRunnerError> {
-    let node = precompiled_runner()?
-        .nodes
-        .get(&(kind, node_id.to_owned()))
-        .ok_or_else(|| {
-            OperationRunnerError::new(format!("unknown {} node {node_id}", kind.label()))
-        })?;
-    let execution_id = next_execution_id(kind, node_id);
-    node.slot.bind(&execution_id, operator)?;
-    let _bound = BoundSlots {
-        execution_id: execution_id.clone(),
-        slots: vec![Arc::clone(&node.slot)],
-    };
-    let mut result = Runtime::new(BTreeSet::new()).run(
-        &node.graph,
-        graph_identity(&node.graph, execution_id, origin_kind),
-        HashMap::from([(node.input_arc.clone(), input)]),
-        &Cancellation::default(),
-    )?;
-    #[cfg(feature = "test-hooks")]
-    if kind == V3OperationGraph::Error {
-        record_error_completions(&result.journal);
-    }
-    if let Some(trace) = trace {
-        if result.journal.iter().any(|event| {
-            matches!(event, Event::NodeCompleted { node_id: completed, .. } if completed == node_id)
-        }) {
+    let (node_id, operator) = bind(callback);
+    let executed: Result<Value, String> = (move || {
+        let prepared = precompiled_runner()
+            .map_err(|error| error.to_string())?
+            .nodes
+            .get(&(kind, node_id.to_owned()))
+            .ok_or_else(|| format!("unknown {} node {node_id}", kind.label()))?;
+        if operator.name() != prepared.slot.name || operator.version() != prepared.slot.version {
+            return Err(format!(
+                "prepared node expects operator `{}@{}`, got `{}@{}`",
+                prepared.slot.name,
+                prepared.slot.version,
+                operator.name(),
+                operator.version()
+            ));
+        }
+        if !value_type_accepts(&prepared.slot.input_type, &input) {
+            return Err(format!(
+                "graph input ARC `{}` violates schema",
+                prepared.input_arc
+            ));
+        }
+        if !value_type_accepts(&operator.input_type(), &input) {
+            return Err(format!(
+                "selected input violates operator `{}` input contract",
+                operator.name()
+            ));
+        }
+        let execution_id = next_execution_id(kind, node_id);
+        let context = OperatorContext {
+            identity: graph_identity(&prepared.graph, execution_id, origin_kind),
+            node_id: node_id.to_owned(),
+        };
+        let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            operator.execute(input, &context)
+        }))
+        .map_err(|panic| {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_owned());
+            format!("operator execute panicked: {message}")
+        })??;
+        if !value_type_accepts(&operator.output_type(), &output) {
+            return Err(format!(
+                "operator `{}` output violates its declared output contract",
+                operator.name()
+            ));
+        }
+        if !value_type_accepts(&prepared.slot.output_type, &output) {
+            return Err(format!(
+                "operator `{}` output violates ARC `{}` schema",
+                operator.name(),
+                prepared.output_arc
+            ));
+        }
+        Ok(output)
+    })();
+    if executed.is_ok() {
+        #[cfg(feature = "test-hooks")]
+        if kind == V3OperationGraph::Error {
+            record_error_completion(node_id);
+        }
+        if let Some(trace) = trace {
             trace.push(node_id);
         }
     }
-    result
-        .outputs
-        .remove(&node.output_arc)
-        .map(|output| output.payload)
-        .ok_or_else(|| {
-            OperationRunnerError::new(format!("{} node {node_id} has no output", kind.label()))
-        })
+    let typed = outcome.lock().ok().and_then(|mut value| value.take());
+    match (executed, typed) {
+        (Ok(payload), Some(Ok(typed))) => Ok((payload, typed)),
+        (_, Some(Err(error))) => Err(error),
+        (Err(error), _) => Err(runner_error(error)),
+        (Ok(_), None) => Err(runner_error(format!("{node_id} omitted its typed outcome"))),
+    }
 }
 
 pub(super) fn run_precompiled_request_ingress(
