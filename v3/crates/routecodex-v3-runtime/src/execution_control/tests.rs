@@ -341,3 +341,95 @@ async fn committed_sse_drop_after_last_handoff_frame_is_completed() {
         V3CommittedSseTerminal::Completed
     );
 }
+
+/// Assert that a seal rejection is the typed `InvalidAttemptState` naming the
+/// given cause. Keeping the cause check explicit stops a future refactor from
+/// swapping the rejection reason for an unrelated failure that happens to be
+/// typed the same way.
+fn assert_attempt_state_cause(error: V3AttemptStoreError, cause: &str) {
+    match error {
+        V3AttemptStoreError::InvalidAttemptState(message) => assert!(
+            message.contains(cause),
+            "seal rejection must name its own cause {cause:?}, got {message:?}"
+        ),
+        other => panic!("expected InvalidAttemptState naming {cause:?}, got {other:?}"),
+    }
+}
+
+/// Negative contract: a builder that never received a frame must not seal,
+/// because an empty provider stream is not a committed client stream. The
+/// failure is typed and stays local, so the caller can classify it instead of
+/// projecting a silent empty success to the client.
+#[test]
+fn seal_without_any_frame_is_rejected_and_yields_no_committed_stream() {
+    let builder = V3CommittedClientSseBuilder::new();
+    match builder.seal_after_validated_terminal() {
+        Err(error) => assert_attempt_state_cause(error, "empty stream"),
+        Ok(_) => panic!("an empty attempt must never seal into a committed client stream"),
+    }
+}
+
+/// Negative contract: frames without a validated terminal must not seal. A
+/// provider attempt whose codec never identified the terminal frame cannot be
+/// committed, otherwise the client would receive a truncated success.
+#[test]
+fn seal_with_frames_but_without_terminal_mark_is_rejected() {
+    let mut builder = V3CommittedClientSseBuilder::new();
+    builder.push(b"data: first-delta\n\n".to_vec()).unwrap();
+    match builder.seal_after_validated_terminal() {
+        Err(error) => assert_attempt_state_cause(error, "terminal frame"),
+        Ok(_) => panic!("an attempt without a validated terminal must never seal"),
+    }
+}
+
+/// Contract witness: marking a terminal twice keeps the first validated
+/// terminal index instead of silently moving the commitment point. The seal
+/// therefore succeeds, but the retained terminal is still frame 0 — the only
+/// frame the codec ever validated as terminal.
+#[test]
+fn repeated_terminal_mark_keeps_the_first_validated_terminal_index() {
+    let mut builder = V3CommittedClientSseBuilder::new();
+    builder.push(b"data: first\n\n".to_vec()).unwrap();
+    builder.mark_last_frame_as_terminal().unwrap();
+    builder.push(b"data: second\n\n".to_vec()).unwrap();
+    builder.mark_last_frame_as_terminal().unwrap();
+    assert_eq!(
+        builder.last_marked_terminal_frame_index(),
+        Some(0),
+        "a later mark must not move an already validated terminal"
+    );
+    let stream = builder
+        .seal_after_validated_terminal()
+        .expect("a validated terminal remains sealable");
+    assert_eq!(stream.terminal_frame_index, 0);
+}
+
+/// Negative contract: an attempt whose terminal frame never fits the byte
+/// budget can never gain a validated terminal, so sealing is rejected and no
+/// committed client stream exists.
+///
+/// This is the builder half of the production relay collector contract
+/// (`hub_v1/skeleton/relay_runtime_core.rs`): the collection loop stops on the
+/// first rejected `push` without marking that frame terminal, and the caller
+/// turns the local store failure into a terminal error instead of framing a
+/// stream. Nothing may be sealed once the attempt could not carry its terminal.
+#[test]
+fn seal_after_exhausted_attempt_budget_yields_no_committed_stream() {
+    let process_bytes = Arc::new(AtomicUsize::new(0));
+    let budget = V3AttemptBudget::new_isolated(test_limits(4, 4, 4), Arc::clone(&process_bytes));
+    let mut builder = V3CommittedClientSseBuilder::with_budget(budget.clone()).unwrap();
+    builder.push(b"data".to_vec()).unwrap();
+    let rejection = builder.push(b"terminal\n\n".to_vec()).unwrap_err();
+    assert!(
+        matches!(rejection, V3AttemptStoreError::LocalResourceExhausted(_)),
+        "the terminal frame must be rejected by the attempt byte budget, got {rejection:?}"
+    );
+    match builder.seal_after_validated_terminal() {
+        Ok(_) => panic!("an over-budget attempt must never seal into a committed client stream"),
+        Err(error) => {
+            assert_attempt_state_cause(error, "did not identify the committed terminal frame");
+            assert_eq!(budget.request_resident_bytes(), 0);
+            assert_eq!(process_bytes.load(Ordering::Acquire), 0);
+        }
+    }
+}
