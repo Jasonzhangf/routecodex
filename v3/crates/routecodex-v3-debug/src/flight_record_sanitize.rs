@@ -276,16 +276,21 @@ impl FlightRecordSanitizer {
     /// Only the JSON payload of a non-terminal `data:` line is re-serialized.
     fn sse_line(&mut self, line: &str) -> Result<String, &'static str> {
         let Some(data) = line.strip_prefix("data:") else {
-            return if line.is_empty()
-                || line.starts_with("event:")
-                || line.starts_with("id:")
-                || line.starts_with("retry:")
-                || line.starts_with(':')
-            {
-                Ok(self.clean_text(line))
-            } else {
-                Err("unrecognized SSE artifact")
-            };
+            // Frame syntax (`:`, `event:`, `id:`, `retry:` and their
+            // delimiters) is copied through verbatim; only value bodies may be
+            // scrubbed, so a learned secret can never rewrite a field name.
+            if line.is_empty() {
+                return Ok(String::new());
+            }
+            if let Some(comment) = line.strip_prefix(':') {
+                return Ok(format!(":{}", self.clean_text(comment)));
+            }
+            for prefix in ["event:", "id:", "retry:"] {
+                if let Some(value) = line.strip_prefix(prefix) {
+                    return Ok(format!("{prefix}{}", self.clean_text(value)));
+                }
+            }
+            return Err("unrecognized SSE artifact");
         };
         let payload = data.trim();
         if payload == "[DONE]" {
@@ -396,5 +401,23 @@ mod tests {
             "data: {\"headers\":{\"authorization\":\"[REDACTED]\"},\"type\":\"response.completed\"}\n\ndata: [DONE]\n\n"
         );
         assert!(!output.contains("leaked-token"), "{output}");
+    }
+
+    /// A secret learned from an earlier artifact must never let the sanitizer
+    /// rewrite SSE frame syntax. Field names, their `:` delimiters and the
+    /// comment marker are recorded bytes: only value bodies may be scrubbed.
+    #[test]
+    fn sse_never_rewrites_field_names_learned_as_secrets() {
+        let mut sanitizer = FlightRecordSanitizer::default();
+        // A credential field whose *value* reads like an SSE field name. The
+        // sanitizer records "event" as a known secret, so passing the whole
+        // structural line through clean_text would rewrite the field name.
+        let first = br#"data: {"api_key":"event"}"#;
+        let _ = sanitizer.sse(first).unwrap();
+
+        let output = String::from_utf8(sanitizer.sse(b"event: delta\n\n").unwrap()).unwrap();
+
+        assert!(output.starts_with("event: "), "{output}");
+        assert!(!output.contains("[REDACTED]:"), "{output}");
     }
 }
