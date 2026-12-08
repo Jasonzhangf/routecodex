@@ -1465,4 +1465,7 @@ fn default_all_entry_protocols() -> Vec<String> {
 
 mod route_manifest;
 
-pub use route_manifest::*;
+pub use route_manifest::{
+    V3RouteActionManifest, V3RouteConditionManifest, V3RouteGroupManifest, V3RoutePolicyManifest,
+    V3RoutePoolManifest, V3RoutePoolMatchManifest, V3RoutePoolTargetManifest,
+};
