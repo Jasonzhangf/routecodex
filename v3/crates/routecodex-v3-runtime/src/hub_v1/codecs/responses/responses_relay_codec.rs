@@ -67,13 +67,11 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         error: V3ProviderError,
         provider_id: &str,
     ) -> super::relay_runtime_shared::V3RelayProviderFailure {
-        let transport_code = matches!(&error, V3ProviderError::ResponseBodyUnreadable { .. })
-            .then(|| crate::hooks::source_code_for_external_provider_error(&error));
-        let mut failure = super::relay_runtime_shared::provider_runtime_failure(error, provider_id);
-        if let Some(code) = transport_code {
-            failure.client_response["error"]["code"] = Value::String(code);
-        }
-        failure
+        // 传输失败形状仍归 Responses 原 owner：598/599 通道、typed attempt
+        // source 与「是否留给 Error05 策略投影」都由它决定，共享骨架只搬运。
+        relay_failure_from_responses_failure(
+            super::responses_relay_failures::provider_runtime_failure(error, provider_id, None),
+        )
     }
 
     fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
@@ -203,7 +201,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         provider_value: Value,
         provider_wire_protocol: V3HubProviderWireProtocol,
         _chat_request: &Value,
-        _transport_intent: V3HubTransportIntent,
+        transport_intent: V3HubTransportIntent,
         trace: &mut Vec<&'static str>,
         compatibility_profile: Option<&str>,
         retain_response_cipher: bool,
@@ -252,6 +250,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 source_provider_protocol: provider_wire_protocol,
                 namespace_registry,
                 provider_response_transport_intent: V3HubTransportIntent::Json,
+                client_transport_intent: transport_intent,
                 compatibility_profile,
                 opencode_zen_tcm_bridge: None,
                 restore_plan: refill.restore_plan.as_ref(),
@@ -305,7 +304,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         request_id: &'a str,
         chunks: Vec<Vec<u8>>,
         provider_wire_protocol: V3HubProviderWireProtocol,
-        _transport_intent: V3HubTransportIntent,
+        transport_intent: V3HubTransportIntent,
         compatibility_profile: Option<&'a str>,
         tool_thinking_enabled: bool,
         attempt_drop_context: &'a crate::projection_drop_log::V3ProjectionDropContext,
@@ -325,7 +324,22 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     &observation,
                 )
                 .await
-                .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
+                .map_err(|error| {
+                    match super::provider_response_stream_relay_failure(error, request_id, "", None)
+                    {
+                        Ok(failure) => {
+                            let code = failure.response_processing_code;
+                            V3RelayCoreError::BufferedResponseFailure(Box::new(
+                                super::relay_runtime_shared::V3RelayBufferedResponseFailure {
+                                    failure: relay_failure_from_responses_failure(failure),
+                                    response_processing_code: code,
+                                },
+                            ))
+                        }
+                        // 原 owner 无法分类时保留原始错误文本，不伪造失败形状。
+                        Err(error) => V3RelayCoreError::Target(error.to_string()),
+                    }
+                })?;
             let tool_thinking_turn_context = V3ToolThinkingTurnContext::default();
             let (mut finalized, facts) = run_json_response_hooks_with_invocation_source(
                 V3ResponsesRelayJsonResponseHookInput {
@@ -341,6 +355,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     provider_protocol: provider_wire_protocol,
                     source_provider_protocol: provider_wire_protocol,
                     namespace_registry: &entry.namespace_registry_for_response_hooks,
+                    // The provider really returned an SSE body; the client
+                    // transport intent is carried separately by the shared graph.
                     provider_response_transport_intent: V3HubTransportIntent::Sse,
                     compatibility_profile,
                     opencode_zen_tcm_bridge: None,
@@ -349,6 +365,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     retain_response_cipher: false,
                     tool_thinking_enabled,
                     tool_thinking_turn_context: &tool_thinking_turn_context,
+                    client_transport_intent: transport_intent,
                 },
                 V3HubInvocationSource::Client,
                 trace,
@@ -372,8 +389,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     fn buffered_sse_closeout_failure<'a>(
         error: V3RelayCoreError,
         _chunks: Vec<Vec<u8>>,
-        _request_id: &'a str,
-        _provider_id: &'a str,
+        request_id: &'a str,
+        provider_id: &'a str,
         _provider_wire_protocol: V3HubProviderWireProtocol,
     ) -> std::pin::Pin<
         Box<
@@ -387,21 +404,18 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         >,
     > {
         Box::pin(async move {
-            // 缓冲式 SSE 收口失败仍是 provider 响应体解码失败（provider 已经真实
-            // 返回了 200 + 事件流），按 Responses 既有语义投影为 typed internal
-            // 错误：保留真实 source stage，不伪装成请求构造失败。
-            // Provider 已真实返回 HTTP 200 与事件流，收口解码失败是本进程的
-            // typed internal 错误：交给骨架的 response-processing 通路投影，
-            // 不进入 provider 失败分类与 health。
-            let mut failure = super::relay_runtime_shared::provider_request_failure(
-                "V3ProviderResp14Raw",
-                "provider_response_event_codec_failure",
-                error.to_string(),
-            );
-            failure.status = 599;
-            (
-                failure,
-                Some(routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw),
+            // Provider 已真实返回 HTTP 200 与事件流；失败分类已由 Responses 原 owner
+            // 完成（SSE framing / event codec / projection 各自的既有 502 语义）。
+            // 这里只交付原 owner 的结论，不再二次判定。
+            if let V3RelayCoreError::BufferedResponseFailure(error) = error {
+                // The generic failure carries the protocol owner's projection; the
+                // selected provider identity is attached by the skeleton.
+                return (error.failure, error.response_processing_code);
+            }
+            super::relay_runtime_shared::provider_response_governance_failure(
+                error,
+                request_id,
+                provider_id,
             )
         })
     }
@@ -611,17 +625,28 @@ fn map_responses_core_error(error: V3ResponsesRelayRuntimeError) -> V3RelayCoreE
 /// client 投影，不重新分类）。
 fn relay_failure_from_responses_failure(
     failure: V3ResponsesRelayProviderFailure,
-    message: String,
 ) -> super::relay_runtime_shared::V3RelayProviderFailure {
-    let mut out = super::relay_runtime_shared::provider_request_failure(
-        failure.source_stage,
-        "provider_response_event_codec_failure",
-        message,
-    );
-    out.status = failure.status;
-    out.provider_status = failure.provider_status;
-    out.attempt_source = failure.attempt_source;
-    out
+    // 共享骨架只搬运 Responses 原 owner 已完成的失败判定；typed 字段逐项保留，
+    // 不能退回通用 `provider_request_failure` 形状。
+    super::relay_runtime_shared::V3RelayProviderFailure {
+        status: failure.status,
+        provider_status: failure.provider_status,
+        provider_body_read_failure: failure.provider_body_read_failure,
+        client_response: serde_json::json!({
+            "error": {
+                "code": failure.policy_error_type,
+                "message": failure.policy_error_message,
+            }
+        }),
+        source_stage: failure.source_stage,
+        attempt_source: failure.attempt_source,
+        terminal_projection: failure.terminal_projection,
+        terminal_disposition: failure.terminal_disposition,
+        error_operator_fault: failure.error_operator_fault,
+        failed_attempt_evidence: failure.failed_attempt_evidence,
+        error_type_fn: super::relay_runtime_shared::extract_error_code_style,
+        error_message_fn: super::relay_runtime_shared::extract_message_code_style,
+    }
 }
 
 fn relay_failure_as_responses_failure(

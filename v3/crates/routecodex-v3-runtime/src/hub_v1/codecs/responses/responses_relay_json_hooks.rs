@@ -13,6 +13,10 @@ pub(crate) struct V3ResponsesRelayJsonResponseHookInput<'a> {
     pub(crate) namespace_registry:
         &'a provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
     pub(crate) provider_response_transport_intent: V3HubTransportIntent,
+    /// Client-facing response projection. The provider source intent above stays
+    /// the real provider body kind; this field only selects the shared commit-time
+    /// client frame, so an SSE client never frames twice.
+    pub(crate) client_transport_intent: V3HubTransportIntent,
     pub(crate) compatibility_profile: Option<&'a str>,
     pub(crate) opencode_zen_tcm_bridge:
         Option<&'a provider_compat_core::opencode_zen_tcm::OpencodeZenTcmBridgeBinding>,
@@ -119,7 +123,11 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
     let facts_gov = std::sync::Arc::clone(&shared_facts);
 
     let client_payload = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01),
+        if input.client_transport_intent == V3HubTransportIntent::Sse {
+            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
+        } else {
+            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
+        },
         trace,
         move |compat| {
             let mut resp02 =

@@ -219,6 +219,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
             None,
             BTreeMap::new(),
             initial_relay_seeds,
+            false,
         )
         .await
     })
@@ -1210,6 +1211,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 restore_plan: restore_plan.as_ref(),
                                 custom_tool_function_binding: custom_tool_function_binding.as_ref(),
                                 provider_response_transport_intent: V3HubTransportIntent::Json,
+                                client_transport_intent: V3HubTransportIntent::Json,
                                 tool_thinking_enabled: request_tool_thinking_enabled,
                                 tool_thinking_turn_context: &request_tool_thinking_turn_context,
                                 compatibility_profile: selected
@@ -1504,6 +1506,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 restore_plan: restore_plan.as_ref(),
                                 custom_tool_function_binding: custom_tool_function_binding.as_ref(),
                                 provider_response_transport_intent: V3HubTransportIntent::Sse,
+                                client_transport_intent: client_response_transport_intent,
                                 tool_thinking_enabled: request_tool_thinking_enabled,
                                 tool_thinking_turn_context: &request_tool_thinking_turn_context,
                                 compatibility_profile: selected

@@ -262,6 +262,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
         initial_expanded,
         initial_request_local_excluded_candidates,
         initial_relay_seeds,
+        true,
     )
     .await
 }
@@ -281,6 +282,7 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
+    refill_enabled: bool,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
     let live_transport = V3LiveSnapResponsesTransport::with_default_transport();
     let snapshots = live_transport.snapshots();
@@ -301,6 +303,7 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 &provider_snapshots,
                 provider_health,
                 initial_relay_seeds,
+                refill_enabled,
             )
             .await
         }
@@ -313,6 +316,7 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 &provider_snapshots,
                 provider_health,
                 initial_relay_seeds,
+                refill_enabled,
             )
             .await
         }
@@ -366,6 +370,7 @@ async fn execute_v3_responses_relay_runtime_codec_loop<T>(
     provider_snapshots: &V3ResponsesRelayProviderSnapshotCapture,
     provider_health: &V3ResponsesRelayProviderHealthHandle,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
+    refill_enabled: bool,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError>
 where
     T: routecodex_v3_provider_responses::ResponsesTransport,
@@ -401,6 +406,7 @@ where
                 &input,
                 invocation_source,
             )),
+            refill_enabled,
         )
         .await
         .map_err(map_response_codec_core_error)?;
@@ -443,6 +449,11 @@ fn map_response_codec_core_error(
         }
         super::relay_runtime_core::V3RelayCoreError::ExecutionControlResponse(message) => {
             V3ResponsesRelayRuntimeError::ExecutionControlResponse(message)
+        }
+        super::relay_runtime_core::V3RelayCoreError::BufferedResponseFailure(error) => {
+            V3ResponsesRelayRuntimeError::Target(
+                super::relay_runtime_shared::provider_failure_message(&error.failure),
+            )
         }
         other => V3ResponsesRelayRuntimeError::Target(other.to_string()),
     }

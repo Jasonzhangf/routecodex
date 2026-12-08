@@ -221,6 +221,9 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             | V3RelayCoreError::ExecutionControlResponse(message) => {
                 V3GeminiRelayRuntimeError::Target(message)
             }
+            V3RelayCoreError::BufferedResponseFailure(error) => V3GeminiRelayRuntimeError::Target(
+                super::relay_runtime_shared::provider_failure_message(&error.failure),
+            ),
         })?;
     Ok(output)
 }

@@ -255,6 +255,11 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
                 | V3RelayCoreError::ExecutionControlResponse(message) => {
                     V3OpenAiChatRelayRuntimeError::Target(message)
                 }
+                V3RelayCoreError::BufferedResponseFailure(error) => {
+                    V3OpenAiChatRelayRuntimeError::Target(
+                        super::relay_runtime_shared::provider_failure_message(&error.failure),
+                    )
+                }
             };
             if failure_events.is_empty() {
                 source

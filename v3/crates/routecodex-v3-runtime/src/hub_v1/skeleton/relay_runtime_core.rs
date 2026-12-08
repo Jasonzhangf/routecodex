@@ -2228,6 +2228,10 @@ where
                 );
                 observability.provider_status = Some(provider_status);
                 observability.response_status = Some("completed".to_string());
+                // Attempt display counts the selected candidate round plus the
+                // failures already recorded for this request; it never adds a send.
+                observability.attempts =
+                    Some(selected.attempts.saturating_add(failure_events.len()));
                 observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
                 observability.usage = extract_v3_runtime_usage_summary(&client_response);
                 observability.timing =
@@ -2303,7 +2307,12 @@ where
                     ));
                 }
                 if let Some(error) = chunk_error {
-                    let failure = provider_runtime_failure(error, &selected_target_provider_id);
+                    // 上游响应头已真实到达：真实状态与内部失败通道分开保留，
+                    // 失败形状归协议 codec 原 owner（Responses 保持自己的
+                    // 598/599 语义，不用通用预投影改写）。
+                    let mut failure =
+                        C::provider_transport_failure(error, &selected_target_provider_id);
+                    failure.provider_status = Some(provider_status);
                     let terminal_failure = active_failure!(
                         &failure_context,
                         selected,
@@ -2449,11 +2458,47 @@ where
                     },
                 );
                 observability.provider_status = Some(provider_status);
-                observability.response_status = Some("completed".to_string());
-                observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
-                observability.usage = extract_v3_runtime_usage_summary(&client_response);
+                // Attempt display counts the selected candidate round plus the
+                // failures already recorded for this request; it never adds a send.
+                observability.attempts =
+                    Some(selected.attempts.saturating_add(failure_events.len()));
+                // A buffered provider SSE closeout may report usage only in the
+                // typed observation (for example cached tokens without any
+                // provider finish reason). The client body stays authoritative;
+                // the side-channel is only a fallback, and absence stays absence.
+                let observation_snapshot = stream_observation.snapshot().ok();
+                // The finalized Hub semantics own the lifecycle status; a framed
+                // client body carries none, so the typed observation supplies it.
+                observability.response_status = client_response
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|status| !status.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        observation_snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.response_status.clone())
+                    })
+                    .or_else(|| Some("completed".to_string()));
+                observability.finish_reason = read_v3_runtime_finish_reason(&client_response)
+                    .or_else(|| {
+                        observation_snapshot
+                            .as_ref()
+                            .and_then(|snapshot| snapshot.finish_reason.clone())
+                    });
+                observability.usage = extract_v3_runtime_usage_summary(&client_response)
+                    .or_else(|| observation_snapshot.and_then(|snapshot| snapshot.usage));
                 observability.timing =
                     runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
+                // The closeout observation is the SSE client's typed side-channel,
+                // so its terminal timing must match the published observability.
+                if let Some(timing) = observability.timing {
+                    if let Err(error) = stream_observation.record_timing(timing) {
+                        eprintln!(
+                            "[runtime-timing] non-fatal stream_observation warning req={request_id}: {error}"
+                        );
+                    }
+                }
                 if let Some(pending) = route_policy_pending.as_ref() {
                     if let Err(error) = pending.commit::<String>() {
                         eprintln!(
@@ -2477,10 +2522,12 @@ where
                         provider_response: provider_response_snapshot,
                     },
                 );
+                // Only a client SSE projection owns the closeout observation; a
+                // JSON client must not leave a server-side SSE finalizer pending.
                 return Ok(C::finalize_buffered_output(
                     output,
                     framed_stream,
-                    Some(stream_observation),
+                    (transport_intent == V3HubTransportIntent::Sse).then_some(stream_observation),
                 ));
             }
             V3ProviderResponseBody::Sse(stream) => {
@@ -3180,6 +3227,8 @@ where
 
 /// 带入口载体的续杯入口：协议入口把自己的 seed 事实（身份头、请求用途、路由
 /// 策略、图像历史）一次性交给骨架，骨架只搬运。既有入口保持原签名不变。
+/// `refill_enabled`：该入口在基线上是否参与 Chat Process 续杯。只有真正含续杯
+/// 循环的入口传 true；单次执行入口必须传 false，否则会多发一次 Provider 请求。
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_entry<C, T>(
     manifest: &V3Config05ManifestPublished,
@@ -3196,6 +3245,7 @@ pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_entry<
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     entry: Option<V3RelayProtocolEntry>,
+    refill_enabled: bool,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
     (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
@@ -3219,6 +3269,7 @@ where
         initial_handoff,
         active_keys,
         entry,
+        refill_enabled,
     )
     .await
 }
@@ -3261,6 +3312,7 @@ where
         initial_handoff,
         active_keys,
         None,
+        true,
     )
     .await
 }
@@ -3281,6 +3333,7 @@ async fn execute_v3_relay_runtime_refill_loop<C, T>(
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     entry: Option<V3RelayProtocolEntry>,
+    refill_enabled: bool,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
     (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
@@ -3352,13 +3405,17 @@ where
             );
             return Ok((output, failure_events));
         };
-        let disposition = super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-            round.facts.has_tool_calls,
-            round.facts.has_source_summary,
-            round.response_completed,
-            carrier.request_execution_control.refill_used(),
-            max_refills,
-        );
+        let disposition = if refill_enabled {
+            super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
+                round.facts.has_tool_calls,
+                round.facts.has_source_summary,
+                round.response_completed,
+                carrier.request_execution_control.refill_used(),
+                max_refills,
+            )
+        } else {
+            super::common::V3ChatProcessRefillDisposition::Deliver
+        };
         let mut continued = false;
         if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
             if let Ok(next_payload) =

@@ -41,14 +41,25 @@ use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// A buffered response failure already classified by its protocol owner.
+#[derive(Debug, Clone)]
+pub struct V3RelayBufferedResponseFailure {
+    pub failure: V3RelayProviderFailure,
+    pub response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
+}
+
 /// 骨架内部错误（协议入口负责映射到自身错误类型）。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum V3RelayCoreError {
     StaticRegistry(String),
     EndpointPath(String),
     Target(String),
     ResponseGovernance(super::V3HubRelayResponseError),
     ExecutionControlResponse(String),
+    /// Buffered response failure already classified by the protocol's own failure
+    /// owner. The skeleton only carries and delivers it; the payload stays boxed so
+    /// every relay `Result` keeps its original stack footprint.
+    BufferedResponseFailure(Box<V3RelayBufferedResponseFailure>),
 }
 
 impl fmt::Display for V3RelayCoreError {
@@ -60,6 +71,9 @@ impl fmt::Display for V3RelayCoreError {
             V3RelayCoreError::ResponseGovernance(error) => error.fmt(f),
             V3RelayCoreError::ExecutionControlResponse(message) => {
                 write!(f, "execution control response: {message}")
+            }
+            V3RelayCoreError::BufferedResponseFailure(error) => {
+                write!(f, "{}", provider_failure_message(&error.failure))
             }
         }
     }
@@ -384,15 +398,12 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         .terminal_projection
         .as_ref()
         .map(|projection| projection.diagnostic_source.clone());
-    let active_source = if active_keys.is_some() && episode.is_some() {
-        terminal_source
-            .clone()
-            .or_else(|| failure.attempt_source.clone())
-    } else if response_processing_code.is_some() {
-        failure.attempt_source.clone()
-    } else {
-        None
-    };
+    // 协议 owner 已产出的 typed attempt source（如 Responses 的 598/599
+    // internal transport）必须原样进入策略：它是唯一能区分「请求通道失败」
+    // 「响应通道失败」与真实 provider HTTP 错误的证据，不能按 stage 重建。
+    let active_source = terminal_source
+        .clone()
+        .or_else(|| failure.attempt_source.clone());
     let mut result = match crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
         context,
         selected.clone(),

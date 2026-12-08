@@ -380,6 +380,9 @@ fn map_anthropic_relay_core_error(error: V3RelayCoreError) -> V3AnthropicRelayRu
         V3RelayCoreError::ExecutionControlResponse(message) => {
             V3AnthropicRelayRuntimeError::ExecutionControlResponse(message)
         }
+        V3RelayCoreError::BufferedResponseFailure(error) => V3AnthropicRelayRuntimeError::Target(
+            super::relay_runtime_shared::provider_failure_message(&error.failure),
+        ),
     }
 }
 
