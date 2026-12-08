@@ -51,3 +51,18 @@ fn unselected_profile_preserves_complete_native_item() {
     assert_eq!(result.payload, expected);
     assert!(drops.is_empty());
 }
+
+#[test]
+fn xingchiapi_profile_strips_top_level_routecodex_chat_extension() {
+    let mut request = input("responses:xingchiapi-agent-message");
+    request.payload["routecodex_chat_extension"] = json!({
+        "anthropic_request": {
+            "system": [{"type": "text", "cache_control": {"type": "ephemeral"}}]
+        }
+    });
+    let (result, drops) = run_req_outbound_stage3_compat_with_drops(request).unwrap();
+    assert!(result.payload.get("routecodex_chat_extension").is_none());
+    assert!(drops
+        .iter()
+        .any(|path| path == "$.routecodex_chat_extension"));
+}
