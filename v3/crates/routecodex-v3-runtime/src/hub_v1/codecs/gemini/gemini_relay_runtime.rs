@@ -135,20 +135,6 @@ pub async fn execute_v3_gemini_relay_runtime_with_default_transport(
     execute_v3_gemini_relay_runtime(manifest, input, &ReqwestResponsesTransport::default()).await
 }
 
-pub async fn execute_v3_gemini_relay_runtime_with_default_transport_provider_health(
-    manifest: &V3Config05ManifestPublished,
-    input: V3GeminiRelayRuntimeInput,
-    provider_health: V3ProviderFailureRuntimeHealth,
-) -> Result<V3GeminiRelayRuntimeOutput, V3GeminiRelayRuntimeError> {
-    execute_v3_gemini_relay_runtime_with_provider_health(
-        manifest,
-        input,
-        &ReqwestResponsesTransport::default(),
-        provider_health,
-    )
-    .await
-}
-
 pub async fn execute_v3_gemini_relay_runtime_with_default_transport_provider_health_and_handoff(
     manifest: &V3Config05ManifestPublished,
     input: V3GeminiRelayRuntimeInput,

@@ -3,8 +3,8 @@ summary: "Controlled OpenAI Chat /v1/chat/completions Relay through the sole Hub
 owner_feature_id: v3.openai_chat_relay_runtime_integration
 entrypoint:
   node_id: V3OpenAiChatRelayRuntimeInput
-  symbol: execute_v3_openai_chat_completions_request
-  source: v3/crates/routecodex-v3-server/src/executors.rs
+  symbol: execute_v3_openai_chat_relay_runtime_with_active_keys
+  source: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
 return_path:
   node_id: V3ServerRespOutbound06ClientFrame
   symbol: openai_chat_relay_output_response
