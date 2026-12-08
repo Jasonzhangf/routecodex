@@ -197,6 +197,7 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
                 "operation_runner_capture_client_json_failed",
                 error.to_string(),
                 Some(598),
+                None,
             );
             let _ = send_responses_websocket_error_sdk_result(socket, result).await;
             return Err(());

@@ -89,6 +89,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                         "request_execution_control_failed",
                         error.to_string(),
                         Some(598),
+                        None,
                     ),
                     None,
                 )
@@ -193,6 +194,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                         "provider_transport_handoff_scope_incomplete",
                         message,
                         Some(598),
+                        None,
                     ),
                     None,
                 );
@@ -216,6 +218,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                     "provider_transport_handoff_scope_incomplete",
                     message,
                     Some(598),
+                    None,
                 ),
                 None,
             );
@@ -234,6 +237,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                     "operation_runner_capture_client_json_failed",
                     error.to_string(),
                     Some(598),
+                    None,
                 ),
                 None,
             );
