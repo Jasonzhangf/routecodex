@@ -5,13 +5,11 @@
 //! 所有协议独有处理仍调用各自原 owner，本文件不重新实现任何业务判定，也不接管
 //! provider 失败投影语义（仍归 Responses 原 owner / 0007）。
 
+use super::relay_runtime_core::{V3RelayProtocolCodec, V3RelayProtocolEntry, V3RelayRefillCarrier};
 use super::responses_relay_json_hooks::{
     run_json_response_hooks_with_invocation_source, V3ResponsesRelayJsonResponseHookInput,
 };
 use super::*;
-use super::relay_runtime_core::{
-    V3RelayProtocolCodec, V3RelayProtocolEntry, V3RelayRefillCarrier,
-};
 
 /// Responses 的 relay codec。零尺寸：状态全部由骨架持有。
 pub(crate) struct V3ResponsesRelayCodec;
@@ -43,11 +41,13 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     }
 
     fn request_hook_profile(
-        _manifest: &V3Config05ManifestPublished,
-        _server_id: &str,
+        manifest: &V3Config05ManifestPublished,
+        server_id: &str,
         _payload: &Value,
     ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        Ok(V3HubRequestHookProfile::disabled())
+        Ok(super::responses_relay_request_hook_profile(
+            manifest, server_id,
+        ))
     }
 
     fn provider_http_failure(
@@ -57,6 +57,23 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     ) -> super::relay_runtime_shared::V3RelayProviderFailure {
         // 错误 body 形状由 Responses 原 owner 解码，骨架共享构造只消费通用字段。
         crate::hub_v1::relay_runtime_shared::provider_http_failure(status, body, provider_id)
+    }
+
+    /// Responses 的 body-read 失败（HTTP 200 + 截断响应体）保留原 owner 的
+    /// transport 类别码：共享骨架只给出通用 `provider_error`，会让这类真实
+    /// 传输失败落进 provider health 冷却，而基线语义是按请求局部失败处理。
+    /// 只改这一处类别码；status、terminal disposition 与其它 typed 字段原样保留。
+    fn provider_transport_failure(
+        error: V3ProviderError,
+        provider_id: &str,
+    ) -> super::relay_runtime_shared::V3RelayProviderFailure {
+        let transport_code = matches!(&error, V3ProviderError::ResponseBodyUnreadable { .. })
+            .then(|| crate::hooks::source_code_for_external_provider_error(&error));
+        let mut failure = super::relay_runtime_shared::provider_runtime_failure(error, provider_id);
+        if let Some(code) = transport_code {
+            failure.client_response["error"]["code"] = Value::String(code);
+        }
+        failure
     }
 
     fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
@@ -101,14 +118,13 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         ];
         // 候选键计算沿用 Responses 原 owner；失败不应吞掉整条 handoff，
         // 因此退化为空键集并保留真实 handoff 交付。
-        let protocol_candidate_keys =
-            crate::kernel::protocol_candidate_keys_for_decision_mode(
-                expanded,
-                "responses",
-                &["relay".to_string(), "direct".to_string()],
-                protocol_decision.mode,
-            )
-            .unwrap_or_default();
+        let protocol_candidate_keys = crate::kernel::protocol_candidate_keys_for_decision_mode(
+            expanded,
+            "responses",
+            &["relay".to_string(), "direct".to_string()],
+            protocol_decision.mode,
+        )
+        .unwrap_or_default();
         Some(V3ResponsesRelayRuntimeOutput {
             status: 200,
             terminal_disposition: None,
@@ -143,7 +159,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     "V3Execution11ProtocolDecision",
                 ],
                 provider_failure_events: Vec::new(),
-                observability_accumulator: crate::runtime_timing::V3RuntimeObservabilityAccumulator::start(),
+                observability_accumulator:
+                    crate::runtime_timing::V3RuntimeObservabilityAccumulator::start(),
                 request_execution_control: request_execution_control.clone(),
             }),
             request_execution_control: Some(request_execution_control.clone()),
@@ -166,28 +183,25 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         refill: &mut V3RelayRefillCarrier,
     ) -> Result<Value, V3RelayCoreError> {
         let entry = refill.entry.clone().unwrap_or_default();
-        let semantic_body = entry
-            .provider_semantic_body
-            .clone()
-            .unwrap_or(Value::Null);
+        let semantic_body = entry.provider_semantic_body.clone().unwrap_or(Value::Null);
         // Anthropic wire 的 provider 响应先逆投影为 Responses 形状，再走同一治理。
         let (hook_value, hook_protocol) = if provider_wire_protocol
             == V3HubProviderWireProtocol::Anthropic
         {
             // Anthropic provider 响应逆投影需要请求侧上下文（metadata /
             // 自定义工具身份等），与会话内其它 Anthropic 响应共用同一构造入口。
-            let projection_context = V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&semantic_body)
-                .map_err(|error| {
-                    V3RelayCoreError::Target(format!("provider_response_error: {error}"))
-                })?;
-            let converted =
-                super::project_v3_anthropic_message_as_responses_response_with_context(
-                    &provider_value,
-                    &projection_context.with_native_search_blocks(),
-                )
-                .map_err(|error| {
-                    V3RelayCoreError::Target(format!("provider_response_error: {error}"))
-                })?;
+            let projection_context =
+                V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&semantic_body)
+                    .map_err(|error| {
+                        V3RelayCoreError::Target(format!("provider_response_error: {error}"))
+                    })?;
+            let converted = super::project_v3_anthropic_message_as_responses_response_with_context(
+                &provider_value,
+                &projection_context.with_native_search_blocks(),
+            )
+            .map_err(|error| {
+                V3RelayCoreError::Target(format!("provider_response_error: {error}"))
+            })?;
             (converted, V3HubProviderWireProtocol::Responses)
         } else {
             (provider_value, provider_wire_protocol)
@@ -270,20 +284,18 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     ) -> super::relay_runtime_core::V3RelayBufferedSseFuture<'a> {
         Box::pin(async move {
             let entry = refill.entry.clone().unwrap_or_default();
-            let semantic_body = entry
-                .provider_semantic_body
-                .clone()
-                .unwrap_or(Value::Null);
+            let semantic_body = entry.provider_semantic_body.clone().unwrap_or(Value::Null);
             let observation = V3RuntimeStreamObservation::default()
                 .with_projection_drop_context(attempt_drop_context.clone());
-            let provider_value = super::materialize_v3_provider_sse_as_canonical_response_with_observation(
-                V3HubEntryProtocol::Responses,
-                provider_wire_protocol,
-                crate::hub_v1::relay_runtime_core::buffered_sse_chunks_stream(chunks),
-                &observation,
-            )
-            .await
-            .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
+            let provider_value =
+                super::materialize_v3_provider_sse_as_canonical_response_with_observation(
+                    V3HubEntryProtocol::Responses,
+                    provider_wire_protocol,
+                    crate::hub_v1::relay_runtime_core::buffered_sse_chunks_stream(chunks),
+                    &observation,
+                )
+                .await
+                .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
             let tool_thinking_turn_context = V3ToolThinkingTurnContext::default();
             let (mut finalized, facts) = run_json_response_hooks_with_invocation_source(
                 V3ResponsesRelayJsonResponseHookInput {
@@ -292,9 +304,9 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     provider_value: &provider_value,
                     provider_semantic_body: &semantic_body,
                     manifest: entry
-                    .manifest_for_response_hooks
-                    .as_ref()
-                    .expect("Relay entry must carry the manifest for Responses response hooks"),
+                        .manifest_for_response_hooks
+                        .as_ref()
+                        .expect("Relay entry must carry the manifest for Responses response hooks"),
                     server_id: &entry.server_id_for_response_hooks,
                     provider_protocol: provider_wire_protocol,
                     source_provider_protocol: provider_wire_protocol,
@@ -368,7 +380,13 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         client_response: Value,
         transport_intent: V3HubTransportIntent,
         attempt_budget: &crate::nodes::V3AttemptBudget,
-    ) -> Result<(Value, Option<super::relay_runtime_shared::V3RelayCommittedSseStream>), V3RelayCoreError> {
+    ) -> Result<
+        (
+            Value,
+            Option<super::relay_runtime_shared::V3RelayCommittedSseStream>,
+        ),
+        V3RelayCoreError,
+    > {
         if transport_intent == V3HubTransportIntent::Sse {
             super::responses_relay_runtime::build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05_with_budget(
                 client_response,
@@ -456,15 +474,22 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             return;
         }
         let entry_observability = selected.map(|selected| {
-            super::relay_runtime_shared::build_v3_relay_observability(
-                "responses",
-                selected,
-                "json",
-            )
+            super::relay_runtime_shared::build_v3_relay_observability("responses", selected, "json")
         });
         let observability = output
             .observability
-            .get_or_insert_with(|| entry_observability.unwrap_or_default());
+            .get_or_insert_with(V3RuntimeObservability::default);
+        // 失败出口只认骨架每轮已选定的身份：已存在的 provider_id 说明上游已经
+        // 记下真实身份，不再覆盖；provider status / 事件 / 计时 / 健康结论保持原值。
+        if observability.provider_id.is_none() {
+            if let Some(entry_observability) = entry_observability {
+                observability.provider_id = entry_observability.provider_id;
+                observability.provider_key = entry_observability.provider_key;
+                // 尝试次数同样是选中目标上的事实；失败出口没有自己的计数来源，
+                // 缺席时沿用同一身份投影，不覆盖已写入的真实计数。
+                observability.attempts = entry_observability.attempts;
+            }
+        }
         if observability.provider_failure_events.is_empty() {
             observability.provider_failure_events = provider_failure_events.to_vec();
         }
@@ -512,7 +537,11 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 );
             }
         }
-        super::relay_runtime_shared::provider_response_governance_failure(error, request_id, provider_id)
+        super::relay_runtime_shared::provider_response_governance_failure(
+            error,
+            request_id,
+            provider_id,
+        )
     }
 
     fn finalize_attempt(

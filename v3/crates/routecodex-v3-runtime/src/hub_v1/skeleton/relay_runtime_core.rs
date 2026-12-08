@@ -520,9 +520,8 @@ pub(crate) struct V3RelayProtocolEntry {
     pub(crate) namespace_registry_for_response_hooks:
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
     /// 本轮已选定目标（失败出口的 observability 由它派生，骨架每轮刷新）。
-    pub(crate) selected_for_observability: Option<
-        routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    >,
+    pub(crate) selected_for_observability:
+        Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
 }
 
 impl Default for V3RelayProtocolEntry {
@@ -1005,6 +1004,13 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     fn provider_http_failure(status: u16, body: &[u8], provider_id: &str)
         -> V3RelayProviderFailure;
 
+    fn provider_transport_failure(
+        error: V3ProviderError,
+        provider_id: &str,
+    ) -> V3RelayProviderFailure {
+        provider_runtime_failure(error, provider_id)
+    }
+
     /// 从 endpoint path 提取 model。
     fn model_from_endpoint_path(endpoint_path: &str) -> Result<String, V3RelayCoreError>;
     /// 校验客户端输入 payload。
@@ -1344,6 +1350,10 @@ where
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
+    // 每轮执行入口先清空上一轮的选中身份：本轮没有选中目标时不得沿用旧身份。
+    if let Some(entry) = refill.entry.as_mut() {
+        entry.selected_for_observability = None;
+    }
     // 统一 relay timing：internal = RouteCodex 处理，external = provider 等待；
     // 只写入 typed observability，不进入 payload。
     let (runtime_timing, failed_candidates, request_local_busy_candidates, mut retry_selected) =
@@ -1517,11 +1527,8 @@ where
         entry.manifest_for_response_hooks = Some(manifest.clone());
         entry.server_id_for_response_hooks = server_id.to_string();
         entry.session_id_for_response_hooks = failure_session_scope.session_id().to_string();
-        entry.compact_generation = C::compaction_generation(
-            &provider_health,
-            &failure_session_scope,
-            &request_outcome,
-        )?;
+        entry.compact_generation =
+            C::compaction_generation(&provider_health, &failure_session_scope, &request_outcome)?;
     }
     let req04 = request_outcome.into_governed();
     let mut req05 = build_v3_hub_req_execution_05_from_v3_hub_req_chat_process_04(
@@ -1615,6 +1622,11 @@ where
                 }
             }
         };
+        // 每轮选定目标即登记：失败出口必须能表示本轮选中的身份，而不是等出站图
+        // 成功之后才记录。无选中目标时保持 None。
+        if let Some(entry) = refill.entry.as_mut() {
+            entry.selected_for_observability = Some(selected.clone());
+        }
         if active_episode.as_ref().map(|episode| &episode.selection)
             != selected.active_selection.as_ref()
         {
@@ -1773,7 +1785,6 @@ where
         // 响应侧 hook 需要的 namespace registry 只在出站图之后可得，就地补齐载体。
         if let Some(entry) = refill.entry.as_mut() {
             entry.namespace_registry_for_response_hooks = namespace_registry.clone();
-            entry.selected_for_observability = Some(selected.clone());
         }
         let transport_request = outbound_graph.transport_request;
         // 协议入口契约（身份头 / transport intent）只由 codec 声明一次。
@@ -1915,8 +1926,7 @@ where
         } else {
             attempt_budget.transport_attempts()
         };
-        if let Err(error) = &transport_result {
-        }
+        if let Err(error) = &transport_result {}
         let provider_raw = match transport_result {
             Ok(raw) => raw,
             Err(V3ProviderError::HttpStatus { response }) => {
@@ -1981,7 +1991,8 @@ where
                         Some(provider_request_snapshot.value()),
                         &error,
                     );
-                let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
+                let mut failure =
+                    C::provider_transport_failure(error, &selected_target_provider_id);
                 failure.failed_attempt_evidence = failed_attempt_evidence;
                 runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
                 if let Some(failure) = active_failure!(
@@ -3307,7 +3318,10 @@ where
             C::attach_failure_observability(
                 &mut output,
                 &failure_events,
-                carrier.entry.as_ref().and_then(|entry| entry.selected_for_observability.as_ref()),
+                carrier
+                    .entry
+                    .as_ref()
+                    .and_then(|entry| entry.selected_for_observability.as_ref()),
             );
             return Ok((output, failure_events));
         };

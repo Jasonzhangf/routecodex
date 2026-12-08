@@ -37,21 +37,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "responses_openai_chat_conversion.rs"]
 mod responses_openai_chat_conversion;
+#[path = "responses_relay_codec.rs"]
+mod responses_relay_codec;
 #[path = "responses_relay_dry_run.rs"]
 mod responses_relay_dry_run;
 #[path = "../../responses_relay_failures.rs"]
 mod responses_relay_failures;
-#[path = "responses_relay_codec.rs"]
-mod responses_relay_codec;
 #[path = "responses_relay_json_hooks.rs"]
 mod responses_relay_json_hooks;
 #[path = "responses_relay_runtime_inner.rs"]
 mod responses_relay_runtime_inner;
 #[path = "responses_relay_types.rs"]
 mod responses_relay_types;
-use responses_relay_runtime_inner::{
-    execute_v3_responses_relay_runtime_inner,
-};
+use responses_relay_runtime_inner::execute_v3_responses_relay_runtime_inner;
 pub use responses_relay_types::*;
 // Provider health store 保持 opaque：health handle 归 Provider runtime boundary
 //（worker 拆分时误入 types.rs，由 module-boundaries gate 强制移回）。
@@ -442,6 +440,9 @@ fn map_response_codec_core_error(
     match error {
         super::relay_runtime_core::V3RelayCoreError::ResponseGovernance(governance) => {
             V3ResponsesRelayRuntimeError::Response(governance)
+        }
+        super::relay_runtime_core::V3RelayCoreError::ExecutionControlResponse(message) => {
+            V3ResponsesRelayRuntimeError::ExecutionControlResponse(message)
         }
         other => V3ResponsesRelayRuntimeError::Target(other.to_string()),
     }
