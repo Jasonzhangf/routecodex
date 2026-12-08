@@ -552,12 +552,18 @@ async fn send_sse(
 /// data event, so all legal line terminators are split here; otherwise a
 /// CR-delimited body could hide a frame from the count. `[DONE]` and empty
 /// payloads are not data events.
-/// Data payloads of the SSE events the client can actually receive.
+/// Data payloads of every SSE event the client receives.
 ///
-/// An SSE event is dispatched only when its block is closed by a blank line.
-/// A trailing `data:` line without that terminator stays buffered and never
-/// reaches the client, so counting raw `data:` lines would let a body the
-/// client cannot consume satisfy a "one frame" assertion.
+/// An event is dispatched only when its block is closed by a blank line, so a
+/// trailing `data:` line without that terminator stays buffered and is not an
+/// event the client can consume. Every dispatched event is counted here —
+/// `[DONE]`, non-JSON and multi-line payloads included — because filtering at
+/// this layer would let an extra frame escape a "exactly one frame" assertion.
+/// Only `sse_events` narrows to JSON business events.
+///
+/// Per the SSE spec a block whose data buffer is still empty dispatches no
+/// event, so a lone `data:` line adds nothing; an empty data line inside a
+/// block is kept and joined like any other.
 fn sse_data_payloads(text: &str) -> Vec<String> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let mut lines: Vec<&str> = normalized.split('\n').collect();
@@ -568,19 +574,20 @@ fn sse_data_payloads(text: &str) -> Vec<String> {
     }
     let mut dispatched = Vec::new();
     let mut data: Vec<&str> = Vec::new();
+    let mut saw_data_line = false;
     for line in lines {
         if line.is_empty() {
-            if !data.is_empty() {
-                dispatched.push(data.join("\n"));
+            if saw_data_line {
+                let payload = data.join("\n");
+                dispatched.push(payload);
                 data.clear();
+                saw_data_line = false;
             }
             continue;
         }
         if let Some(payload) = line.strip_prefix("data:") {
-            let payload = payload.strip_prefix(' ').unwrap_or(payload);
-            if !payload.is_empty() && payload != "[DONE]" {
-                data.push(payload);
-            }
+            data.push(payload.strip_prefix(' ').unwrap_or(payload));
+            saw_data_line = true;
         }
     }
     dispatched
@@ -594,13 +601,15 @@ fn sse_events(text: &str) -> Vec<Value> {
 }
 
 /// Every legal SSE data form must count as one event each: the optional space
-/// after `data:`, and CRLF, LF and bare CR line terminators. The frame-count
-/// assertions above would otherwise pass while an extra frame used a form this
-/// parser skipped.
+/// after `data:`, and CRLF, LF and bare CR line terminators. Every dispatched
+/// event is counted, including `[DONE]`; only the JSON view filters.
 #[test]
 fn sse_data_payloads_counts_every_legal_data_form() {
     let lf = "data: {\"a\":1}\n\ndata:{\"b\":2}\n\ndata: [DONE]\n\n: keepalive\n";
-    assert_eq!(sse_data_payloads(lf), vec!["{\"a\":1}", "{\"b\":2}"]);
+    assert_eq!(
+        sse_data_payloads(lf),
+        vec!["{\"a\":1}", "{\"b\":2}", "[DONE]"]
+    );
     assert_eq!(sse_events(lf).len(), 2);
 
     let crlf = "data: {\"a\":1}\r\n\r\ndata:{\"b\":2}\r\n\r\n";
@@ -610,6 +619,33 @@ fn sse_data_payloads_counts_every_legal_data_form() {
     // two frames into one and let a second frame escape the count.
     let cr = ": keepalive\rdata:{\"a\":1}\r\rdata:{\"b\":2}\r\r";
     assert_eq!(sse_data_payloads(cr), vec!["{\"a\":1}", "{\"b\":2}"]);
+}
+
+/// The counter must not drop a dispatched event just because its payload is
+/// empty or a sentinel: an extra `[DONE]`, an extra empty `data:` event and a
+/// multi-field block that contains an empty field are all events the client
+/// receives, so they must reach the frame count.
+#[test]
+fn sse_data_payloads_counts_sentinels_and_empty_fields() {
+    let sentinel = "data: {\"a\":1}\n\ndata: [DONE]\n\ndata: {\"b\":2}\n\n";
+    assert_eq!(
+        sse_data_payloads(sentinel),
+        vec!["{\"a\":1}", "[DONE]", "{\"b\":2}"]
+    );
+
+    let non_json = "data: {\"a\":1}\n\ndata: [DONE]\n\ndata: [DONE]\n\n";
+    assert_eq!(
+        sse_data_payloads(non_json),
+        vec!["{\"a\":1}", "[DONE]", "[DONE]"]
+    );
+
+    // An empty data line joins as an empty field: the block still dispatches
+    // one event, and the joined payload keeps both fields.
+    assert_eq!(
+        sse_data_payloads("data: {\"a\":1}\ndata:\n\n"),
+        vec!["{\"a\":1}\n"]
+    );
+    assert_eq!(sse_data_payloads("data:\n\n"), vec![""]);
 }
 
 /// Negative witness for the frame counter: an SSE event reaches the client only
