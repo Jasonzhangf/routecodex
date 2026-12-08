@@ -278,7 +278,7 @@ pub(super) fn websocket_sse_stream(
             if state.emit_done {
                 state.emit_done = false;
                 state.finished = true;
-                return Some((Ok(Bytes::from_static(b"data: [DONE]\n\n")), state));
+                return Some((Ok(provider_sse_frame(&[("data", "[DONE]")]).into()), state));
             }
             if state.finished {
                 return None;
@@ -582,7 +582,28 @@ fn websocket_event_to_sse(
 ) -> Result<Vec<u8>, V3ProviderError> {
     let data = serde_json::to_string(event)
         .map_err(|error| websocket_protocol_error(request_id, provider_id, error))?;
-    Ok(format!("event: {event_type}\ndata: {data}\n\n").into_bytes())
+    // `event` 字段原样保留（含空事件名，编码器仍写出 `event:` 行），
+    // 收敛编码 owner 不得改变任何 provider 帧字节。
+    Ok(provider_sse_frame(&[
+        ("event", event_type),
+        ("data", &data),
+    ]))
+}
+
+/// provider 入站帧的字段级编码：字段名与值在此选定，`name: value` 与帧分隔
+/// 由 routecodex-v3-sse 的字段编码器产出，本适配器不拼写 SSE 语法。
+fn provider_sse_frame(fields: &[(&str, &str)]) -> Vec<u8> {
+    let fields = fields
+        .iter()
+        .map(|(name, value)| SseField::NamedSeparated {
+            name: (*name).to_owned(),
+            value: (*value).to_owned(),
+        })
+        .collect();
+    let frame = build_sse_transport_in_02_from_fields(fields)
+        .and_then(build_sse_transport_in_03_from_sse_transport_in_02)
+        .expect("field-built frames carry no raw provenance and are already validated");
+    build_sse_transport_out_04_from_sse_transport_in_03(&frame).into_bytes()
 }
 
 pub(super) fn websocket_transport_error(

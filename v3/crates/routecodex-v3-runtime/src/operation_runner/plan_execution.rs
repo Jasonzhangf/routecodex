@@ -7,8 +7,7 @@ use crate::provider_failure_runtime_policy::{
 };
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
-    build_v3_error_01_source_raised, V3Error01SourceRaised, V3ErrorSourceKind,
-    V3ProviderFailureSessionScope,
+    V3Error01SourceRaised, V3ErrorSourceKind, V3ProviderFailureSessionScope,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionContext, V3ActiveKeySelectionState, V3Target09CandidateSetExpanded,
@@ -591,12 +590,16 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
 }
 
 fn plan_execution_operator_error(message: impl Into<String>) -> V3PlanExecutionStop {
-    V3PlanExecutionStop::Failed(build_v3_error_01_source_raised(
+    match raise_v3_source_via_err01(
         V3ErrorSourceKind::RuntimeFailure,
         "V3OperationRunnerPlanExecution",
         "plan_execution_operator_failed",
         message,
-    ))
+        V3Err01SourceInput::Plain,
+    ) {
+        Ok((_, source)) => V3PlanExecutionStop::Failed(source),
+        Err(fault) => V3PlanExecutionStop::OperatorFault(fault),
+    }
 }
 
 pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecutionStop>>(
