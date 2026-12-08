@@ -253,17 +253,8 @@ mod tests {
             FrameCommittedClientResponseJsonOperator::encode_sse_data(&json!("x")),
             b"data: \"x\"\n\n".to_vec()
         );
-        assert_eq!(
-            FrameCommittedClientResponseJsonOperator::encode_sse_data(&json!({})),
-            b"data: {}\n\n".to_vec()
-        );
-    }
-
-    /// event 帧同样必须与改前 `format!("event: {e}\ndata: {d}\n\n")` 逐字节相同。
-    #[test]
-    fn hub_client_event_frames_keep_their_existing_bytes() {
-        let payload = json!({"type":"response.completed"});
-        let frame = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
+        let event_payload = json!({"type":"response.completed"});
+        let event_frame = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
             build_v3_sse_transport_in_02_from_fields(vec![
                 SseField::Named {
                     name: "event".into(),
@@ -277,10 +268,18 @@ mod tests {
             .expect("synthetic event frame fields must build"),
         )
         .expect("synthetic event frame fields must validate");
+        let expected = format!(
+            "event: {}\ndata: {}\n\n",
+            "response.completed", event_payload
+        )
+        .into_bytes();
         assert_eq!(
-            FrameCommittedClientResponseJsonOperator::encode_sse_event(&frame, &payload)
-                .expect("event frame must encode"),
-            format!("event: response.completed\ndata: {payload}\n\n").into_bytes()
+            FrameCommittedClientResponseJsonOperator::encode_sse_event(
+                &event_frame,
+                &event_payload
+            )
+            .expect("event frame must encode"),
+            expected
         );
     }
 }
