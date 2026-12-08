@@ -181,10 +181,14 @@ for (const file of [err01RuntimeSrcRel, err01ServerSrcRel].flatMap(listRuntimeRu
     if (!line.text.includes('build_v3_error_01_')) return;
     if (scopes.innerTest[index]) return;
     if (scopes.inUseItem[index]) return;
+    // Count every raw constructor on the line, not just the line once: a second
+    // raw call added beside an allowlisted one must still exceed the quota.
+    const rawCalls = (err01StripRust(line.text).match(/\bbuild_v3_error_01_/gu) ?? []).length;
+    if (rawCalls === 0) return;
     const fn = err01EnclosingFn(scopes, index);
     if (fn?.cfgTest) return;
     if (fn) {
-      siteCounts.set(`${file}::${fn.name}`, (siteCounts.get(`${file}::${fn.name}`) ?? 0) + 1);
+      siteCounts.set(`${file}::${fn.name}`, (siteCounts.get(`${file}::${fn.name}`) ?? 0) + rawCalls);
     }
     const limit = fn && file.startsWith(`${err01RuntimeSrcRel}/`)
       ? err01DiagnosticLeafSites.get(`${file}::${fn.name}`)
