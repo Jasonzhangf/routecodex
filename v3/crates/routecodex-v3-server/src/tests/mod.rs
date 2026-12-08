@@ -179,7 +179,7 @@ fn strip_test_ansi(input: &str) -> String {
     output
 }
 
-fn test_v3_console_log_file(name: &str) -> PathBuf {
+pub(super) fn test_v3_console_log_file(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "routecodex-v3-{name}-{}-{}.log",
         std::process::id(),
@@ -187,7 +187,10 @@ fn test_v3_console_log_file(name: &str) -> PathBuf {
     ))
 }
 
-fn test_v3_listener_state(log_file: &std::path::Path, port: u16) -> Arc<V3ListenerState> {
+pub(super) fn test_v3_listener_state(
+    log_file: &std::path::Path,
+    port: u16,
+) -> Arc<V3ListenerState> {
     test_v3_listener_state_with_direct_snapshots(log_file, port, true)
 }
 
@@ -2432,7 +2435,7 @@ fn test_provider_failure_observation() -> V3RuntimeProviderFailureObservation {
     }
 }
 
-fn test_direct_observability(
+pub(super) fn test_direct_observability(
     provider_failure_events: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3RuntimeObservability {
     V3RuntimeObservability {

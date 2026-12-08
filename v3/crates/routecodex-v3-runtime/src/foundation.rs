@@ -73,21 +73,65 @@ pub struct V3FoundationRuntimeOutput {
     pub diagnostic_cause: Option<V3Error01SourceRaised>,
 }
 
-pub fn project_v3_server_boundary_error_via_sdk(
+mod boundary_projection_sealed {
+    pub trait Sealed {}
+}
+
+impl boundary_projection_sealed::Sealed for () {}
+impl boundary_projection_sealed::Sealed for Option<u16> {}
+
+pub trait V3ServerBoundaryErrorProjection: boundary_projection_sealed::Sealed {
+    type Output;
+
+    fn project(
+        self,
+        source: V3Error01SourceRaised,
+    ) -> Result<Self::Output, V3RelayErrorOperatorFault>;
+}
+
+impl V3ServerBoundaryErrorProjection for () {
+    type Output = V3Error01SourceRaised;
+
+    fn project(
+        self,
+        source: V3Error01SourceRaised,
+    ) -> Result<Self::Output, V3RelayErrorOperatorFault> {
+        Ok(source)
+    }
+}
+
+impl V3ServerBoundaryErrorProjection for Option<u16> {
+    type Output = V3Error06ClientProjected;
+
+    fn project(
+        self,
+        source: V3Error01SourceRaised,
+    ) -> Result<Self::Output, V3RelayErrorOperatorFault> {
+        project_v3_relay_error_source(source, V3ErrorActionScope::None, 0, self)
+    }
+}
+
+/// Single Server boundary entry: `()` returns only the canonical Err01 source,
+/// without Err02..06; `Option<u16>` projects Error06 with the given status.
+/// `external_error` attaches the existing External link to the source.
+pub fn project_v3_server_boundary_error_via_sdk<P: V3ServerBoundaryErrorProjection>(
     source_kind: V3ErrorSourceKind,
     source_stage: &'static str,
     code: &'static str,
     message: impl Into<String>,
-    source_status: Option<u16>,
-) -> Result<V3Error06ClientProjected, V3RelayErrorOperatorFault> {
-    let (_source_projection, source) = raise_v3_source_via_err01(
+    projection: P,
+    external_error: Option<routecodex_v3_error::V3ExternalErrorLink>,
+) -> Result<P::Output, V3RelayErrorOperatorFault> {
+    let source_input =
+        external_error.map_or(V3Err01SourceInput::Plain, V3Err01SourceInput::External);
+    let (_payload, source) = raise_v3_source_via_err01(
         source_kind,
         source_stage,
         code,
         message.into(),
-        V3Err01SourceInput::Plain,
+        source_input,
     )?;
-    project_v3_relay_error_source(source, V3ErrorActionScope::None, 0, source_status)
+    projection.project(source)
 }
 
 pub fn foundation_output_from_error_sdk_result(
@@ -131,7 +175,14 @@ pub fn project_v3_http_boundary_error_via_sdk(
     detail: impl Into<String>,
 ) -> Result<V3Error06ClientProjected, V3RelayErrorOperatorFault> {
     let (source_kind, source_stage, code) = v3_http_boundary_error_spec(kind);
-    project_v3_server_boundary_error_via_sdk(source_kind, source_stage, code, detail, None)
+    project_v3_server_boundary_error_via_sdk(
+        source_kind,
+        source_stage,
+        code,
+        detail,
+        None::<u16>,
+        None,
+    )
 }
 
 pub fn project_v3_server_websocket_error_via_sdk(
@@ -145,6 +196,7 @@ pub fn project_v3_server_websocket_error_via_sdk(
         code,
         detail,
         Some(source_status),
+        None,
     )
 }
 
@@ -167,12 +219,13 @@ pub fn project_v3_post_commit_sse_source_via_sdk(
 pub fn project_v3_runtime_observability_contract_failure_via_sdk(
     message: impl Into<String>,
 ) -> Result<V3Error06ClientProjected, V3RelayErrorOperatorFault> {
-    let (_source_projection, source) = raise_v3_source_via_err01(
+    let source = project_v3_server_boundary_error_via_sdk(
         V3ErrorSourceKind::RuntimeFailure,
         "V3RuntimeObservability",
         "runtime_observability_contract",
-        message.into(),
-        V3Err01SourceInput::Plain,
+        message,
+        (),
+        None,
     )?;
     project_v3_post_commit_sse_source_via_sdk(source, 500)
 }
@@ -396,6 +449,7 @@ fn project_p5_failure(
             source_stage,
             code,
             message,
+            None::<u16>,
             None,
         ),
     )
@@ -489,6 +543,7 @@ pub fn project_v3_debug_failure(
             source_stage,
             "v3_debug_failure",
             error.to_string(),
+            None::<u16>,
             None,
         ),
     )
@@ -505,6 +560,7 @@ fn build_pending_projection(
             "V3 endpoint node is registered but not implemented: {} {} on {}",
             input.method, input.path, input.server_id
         ),
+        None::<u16>,
         None,
     )
 }
@@ -514,6 +570,219 @@ mod tests {
     use super::*;
     use routecodex_v3_debug::{V3DebugRuntimeConfig, V3RedactionPolicy};
     use std::fs;
+
+    #[test]
+    fn source_only_projection_matches_previous_direct_source_construction() {
+        let plain = project_v3_server_boundary_error_via_sdk(
+            V3ErrorSourceKind::ClientDisconnect,
+            "V3ServerRespOutbound06ClientFrame",
+            "client_disconnect",
+            "client disconnected while the runtime outcome was pending",
+            (),
+            None,
+        )
+        .expect("source-only projection must raise the canonical plain source");
+        assert_eq!(
+            plain,
+            routecodex_v3_error::build_v3_error_01_source_raised(
+                V3ErrorSourceKind::ClientDisconnect,
+                "V3ServerRespOutbound06ClientFrame",
+                "client_disconnect",
+                "client disconnected while the runtime outcome was pending",
+            )
+        );
+
+        for external in [
+            routecodex_v3_error::V3ExternalErrorLink {
+                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                status: None,
+                code: Some("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL".to_string()),
+                provider_id: None,
+                upstream_request_id: None,
+                message: Some(
+                    "provider response SSE stream ended without a terminal semantic event"
+                        .to_string(),
+                ),
+            },
+            routecodex_v3_error::V3ExternalErrorLink {
+                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                status: Some(429),
+                code: Some("PROVIDER_LIMIT".to_string()),
+                provider_id: Some("controlled-provider".to_string()),
+                upstream_request_id: Some("upstream-request".to_string()),
+                message: Some("provider response retains every external field".to_string()),
+            },
+        ] {
+            let source = project_v3_server_boundary_error_via_sdk(
+                V3ErrorSourceKind::ProviderFailure,
+                "V3ProviderResp14Raw",
+                "provider_response_sse_stream",
+                "provider response SSE stream ended without a terminal semantic event",
+                (),
+                Some(external.clone()),
+            )
+            .expect("source-only projection must preserve the complete external source");
+            assert_eq!(
+                source,
+                routecodex_v3_error::build_v3_error_01_source_raised_external(
+                    V3ErrorSourceKind::ProviderFailure,
+                    "V3ProviderResp14Raw",
+                    "provider_response_sse_stream",
+                    "provider response SSE stream ended without a terminal semantic event",
+                    external,
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn full_projection_still_returns_error06() {
+        for (kind, stage, status, client_status) in [
+            (
+                V3ErrorSourceKind::PendingEndpoint,
+                "V3Server03HttpRequestRaw",
+                None,
+                501,
+            ),
+            (
+                V3ErrorSourceKind::ClientDisconnect,
+                "V3ServerRespOutbound06ClientFrame",
+                Some(499),
+                499,
+            ),
+            (
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3Server03HttpRequestRaw",
+                Some(598),
+                598,
+            ),
+        ] {
+            let source = routecodex_v3_error::build_v3_error_01_source_raised(
+                kind.clone(),
+                stage,
+                "boundary_projection_failure",
+                "controlled boundary failure",
+            );
+            let expected =
+                project_v3_relay_error_source(source, V3ErrorActionScope::None, 0, status)
+                    .expect("the reference full projection must succeed");
+            let projected = project_v3_server_boundary_error_via_sdk(
+                kind,
+                stage,
+                "boundary_projection_failure",
+                "controlled boundary failure",
+                status,
+                None,
+            )
+            .expect("Option<u16> must keep the complete Error06 projection");
+            assert_eq!(projected, expected);
+            assert_eq!(projected.status, client_status);
+        }
+
+        // source_status must still override a coverable source kind, so the
+        // Option<u16> implementation is not silently reduced to the derived status.
+        let provider_source = routecodex_v3_error::build_v3_error_01_source_raised(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_stream",
+            "controlled provider boundary failure",
+        );
+        let provider_expected =
+            project_v3_relay_error_source(provider_source, V3ErrorActionScope::None, 0, Some(499))
+                .expect("the reference full projection must succeed");
+        let provider_projected = project_v3_server_boundary_error_via_sdk(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_stream",
+            "controlled provider boundary failure",
+            Some(499),
+            None,
+        )
+        .expect("ProviderFailure must keep the complete Error06 projection");
+        assert_eq!(provider_projected, provider_expected);
+        assert_eq!(
+            provider_projected.status, 499,
+            "source_status must override the status of a coverable source kind"
+        );
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn source_only_projection_executes_only_err01_once() {
+        // The SDK journal recorder is process-wide. Run this case alone in a
+        // child so other tests cannot register an Err01 event in its window.
+        if std::env::var_os("ROUTECODEX_V3_FOUNDATION_ERR01_COUNT_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "foundation::tests::source_only_projection_executes_only_err01_once",
+                    "--nocapture",
+                ])
+                .env("ROUTECODEX_V3_FOUNDATION_ERR01_COUNT_CHILD", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            print!("{stdout}");
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "focused Err01 count test failed: {stdout}\n{stderr}"
+            );
+            return;
+        }
+
+        let before = crate::operation_runner::v3_test_error_operator_executions();
+        project_v3_server_boundary_error_via_sdk(
+            V3ErrorSourceKind::ClientDisconnect,
+            "V3ServerRespOutbound06ClientFrame",
+            "client_disconnect",
+            "client disconnected while the runtime outcome was pending",
+            (),
+            None,
+        )
+        .expect("source-only projection must succeed");
+        let after = crate::operation_runner::v3_test_error_operator_executions();
+        println!("source-only SDK Err01 delta: {}", after[0] - before[0]);
+        assert_eq!(after[0] - before[0], 1, "Err01 must execute exactly once");
+        assert_eq!(&after[1..], &before[1..], "Err02..06 must not execute");
+    }
+
+    #[test]
+    fn source_only_fault_preserves_full_external_original_separately_from_policy() {
+        let original = routecodex_v3_error::build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_stream",
+            "provider response SSE stream ended without a terminal semantic event",
+            routecodex_v3_error::V3ExternalErrorLink {
+                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                status: Some(429),
+                code: Some("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL".to_string()),
+                provider_id: Some("controlled-provider".to_string()),
+                upstream_request_id: Some("controlled-request".to_string()),
+                message: Some("original external detail".to_string()),
+            },
+        );
+        let policy = routecodex_v3_error::build_v3_error_01_source_raised(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3Error01SourceRaised",
+            "err01_source_operator_sdk_failure",
+            "synthetic Err01 SDK fault consumer fixture",
+        );
+        let fault = V3RelayErrorOperatorFault {
+            policy_failure: Box::new(policy.clone()),
+            original_source: Some(Box::new(original.clone())),
+        };
+        let output = foundation_output_from_error_sdk_result(
+            "V3Error01SourceRaised",
+            Vec::new(),
+            None,
+            Err(fault),
+        );
+        assert_eq!(output.diagnostic_source, Some(policy));
+        assert_eq!(output.diagnostic_cause, Some(original));
+        assert_ne!(output.diagnostic_source, output.diagnostic_cause);
+    }
 
     #[test]
     fn pending_runtime_emits_debug_and_six_error_nodes_without_provider_send() {
@@ -736,6 +1005,7 @@ mod tests {
             "operation_runner_capture_client_json_failed",
             "capture client JSON failed",
             Some(598),
+            None,
         )
         .expect("capture client JSON failure must project through Err01..Err06");
         assert_eq!(capture.chain, routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS);

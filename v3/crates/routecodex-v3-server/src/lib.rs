@@ -1429,6 +1429,7 @@ async fn health(State(state): State<Arc<V3ListenerState>>) -> Response<Body> {
                 "health_build_version_unavailable",
                 detail,
                 Some(598),
+                None,
             ) {
                 Ok(projected) => json_response(projected.status, projected.body),
                 Err(fault) => foundation_output_response(foundation_output_from_error_sdk_result(
@@ -1480,6 +1481,7 @@ async fn virtual_router_status(
                 "forbidden",
                 "forbidden",
                 Some(403),
+                None,
             ),
         );
     }
@@ -1509,6 +1511,7 @@ async fn virtual_router_status(
                 "virtual_router_diagnostics_failed",
                 message,
                 Some(500),
+                None,
             ),
         ),
     }
@@ -1530,6 +1533,7 @@ async fn virtual_router_dry_run(
                 "forbidden",
                 "forbidden",
                 Some(403),
+                None,
             ),
         );
     }
@@ -1572,6 +1576,7 @@ async fn virtual_router_dry_run(
                 "virtual_router_dry_run_failed",
                 message,
                 Some(500),
+                None,
             ),
         ),
     }
