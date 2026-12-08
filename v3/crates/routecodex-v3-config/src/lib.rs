@@ -84,19 +84,19 @@ pub fn parse_v3_config_02_authoring(raw: &str) -> Result<V3Config02AuthoringPars
     Ok(toml::from_str(raw)?)
 }
 
-pub fn validate_v3_config_03_schema_from_v3_config_02(
+pub(crate) fn validate_v3_config_03_schema_from_v3_config_02(
     authoring: V3Config02AuthoringParsed,
 ) -> Result<V3Config03SchemaValidated, V3ConfigError> {
     validate::validate_schema(authoring)
 }
 
-pub fn build_v3_config_04_resource_registry_from_v3_config_03(
+pub(crate) fn build_v3_config_04_resource_registry_from_v3_config_03(
     validated: V3Config03SchemaValidated,
 ) -> Result<V3Config04ResourceRegistryBuilt, V3ConfigError> {
     validate::build_resource_registry(validated)
 }
 
-pub fn publish_v3_config_05_manifest_from_v3_config_04(
+pub(crate) fn publish_v3_config_05_manifest_from_v3_config_04(
     registry: V3Config04ResourceRegistryBuilt,
 ) -> Result<V3Config05ManifestPublished, V3ConfigError> {
     validate::publish_manifest(registry)

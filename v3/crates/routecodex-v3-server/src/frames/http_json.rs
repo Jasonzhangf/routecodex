@@ -68,6 +68,7 @@ pub(crate) async fn debug_dry_run(
                 "/_routecodex/debug/dry-run",
                 "pre-request",
                 *projected,
+                None,
             );
         }
     };
@@ -442,6 +443,7 @@ pub(crate) async fn method_not_allowed(
             V3HttpBoundaryErrorKind::MethodNotAllowed,
             "HTTP method is not allowed for this endpoint",
         ),
+        None,
     );
     commit_model_transport_outcome(&state, connection, response)
 }
@@ -467,6 +469,7 @@ pub(crate) async fn path_not_found(
             V3HttpBoundaryErrorKind::PathNotFound,
             "HTTP path is not registered",
         ),
+        None,
     );
     commit_model_transport_outcome(&state, connection, response)
 }
@@ -498,17 +501,6 @@ fn resolve_http_input_error_projection(
 }
 
 pub(crate) fn error_output_response_for_server(
-    server: &V3ServerManifest,
-    endpoint: &str,
-    request_id: &str,
-    projection: V3HttpInputErrorProjection,
-) -> Response<Body> {
-    error_output_response_for_server_with_project_path(
-        server, endpoint, request_id, projection, None,
-    )
-}
-
-pub(crate) fn error_output_response_for_server_with_project_path(
     server: &V3ServerManifest,
     endpoint: &str,
     request_id: &str,
