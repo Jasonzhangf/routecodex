@@ -2533,16 +2533,14 @@ pub(crate) fn debug_error_output(
     error: V3DebugError,
     hook_registry: &V3HookRegistry,
 ) -> V3ResponsesDirectRuntimeOutput {
-    error_output(
-        build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
-            stage,
-            "v3_debug_failure",
-            error.to_string(),
-        ),
-        vec![stage],
-        hook_registry,
-    )
+    match crate::shared_parts::raise_v3_runtime_failure_source(
+        stage,
+        "v3_debug_failure",
+        error.to_string(),
+    ) {
+        Ok(source) => error_output(source, vec![stage], hook_registry),
+        Err(fault) => operator_fault_output(fault, vec![stage], hook_registry),
+    }
 }
 
 pub(crate) fn client_payload_debug_value(payload: &V3Resp15ClientPayload) -> Value {
