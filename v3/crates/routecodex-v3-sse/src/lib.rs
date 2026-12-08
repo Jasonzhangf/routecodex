@@ -212,12 +212,8 @@ pub struct SseTransportIn01RawChunk<'a> {
 
 pub type V3SseTransportIn01RawChunk<'a> = SseTransportIn01RawChunk<'a>;
 
-pub fn build_sse_transport_in_01_raw_chunk(bytes: &[u8]) -> SseTransportIn01RawChunk<'_> {
-    SseTransportIn01RawChunk { bytes }
-}
-
 pub fn build_v3_sse_transport_in_01_raw_chunk(bytes: &[u8]) -> SseTransportIn01RawChunk<'_> {
-    build_sse_transport_in_01_raw_chunk(bytes)
+    SseTransportIn01RawChunk { bytes }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -518,11 +514,11 @@ mod tests {
         for split in 0..=input.len() {
             let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
             let mut frames = decoder
-                .push(build_sse_transport_in_01_raw_chunk(&input[..split]))
+                .push(build_v3_sse_transport_in_01_raw_chunk(&input[..split]))
                 .unwrap();
             frames.extend(
                 decoder
-                    .push(build_sse_transport_in_01_raw_chunk(&input[split..]))
+                    .push(build_v3_sse_transport_in_01_raw_chunk(&input[split..]))
                     .unwrap(),
             );
             decoder.finish().unwrap();
@@ -541,7 +537,7 @@ mod tests {
         // field name 而被上层 codec 静默丢弃。
         let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(
+            .push(build_v3_sse_transport_in_01_raw_chunk(
                 b"data: {\"kind\":\"generic\",\"text\":\"first\nsecond line\"}\n\n",
             ))
             .unwrap();
@@ -567,7 +563,7 @@ mod tests {
         // 幽灵字段；帧其余部分正常解析。
         let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(
+            .push(build_v3_sse_transport_in_01_raw_chunk(
                 b"orphan line\ndata: {\"ok\":true}\n\n",
             ))
             .unwrap();
@@ -591,7 +587,7 @@ mod tests {
         // expected ':'）。JSON 闭合后才允许帧结束。
         let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(
+            .push(build_v3_sse_transport_in_01_raw_chunk(
                 b"data: {\"kind\":\"generic\",\"text\":\"first\n\nsecond\"}\n\n",
             ))
             .unwrap();
@@ -620,7 +616,7 @@ mod tests {
         // JSON 闭合后空行仍是帧分隔：一帧结束、下一帧正常开始，不吞帧。
         let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(
+            .push(build_v3_sse_transport_in_01_raw_chunk(
                 b"data: {\"a\":1}\n\ndata: {\"b\":2}\n\n",
             ))
             .unwrap();
@@ -651,7 +647,7 @@ mod tests {
     fn done_is_opaque_data_and_no_terminal_is_synthesized() {
         let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(b"data: [DONE]\n\n"))
+            .push(build_v3_sse_transport_in_01_raw_chunk(b"data: [DONE]\n\n"))
             .unwrap();
         decoder.finish().unwrap();
         assert_eq!(
@@ -668,7 +664,7 @@ mod tests {
         };
         let mut decoder = SseIncrementalDecoder::new(limits);
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(
+            .push(build_v3_sse_transport_in_01_raw_chunk(
                 b"data: 1\n\ndata: 2\n\ndata: 3\n\n",
             ))
             .unwrap();
@@ -682,7 +678,7 @@ mod tests {
         let raw = format!("data: {long_payload}\n\n");
         let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
         let frames = decoder
-            .push(build_sse_transport_in_01_raw_chunk(raw.as_bytes()))
+            .push(build_v3_sse_transport_in_01_raw_chunk(raw.as_bytes()))
             .unwrap();
         decoder.finish().unwrap();
         assert_eq!(frames.len(), 1);
@@ -705,7 +701,7 @@ mod tests {
         };
         let mut oversized_frame = SseIncrementalDecoder::new(limits);
         assert_eq!(
-            oversized_frame.push(build_sse_transport_in_01_raw_chunk(
+            oversized_frame.push(build_v3_sse_transport_in_01_raw_chunk(
                 b"data: 1234567890123456789012345678901234567890\n\n"
             )),
             Err(SseTransportError::FrameLimitExceeded { limit: 32 })
@@ -716,7 +712,7 @@ mod tests {
     fn rejects_unterminated_invalid_utf8_and_buffer_limit() {
         let mut unfinished = SseIncrementalDecoder::new(SseTransportLimits::default());
         unfinished
-            .push(build_sse_transport_in_01_raw_chunk(b"data: half"))
+            .push(build_v3_sse_transport_in_01_raw_chunk(b"data: half"))
             .unwrap();
         assert_eq!(
             unfinished.finish(),
@@ -725,7 +721,7 @@ mod tests {
 
         let mut trailing = SseIncrementalDecoder::new(SseTransportLimits::default());
         trailing
-            .push(build_sse_transport_in_01_raw_chunk(b"data: terminal"))
+            .push(build_v3_sse_transport_in_01_raw_chunk(b"data: terminal"))
             .unwrap();
         let frame = trailing
             .finish_with_trailing_frame()
@@ -738,7 +734,7 @@ mod tests {
 
         let mut invalid = SseIncrementalDecoder::new(SseTransportLimits::default());
         let repaired = invalid
-            .push(build_sse_transport_in_01_raw_chunk(b"data: \xff\n\n"))
+            .push(build_v3_sse_transport_in_01_raw_chunk(b"data: \xff\n\n"))
             .expect("invalid UTF-8 bytes must be repaired, not rejected");
         assert_eq!(
             build_sse_transport_out_04_from_sse_transport_in_03(&repaired[0]).as_bytes(),
@@ -752,7 +748,7 @@ mod tests {
         };
         let mut oversized_buffer = SseIncrementalDecoder::new(limits);
         assert_eq!(
-            oversized_buffer.push(build_sse_transport_in_01_raw_chunk(b"datax")),
+            oversized_buffer.push(build_v3_sse_transport_in_01_raw_chunk(b"datax")),
             Err(SseTransportError::BufferLimitExceeded { limit: 4 })
         );
     }
