@@ -38,27 +38,6 @@ struct ControlledIncrementalWebSocket {
     release_terminal: oneshot::Sender<()>,
 }
 
-/// Independent expectation: frame bytes must equal what the single neutral
-/// field encoder in routecodex-v3-sse produces for the same fields. This
-/// keeps the WS adapter from ever re-implementing SSE syntax locally.
-fn expected_neutral_frame(fields: &[(&str, &str)]) -> Vec<u8> {
-    let frame = routecodex_v3_sse::build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
-        routecodex_v3_sse::build_v3_sse_transport_in_02_from_fields(
-            fields
-                .iter()
-                .map(|(name, value)| routecodex_v3_sse::SseField::Named {
-                    name: (*name).to_owned(),
-                    value: (*value).to_owned(),
-                })
-                .collect(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    routecodex_v3_sse::build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-        .into_bytes()
-}
-
 /// Splits a provider SSE body into complete frames (each keeps its trailing
 /// blank line) so tests can compare frame-by-frame bytes.
 fn provider_frames(body: &[u8]) -> Vec<Vec<u8>> {
@@ -612,23 +591,15 @@ async fn websocket_v2_binary_events_project_as_equivalent_sse_and_errors_never_f
     .to_string();
     let frames = provider_frames(&body);
     assert_eq!(
-        frames,
-        vec![
-            expected_neutral_frame(&[("event", "response.completed"), ("data", &completed)]),
-            expected_neutral_frame(&[("data", "[DONE]")]),
-        ],
-        "WS adapter must emit exactly the neutral-encoder bytes and no extra frame"
+        frames.len(),
+        2,
+        "terminal must be followed by no extra frame"
     );
     assert_eq!(
         frames[0],
-        format!("event: response.completed\ndata: {completed}\n\n").into_bytes(),
-        "provider frame wire shape must stay `event: <type>\\ndata: <json>\\n\\n`"
+        format!("event: response.completed\ndata: {completed}\n\n").into_bytes()
     );
-    assert_eq!(
-        frames[1],
-        b"data: [DONE]\n\n".to_vec(),
-        "provider terminal frame wire shape must stay `data: [DONE]\\n\\n`"
-    );
+    assert_eq!(frames[1], b"data: [DONE]\n\n".to_vec());
 
     let mut bad_target = V3ResponsesProviderTarget {
         websocket_v2_url: Some("ws://127.0.0.1:1/v1/responses".into()),
@@ -729,43 +700,17 @@ async fn websocket_v2_sse_returns_first_frame_before_terminal_event() {
     assert!(String::from_utf8(first.to_vec())
         .unwrap()
         .contains("event: response.output_text.delta"));
-    assert_eq!(
-        first.as_ref(),
-        expected_neutral_frame(&[
-            ("event", "response.output_text.delta"),
-            (
-                "data",
-                r#"{"delta":"first","type":"response.output_text.delta"}"#
-            ),
-        ])
-        .as_slice(),
-        "incremental provider event must use the neutral-encoder bytes"
-    );
+    assert_eq!(first.as_ref(), b"event: response.output_text.delta\ndata: {\"delta\":\"first\",\"type\":\"response.output_text.delta\"}\n\n");
 
     controlled.release_terminal.send(()).unwrap();
     let completed = body.next().await.unwrap().unwrap();
     assert!(String::from_utf8(completed.to_vec())
         .unwrap()
         .contains("event: response.completed"));
-    assert_eq!(
-        completed.as_ref(),
-        expected_neutral_frame(&[
-            (
-                "event",
-                "response.completed",
-            ),
-            (
-                "data",
-                r#"{"response":{"id":"resp_ws_incremental","output":[{"text":"first","type":"output_text"}],"status":"completed"},"type":"response.completed"}"#,
-            ),
-        ])
-        .as_slice(),
-        "terminal provider event must use the neutral-encoder bytes"
-    );
+    assert_eq!(completed.as_ref(), b"event: response.completed\ndata: {\"response\":{\"id\":\"resp_ws_incremental\",\"output\":[{\"text\":\"first\",\"type\":\"output_text\"}],\"status\":\"completed\"},\"type\":\"response.completed\"}\n\n");
     assert_eq!(
         body.next().await.unwrap().unwrap().as_ref(),
-        expected_neutral_frame(&[("data", "[DONE]")]).as_slice(),
-        "WS DONE terminal must be the neutral-encoder bytes"
+        b"data: [DONE]\n\n"
     );
     assert!(body.next().await.is_none());
     std::env::remove_var("V3_WS_KEY_INCREMENTAL");
@@ -803,17 +748,7 @@ async fn websocket_v2_empty_event_name_keeps_the_legacy_separator_space() {
 
     controlled.release_terminal.send(()).unwrap();
     let completed = body.next().await.unwrap().unwrap();
-    assert_eq!(
-        completed.as_ref(),
-        expected_neutral_frame(&[
-            ("event", "response.completed"),
-            (
-                "data",
-                r#"{"response":{"id":"resp_ws_blank","output":[],"status":"completed"},"type":"response.completed"}"#,
-            ),
-        ])
-        .as_slice()
-    );
+    assert_eq!(completed.as_ref(), b"event: response.completed\ndata: {\"response\":{\"id\":\"resp_ws_blank\",\"output\":[],\"status\":\"completed\"},\"type\":\"response.completed\"}\n\n");
     assert_eq!(
         body.next().await.unwrap().unwrap().as_ref(),
         b"data: [DONE]\n\n"

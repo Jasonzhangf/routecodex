@@ -744,38 +744,46 @@ mod tests {
     /// `event: \n` 必须逐字节等于既有 wire 形态（上游可能发出空事件名）。
     #[test]
     fn field_encoder_always_writes_one_space_after_the_colon() {
-        for (value, expected) in [
-            ("", "event: \n\n"),
-            ("response.completed", "event: response.completed\n\n"),
-            (" ", "event:  \n\n"),
+        for (field, expected) in [
+            (
+                SseField::Named {
+                    name: "event".into(),
+                    value: String::new(),
+                },
+                b"event: \n\n".as_slice(),
+            ),
+            (
+                SseField::Named {
+                    name: "event".into(),
+                    value: "response.completed".into(),
+                },
+                b"event: response.completed\n\n".as_slice(),
+            ),
+            (
+                SseField::Named {
+                    name: "event".into(),
+                    value: " ".into(),
+                },
+                b"event:  \n\n".as_slice(),
+            ),
+            (
+                SseField::Named {
+                    name: "data".into(),
+                    value: "[DONE]".into(),
+                },
+                b"data: [DONE]\n\n".as_slice(),
+            ),
+            (SseField::Comment("c".into()), b":c\n\n".as_slice()),
         ] {
             let frame = build_sse_transport_in_03_from_sse_transport_in_02(
-                build_sse_transport_in_02_from_fields(vec![SseField::Named {
-                    name: "event".to_owned(),
-                    value: value.to_owned(),
-                }])
-                .unwrap(),
+                build_sse_transport_in_02_from_fields(vec![field.clone()]).unwrap(),
             )
             .unwrap();
             assert_eq!(
                 build_sse_transport_out_04_from_sse_transport_in_03(&frame).as_bytes(),
-                expected.as_bytes(),
-                "value {value:?} must keep `event: <value>\\n\\n`"
+                expected
             );
         }
-
-        let done = build_sse_transport_in_03_from_sse_transport_in_02(
-            build_sse_transport_in_02_from_fields(vec![SseField::Named {
-                name: "data".to_owned(),
-                value: "[DONE]".to_owned(),
-            }])
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            build_sse_transport_out_04_from_sse_transport_in_03(&done).as_bytes(),
-            b"data: [DONE]\n\n"
-        );
     }
 
     #[test]
