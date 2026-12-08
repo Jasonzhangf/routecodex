@@ -65,10 +65,15 @@ impl V3OperationGraph {
 }
 
 struct PreparedNode {
-    slot: Arc<ScopedOperatorSlot>,
-    graph: CompiledGraph,
+    graph_id: String,
+    graph_version: String,
+    name: &'static str,
+    operator_version: &'static str,
+    input_type: ValueType,
+    output_type: ValueType,
     input_arc: ArcId,
     output_arc: ArcId,
+    selector_free: bool,
 }
 
 struct ScopedOperatorSlot {
@@ -167,6 +172,7 @@ struct PreparedOperationRunner {
     normalized_response_projection: CompiledGraph,
     error: CompiledGraph,
     error_decision: CompiledGraph,
+    slots: BTreeMap<(String, String), Arc<ScopedOperatorSlot>>,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
 }
 
@@ -190,7 +196,12 @@ impl PreparedOperationRunner {
         let error_graph = pipeline_runtime::parse_graph_json(ERROR_GRAPH_JSON)?;
 
         let mut slots = BTreeMap::<(String, String), Arc<ScopedOperatorSlot>>::new();
-        for graph in [&request_graph, &response_graph, &error_graph] {
+        let mut nodes = HashMap::new();
+        for (kind, graph) in [
+            (V3OperationGraph::Request, &request_graph),
+            (V3OperationGraph::Response, &response_graph),
+            (V3OperationGraph::Error, &error_graph),
+        ] {
             let arc_schemas = graph_arc_schemas(graph)?;
             for node in &graph.nodes {
                 if node.inputs.len() != 1 {
@@ -225,6 +236,26 @@ impl PreparedOperationRunner {
                     )));
                 }
                 slots.entry(key).or_insert(slot);
+                nodes.insert(
+                    (kind, node.id.clone()),
+                    PreparedNode {
+                        graph_id: format!("{}.{}", graph.id, node.id),
+                        graph_version: graph.version.clone(),
+                        name: operator_name(&node.operator)?,
+                        operator_version: operator_version(&node.operator_version)?,
+                        input_type,
+                        output_type: node.output.schema.clone(),
+                        input_arc: node.inputs[0].clone(),
+                        output_arc: node.output.id.clone(),
+                        selector_free: node.iterator == pipeline_runtime::IteratorKind::Whole
+                            && node.input_selector.predicate.is_none()
+                            && node.input_selector.include.is_empty()
+                            && node.input_selector.exclude.is_empty()
+                            && node.output_selector.predicate.is_none()
+                            && node.output_selector.include.is_empty()
+                            && node.output_selector.exclude.is_empty(),
+                    },
+                );
             }
         }
 
@@ -316,52 +347,6 @@ impl PreparedOperationRunner {
             &BTreeSet::new(),
         )?;
 
-        let mut nodes = HashMap::new();
-        for (kind, graph) in [
-            (V3OperationGraph::Request, &request_graph),
-            (V3OperationGraph::Response, &response_graph),
-            (V3OperationGraph::Error, &error_graph),
-        ] {
-            for node in &graph.nodes {
-                if node.iterator != pipeline_runtime::IteratorKind::Whole
-                    || node.input_selector.predicate.is_some()
-                    || !node.input_selector.include.is_empty()
-                    || !node.input_selector.exclude.is_empty()
-                    || node.output_selector.predicate.is_some()
-                    || !node.output_selector.include.is_empty()
-                    || !node.output_selector.exclude.is_empty()
-                {
-                    // The typed single-node entry drives the operator directly, so a
-                    // node that relied on DAGpipe selectors or item iteration would
-                    // silently change meaning. Refuse to compile instead.
-                    return Err(OperationRunnerError::new(format!(
-                        "operation node `{}` must declare an empty selector and whole-value iteration",
-                        node.id
-                    )));
-                }
-                let prepared = prepare_node_slice(graph, node)?;
-                let slot = slots
-                    .get(&(node.operator.clone(), node.operator_version.clone()))
-                    .cloned()
-                    .ok_or_else(|| {
-                        OperationRunnerError::new(format!(
-                            "precompiled graph omitted operator `{}@{}`",
-                            node.operator, node.operator_version
-                        ))
-                    })?;
-                let graph = pipeline_runtime::compile(prepared, &registry, &BTreeSet::new())?;
-                nodes.insert(
-                    (kind, node.id.clone()),
-                    PreparedNode {
-                        slot,
-                        graph,
-                        input_arc: node.inputs[0].clone(),
-                        output_arc: node.output.id.clone(),
-                    },
-                );
-            }
-        }
-
         Ok(Self {
             request,
             request_ingress,
@@ -373,6 +358,7 @@ impl PreparedOperationRunner {
             normalized_response_projection,
             error,
             error_decision,
+            slots,
             nodes,
         })
     }
@@ -384,7 +370,7 @@ impl PreparedOperationRunner {
         version: &str,
     ) -> Option<String> {
         self.nodes.iter().find_map(|((node_kind, node_id), node)| {
-            (*node_kind == kind && node.slot.name == name && node.slot.version == version)
+            (*node_kind == kind && node.name == name && node.operator_version == version)
                 .then(|| node_id.clone())
         })
     }
@@ -461,8 +447,17 @@ impl PreparedOperationRunner {
             let node = self.nodes.get(&(kind, node_id.clone())).ok_or_else(|| {
                 OperationRunnerError::new(format!("unknown canonical node {node_id}"))
             })?;
-            node.slot.bind(&execution_id, operator)?;
-            bound_slots.slots.push(Arc::clone(&node.slot));
+            let slot = self
+                .slots
+                .get(&(node.name.to_string(), node.operator_version.to_string()))
+                .ok_or_else(|| {
+                    OperationRunnerError::new(format!(
+                        "precompiled graph omitted operator `{}@{}`",
+                        node.name, node.operator_version
+                    ))
+                })?;
+            slot.bind(&execution_id, operator)?;
+            bound_slots.slots.push(Arc::clone(slot));
         }
         let expected: BTreeSet<String> = graph.node_ids().map(str::to_string).collect();
         if bound_nodes != expected {
@@ -476,7 +471,7 @@ impl PreparedOperationRunner {
                 kind.label()
             )));
         }
-        let identity = graph_identity(graph, execution_id, origin_kind);
+        let identity = graph_identity(graph.id(), graph.version(), execution_id, origin_kind);
         let result = Runtime::new(BTreeSet::new()).run(
             graph,
             identity,
@@ -649,14 +644,15 @@ fn operator_version(version: &str) -> Result<&'static str, OperationRunnerError>
 }
 
 fn graph_identity(
-    graph: &CompiledGraph,
+    graph_id: &str,
+    graph_version: &str,
     execution_id: String,
     origin_kind: Option<V3RequestOriginKind>,
 ) -> Identity {
     Identity {
         project_id: "routecodex-v3".to_string(),
-        graph_id: graph.id().to_string(),
-        graph_version: graph.version().to_string(),
+        graph_id: graph_id.to_string(),
+        graph_version: graph_version.to_string(),
         execution_id,
         attempt_id: origin_kind
             .map_or("operation-slice", V3RequestOriginKind::as_str)
@@ -789,16 +785,23 @@ pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
             .nodes
             .get(&(kind, node_id.to_owned()))
             .ok_or_else(|| format!("unknown {} node {node_id}", kind.label()))?;
-        if operator.name() != prepared.slot.name || operator.version() != prepared.slot.version {
+        if operator.name() != prepared.name || operator.version() != prepared.operator_version {
             return Err(format!(
                 "prepared node expects operator `{}@{}`, got `{}@{}`",
-                prepared.slot.name,
-                prepared.slot.version,
+                prepared.name,
+                prepared.operator_version,
                 operator.name(),
                 operator.version()
             ));
         }
-        if !value_type_accepts(&prepared.slot.input_type, &input) {
+        if !prepared.selector_free {
+            // The direct entry bypasses DAGpipe selectors and item iteration, so a
+            // node that relied on them would silently change meaning.
+            return Err(format!(
+                "operation node `{node_id}` must declare an empty selector and whole-value iteration"
+            ));
+        }
+        if !value_type_accepts(&prepared.input_type, &input) {
             return Err(format!(
                 "graph input ARC `{}` violates schema",
                 prepared.input_arc
@@ -812,7 +815,12 @@ pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
         }
         let execution_id = next_execution_id(kind, node_id);
         let context = OperatorContext {
-            identity: graph_identity(&prepared.graph, execution_id, origin_kind),
+            identity: graph_identity(
+                &prepared.graph_id,
+                &prepared.graph_version,
+                execution_id,
+                origin_kind,
+            ),
             node_id: node_id.to_owned(),
         };
         let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -832,7 +840,7 @@ pub(super) fn run_typed_precompiled_node<T: Send + 'static, E: Send + 'static>(
                 operator.name()
             ));
         }
-        if !value_type_accepts(&prepared.slot.output_type, &output) {
+        if !value_type_accepts(&prepared.output_type, &output) {
             return Err(format!(
                 "operator `{}` output violates ARC `{}` schema",
                 operator.name(),
