@@ -414,7 +414,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                                 };
                                 delivered_sse_frames.push(bytes);
                             }
-                            match rebuild_direct_committed_sse(
+                            match crate::nodes::V3CommittedClientSseStream::assemble_refill_rounds(
                                 &delivered_sse_frames,
                                 control.attempt_budget(),
                             ) {
@@ -437,7 +437,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                                         direct_runtime_helpers_stream::source_failure_output(
                                             direct_runtime_helpers_stream::runtime_source(
                                                 "V3ChatProcessRefillDeliveryAssembly",
-                                                reason,
+                                                reason.to_string(),
                                             ),
                                             None,
                                             vec!["V3ChatProcessRefillDeliveryAssembly"],
@@ -598,25 +598,6 @@ fn append_direct_sse_intermediate_content(
 
     delivered.extend(prepared);
     *next_output_index = offset + item_count;
-}
-
-fn rebuild_direct_committed_sse(
-    frames: &[Vec<u8>],
-    budget: crate::nodes::V3AttemptBudget,
-) -> Result<crate::nodes::V3CommittedClientSseStream, String> {
-    let mut builder = crate::nodes::V3CommittedClientSseBuilder::with_budget(budget)
-        .map_err(|error| format!("failed to open the delivered SSE builder: {error:?}"))?;
-    for frame in frames {
-        builder
-            .push(frame.clone())
-            .map_err(|error| format!("failed to append a delivered SSE frame: {error:?}"))?;
-    }
-    builder
-        .mark_last_frame_as_terminal()
-        .map_err(|error| format!("failed to mark the delivered SSE terminal: {error:?}"))?;
-    builder
-        .seal_after_validated_terminal()
-        .map_err(|error| format!("failed to seal the delivered SSE stream: {error:?}"))
 }
 
 pub async fn execute_v3_responses_direct_runtime_kernel<T: ResponsesTransport>(
