@@ -1,8 +1,12 @@
 # BUG-0009 · 四协议失败投影差异矩阵与最小消融（真实基线取证）
 
-基线（双向确认）：`git rev-parse origin/main` = `bd29b51187c86137bb3b72beba177b6b9ba75ef3`；
+原始差异取证基线（实施前，双向确认）：`git rev-parse origin/main` = `bd29b51187c86137bb3b72beba177b6b9ba75ef3`；
 `.git/refs/remotes/origin/main` 同值。逾期 `packed-refs` 条目 `a4b9b37d8` 已过期，不采信。
+候选已 rebase 到的主线：`4ca422fafaffa27114d7393c91db6570bbb103ab`；复核时远端 `origin/main` 已继续前进至 `1904ca826e2c5443de2f1d6fc669d2386ee39251`。
+PR #750 的远端 head 仍是原始 `075867ce9837f6fcf59073cd7d7fce62d0314602`；rebase 后本地候选 HEAD 为 `aaa298435111254e2d90f59dcc3fd47ff6344aeb`，与原提交 patch-equivalent。
 隔离工作树：`/private/tmp/bug0009-failure-projection`，分支 `codex/bug0009-failure-projection-20261208`。
+
+本文所有未加说明的行号都以**原始差异取证基线 `bd29b5118`** 为准；候选 rebase 后这些行号会漂移（例如 Responses 两处由 954/1160 变为 933/1139）。
 
 ## 一、真实分布（实测 file:line，非票面行号）
 
@@ -17,7 +21,8 @@
 
 票面第四份 `responses_relay_failures.rs` 并非 `assemble_failure_output`，而是自由函数
 `provider_failure_output_with_observation:689`。实测 `impl V3RelayProtocolCodec` 只有 gemini:262 /
-anthropic:442 / openai_chat:1239 三处，Responses 无该 trait 实现。
+anthropic:442 / openai_chat:1239 三处，Responses 无该 trait 实现。共同 trait 声明位于
+`skeleton/relay_runtime_core.rs:1019`，不计作第四份生产实现。
 
 ## 二、4 份 provider_failure_output 差异矩阵
 
@@ -57,7 +62,7 @@ anthropic:442 / openai_chat:1239 三处，Responses 无该 trait 实现。
 
 ## 四、票面「6 处 ProjectExternalHttp 构造点」全部是测试代码
 
-精确扫描（Rust 词法感知的 `#[cfg(test)]` 区域计算，非前缀启发式）确认（行号为**改动前**基线；本票改动后 responses 两处下移至 948/1154，其余不变）：
+精确扫描（Rust 词法感知的 `#[cfg(test)]` 区域计算，非前缀启发式）确认（行号为**原始取证基线 bd29b5118**；候选提交本身使多处行号前移，实测 954/1160→933/1139、1152→1135、821/837→803/819、279→258，`relay_runtime_shared.rs` 仍为 1818）：
 
 | 位置 | 所属测试模块 | `#[test]` 函数 |
 |---|---|---|
@@ -124,9 +129,9 @@ failure.terminal_disposition = Some(
 | OpenAI Chat | `codecs/openai_chat/openai_chat_relay_failure_output.rs` | 额外消费 `error_class`/`error_detail` |
 | Responses | `responses_relay_failures.rs` | 保留 `failure.observability` 并在 `out.error_chain.is_some()` 时改写（不用 status==599 判支） |
 
-消融前后：4 份各自 43/45/49/59 行的重复分支 → 4 个纯映射 + 1 份 48 行共享判定。
+消融前后：4 份各自 43/45/49/59 行的重复分支 → 4 个纯映射 + 1 份 66 行共享判定模块。
 未引入 builder trait、未新增 terminalize 入口、未改任何共享入口签名。
 
-字节保真证据：`cargo test -p routecodex-v3-runtime --lib` 1575 passed / 0 failed（与基线同数）；
+字节保真证据：`cargo test -p routecodex-v3-runtime --lib` 1578 passed / 0 failed（与基线同数）；
 两个变异自证均被捕获——(a) 删 `V3Error06ClientProjected` 锚点 → 1 failed；
 (b) fault 分支改为硬编码 `NoResponse` → **4 个协议的同名用例同时红**，证明该模块真被四协议共用。
