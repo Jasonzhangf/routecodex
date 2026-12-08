@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
+import { mergedModuleSource } from './rust-module-surface.mjs';
 
 if (basename(process.cwd()) === 'v3') process.chdir(resolve(process.cwd(), '..'));
+
+const root = process.cwd();
 
 const runtimePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs';
 const relayCorePath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
 const relaySharedPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs';
+const relayIngressPath = 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs';
 const hubPath = 'v3/crates/routecodex-v3-runtime/src/hub_v1.rs';
 const testsPath = 'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs';
 const designPath = 'docs/goals/v3-openai-chat-relay-runtime-integration-test-design.md';
@@ -22,7 +26,10 @@ const wikiPath = 'docs/architecture/wiki/v3-openai-chat-relay-controlled-runtime
 const wikiHtmlPath = 'docs/architecture/wiki/html/v3-openai-chat-relay-controlled-runtime.html';
 const runtime = readFileSync(runtimePath, 'utf8');
 const relayCore = readFileSync(relayCorePath, 'utf8');
-const relayShared = readFileSync(relaySharedPath, 'utf8');
+// 扫描面 = 母文件 + 子模块实现（拆分后实现迁入 relay_runtime_shared/）。
+const relayShared = mergedModuleSource(root, relaySharedPath, (file) => readFileSync(file, 'utf8'));
+// 入站 trace 锚点的真实 owner 是 ingress 算子。
+const relayIngress = readFileSync(relayIngressPath, 'utf8');
 const runtimeSurface = `${runtime}\n${relayCore}\n${relayShared}`;
 const hub = readFileSync(hubPath, 'utf8');
 const tests = readFileSync(testsPath, 'utf8');
@@ -75,7 +82,7 @@ for (const node of [
   'V3HubRespChatProcess03Governed',
   'V3HubRespOutbound05ClientSemantic',
   'V3ServerRespOutbound06ClientFrame',
-]) requireText(runtimeSurface, `${runtimePath}+${relayCorePath}+${relaySharedPath}`, 'trace.push("' + node + '")');
+]) requireText(`${runtimeSurface}\n${relayIngress}`, `${runtimePath}+${relayCorePath}+${relaySharedPath}+${relayIngressPath}`, 'trace.push("' + node + '")');
 
 for (const phrase of [
   'json_runtime_executes_one_hub_lifecycle_and_preserves_chat_semantics',
