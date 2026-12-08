@@ -1,0 +1,703 @@
+//! Chat Process refill operator: decision, continuation request, accumulation.
+//!
+//! Extracted from `resp_chat_process_03_governed` (P2-1). Resp03 governance owns
+//! response normalization and hooks; this module owns the refill round only.
+use crate::hub_v1::{
+    V3HubEntryProtocol, V3HubRelayToolKind, V3HubResponseToolCall, V3RuntimeUsageSummary,
+};
+use serde_json::{json, Map, Value};
+
+use super::V3ChatProcessRefillDisposition;
+
+/// The single shared refill policy for Direct-registered hooks and Relay.
+/// Contract: no governed tool call AND no source-explicit non-empty summary AND
+/// a remaining consecutive-refill budget ask for one more execution. A real
+/// error never reaches this decision (it is handled by the Error chain first).
+/// 0 disables refill; N allows at most N new executions beyond the original.
+pub(crate) fn decide_v3_chat_process_refill(
+    has_tool_calls: bool,
+    has_source_summary: bool,
+    response_completed: bool,
+    refill_used: u32,
+    max_consecutive_refills: u32,
+) -> V3ChatProcessRefillDisposition {
+    if !response_completed
+        || has_tool_calls
+        || has_source_summary
+        || refill_used >= max_consecutive_refills
+    {
+        V3ChatProcessRefillDisposition::Deliver
+    } else {
+        V3ChatProcessRefillDisposition::RequestRefill
+    }
+}
+
+/// Map a Responses canonical output item type to its governed tool-call kind.
+///
+/// This is the single structural classifier used by the Direct refill fact
+/// extractor. It accepts the complete call item types produced by the
+/// Responses wire contract and the `*_call` suffix for opaque hosted call
+/// shapes. Output items (`*_output`) are explicitly rejected even when they
+/// carry a `call_id`, because an output is not a new tool call.
+fn v3_governed_tool_call_kind(item_type: &str) -> Option<V3HubRelayToolKind> {
+    match item_type {
+        "function_call" | "function" => Some(V3HubRelayToolKind::Function),
+        "custom_tool_call" | "custom" => Some(V3HubRelayToolKind::Custom),
+        "tool_search_call" | "tool_search" | "web_search_call" | "web_search" => {
+            Some(V3HubRelayToolKind::Native)
+        }
+        "mcp_call" | "mcp" => Some(V3HubRelayToolKind::Mcp),
+        "computer_call"
+        | "computer"
+        | "code_interpreter_call"
+        | "code_interpreter"
+        | "local_shell_call"
+        | "local_shell"
+        | "image_generation_call"
+        | "image_generation" => Some(V3HubRelayToolKind::Native),
+        other if other.ends_with("_call") => Some(V3HubRelayToolKind::Native),
+        _ => None,
+    }
+}
+
+/// Structural tool-call facts for Direct response payloads.
+///
+/// Direct does not run the Relay `Resp03` governance stage, so the refill
+/// decision still needs one source for "has a real tool call". Only emptiness
+/// is consumed by the policy; call identity fields are populated for the
+/// shared `V3HubResponseToolCall` shape and must not be projected into any
+/// business payload.
+pub(crate) fn collect_v3_governed_response_tool_calls(
+    payload: &Value,
+) -> Vec<V3HubResponseToolCall> {
+    payload
+        .get("output")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let item_type = item.get("type").and_then(Value::as_str)?;
+                    if item_type.ends_with("_output") {
+                        return None;
+                    }
+                    let kind = v3_governed_tool_call_kind(item_type)?;
+                    let call_id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or_default()
+                        .to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or(item_type)
+                        .to_string();
+                    Some(V3HubResponseToolCall {
+                        call_id,
+                        name,
+                        kind,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The explicit continuation instruction appended as the last user turn of a
+/// bounded refill request. It asks the model to keep going and to call a tool
+/// when the task still needs one, so a silent stop can recover without the
+/// proxy inventing any business content.
+pub(crate) const V3_CHAT_PROCESS_REFILL_INSTRUCTION: &str =
+    "继续执行尚未完成的任务；需要工具时直接调用工具；如果任务已完成，请给出完成总结。";
+
+/// Compiled request-local refill budget. This is the single runtime accessor so
+/// the selection decision and the launch decision cannot drift. The compiled
+/// `internal.toml` value is the only production source; the config crate's
+/// effective accessor exists so public-entry tests can inject the same typed
+/// policy input.
+pub(crate) fn v3_chat_process_refill_max_consecutive() -> u32 {
+    routecodex_v3_config::internal::v3_effective_chat_process_refill_max()
+}
+
+/// Facts the Chat Process owner hands back to the Relay response-hook caller so
+/// Runtime can apply the shared refill policy without re-reading the governed
+/// payload or duplicating a decision.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct V3ChatProcessGovernedFacts {
+    pub(crate) has_tool_calls: bool,
+    /// Source-explicit non-empty summary captured BEFORE governance could
+    /// synthesize RCC reasoning summary content.
+    pub(crate) has_source_summary: bool,
+}
+
+/// Build the standard continuation request for one refill execution.
+///
+/// The original payload is cloned and every unrelated field is kept verbatim
+/// (model, instructions, tools, tool_choice, reasoning, parallel tool calls and
+/// unknown business extensions). The entry protocol decides which field carries
+/// the conversation history: `messages` for Chat and Anthropic, `input` for
+/// Responses, `contents` for Gemini. That is the same field the next execution's
+/// inbound canonicalization reads, so the appended history actually becomes the
+/// next provider request. Each collected business item of the just-finished
+/// execution is appended as an assistant turn; a provider-origin reasoning item
+/// with real identity and opaque continuation material is appended verbatim
+/// because the target protocol can express it, while RCC-synthesized reasoning
+/// is not replayable source material and is omitted. The refill instruction is
+/// appended as a new user turn. No counter, state or control field ever enters
+/// the payload.
+pub(crate) fn build_v3_chat_process_refill_continuation_request(
+    entry_protocol: V3HubEntryProtocol,
+    original_request_payload: &Value,
+    current_execution_finalized_response: &Value,
+) -> Result<Value, String> {
+    let mut payload = original_request_payload.clone();
+    let Some(payload_object) = payload.as_object_mut() else {
+        return Err("refill continuation requires an object request payload".to_string());
+    };
+    // Inbound canonicalization owns the representation decision, including the
+    // Responses entry that carries the Chat shape. Ask it instead of sniffing
+    // field names: extending a field the next execution will not read leaves
+    // the provider request unchanged, and writing a second history form makes
+    // canonicalization fail on conflicting histories.
+    let history_field = crate::hub_v1::req_inbound_02_normalized::v3_hub_inbound_history_field(
+        entry_protocol,
+        original_request_payload,
+    );
+    // `ResponsesDual` means the request carried both `input` and a `messages`
+    // twin. Which side owns the history is not decidable from field presence:
+    // inbound merges the decoded `input` with the twin, and the merge is a
+    // single complete history that carries business extensions contributed by
+    // either side (for example a provider-origin reasoning id and encrypted
+    // content on the input side, or a `routecodex_chat_extension` carried only
+    // by the messages twin). Use that accepted merged history when inbound
+    // accepts it. When the twins are not equivalent (the Responses Direct
+    // entry decodes `input` only and never merges), keep `input` as the single
+    // owner and drop the derived twin; extending one raw field while the
+    // other still exists would make the next inbound reject the request.
+    let mut use_messages_history = history_field
+        == crate::hub_v1::req_inbound_02_normalized::V3HubInboundHistoryField::Messages;
+    if history_field
+        == crate::hub_v1::req_inbound_02_normalized::V3HubInboundHistoryField::ResponsesDual
+    {
+        match crate::hub_v1::req_inbound_02_normalized::v3_hub_responses_accepted_chat_contribution(
+            original_request_payload,
+        ) {
+            Ok(contribution) => {
+                if contribution.messages.iter().any(|message| {
+                    crate::hub_v1::responses_openai_codec::native_search_item(message).is_some()
+                }) {
+                    // Re-enter through native input so the next ingress decodes
+                    // the search history again at its normal trust boundary.
+                    let mut input =
+                        crate::hub_v1::request_outbound_format::build_responses_input_from_chat_messages(
+                            &contribution.messages,
+                        )?;
+                    // This is a new ingress payload, not provider wire. Keep
+                    // the accepted ordinary result's explicit Anthropic error
+                    // marker in its existing Responses business representation.
+                    // Native associations still come only from decoding input.
+                    for item in input.as_array_mut().expect("Responses input array") {
+                        if !matches!(
+                            item["type"].as_str(),
+                            Some(
+                                "function_call_output"
+                                    | "custom_tool_call_output"
+                                    | "tool_search_output"
+                            )
+                        ) {
+                            continue;
+                        }
+                        if let Some(is_error) = contribution.messages.iter().find_map(|message| {
+                            (message["role"] == "tool"
+                                && item.get("call_id").is_some()
+                                && item.get("call_id") == message.get("tool_call_id"))
+                            .then(|| {
+                                message.pointer(
+                                    "/routecodex_chat_extension/anthropic_tool_result_is_error",
+                                )
+                            })
+                            .flatten()
+                        }) {
+                            item["routecodex_chat_extension"] = json!({
+                                "anthropic_tool_result_is_error": is_error
+                            });
+                        }
+                    }
+                    payload_object.remove("messages");
+                    payload_object.insert("input".to_string(), input);
+                } else {
+                    payload_object.remove("input");
+                    payload_object
+                        .insert("messages".to_string(), Value::Array(contribution.messages));
+                    use_messages_history = true;
+                }
+                // The decoded `input` can lift tool declarations that only its
+                // items carry (for example `additional_tools`) into the
+                // canonical tool set, with the same refresh priority a root
+                // declaration has for the next execution. Dropping `input`
+                // must not drop that contribution.
+                if let Some(tools) = contribution.tools {
+                    payload_object.insert("tools".to_string(), tools);
+                }
+            }
+            Err(_) => {
+                payload_object.remove("messages");
+            }
+        }
+    }
+    if use_messages_history {
+        let messages = payload_object
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| "refill continuation messages must be an array".to_string())?;
+        // Fold same-turn provider reasoning and assistant content exactly like
+        // the inbound Responses->Chat canonicalizer. A standalone reasoning
+        // carrier row would otherwise project an extra empty assistant message
+        // and split one assistant turn into several messages.
+        let mut pending_tool_message_index: Option<usize> = None;
+        let mut pending_tool_adjacent_deferred_messages: Vec<Value> = Vec::new();
+        let mut turn_assistant_tail_index: Option<usize> = None;
+        for item in
+            collect_v3_chat_process_business_output_items(current_execution_finalized_response)
+                .into_iter()
+                .map(v3_chat_process_refill_history_item)
+        {
+            match item.get("type").and_then(Value::as_str) {
+                Some("message") => {
+                    let message = crate::hub_v1::
+                        build_v3_chat_assistant_message_from_responses_output_item(&item)
+                        .map_err(|error| {
+                            format!(
+                                "refill continuation cannot convert a business Responses message to a Chat assistant message: {error}"
+                            )
+                        })?;
+                    crate::hub_v1::responses_openai_codec::
+                        append_v3_openai_chat_message_preserving_tool_adjacency(
+                            messages,
+                            &mut pending_tool_message_index,
+                            &mut pending_tool_adjacent_deferred_messages,
+                            message,
+                            turn_assistant_tail_index,
+                        )?;
+                    turn_assistant_tail_index = Some(messages.len() - 1);
+                }
+                // A provider-origin reasoning item carries the real `id` and
+                // opaque fields such as `encrypted_content`. RCC-synthesized
+                // reasoning (`rcc_reason_*`) has no provider identity and must
+                // not be replayed as if it were source material.
+                Some("reasoning")
+                    if item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| {
+                            !id.trim().is_empty() && !id.starts_with("rcc_reason_")
+                        }) =>
+                {
+                    if let Some(message) = crate::hub_v1::
+                        build_v3_chat_assistant_reasoning_message_from_responses_output_item(
+                            &item,
+                        )
+                    {
+                        crate::hub_v1::responses_openai_codec::
+                            append_v3_openai_chat_message_preserving_tool_adjacency(
+                                messages,
+                                &mut pending_tool_message_index,
+                                &mut pending_tool_adjacent_deferred_messages,
+                                message,
+                                turn_assistant_tail_index,
+                            )?;
+                        turn_assistant_tail_index = Some(messages.len() - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        messages.extend(std::mem::take(&mut pending_tool_adjacent_deferred_messages));
+        messages.push(json!({
+            "role": "user",
+            "content": V3_CHAT_PROCESS_REFILL_INSTRUCTION,
+        }));
+        return Ok(payload);
+    }
+    // A Gemini client request carries its history under `contents`, and the
+    // Gemini inbound canonicalization rebuilds `messages` from `contents`
+    // only. The continuation must therefore extend that same representation;
+    // writing `input` here would leave the next provider request identical to
+    // the first one, without the answer and without the instruction.
+    if history_field == crate::hub_v1::req_inbound_02_normalized::V3HubInboundHistoryField::Contents
+    {
+        let contents = payload_object
+            .get_mut("contents")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(|| "refill continuation contents must be an array".to_string())?;
+        let mut model_parts: Vec<Value> = Vec::new();
+        for item in
+            collect_v3_chat_process_business_output_items(current_execution_finalized_response)
+                .into_iter()
+                .map(v3_chat_process_refill_history_item)
+        {
+            // Refill only runs when the round produced no real tool call, so
+            // the replayable business content is the assistant message parts.
+            if item.get("type").and_then(Value::as_str) != Some("message") {
+                continue;
+            }
+            model_parts.extend(v3_chat_process_refill_gemini_parts(&item));
+        }
+        if !model_parts.is_empty() {
+            contents.push(json!({"role": "model", "parts": model_parts}));
+        }
+        contents.push(json!({
+            "role": "user",
+            "parts": [{"text": V3_CHAT_PROCESS_REFILL_INSTRUCTION}],
+        }));
+        return Ok(payload);
+    }
+    let mut input = match payload_object.get("input") {
+        Some(Value::Array(_)) => payload_object
+            .get("input")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new())),
+        Some(Value::String(text)) => json!([{
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": text}],
+        }]),
+        None => Value::Array(Vec::new()),
+        Some(_) => {
+            return Err("refill continuation input must be a string or an input array".to_string())
+        }
+    };
+    let input_array = input
+        .as_array_mut()
+        .ok_or_else(|| "refill continuation input must normalize to an array".to_string())?;
+    for item in collect_v3_chat_process_business_output_items(current_execution_finalized_response)
+        .into_iter()
+        .map(v3_chat_process_refill_history_item)
+    {
+        let Some(item_type) = item.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if item_type != "message" {
+            // A provider-origin reasoning item carries the real `id` and
+            // opaque fields such as `encrypted_content`, so it is valid
+            // continuation input for the target protocol. RCC-synthesized
+            // reasoning (`rcc_reason_*`) has no provider identity and must not
+            // be replayed as if it were source material. Tool calls stay out:
+            // their result belongs to the client's next turn, not to this
+            // message-only continuation.
+            let provider_origin_id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty() && !id.starts_with("rcc_reason_"));
+            if item_type == "reasoning" && provider_origin_id.is_some() {
+                input_array.push(item.clone());
+            }
+            continue;
+        }
+        let Some(content) = item
+            .get("content")
+            .filter(|value| value.is_array())
+            .cloned()
+        else {
+            continue;
+        };
+        input_array.push(json!({
+            "type": "message",
+            "role": "assistant",
+            "content": content,
+        }));
+    }
+    input_array.push(json!({
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": V3_CHAT_PROCESS_REFILL_INSTRUCTION}],
+    }));
+    payload_object.insert("input".to_string(), input);
+    Ok(payload)
+}
+
+/// Native Gemini business parts the governed projection keeps verbatim.
+const V3_GEMINI_NATIVE_PART_KEYS: [&str; 4] = [
+    "inlineData",
+    "fileData",
+    "executableCode",
+    "codeExecutionResult",
+];
+
+/// Project one governed business message into representable Gemini `Parts`.
+///
+/// Governance keeps the provider's parts and only adds canonical framing: a
+/// text part arrives as `output_text` while still carrying its native siblings
+/// (for example `thoughtSignature`), and a native part such as `inlineData`
+/// arrives verbatim. Only the canonical framing field is removed. Dropping the
+/// native parts would silently shrink the continuation history of a round that
+/// delivered multimodal business content, and an empty text part is not a valid
+/// Gemini Part.
+fn v3_chat_process_refill_gemini_parts(business_message: &Value) -> Vec<Value> {
+    let mut parts = Vec::new();
+    for part in business_message
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(row) = part.as_object() else {
+            continue;
+        };
+        if matches!(
+            row.get("type").and_then(Value::as_str),
+            Some("output_text" | "text")
+        ) {
+            let text = row.get("text").and_then(Value::as_str).unwrap_or("");
+            if text.is_empty() {
+                // A sibling native part in the same message still carries the
+                // real business content, so skip only this empty Part.
+                continue;
+            }
+            let mut part = row.clone();
+            part.remove("type");
+            parts.push(Value::Object(part));
+            continue;
+        }
+        if V3_GEMINI_NATIVE_PART_KEYS
+            .iter()
+            .any(|key| row.contains_key(*key))
+        {
+            parts.push(part.clone());
+        }
+    }
+    parts
+}
+
+/// Collect the business output items of one execution response, in order.
+///
+/// Every item shape is kept verbatim, including reasoning items: an earlier
+/// round's reasoning is real business content that the final standard result
+/// must still carry. Only the continuation *request* replays messages (see
+/// `build_v3_chat_process_refill_continuation_request`), because a provider
+/// regenerates its own reasoning for the next round and cannot accept an
+/// invented reasoning item without source identity.
+pub(crate) fn collect_v3_chat_process_business_output_items(
+    finalized_response: &Value,
+) -> Vec<Value> {
+    finalized_response
+        .get("output")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Fold one round's business item into the assistant-message shape the
+/// continuation replay reads.
+///
+/// A canonical shape can carry assistant text as a bare `output_text` item:
+/// that is what the OpenAI Chat provider canonicalization produces for
+/// `message.content`, and the same row the Responses, Gemini and Anthropic
+/// canonical shapes wrap inside a `message` item's `content`. The replay folds
+/// assistant business content from `message` items, so leaving the bare form
+/// untouched silently drops the answer that the next round has to continue.
+/// Normalizing here keeps that rule in its single owner rather than teaching
+/// every history branch a second item shape.
+fn v3_chat_process_refill_history_item(item: Value) -> Value {
+    match item.get("type").and_then(Value::as_str) {
+        Some("output_text") => json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [item],
+        }),
+        _ => item,
+    }
+}
+
+/// Fold prior-round business items and the summed usage into this execution's
+/// governed payload, before it is projected to the client protocol.
+///
+/// Only a refill round calls this: the continuation decision already proved
+/// this execution produced no real tool call, so prior rounds carry message
+/// business content only. The last execution stays authoritative for its own
+/// item order, status and terminal fields; prior items only extend the front of
+/// `output`.
+pub(crate) fn apply_v3_chat_process_refill_accumulation(
+    finalized_response: &mut Value,
+    accumulated_items: &[Value],
+    accumulated_usage: Option<&V3RuntimeUsageSummary>,
+) {
+    if accumulated_items.is_empty() {
+        return;
+    }
+    // The delivered total must cover every round, so the final execution's own
+    // usage is folded in here before write-back.
+    let mut total = accumulated_usage.cloned();
+    accumulate_v3_chat_process_refill_usage(
+        &mut total,
+        crate::hub_v1::responses_relay_runtime::extract_v3_runtime_usage_summary(
+            finalized_response,
+        ),
+    );
+    merge_v3_chat_process_refill_output_items(finalized_response, accumulated_items);
+    if let Some(total) = total.as_ref() {
+        write_v3_chat_process_refill_usage(finalized_response, total);
+    }
+}
+
+/// Merge prior-round business items in front of the last execution's output.
+///
+/// The last execution stays authoritative for its own item order, ids, status
+/// and terminal fields; accumulated items only extend the front of `output`.
+/// A missing or non-array `output` is left untouched.
+pub(crate) fn merge_v3_chat_process_refill_output_items(
+    finalized_response: &mut Value,
+    accumulated: &[Value],
+) {
+    let Some(output) = finalized_response
+        .get_mut("output")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    if accumulated.is_empty() {
+        return;
+    }
+    let existing = std::mem::take(output);
+    output.extend(accumulated.iter().cloned());
+    output.extend(existing);
+    rebase_v3_chat_process_refill_candidate_output_indices(finalized_response, accumulated.len());
+}
+
+/// Keep the native Gemini candidate association valid after the merge.
+///
+/// A Gemini provider response records which `output` positions each candidate
+/// produced (`gemini_candidate_outcomes[].output_indices`), and the native
+/// Gemini client projection emits business content by following those
+/// positions. Prepending prior rounds therefore has two consequences: every
+/// index of this round moves past the prepended prefix, and the prefix itself
+/// must stay reachable or the earlier rounds would never reach the client.
+/// The prefix joins the first candidate, which is the candidate a Gemini
+/// client reads as the answer.
+fn rebase_v3_chat_process_refill_candidate_output_indices(
+    finalized_response: &mut Value,
+    prepended: usize,
+) {
+    if prepended == 0 {
+        return;
+    }
+    let Some(outcomes) = finalized_response
+        .get_mut("gemini_candidate_outcomes")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for (position, outcome) in outcomes.iter_mut().enumerate() {
+        let Some(indices) = outcome
+            .get_mut("output_indices")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let mut rebased: Vec<Value> = if position == 0 {
+            (0..prepended).map(|index| json!(index)).collect()
+        } else {
+            Vec::new()
+        };
+        rebased.extend(indices.iter().filter_map(|index| {
+            index
+                .as_u64()
+                .map(|value| json!(value as usize + prepended))
+        }));
+        *indices = rebased;
+    }
+}
+
+/// Accumulate one completed refill round's usage into the running summary.
+///
+/// Missing stays missing: a field absent in any merged round becomes `None`
+/// and is never fabricated as 0.
+///
+/// `None` therefore never means "the chain has no usage": it only means no
+/// completed round has been merged yet. A round that completed with no usage
+/// evidence at all still marks the chain as observed, so a later round's
+/// numbers cannot be read as the whole chain's totals.
+pub(crate) fn accumulate_v3_chat_process_refill_usage(
+    accumulated: &mut Option<V3RuntimeUsageSummary>,
+    round: Option<V3RuntimeUsageSummary>,
+) {
+    let Some(round) = round else {
+        // One completed round was observed and carried no usage evidence: every
+        // field is unknown for the chain. Keeping `Some(default)` records that
+        // fact instead of leaving the state indistinguishable from "not
+        // started", which would let the next round be adopted as round one.
+        *accumulated = Some(V3RuntimeUsageSummary::default());
+        return;
+    };
+    let Some(accumulated) = accumulated.as_mut() else {
+        *accumulated = Some(round);
+        return;
+    };
+    for (current, value) in [
+        (&mut accumulated.input_tokens, round.input_tokens),
+        (&mut accumulated.output_tokens, round.output_tokens),
+        (&mut accumulated.total_tokens, round.total_tokens),
+        (&mut accumulated.cached_tokens, round.cached_tokens),
+        (
+            &mut accumulated.cache_read_input_tokens,
+            round.cache_read_input_tokens,
+        ),
+        (
+            &mut accumulated.cache_creation_input_tokens,
+            round.cache_creation_input_tokens,
+        ),
+    ] {
+        *current = match (*current, value) {
+            (Some(current), Some(value)) => Some(current.saturating_add(value)),
+            _ => None,
+        };
+    }
+}
+
+/// Write an accumulated usage summary into a finalized response.
+///
+/// Only fields that are actually `Some` are written. The object is rebuilt from
+/// the accumulated evidence so a field missing in any round never reappears
+/// from the last round's usage.
+pub(crate) fn write_v3_chat_process_refill_usage(
+    finalized_response: &mut Value,
+    usage: &V3RuntimeUsageSummary,
+) {
+    let Some(response_object) = finalized_response.as_object_mut() else {
+        return;
+    };
+    let mut usage_object = Map::new();
+    if let Some(value) = usage.input_tokens {
+        usage_object.insert("input_tokens".to_string(), Value::from(value));
+    }
+    if let Some(value) = usage.output_tokens {
+        usage_object.insert("output_tokens".to_string(), Value::from(value));
+    }
+    if let Some(value) = usage.total_tokens {
+        usage_object.insert("total_tokens".to_string(), Value::from(value));
+    }
+    if let Some(value) = usage.cached_tokens {
+        usage_object.insert(
+            "input_tokens_details".to_string(),
+            json!({"cached_tokens": value}),
+        );
+    }
+    if let Some(value) = usage.cache_read_input_tokens {
+        usage_object.insert("cache_read_input_tokens".to_string(), Value::from(value));
+    }
+    if let Some(value) = usage.cache_creation_input_tokens {
+        usage_object.insert(
+            "cache_creation_input_tokens".to_string(),
+            Value::from(value),
+        );
+    }
+    if usage_object.is_empty() {
+        // No observed field: keep usage absent rather than fabricating 0s.
+        response_object.remove("usage");
+    } else {
+        response_object.insert("usage".to_string(), Value::Object(usage_object));
+    }
+}

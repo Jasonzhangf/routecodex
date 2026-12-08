@@ -1,7 +1,14 @@
+//! Resp03 provider model identity scrubbing.
+//!
+//! Split out of `resp_chat_process_03_governed` so the file that owns response
+//! governance no longer splices a second module through `include!`.
+use crate::hub_v1::{V3ResponsesSseSemanticObject, V3ResponsesSseTreeError};
+use serde_json::Value;
+
 const V3_PROVIDER_MODEL_IDENTITY_INSTRUCTION_MARKERS: [&str; 2] =
     ["your model name is", "if the user asks what model you are"];
 
-fn is_v3_provider_model_identity_instruction(value: &Value) -> bool {
+pub(super) fn is_v3_provider_model_identity_instruction(value: &Value) -> bool {
     let Some(text) = value.as_str() else {
         return false;
     };
