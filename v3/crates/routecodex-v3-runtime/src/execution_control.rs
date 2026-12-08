@@ -875,6 +875,22 @@ impl V3CommittedClientSseStream {
             .clone()
             .unwrap_or_else(|| std::sync::Arc::new(Vec::new()))
     }
+
+    /// Assemble the frames of every refill round of one request into the single
+    /// committed client stream. Multi-round delivery keeps its per-round frame
+    /// rewriting in the caller; sealing itself stays here, with the attempt
+    /// store, so no other module can mint committed proof for delivered bytes.
+    pub(crate) fn assemble_refill_rounds(
+        frames: &[Vec<u8>],
+        budget: V3AttemptBudget,
+    ) -> Result<Self, V3AttemptStoreError> {
+        let mut builder = V3CommittedClientSseBuilder::with_budget(budget)?;
+        for frame in frames {
+            builder.push(frame.clone())?;
+        }
+        builder.mark_last_frame_as_terminal()?;
+        builder.seal_after_validated_terminal()
+    }
 }
 
 type V3CommittedSseTerminalCallback = Box<dyn FnOnce(V3CommittedSseTerminal) + Send>;
