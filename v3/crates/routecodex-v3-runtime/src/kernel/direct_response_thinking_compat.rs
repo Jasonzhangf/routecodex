@@ -599,26 +599,12 @@ fn direct_thinking_visible_part<'a>(
     plan.visible_parts.get(content_index).map(String::as_str)
 }
 
-/// Direct 客户端的语义帧：字段内容在此选定，SSE 语法仍由
-/// routecodex-v3-sse 的唯一字段编码器产生，不在本层重复拼写帧字节。
-/// 序列化失败仍走原有空对象文本，不升级为 panic。
 fn direct_thinking_event_frame(event_type: &str, value: Value) -> Vec<u8> {
-    let data = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned());
-    let frame = routecodex_v3_sse::build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
-        routecodex_v3_sse::build_v3_sse_transport_in_02_from_fields(vec![
-            SseField::NamedSeparated {
-                name: "event".to_owned(),
-                value: event_type.to_owned(),
-            },
-            SseField::NamedSeparated {
-                name: "data".to_owned(),
-                value: data,
-            },
-        ])
-        .expect("field-built frames carry no raw provenance"),
+    format!(
+        "event: {event_type}\ndata: {}\n\n",
+        serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned())
     )
-    .expect("field-built frames are already validated");
-    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame).into_bytes()
+    .into_bytes()
 }
 
 fn direct_thinking_output_text_delta_frame(
