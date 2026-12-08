@@ -478,7 +478,7 @@ chains:
     caller_symbol: AggregateProbeLifecycle::start
     caller_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
     callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     status: anchored
     owner_feature_id: v3.provider_global_cooldown_persistence
     resource_flow:
@@ -4968,7 +4968,7 @@ chains:
     caller_symbol: execute_plan
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     callee_symbol: step_v3_target_planning_with_admission_sync
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs
     status: anchored
     owner_feature_id: v3.relay_runtime_shared
     resource_flow:
@@ -7423,7 +7423,7 @@ chains:
       caller_symbol: record_v3_direct_provider_success
       caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
       callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
       status: anchored
       owner_feature_id: v3.provider_action_gate
       resource_flow:
@@ -7483,7 +7483,7 @@ chains:
       caller_symbol: V3UnifiedAttemptSkeleton::settle_success
       caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
       callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
       status: anchored
       owner_feature_id: v3.provider_action_gate
       resource_flow:
@@ -7895,7 +7895,7 @@ chains:
     caller_symbol: AggregateProbeLifecycle::start
     caller_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
     callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
     resource_flow:
@@ -7910,7 +7910,7 @@ chains:
     caller_symbol: AggregateProbeLifecycle::supervise
     caller_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
     callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle_resume
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
+    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
     resource_flow:
@@ -7943,7 +7943,7 @@ chains:
     from_node: V3ProviderGlobalProbeExecution
     to_node: V3ProviderHealthStore
     caller_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_scheduler
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     callee_symbol: V3ProviderHealthStore::provider_cooldown_probe_keys_with_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
     status: anchored
@@ -7997,7 +7997,7 @@ chains:
     from_node: V3ProviderGlobalProbeExecution
     to_node: V3ProviderHealthStore
     caller_symbol: complete_v3_provider_health_probe
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     callee_symbol: V3ProviderHealthStore::complete_provider_cooldown_probe_success_if_current_with_permit
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
@@ -8012,7 +8012,7 @@ chains:
     from_node: V3Error03TargetLocalAction
     to_node: V3ProviderHealthStore
     caller_symbol: V3ProviderFailureRuntimeHealth::defer_provider_health_action
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_precool_hold.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
     callee_symbol: V3ProviderHealthStore::record_provider_failure_action_for_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
@@ -8030,7 +8030,7 @@ chains:
     from_node: V3ProviderGlobalProbeExecution
     to_node: V3ProviderHealthStore
     caller_symbol: V3ProviderFailureRuntimeHealth::defer_provider_health_action
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_precool_hold.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
     callee_symbol: V3ProviderHealthStore::record_provider_failure_action_if_cooled_for_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
@@ -8047,7 +8047,7 @@ chains:
     from_node: V3ProviderGlobalProbeExecution
     to_node: V3ProviderHealthStore
     caller_symbol: complete_v3_provider_health_probe
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     callee_symbol: V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
@@ -8079,7 +8079,7 @@ chains:
     from_node: V3ProviderGlobalProbeExecution
     to_node: V3ProviderHealthStore
     caller_symbol: V3ProviderFailureRuntimeHealth::run_cooldown_rescue_probes_for_candidates
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs
     callee_symbol: V3ProviderHealthStore::complete_provider_cooldown_probe_success_with_permit
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
@@ -8094,7 +8094,7 @@ chains:
     from_node: V3ProviderGlobalProbeExecution
     to_node: V3ProviderHealthStore
     caller_symbol: V3ProviderFailureRuntimeHealth::run_cooldown_rescue_probes_for_candidates
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs
     callee_symbol: V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
@@ -10129,15 +10129,15 @@ chains:
       node: error_err01_source_raised
     health_consumers:
     - symbol: record_provider_failure_record_with_policy_for_interface
-      file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+      file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
       nodes: [error_err01_source_raised, error_err02_classified]
       preserves: exact_status_Some_and_failure_fingerprint
     - symbol: record_provider_failure_record_from_source_for_interface
-      file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+      file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
       nodes: [error_err02_classified]
       preserves: already_raised_source_status_Some_and_failure_fingerprint
     - symbol: record_post_commit_provider_stream_failure_from_source_for_interface
-      file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+      file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
       nodes: [error_err02_classified]
       preserves: already_raised_source_status_Some_and_failure_fingerprint
     public_evidence: [publicChat46, publicGemini24, publicAnthropic18, policy86]

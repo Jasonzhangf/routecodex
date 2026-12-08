@@ -4271,7 +4271,9 @@ fn cooldown_console_logs_enter_and_recovery_once_without_per_request_filter_line
 fn background_probe_cycle_failures_are_not_human_console_output() {
     let source = [
         include_str!("../lib.rs"),
-        include_str!("../../../routecodex-v3-runtime/src/provider_probe_lifecycle.rs"),
+        include_str!(
+            "../../../routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs"
+        ),
     ]
     .concat();
 

@@ -28,7 +28,7 @@ use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
-#[path = "provider_failure_runtime_policy/business_recovery_stale_settlement_tests.rs"]
+#[path = "business_recovery_stale_settlement_tests.rs"]
 mod business_recovery_stale_settlement;
 
 pub(crate) fn classify_v3_provider_health_source_via_err02(

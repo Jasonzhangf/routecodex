@@ -1424,9 +1424,7 @@ impl V3ProviderAvailabilityReader for V3SessionGlobalAvailabilityReader {
     }
 }
 
-#[path = "provider_failure_runtime_policy_health.rs"]
 mod health;
-#[path = "provider_precool_hold.rs"]
 mod precool_hold;
 
 impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
@@ -2575,9 +2573,7 @@ pub(crate) fn resolve_v3_relay_target_outcome(
     }
 }
 
-#[path = "provider_cooldown_rescue.rs"]
 mod cooldown_rescue;
-#[path = "provider_probe_lifecycle.rs"]
 mod probe_lifecycle;
 
 fn target_resolution_source(
@@ -2645,10 +2641,8 @@ pub(crate) fn v3_relay_provider_candidate_key_parts_for_interface(
     )
 }
 
-#[path = "provider_failure_runtime_policy_events.rs"]
 mod events;
 
-#[path = "provider_failure_runtime_policy_configured.rs"]
 mod configured;
 
 /// 瞬态失败（SSE 流内/挂起）同 provider 重试预算：与
