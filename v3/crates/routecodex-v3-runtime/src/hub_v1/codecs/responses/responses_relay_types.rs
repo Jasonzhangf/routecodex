@@ -3,7 +3,6 @@ use super::*;
 use crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault;
 use routecodex_v3_error::V3Error01SourceRaised;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -332,6 +331,7 @@ pub(crate) struct V3ResponsesRelayProviderFailure {
     pub(crate) terminal_disposition: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
     pub(crate) error_operator_fault: Option<V3RelayErrorOperatorFault>,
     pub(crate) failed_attempt_evidence: Option<Arc<V3RuntimeProviderFailedAttemptEvidence>>,
+    #[allow(dead_code)]
     pub(crate) matched_policy: Option<V3ProviderFailureDirective>,
     pub(crate) response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
     pub(crate) attempt_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
@@ -361,27 +361,8 @@ impl From<V3RelayErrorOperatorFault> for V3ResponsesRelayProviderFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct V3ProviderFailureDirective {
+    #[allow(dead_code)]
     policy: V3ProviderErrorActionPolicyManifest,
-}
-
-impl V3ProviderFailureDirective {
-    pub(crate) fn policy(&self) -> &V3ProviderErrorActionPolicyManifest {
-        &self.policy
-    }
-}
-
-pub(crate) struct V3ResponsesRelayProviderRetryState<'state> {
-    pub(crate) last_external_http: &'state mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
-    pub(crate) failed_candidates: &'state mut BTreeMap<String, u8>,
-    pub(crate) retry_selected:
-        &'state mut Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
-    pub(crate) provider_failure_events: &'state mut Vec<V3RuntimeProviderFailureObservation>,
-    pub(crate) provider_failure_event_sink: Option<&'state V3RuntimeProviderFailureEventSink>,
-    pub(crate) selected_observability: &'state V3RuntimeObservability,
-    pub(crate) trace: &'state mut Vec<&'static str>,
-    pub(crate) active_keys: Option<&'state routecodex_v3_target::V3ActiveKeySelectionState>,
-    pub(crate) active_episode: Option<&'state mut routecodex_v3_target::V3ActiveKeyEpisode>,
-    pub(crate) active_attempt_dispatched: bool,
 }
 
 impl V3RuntimeStreamObservation {

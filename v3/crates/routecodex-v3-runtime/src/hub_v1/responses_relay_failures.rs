@@ -9,20 +9,6 @@ use serde_json::Value;
 pub(crate) const V3_RELAY_TRANSPORT_HANG_REASON: &str =
     "provider transport did not return response headers within timeout";
 
-pub(crate) fn allowed_execution_modes_for_relay_server(
-    manifest: &V3Config05ManifestPublished,
-    server_id: &str,
-) -> Result<Vec<String>, V3ResponsesRelayRuntimeError> {
-    let server = manifest.servers.get(server_id).ok_or_else(|| {
-        V3ResponsesRelayRuntimeError::Target(format!("server {server_id} missing"))
-    })?;
-    Ok(server
-        .execution
-        .as_ref()
-        .map(|execution| execution.allowed_modes.clone())
-        .unwrap_or_else(|| vec!["relay".to_string()]))
-}
-
 pub(crate) fn provider_http_failure(
     status: u16,
     body: &[u8],
@@ -372,49 +358,6 @@ fn settle_fault_terminal(
             last_external_http,
         ),
     );
-}
-
-pub(crate) fn terminalize_v3_responses_relay_provider_failure_with_source(
-    mut failure: V3ResponsesRelayProviderFailure,
-    source: Option<routecodex_v3_error::V3Error01SourceRaised>,
-    last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
-) -> V3ResponsesRelayProviderFailure {
-    let Some(source) = source else {
-        return terminalize_v3_responses_relay_provider_failure(failure, last_external_http);
-    };
-    if failure.terminal_projection.is_some() {
-        return failure;
-    }
-    if failure.error_operator_fault.is_some() {
-        settle_fault_terminal(&mut failure, last_external_http);
-        return failure;
-    }
-    failure.policy_error_type = source.code.clone();
-    failure.policy_error_message = source.message.clone();
-    match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source.clone(),
-        routecodex_v3_error::V3ErrorActionScope::ProviderInstance {
-            provider_id: failure.provider_id.clone(),
-        },
-        0,
-        None,
-    ) {
-        Ok(projected) => {
-            failure.terminal_projection = Some(projected);
-            failure.terminal_disposition.get_or_insert_with(|| {
-                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                    &source,
-                    true,
-                    last_external_http,
-                )
-            });
-        }
-        Err(fault) => {
-            failure.error_operator_fault = Some(fault);
-            settle_fault_terminal(&mut failure, last_external_http);
-        }
-    }
-    failure
 }
 
 pub(crate) fn terminalize_v3_responses_relay_provider_failure(

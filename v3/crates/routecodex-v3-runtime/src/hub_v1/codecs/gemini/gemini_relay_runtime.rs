@@ -218,8 +218,16 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
             V3RelayCoreError::Target(message)
             | V3RelayCoreError::StaticRegistry(message)
-            | V3RelayCoreError::ExecutionControlResponse(message) => {
+            | V3RelayCoreError::ExecutionControlResponse(message)
+            | V3RelayCoreError::ClientInboundCanonical(message)
+            | V3RelayCoreError::ProviderWireEncoding(message)
+            | V3RelayCoreError::ProviderHealth(message)
+            | V3RelayCoreError::ExecutionControl(message)
+            | V3RelayCoreError::ProviderResponseEventCodec(message) => {
                 V3GeminiRelayRuntimeError::Target(message)
+            }
+            V3RelayCoreError::Request(error) => {
+                V3GeminiRelayRuntimeError::Target(error.to_string())
             }
         })?;
     Ok(output)
@@ -248,6 +256,7 @@ pub struct V3GeminiRelayCodec;
 impl V3RelayProtocolCodec for V3GeminiRelayCodec {
     type Output = V3GeminiRelayRuntimeOutput;
     type SseOutcome = super::relay_runtime_shared::V3RelaySseProviderOutcome;
+    type RequestState = ();
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Gemini;
     const ENTRY_KIND: &'static str = "gemini";

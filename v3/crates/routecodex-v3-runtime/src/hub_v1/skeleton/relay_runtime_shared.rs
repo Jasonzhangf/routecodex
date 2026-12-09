@@ -47,6 +47,12 @@ pub enum V3RelayCoreError {
     StaticRegistry(String),
     EndpointPath(String),
     Target(String),
+    Request(super::V3HubRelayRequestError),
+    ClientInboundCanonical(String),
+    ProviderWireEncoding(String),
+    ProviderHealth(String),
+    ExecutionControl(String),
+    ProviderResponseEventCodec(String),
     ResponseGovernance(super::V3HubRelayResponseError),
     ExecutionControlResponse(String),
 }
@@ -57,6 +63,20 @@ impl fmt::Display for V3RelayCoreError {
             V3RelayCoreError::StaticRegistry(message) => write!(f, "static registry: {message}"),
             V3RelayCoreError::EndpointPath(message) => write!(f, "endpoint path: {message}"),
             V3RelayCoreError::Target(message) => write!(f, "target: {message}"),
+            V3RelayCoreError::Request(error) => error.fmt(f),
+            V3RelayCoreError::ClientInboundCanonical(message) => {
+                write!(f, "client inbound canonical: {message}")
+            }
+            V3RelayCoreError::ProviderWireEncoding(message) => {
+                write!(f, "provider wire encoding: {message}")
+            }
+            V3RelayCoreError::ProviderHealth(message) => write!(f, "provider health: {message}"),
+            V3RelayCoreError::ExecutionControl(message) => {
+                write!(f, "execution control: {message}")
+            }
+            V3RelayCoreError::ProviderResponseEventCodec(message) => {
+                write!(f, "provider response event codec: {message}")
+            }
             V3RelayCoreError::ResponseGovernance(error) => error.fmt(f),
             V3RelayCoreError::ExecutionControlResponse(message) => {
                 write!(f, "execution control response: {message}")

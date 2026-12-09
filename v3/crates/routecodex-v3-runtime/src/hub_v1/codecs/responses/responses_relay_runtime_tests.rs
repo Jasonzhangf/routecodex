@@ -457,7 +457,7 @@ targets = [{ kind = "provider_model", provider = "relay", model = "test", key = 
     let manifest = compile_v3_config_05_manifest(authoring).expect("relay-only manifest");
 
     assert_eq!(
-        allowed_execution_modes_for_relay_server(&manifest, "test").unwrap(),
+        super::relay_runtime_core::allowed_execution_modes_for_relay_server(&manifest, "test").unwrap(),
         vec!["relay".to_string()]
     );
 }
