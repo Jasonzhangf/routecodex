@@ -81,20 +81,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport(
     execute_v3_anthropic_relay_runtime(manifest, input, crate::default_responses_transport()).await
 }
 
-pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_and_client_headers(
-    manifest: &V3Config05ManifestPublished,
-    input: V3AnthropicRelayRuntimeInput,
-    client_headers: Vec<V3AnthropicRelayClientHeader>,
-) -> Result<V3AnthropicRelayRuntimeOutput, V3AnthropicRelayRuntimeError> {
-    execute_v3_anthropic_relay_runtime_with_client_headers(
-        manifest,
-        input,
-        crate::default_responses_transport(),
-        client_headers,
-    )
-    .await
-}
-
 pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_headers_provider_health_and_handoff(
     manifest: &V3Config05ManifestPublished,
     input: V3AnthropicRelayRuntimeInput,
