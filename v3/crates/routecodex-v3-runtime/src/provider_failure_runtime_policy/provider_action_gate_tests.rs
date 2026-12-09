@@ -149,7 +149,7 @@ targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wir
         .unwrap(),
     )
     .unwrap();
-    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_tests(&manifest);
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let store = health.store();
     let gate = &health.action_gate;
     let transport = ClientDisconnectTransport::new();
@@ -169,8 +169,10 @@ targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wir
     )
     .unwrap();
 
-    gate.record_failure(&key)
+    let seeded = gate
+        .record_failure(&key)
         .expect("seed the exact action lane");
+    assert!(seeded.minimum_delay_ms > 0);
     let mut control = Box::pin(gate.wait_for_active_failure(key.clone()));
     assert!(futures_util::poll!(control.as_mut()).is_pending());
     assert_eq!(
@@ -248,4 +250,21 @@ targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wir
     );
     assert!(availability.available);
     assert!(availability.blocked_scopes.is_empty());
+
+    // Inspect the seeded lane through its recovery ticket, not wall-clock timing.
+    // Unchanged generation must still admit the original ticket after its delay.
+    tokio::time::advance(std::time::Duration::from_millis(seeded.minimum_delay_ms)).await;
+    let mut recovered = Box::pin(
+        gate.wait_for_recovery_ticket(seeded.recovery_ticket(), key.provider_scope.clone()),
+    );
+    let std::task::Poll::Ready(Ok(crate::V3ProviderActionRecoveryTransition::Admitted(admission))) =
+        futures_util::poll!(recovered.as_mut())
+    else {
+        panic!("typed client disconnect changed the seeded action lane: {key:?}");
+    };
+    assert_eq!(admission.generation, seeded.generation);
+    assert_eq!(admission.mode, seeded.mode);
+    assert_eq!(admission.minimum_delay_ms, seeded.minimum_delay_ms);
+    assert!(!admission.released_by_success);
+    assert!(!admission.reevaluate_after_terminal);
 }
