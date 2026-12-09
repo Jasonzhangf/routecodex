@@ -52,12 +52,28 @@ pub(super) enum ErrorStage {
 }
 
 impl ErrorStage {
+    fn pipeline_op(self) -> super::V3ErrorPipelineOp {
+        match self {
+            Self::Source => super::V3ErrorPipelineOp::RaiseSource,
+            Self::Classify => super::V3ErrorPipelineOp::Classify,
+            Self::LocalAction => super::V3ErrorPipelineOp::ResolveLocalAction,
+            Self::Exhaustion => super::V3ErrorPipelineOp::EvaluateExhaustion,
+            Self::Decision => super::V3ErrorPipelineOp::EmitDecision,
+            Self::Terminal => super::V3ErrorPipelineOp::ProjectTerminal,
+        }
+    }
+
     pub(super) fn run<T: Send + 'static>(
         self,
         input: Value,
         operation: impl FnOnce(Value) -> Result<(Value, T), OperationRunnerError> + Send + 'static,
     ) -> Result<(Value, T), OperationRunnerError> {
-        run_typed_precompiled_node(
+        let mut driver =
+            super::V3ErrorPipelineDriver::new(super::V3ErrorPipelineSlice::SingleStage);
+        driver
+            .advance(self.pipeline_op())
+            .map_err(OperationRunnerError::new)?;
+        let result = run_typed_precompiled_node(
             V3OperationGraph::Error,
             input,
             None,
@@ -65,7 +81,11 @@ impl ErrorStage {
             operation,
             |callback| self.bind(callback),
             OperationRunnerError::new,
-        )
+        );
+        if result.is_err() {
+            driver.mark_faulted();
+        }
+        result
     }
 
     fn bind(self, callback: NodeCallback) -> (&'static str, Box<dyn Operator>) {
@@ -102,19 +122,28 @@ type ErrorStageOutput<T> = Arc<Mutex<Option<T>>>;
 
 fn bind_decision_stage<T: serde::Serialize + Send + 'static>(
     stage: ErrorStage,
+    fsm: &Arc<Mutex<super::V3ErrorPipelineDriver>>,
     failure: &ErrorStageOutput<OperationRunnerError>,
     operation: impl FnOnce() -> Result<T, OperationRunnerError> + Send + 'static,
 ) -> (Box<dyn Operator>, ErrorStageOutput<T>) {
+    let fsm = Arc::clone(fsm);
     let failure = Arc::clone(failure);
     let output = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&output);
+    let op = stage.pipeline_op();
     let (_, operator) = stage.bind(Box::new(move |_diagnostic_input| match operation() {
         Ok(typed) => {
+            fsm.lock()
+                .map_err(|error| error.to_string())?
+                .advance(op)?;
             let projection = serde_json::to_value(&typed).map_err(|error| error.to_string())?;
             *slot.lock().map_err(|error| error.to_string())? = Some(typed);
             Ok(projection)
         }
         Err(error) => {
+            if let Ok(mut guard) = fsm.lock() {
+                guard.mark_faulted();
+            }
             *failure.lock().map_err(|error| error.to_string())? = Some(error);
             Err("typed error stage failed".to_owned())
         }
@@ -169,18 +198,23 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     }
 
     let failure = Arc::new(Mutex::new(None));
-    let (classify, classified) = bind_decision_stage(ErrorStage::Classify, &failure, move || {
-        Ok(build_v3_error_02_classified_from_v3_error_01(source))
-    });
-    let (local_action, local) = bind_decision_stage(ErrorStage::LocalAction, &failure, move || {
-        Ok(build_v3_error_03_target_local_action_from_v3_error_02(
-            take_decision_output(classified)?,
-            scope,
-            route_pool_remaining_after_exclusion,
-        ))
-    });
+    let fsm = Arc::new(Mutex::new(super::V3ErrorPipelineDriver::new(
+        super::V3ErrorPipelineSlice::Decision02To05,
+    )));
+    let (classify, classified) =
+        bind_decision_stage(ErrorStage::Classify, &fsm, &failure, move || {
+            Ok(build_v3_error_02_classified_from_v3_error_01(source))
+        });
+    let (local_action, local) =
+        bind_decision_stage(ErrorStage::LocalAction, &fsm, &failure, move || {
+            Ok(build_v3_error_03_target_local_action_from_v3_error_02(
+                take_decision_output(classified)?,
+                scope,
+                route_pool_remaining_after_exclusion,
+            ))
+        });
     let (exhaustion, exhausted) =
-        bind_decision_stage(ErrorStage::Exhaustion, &failure, move || {
+        bind_decision_stage(ErrorStage::Exhaustion, &fsm, &failure, move || {
             Ok(
                 build_v3_error_04_target_exhaustion_decision_with_target_recovery(
                     take_decision_output(local)?,
@@ -191,12 +225,13 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
                 ),
             )
         });
-    let (decide, decision) = bind_decision_stage(ErrorStage::Decision, &failure, move || {
-        Ok(build_v3_error_05_execution_decision_from_v3_error_04(
-            take_decision_output(exhausted)?,
-            recovery,
-        ))
-    });
+    let (decide, decision) =
+        bind_decision_stage(ErrorStage::Decision, &fsm, &failure, move || {
+            Ok(build_v3_error_05_execution_decision_from_v3_error_04(
+                take_decision_output(exhausted)?,
+                recovery,
+            ))
+        });
     let result = run_precompiled_error_02_to_05(
         source_projection,
         vec![classify, local_action, exhaustion, decide],
@@ -206,9 +241,21 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
         .map_err(|error| OperationRunnerError::new(error.to_string()))?
         .take()
     {
+        if let Ok(mut guard) = fsm.lock() {
+            guard.mark_faulted();
+        }
         return Err(error);
     }
-    Ok((result?, take_decision_output(decision)?))
+    let projection = match result {
+        Ok(projection) => projection,
+        Err(error) => {
+            if let Ok(mut guard) = fsm.lock() {
+                guard.mark_faulted();
+            }
+            return Err(error);
+        }
+    };
+    Ok((projection, take_decision_output(decision)?))
 }
 
 pub(crate) fn run_v3_error_06_terminal_projection_operator(

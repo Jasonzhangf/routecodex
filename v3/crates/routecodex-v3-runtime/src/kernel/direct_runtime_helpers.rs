@@ -4,7 +4,7 @@ use super::direct_runtime_helpers_stream::{candidate_key, runtime_source};
 use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    direct_runtime_helpers_stream, BTreeMap, BTreeSet, V3ActiveKeyEpisode,
+    direct_runtime_helpers_stream, BTreeMap, V3ActiveKeyEpisode,
     V3Config05ManifestPublished, V3Error01SourceRaised, V3Error05ExecutionAction,
     V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
     V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
@@ -122,9 +122,6 @@ pub(crate) struct V3DirectProviderFailurePolicyResult {
         Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
     pub(crate) event: Option<V3RuntimeProviderFailureObservation>,
     pub(crate) durability_diagnostic: Option<V3RuntimeProviderFailureObservation>,
-    /// health-neutral 瞬态失败（SSE 流内/挂起）：重试与切换不经过任何
-    /// provider action gate / recovery witness 等待，立即执行。
-    pub(crate) retryable_transient: bool,
 }
 
 impl V3DirectProviderFailurePolicyResult {
@@ -328,28 +325,6 @@ pub(crate) fn record_v3_direct_provider_failure_record(
         .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
 }
 
-pub(crate) fn record_v3_direct_provider_success(
-    receipt: &V3AttemptSuccessReceipt,
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    request_control: &crate::execution_control::V3RequestExecutionControl,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    now_epoch_ms: u64,
-) -> crate::shared_parts::V3DirectSourceResult<()> {
-    provider_health
-        .record_provider_success_with_business_recovery(
-            request_control,
-            receipt,
-            failure_session_scope,
-            &selected.candidate.provider_id,
-            &selected.candidate.interface_id,
-            Some(&selected.candidate.auth_alias),
-            Some(&selected.candidate.model_id),
-            now_epoch_ms,
-        )
-        .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
-}
-
 #[cfg(test)]
 mod external_http_witness_tests {
     use super::*;
@@ -438,7 +413,6 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
                 ..Default::default()
             }),
             durability_diagnostic: None,
-            retryable_transient: false,
         }
     }
 
@@ -1154,32 +1128,6 @@ targets = [
     }
 }
 
-pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
-    R: V3ProviderAvailabilityReader,
->(
-    context: &V3DirectProviderFailurePolicyContext<'_, R>,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    source: V3Error01SourceRaised,
-    status: u16,
-    state: &mut V3DirectProviderFailurePolicyState<'_>,
-    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
-    episode: Option<&mut V3ActiveKeyEpisode>,
-    witness: Option<&V3ExternalHttpWitness>,
-) -> Result<V3DirectProviderFailurePolicyResult, DirectPolicyFailure> {
-    run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-        context,
-        selected,
-        source,
-        status,
-        state,
-        active_keys,
-        episode,
-        witness,
-        true,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<
     R: V3ProviderAvailabilityReader,
@@ -1354,7 +1302,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             retry_selected: None,
             event: None,
             durability_diagnostic: None,
-            retryable_transient: false,
         });
     }
     let failure_now_ms = v3_direct_selection_now_ms(context.provider_health).map_err(|error| {
@@ -1384,27 +1331,16 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     let session_turn_limit_rejected = ordinary_request
         && provider_http_status == Some(400)
         && witness.is_some_and(V3ExternalHttpWitness::is_session_turn_limit_rejection);
-    if session_turn_limit_rejected {
-        context.provider_health.record_session_turn_limit(
-            context.failure_session_scope,
-            &selected.candidate.provider_id,
-        );
-    }
     let cancel_recovery_trial = session_turn_limit_rejected || frame_failure;
-    if cancel_recovery_trial {
-        if let Some(control) = context.recovery_control {
-            control
-                .cancel_business_recovery_trial(
-                    &selected.candidate.provider_id,
-                    &selected.candidate.interface_id,
-                    &selected.candidate.auth_alias,
-                    &selected.candidate.model_id,
-                )
-                .map_err(|error| {
-                    direct_policy_failure(&source, "V3ProviderHealthStateMutated", error)
-                })?;
-        }
-    }
+    crate::provider_failure_runtime_policy::apply_v3_session_turn_limit_and_trial_cancel(
+        context.provider_health,
+        context.failure_session_scope,
+        context.recovery_control,
+        selected,
+        session_turn_limit_rejected,
+        cancel_recovery_trial,
+    )
+    .map_err(|error| direct_policy_failure(&source, "V3ProviderHealthStateMutated", error))?;
     let is_health_neutral_failure = session_turn_limit_rejected
         || is_response_processing_failure
         || (provider_http_status != Some(403)
@@ -1447,123 +1383,46 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             );
         }
     }
-    let occurrence_observation = context
-        .expanded
-        .filter(|expanded| {
-            !expanded.active_pools.is_empty()
-                || !expanded.account_rotation_initial_aliases.is_empty()
-        })
-        .map(|expanded| {
-            crate::provider_failure_runtime_policy::observe_v3_target_successors(
-                expanded,
-                context.availability,
-                context.provider_health,
-                &failed_with_current,
-                context.failure_session_scope,
-                active_keys,
-                failure_now_ms,
-            )
-        });
-    let unified_alternative = if occurrence_observation.is_none() {
-        context.expanded.and_then(|expanded| {
-            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global(
-                &routecodex_v3_target::V3TargetInterpreter::default(),
-                expanded.clone(),
-                context.failure_session_scope,
-                context.availability,
-                context.provider_health,
-                &failed_with_current,
-                failure_now_ms,
-                0,
-                None,
-            )
-            .ok()
-        })
-    } else {
-        None
-    };
-    let (remaining, next_provider_key, retry_alternative) = if let Some(observed) =
-        occurrence_observation
-    {
-        let identities = observed
-            .iter()
-            .flat_map(|entry| entry.identities.iter())
-            .collect::<BTreeSet<_>>();
-        let rem = identities.len();
-        let next_key = identities.first().map(|identity| {
-            crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key_parts_for_interface(
-                &identity.provider_id, &identity.interface_id, Some(&identity.auth_alias), Some(&identity.model_id),
-            )
-        });
-        (rem, next_key, None)
-    } else {
-        let rem = usize::from(unified_alternative.is_some());
-        let next_key = unified_alternative
-            .as_ref()
-            .map(|alternative| candidate_key(&alternative.candidate));
-        (rem, next_key, unified_alternative)
-    };
+    let observed = crate::provider_failure_runtime_policy::observe_v3_failure_successor_candidates(
+        expanded,
+        context.availability,
+        context.provider_health,
+        &failed_with_current,
+        context.failure_session_scope,
+        active_keys,
+        failure_now_ms,
+        0,
+    );
+    let (remaining, next_provider_key, retry_alternative) = (
+        observed.remaining,
+        observed.next_provider_key,
+        observed.retry_alternative,
+    );
     let final_eligible = remaining == 0 && next_provider_key.is_none();
-    let trial_failed = match context.recovery_control.filter(|_| !cancel_recovery_trial) {
-        Some(control) => context
-            .provider_health
-            .settle_business_recovery_failure(
-                control,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                &selected.candidate.auth_alias,
-                &selected.candidate.model_id,
-                failure_now_ms,
-                !final_eligible,
-            )
-            .map_err(|error| {
-                direct_policy_failure(&source, "V3ProviderHealthStateMutated", error)
-            })?,
-        None => false,
-    };
-    if is_health_neutral_failure
-        && !trial_failed
-        && !session_turn_limit_rejected
-        && !final_eligible
-        && matches!(provider_http_status, Some(400..=402 | 404..=599))
-    {
-        context
-            .provider_health
-            .store()
-            .interrupt_http_403_streak(
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                &selected.candidate.auth_alias,
-                &selected.candidate.model_id,
-            )
-            .map_err(|error| {
-                direct_policy_failure(&source, "V3ProviderHealthStateMutated", error)
-            })?;
-    }
+    let reason = (!source.message.trim().is_empty()).then_some(source.message.as_str());
     // Health changes are allowed only after the captured target proves that
     // another eligible, untried identity can take this request.
-    let health_record = if is_health_neutral_failure || final_eligible || trial_failed {
-        V3ProviderFailureRecord {
-            scope_label: failed_key.clone(),
-            provider_key: failed_key.clone(),
-            state: if session_turn_limit_rejected {
-                "session_turn_limit_exceeded"
-            } else if is_response_processing_failure {
-                "request_local_response_processing"
-            } else if is_health_neutral_failure {
-                "request_local_provider_compat"
-            } else if trial_failed && !final_eligible {
-                "recovery_trial_failed"
-            } else {
-                "last_candidate_terminal"
-            }
-            .to_string(),
-            failure_count: 0,
-            cooldown_until_ms: None,
-            reason: (!source.message.trim().is_empty()).then(|| source.message.clone()),
-        }
-    } else {
-        match record_v3_direct_provider_failure_record(
+    let health_record = match crate::provider_failure_runtime_policy::settle_v3_provider_failure_health_precheck(
+        &crate::provider_failure_runtime_policy::V3SharedProviderFailureHealthInput {
+            provider_health: context.provider_health,
+            recovery_control: context.recovery_control,
+            selected,
+            candidate_key: &failed_key,
+            source_kind: &source.source_kind,
+            provider_http_status,
+            is_response_processing_failure,
+            is_health_neutral_failure,
+            session_turn_limit_rejected,
+            cancel_recovery_trial,
+            has_alternative: !final_eligible,
+            reason,
+            failure_now_ms,
+        },
+    )
+    .map_err(|error| direct_policy_failure(&source, "V3ProviderHealthStateMutated", error))?
+    {
+        Some(record) => record,
+        None => match record_v3_direct_provider_failure_record(
             context.provider_health,
             context.manifest,
             context.failure_session_scope,
@@ -1587,7 +1446,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
                     policy_failure: fault.policy_failure,
                 })
             }
-        }
+        },
     };
     let provider_key_model_scope = V3ErrorActionScope::ProviderKeyModel {
         provider_id: selected.candidate.provider_id.clone(),
@@ -1606,67 +1465,49 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     state
         .trace
         .extend(V3_ERROR_CHAIN_NODE_IDS.iter().take(5).copied());
-    if matches!(
-        decision.action,
-        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::ReevaluateTarget
-    ) {
-        state.trace.push("V3TargetLocalReselected");
-        let event = Some(build_v3_direct_provider_failure_observation(
-            selected,
-            observed_status,
-            &source,
-            &health_record,
+    let (trace_stage, action_label, event_next_key, retry_selected) = match decision.action {
+        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::ReevaluateTarget => (
+            "V3TargetLocalReselected",
             "switch_provider",
             next_provider_key,
-            Some(0),
-        ));
-        return Ok(V3DirectProviderFailurePolicyResult {
-            decision,
-            retry_selected: retry_alternative.map(Box::new),
-            event,
-            durability_diagnostic: None,
-            // Candidate-scoped request/provider compatibility failures are
-            // health-neutral and must reselect immediately without entering
-            // the provider action gate.
-            retryable_transient: is_health_neutral_failure,
-        });
-    }
-    if matches!(
-        decision.action,
-        V3Error05ExecutionAction::WaitThenRetrySame { .. }
-    ) {
-        return Err(direct_policy_failure(
-            &source,
-            "V3Error05ExecutionDecision",
-            "retry_same is not a production provider failure action",
-        ));
-    }
-    if !matches!(decision.action, V3Error05ExecutionAction::ProjectTerminal) {
-        return Err(direct_policy_failure(
-            &source,
-            "V3Error05ExecutionDecision",
-            format!(
-                "provider failure produced invalid Error05 action {:?}",
-                decision.action
-            ),
-        ));
-    }
-    state.trace.push("V3Error06ClientProjected");
+            retry_alternative.map(Box::new),
+        ),
+        V3Error05ExecutionAction::ProjectTerminal => (
+            "V3Error06ClientProjected",
+            "terminal_default_floor_exhausted",
+            None,
+            None,
+        ),
+        V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
+            return Err(direct_policy_failure(
+                &source,
+                "V3Error05ExecutionDecision",
+                "retry_same is not a production provider failure action",
+            ));
+        }
+        other => {
+            return Err(direct_policy_failure(
+                &source,
+                "V3Error05ExecutionDecision",
+                format!("provider failure produced invalid Error05 action {other:?}"),
+            ));
+        }
+    };
+    state.trace.push(trace_stage);
     let event = Some(build_v3_direct_provider_failure_observation(
         selected,
         observed_status,
         &source,
         &health_record,
-        "terminal_default_floor_exhausted",
-        None,
+        action_label,
+        event_next_key,
         Some(0),
     ));
     Ok(V3DirectProviderFailurePolicyResult {
         decision,
-        retry_selected: None,
+        retry_selected,
         event,
         durability_diagnostic: None,
-        retryable_transient: false,
     })
 }
 
@@ -1839,6 +1680,8 @@ pub(crate) fn apply_v3_direct_policy_result(
         crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
     >,
     hook_registry: &V3HookRegistry,
+    runtime_timing: Option<&crate::runtime_timing::V3RuntimeTimingState>,
+    fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
 ) -> V3DirectPolicyStepOutcome {
     if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
         provider_failure_events.push(diagnostic);
@@ -1856,12 +1699,31 @@ pub(crate) fn apply_v3_direct_policy_result(
             attempts,
         );
     }
-    match &policy_result.decision.action {
-        V3Error05ExecutionAction::ReevaluateTarget => V3DirectPolicyStepOutcome::Retry(None),
-        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-            V3DirectPolicyStepOutcome::Retry(policy_result.retry_selected.map(|selected| *selected))
+    let directive = crate::operation_runner::resolve_request_error_step(
+        fsm_driver,
+        &policy_result.decision.action,
+        last_external_http.is_some(),
+    )
+    .unwrap_or(
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+            cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+            finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+        },
+    );
+    match directive {
+        crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+            preserve_retry_selection,
+            ..
+        } => {
+            if preserve_retry_selection {
+                V3DirectPolicyStepOutcome::Retry(
+                    policy_result.retry_selected.map(|selected| *selected),
+                )
+            } else {
+                V3DirectPolicyStepOutcome::Retry(None)
+            }
         }
-        V3Error05ExecutionAction::ProjectTerminal => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. } => {
             let mut observability = build_v3_direct_runtime_observability(
                 selected,
                 entry_protocol,
@@ -1871,6 +1733,11 @@ pub(crate) fn apply_v3_direct_policy_result(
                 provider_failure_events.clone(),
             );
             observability.attempts = Some(attempts);
+            if let Some(timing) = runtime_timing {
+                if let Ok(summary) = timing.finish_runtime() {
+                    observability.timing = Some(summary);
+                }
+            }
             V3DirectPolicyStepOutcome::Return(
                 direct_runtime_helpers_stream::provider_terminal_output(
                     policy_result.decision,
@@ -1882,14 +1749,16 @@ pub(crate) fn apply_v3_direct_policy_result(
                 ),
             )
         }
-        V3Error05ExecutionAction::ClientDisconnected => V3DirectPolicyStepOutcome::Return(
-            direct_runtime_helpers_stream::client_disconnect_terminal_output(
-                policy_result.decision,
-                trace.to_vec(),
-                None,
-            ),
-        ),
-        V3Error05ExecutionAction::RejectNonProviderError => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. } => {
+            V3DirectPolicyStepOutcome::Return(
+                direct_runtime_helpers_stream::client_disconnect_terminal_output(
+                    policy_result.decision,
+                    trace.to_vec(),
+                    None,
+                ),
+            )
+        }
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider { .. } => {
             V3DirectPolicyStepOutcome::Return(direct_runtime_helpers_stream::source_failure_output(
                 non_provider_source,
                 last_external_http,

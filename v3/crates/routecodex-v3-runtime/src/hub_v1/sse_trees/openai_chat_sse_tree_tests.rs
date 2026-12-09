@@ -345,7 +345,10 @@ fn chat_reasoning_usage_and_terminal_are_typed_reducer_fields() {
         reducer.usage.as_ref().unwrap().extensions[0].name,
         "provider_extension"
     );
-    assert_eq!(reducer.terminal, Some(V3OpenAiChatSseTerminalState::Stop));
+    assert_eq!(
+        reducer.phase.terminal_kind(),
+        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
+    );
 }
 
 #[test]
@@ -687,7 +690,10 @@ fn chat_reducer_preserves_unknown_finish_reason() {
             "choices":[{"index":0,"delta":{},"finish_reason":"future_reason"}]
         }))
         .unwrap();
-    assert_eq!(reducer.terminal, Some(V3OpenAiChatSseTerminalState::Opaque));
+    assert_eq!(
+        reducer.phase.terminal_kind(),
+        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Opaque)
+    );
     assert_eq!(
         reducer.materialize_completion().unwrap()["choices"][0]["finish_reason"],
         "future_reason"
@@ -712,8 +718,8 @@ fn chat_reducer_materializes_length_and_max_token_aliases_as_length() {
             .unwrap();
 
         assert!(matches!(
-            reducer.terminal,
-            Some(V3OpenAiChatSseTerminalState::Length)
+            reducer.phase.terminal_kind(),
+            Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Length)
         ));
         assert_eq!(
             reducer.materialize_completion().unwrap()["choices"][0]["finish_reason"],
@@ -731,7 +737,7 @@ fn chat_reducer_treats_empty_sse_finish_reason_as_nonterminal() {
             "choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":""}]
         }))
         .unwrap();
-    assert!(reducer.terminal.is_none());
+    assert!(!reducer.phase.is_terminal());
     assert_eq!(
         reducer.choices[0].to_normalized_value()["finish_reason"],
         ""
@@ -757,7 +763,7 @@ fn chat_reducer_treats_blank_sse_finish_reason_as_nonterminal() {
             "choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":"  "}]
         }))
         .unwrap();
-    assert!(reducer.terminal.is_none());
+    assert!(!reducer.phase.is_terminal());
     reducer
         .apply_chunk(&json!({
             "object":"chat.completion.chunk",

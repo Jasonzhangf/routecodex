@@ -544,21 +544,13 @@ impl V3ResponsesSseTypedOutputItem {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ResponsesSseTerminalState {
-    Completed,
-    Incomplete,
-    Failed,
-    Cancelled,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct V3ResponsesSseReducerState {
     pub response: Option<V3ResponsesSseResponseContainer>,
     pub response_output_slots: Vec<usize>,
     pub items: Vec<V3ResponsesSseTypedOutputItem>,
     pub output_text: String,
-    pub terminal: Option<V3ResponsesSseTerminalState>,
+    pub phase: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     pub sequence_number: Option<u64>,
     pub extensions: Vec<V3ResponsesSseExtension>,
 }
@@ -768,11 +760,51 @@ impl V3ResponsesSseReducerState {
                     }
                 }
             }
-            "response.completed" => self.terminal = Some(V3ResponsesSseTerminalState::Completed),
-            "response.incomplete" => self.terminal = Some(V3ResponsesSseTerminalState::Incomplete),
-            "response.failed" => self.terminal = Some(V3ResponsesSseTerminalState::Failed),
-            "response.cancelled" => self.terminal = Some(V3ResponsesSseTerminalState::Cancelled),
+            event_type
+                if crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(
+                    event_type,
+                )
+                .is_some() =>
+            {
+                use crate::hub_v1::sse_terminal_fsm::{
+                    apply_upstream_sse_transition, classify_responses_sse_terminal_event,
+                    evaluate_upstream_sse_transition, V3UpstreamSseOpContext,
+                    V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
+                };
+                if let Some(kind) = classify_responses_sse_terminal_event(event_type) {
+                    if let Ok(plan) = evaluate_upstream_sse_transition(
+                        self.phase,
+                        V3UpstreamSseStreamOp::ObserveTerminal,
+                        &V3UpstreamSseOpContext {
+                            protocol: V3UpstreamSseProtocol::Responses,
+                            observed_terminal: Some(kind),
+                        },
+                    ) {
+                        self.phase = apply_upstream_sse_transition(self.phase, &plan);
+                    }
+                }
+            }
             _ => {}
+        }
+        if !self.phase.is_terminal() {
+            use crate::hub_v1::sse_terminal_fsm::{
+                apply_upstream_sse_transition, evaluate_upstream_sse_transition,
+                V3UpstreamSseOpContext, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
+            };
+            let op = match metadata.event_type.as_str() {
+                "response.created" | "response.in_progress" => V3UpstreamSseStreamOp::ReceiveStart,
+                _ => V3UpstreamSseStreamOp::ReceiveDelta,
+            };
+            if let Ok(plan) = evaluate_upstream_sse_transition(
+                self.phase,
+                op,
+                &V3UpstreamSseOpContext {
+                    protocol: V3UpstreamSseProtocol::Responses,
+                    observed_terminal: None,
+                },
+            ) {
+                self.phase = apply_upstream_sse_transition(self.phase, &plan);
+            }
         }
         Ok(())
     }

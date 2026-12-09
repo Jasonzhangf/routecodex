@@ -705,39 +705,20 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
             .as_deref()
             .map(|process| process.trim().eq_ignore_ascii_case("chat"))
             .unwrap_or(false);
-    let mode = if responses_process_requires_relay {
-        if !relay_allowed {
-            return Err(V3ProtocolDecisionFailure {
-                code: "responses_process_chat_relay_not_allowed",
-                message:
-                    "responses provider process=chat requires relay mode but relay is not allowed"
-                        .to_string(),
-            });
-        }
-        V3Execution11ProtocolDecisionMode::HubRelay
-    } else if entry_protocol == selected_provider_protocol {
-        if direct_allowed {
-            V3Execution11ProtocolDecisionMode::SameProtocolDirect
-        } else if relay_allowed {
-            V3Execution11ProtocolDecisionMode::HubRelay
-        } else {
-            return Err(V3ProtocolDecisionFailure {
-                code: "protocol_same_execution_mode_not_allowed",
-                message:
-                    "same protocol selected target requires direct or relay mode but neither is allowed"
-                        .to_string(),
-            });
-        }
-    } else if relay_allowed {
-        V3Execution11ProtocolDecisionMode::HubRelay
-    } else {
-        return Err(V3ProtocolDecisionFailure {
-            code: "protocol_mismatch_relay_not_allowed",
-            message: format!(
-                "entry protocol {entry_protocol:?} selected provider protocol {selected_provider_protocol:?} requires relay but relay is not allowed"
-            ),
-        });
-    };
+    let mode = crate::operation_runner::resolve_execution_mode_plan(
+        &crate::operation_runner::V3ExecutionModePlanContext {
+            entry_protocol,
+            selected_provider_protocol,
+            direct_allowed,
+            relay_allowed,
+            responses_process_requires_relay,
+            native_compact: false,
+        },
+    )
+    .map_err(|rejection| V3ProtocolDecisionFailure {
+        code: rejection.code,
+        message: rejection.message,
+    })?;
     Ok(V3Execution11ProtocolDecision {
         mode,
         entry_protocol,

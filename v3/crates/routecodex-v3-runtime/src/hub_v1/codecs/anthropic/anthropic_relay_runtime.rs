@@ -371,8 +371,17 @@ fn map_anthropic_relay_core_error(error: V3RelayCoreError) -> V3AnthropicRelayRu
         V3RelayCoreError::StaticRegistry(message) => {
             V3AnthropicRelayRuntimeError::StaticRegistry(message)
         }
-        V3RelayCoreError::EndpointPath(message) | V3RelayCoreError::Target(message) => {
+        V3RelayCoreError::EndpointPath(message)
+        | V3RelayCoreError::Target(message)
+        | V3RelayCoreError::ClientInboundCanonical(message)
+        | V3RelayCoreError::ProviderWireEncoding(message)
+        | V3RelayCoreError::ProviderHealth(message)
+        | V3RelayCoreError::ExecutionControl(message)
+        | V3RelayCoreError::ProviderResponseEventCodec(message) => {
             V3AnthropicRelayRuntimeError::Target(message)
+        }
+        V3RelayCoreError::Request(error) => {
+            V3AnthropicRelayRuntimeError::Target(error.to_string())
         }
         V3RelayCoreError::ResponseGovernance(error) => {
             V3AnthropicRelayRuntimeError::Response(error)
@@ -403,11 +412,13 @@ struct V3AnthropicRelayCodec;
 impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
     type Output = V3AnthropicRelayRuntimeOutput;
     type SseOutcome = ();
+    type RequestState = ();
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Anthropic;
     const ENTRY_KIND: &'static str = "anthropic";
     const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
-    const BUFFERED_SSE_RESPONSE: bool = true;
+    const SSE_MODE: super::relay_runtime_core::V3RelaySseMode =
+        super::relay_runtime_core::V3RelaySseMode::BufferedChunks;
 
     fn wire_protocol(
         selected: &routecodex_v3_target::V3TargetCandidate,

@@ -180,6 +180,148 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
         self.busy_candidates.remove(&D::candidate_key(selected));
         Ok(())
     }
+
+    /// Shared Direct + Relay pre-send & transport dispatch stage.
+    ///
+    /// Owns compact-block skip, `prepare_selected_dispatch`, external timing,
+    /// account rotation bind/observe, and `send_with_recovery` with timeout.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prepare_and_dispatch_provider_attempt<T>(
+        &mut self,
+        transport: &T,
+        manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+        request_id: &str,
+        timing_stage: &str,
+        timeout_reason: &str,
+        selected: &V3Target10ConcreteProviderSelected,
+        expanded: Option<&routecodex_v3_target::V3Target09CandidateSetExpanded>,
+        active_keys: Option<&std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+        active_episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+        request_execution_control: &V3RequestExecutionControl,
+        provider_health: &V3ProviderFailureRuntimeHealth,
+        failure_session_scope: &V3ProviderFailureSessionScope,
+        runtime_timing: &crate::runtime_timing::V3RuntimeTimingState,
+        now_ms: u64,
+        check_compact_block: bool,
+        attempt_timeout: std::time::Duration,
+        transport_request: routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3SharedDispatchOutcome, String>
+    where
+        T: routecodex_v3_provider_responses::ResponsesTransport + ?Sized,
+    {
+        if check_compact_block
+            && provider_health.provider_blocked_until_compact(
+                failure_session_scope,
+                &selected.candidate.provider_id,
+            )
+        {
+            self.exclude_candidate(
+                selected,
+                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+            );
+            return Ok(V3SharedDispatchOutcome::SkipCandidate);
+        }
+        if !crate::provider_failure_runtime_policy::prepare_selected_dispatch(
+            selected,
+            expanded,
+            active_keys.map(std::sync::Arc::as_ref),
+            active_episode,
+            request_execution_control,
+            provider_health,
+            failure_session_scope,
+            self,
+            now_ms,
+            transport.is_offline(),
+        )? {
+            return Ok(V3SharedDispatchOutcome::SkipCandidate);
+        }
+        runtime_timing.start_external_nonfatal(request_id, timing_stage);
+        let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
+        use crate::provider_failure_runtime_policy::account_rotation;
+        let (transport_request, rotation_started) = account_rotation::bind_dispatch(
+            transport_request,
+            selected,
+            active_keys,
+            request_execution_control,
+        );
+        let mut transport_result = tokio::time::timeout_at(
+            attempt_deadline,
+            crate::attempt_recovery::send_with_recovery(
+                transport,
+                transport_request,
+                manifest,
+                &selected.candidate,
+                provider_health,
+                failure_session_scope,
+                request_execution_control,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(routecodex_v3_provider_responses::V3ProviderError::Transport {
+                request_id: request_id.to_string(),
+                provider_id: selected.candidate.provider_id.clone(),
+                reason: timeout_reason.to_string(),
+            })
+        });
+        if !account_rotation::observe_dispatch_result(
+            &mut transport_result,
+            selected,
+            active_keys.map(std::sync::Arc::as_ref),
+            request_execution_control,
+            rotation_started.as_deref(),
+            self,
+        )? {
+            runtime_timing.finish_external_nonfatal(request_id, timing_stage);
+            return Ok(V3SharedDispatchOutcome::SkipCandidate);
+        }
+        let dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
+        Ok(V3SharedDispatchOutcome::Completed {
+            result: transport_result,
+            dispatched,
+            attempt_deadline,
+        })
+    }
+}
+
+pub(crate) enum V3SharedDispatchOutcome {
+    SkipCandidate,
+    Completed {
+        result: Result<
+            routecodex_v3_provider_responses::V3ProviderResp14Raw,
+            routecodex_v3_provider_responses::V3ProviderError,
+        >,
+        dispatched: bool,
+        attempt_deadline: tokio::time::Instant,
+    },
+}
+
+pub(crate) fn sync_active_episode(
+    active_episode: &mut Option<routecodex_v3_target::V3ActiveKeyEpisode>,
+    selected: &V3Target10ConcreteProviderSelected,
+) {
+    if active_episode.as_ref().map(|episode| &episode.selection)
+        != selected.active_selection.as_ref()
+    {
+        *active_episode = selected
+            .active_selection
+            .clone()
+            .map(routecodex_v3_target::V3ActiveKeyEpisode::new);
+    }
+}
+
+pub(crate) fn commit_route_policy_pending_nonfatal(
+    pending: Option<&crate::route_policy::V3RoutePolicyPendingGuard>,
+    request_id: &str,
+    stage: &str,
+) {
+    if let Some(pending) = pending {
+        if let Err(error) = pending.commit::<String>() {
+            eprintln!(
+                "[route-policy] non-fatal commit warning req={request_id} stage={stage}: {error}"
+            );
+        }
+    }
 }
 
 // Existing typed Error/Target APIs borrow the canonical failure map directly.

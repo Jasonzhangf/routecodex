@@ -1,8 +1,12 @@
-use super::{precompiled::run_typed_precompiled_node, V3OperationGraph};
+use super::{
+    precompiled::run_typed_precompiled_node, OperationRunnerError, V3OperationGraph,
+    V3ResponsePipelineDriver, V3ResponsePipelineOp, V3ResponsePipelineRoute,
+};
 use crate::hub_v1::{
     AdjustProviderPrivateResponseGraphOperator, FrameCommittedClientResponseJsonOperator,
     GovernChatResponseGraphOperator, InverseProjectClientResponseOperator,
 };
+use pipeline_runtime::Operator;
 use serde_json::Value;
 
 #[cfg(feature = "test-hooks")]
@@ -20,6 +24,30 @@ pub fn v3_test_set_response_frame_fault(response_id: &str, enabled: bool) {
     }
 }
 
+pub(crate) fn run_routed_response_graph(
+    route: V3ResponsePipelineRoute,
+    input: Value,
+    operators: Vec<Box<dyn Operator>>,
+) -> Result<Value, OperationRunnerError> {
+    match route {
+        V3ResponsePipelineRoute::FullJson => {
+            super::run_precompiled_response_graph(input, operators)
+        }
+        V3ResponsePipelineRoute::NormalizedJson => {
+            super::run_precompiled_normalized_response_graph(input, operators)
+        }
+        V3ResponsePipelineRoute::FullDeferredFrame => {
+            super::run_precompiled_response_projection_graph(input, operators, true)
+        }
+        V3ResponsePipelineRoute::NormalizedDeferredFrame => {
+            super::run_precompiled_response_projection_graph(input, operators, false)
+        }
+        V3ResponsePipelineRoute::DirectSingleStage => Err(OperationRunnerError::new(
+            "DirectSingleStage route must execute via ResponseStage::run",
+        )),
+    }
+}
+
 pub(crate) enum ResponseStage {
     Compat,
     Govern,
@@ -28,6 +56,15 @@ pub(crate) enum ResponseStage {
 }
 
 impl ResponseStage {
+    fn pipeline_op(&self) -> V3ResponsePipelineOp {
+        match self {
+            Self::Compat => V3ResponsePipelineOp::AdjustCompat,
+            Self::Govern => V3ResponsePipelineOp::Govern,
+            Self::Project => V3ResponsePipelineOp::Project,
+            Self::Frame => V3ResponsePipelineOp::Frame,
+        }
+    }
+
     pub(crate) fn run<T, E>(
         self,
         input: Value,
@@ -38,6 +75,10 @@ impl ResponseStage {
         T: Send + 'static,
         E: Send + 'static,
     {
+        let mut driver = V3ResponsePipelineDriver::new(V3ResponsePipelineRoute::DirectSingleStage);
+        if let Err(reason) = driver.advance(self.pipeline_op()) {
+            return Err(runner_error(reason));
+        }
         #[cfg(feature = "test-hooks")]
         let input = if matches!(self, Self::Frame)
             && input
@@ -50,7 +91,7 @@ impl ResponseStage {
         } else {
             input
         };
-        run_typed_precompiled_node(
+        let result = run_typed_precompiled_node(
             V3OperationGraph::Response,
             input,
             None,
@@ -75,6 +116,10 @@ impl ResponseStage {
                 ),
             },
             runner_error,
-        )
+        );
+        if result.is_err() {
+            driver.mark_failed();
+        }
+        result
     }
 }

@@ -218,8 +218,16 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
             V3RelayCoreError::Target(message)
             | V3RelayCoreError::StaticRegistry(message)
-            | V3RelayCoreError::ExecutionControlResponse(message) => {
+            | V3RelayCoreError::ExecutionControlResponse(message)
+            | V3RelayCoreError::ClientInboundCanonical(message)
+            | V3RelayCoreError::ProviderWireEncoding(message)
+            | V3RelayCoreError::ProviderHealth(message)
+            | V3RelayCoreError::ExecutionControl(message)
+            | V3RelayCoreError::ProviderResponseEventCodec(message) => {
                 V3GeminiRelayRuntimeError::Target(message)
+            }
+            V3RelayCoreError::Request(error) => {
+                V3GeminiRelayRuntimeError::Target(error.to_string())
             }
         })?;
     Ok(output)
@@ -247,7 +255,8 @@ pub struct V3GeminiRelayCodec;
 
 impl V3RelayProtocolCodec for V3GeminiRelayCodec {
     type Output = V3GeminiRelayRuntimeOutput;
-    type SseOutcome = V3GeminiSseProviderOutcome;
+    type SseOutcome = super::relay_runtime_shared::V3RelaySseProviderOutcome;
+    type RequestState = ();
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Gemini;
     const ENTRY_KIND: &'static str = "gemini";
@@ -335,17 +344,16 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         auth_alias: String,
         model_id: String,
         recorded: bool,
-    ) -> V3GeminiSseProviderOutcome {
-        V3GeminiSseProviderOutcome {
-            response_control: V3RuntimeStreamObservation::default(),
-            provider_health: provider_health.clone(),
-            failure_session_scope: failure_session_scope.clone(),
+    ) -> super::relay_runtime_shared::V3RelaySseProviderOutcome {
+        super::relay_runtime_shared::V3RelaySseProviderOutcome::from_parts(
+            provider_health,
+            failure_session_scope,
             provider_id,
             interface_id,
             auth_alias,
             model_id,
             recorded,
-        }
+        )
     }
 
     fn project_sse(
@@ -357,7 +365,7 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         tool_thinking_enabled: bool,
         stream_observation: V3RuntimeStreamObservation,
         _client_include_usage: bool,
-        mut outcome: V3GeminiSseProviderOutcome,
+        mut outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
     ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError> {
         outcome.response_control = stream_observation;
         if provider_wire_protocol != V3HubProviderWireProtocol::Gemini {
@@ -532,20 +540,12 @@ pub fn project_v3_gemini_relay_runtime_failure(
             "V3Target10ConcreteProviderSelected",
             &attempted_candidates,
         ),
-        V3GeminiRelayRuntimeError::ProviderCompat(error) => match error.classification() {
-            V3ProviderCompatErrorClassification::PayloadBoundaryViolation => {
-                super::provider_compat_boundary_source("ProviderRespCompat02ProviderCompat", &error)
-            }
-            V3ProviderCompatErrorClassification::RequestPayloadInvalid => {
-                super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", &error)
-            }
-            V3ProviderCompatErrorClassification::Other => crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3HubRuntime",
+        V3GeminiRelayRuntimeError::ProviderCompat(error) => {
+            super::relay_runtime_shared::classify_v3_relay_provider_compat_error(
+                &error,
                 "gemini_relay_runtime_error",
-                error.to_string(),
-            ),
-        },
+            )
+        }
         error => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
@@ -663,54 +663,23 @@ fn project_json_response_with_source(
     complete_provider_attempt: bool,
     refill: Option<&mut super::relay_runtime_core::V3RelayRefillCarrier>,
 ) -> Result<Value, V3GeminiRelayRuntimeError> {
-    let resp01 = build_v3_provider_resp_inbound_01_raw_with_compat_profile(
-        provider_value,
-        V3ProviderRespInbound01RawContext::new(
-            V3HubEntryProtocol::Gemini,
-            provider_protocol,
-            V3HubExecutionMode::Relay,
-            V3HubInvocationSource::Client,
-            transport_intent,
-        )
-        .with_restore_plan(
-            refill
-                .as_ref()
-                .and_then(|carrier| carrier.restore_plan.clone()),
-        )
-        .with_compatibility_profile(compatibility_profile),
-    );
-    trace.push("V3ProviderRespInbound01Raw");
-
     let response_profile = V3HubRelayResponseHookProfile::empty()
         .with_complete_provider_attempt(complete_provider_attempt)
         .with_retain_response_cipher(retain_response_cipher)
         .with_tool_thinking_enabled(tool_thinking_enabled);
-    let hooks = compile_v3_hub_relay_response_hooks();
     let chat_req = chat_request.clone();
     let req_id = request_id.map(str::to_string);
-    let (accumulated_items, accumulated_usage) = match refill.as_ref() {
-        Some(r) => (
-            Some(r.accumulated_items.clone()),
-            r.accumulated_usage.clone(),
-        ),
-        None => (None, None),
-    };
     let has_refill = refill.is_some();
-    let shared_facts = std::sync::Arc::new(std::sync::Mutex::new((
-        false,
-        None::<super::relay_runtime_core::V3RelayChatProcessRound>,
-    )));
-    let facts_norm = std::sync::Arc::clone(&shared_facts);
-    let facts_gov = std::sync::Arc::clone(&shared_facts);
     let req_id_proj = req_id.clone();
-
-    let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        if transport_intent == V3HubTransportIntent::Sse {
-            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
-        } else {
-            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
-        },
+    super::relay_runtime_shared::project_v3_relay_json_response_via_graph(
+        V3HubEntryProtocol::Gemini,
+        provider_value,
+        provider_protocol,
+        transport_intent,
         trace,
+        compatibility_profile,
+        response_profile,
+        refill,
         move |compat| {
             let mut resp02 =
                 build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
@@ -723,9 +692,6 @@ fn project_json_response_with_source(
                 && super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
                     resp02.provider_payload(),
                 );
-            if let Ok(mut f) = facts_norm.lock() {
-                f.0 = source_has_summary;
-            }
             if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
                 let canonical = super::responses_relay_runtime::build_v3_responses_provider_response_from_openai_chat_payload(
                     resp02.provider_payload(),
@@ -734,112 +700,29 @@ fn project_json_response_with_source(
                 .map_err(|err| V3GeminiRelayRuntimeError::Target(err.to_string()))?;
                 resp02.set_responses_semantic_payload(canonical);
             }
-            Ok(resp02)
+            Ok((resp02, source_has_summary))
         },
-        move |resp02| {
-            let resp03 = hooks
-                .govern(resp02, &response_profile)
-                .map_err(V3GeminiRelayRuntimeError::from)?
-                .into_governed();
-            if has_refill {
-                let source_has_summary = facts_gov.lock().map(|f| f.0).unwrap_or(false);
-                let round = super::relay_runtime_core::build_v3_relay_chat_process_round(
-                    &resp03,
-                    source_has_summary,
-                    resp03.previous.source_terminal_completed,
-                );
-                if let Ok(mut f) = facts_gov.lock() {
-                    f.1 = Some(round);
-                }
-            }
-            Ok(resp03)
-        },
-        move |mut payload| {
-            let projected = if req_id_proj.is_some() {
-                if let Some(accumulated_items) = accumulated_items.as_deref() {
-                    super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
-                        &mut payload,
-                        accumulated_items,
-                        accumulated_usage.as_ref(),
-                    );
-                }
+        move |payload, _, _| {
+            if req_id_proj.is_some() {
                 super::gemini_responses_codec::project_responses_to_gemini_client(
                     &payload,
                     provider_protocol,
                 )
-                .map_err(V3GeminiRelayRuntimeError::Target)?
+                .map_err(V3GeminiRelayRuntimeError::Target)
             } else {
-                payload
-            };
-            Ok(projected)
+                Ok(payload)
+            }
         },
-        Ok,
         V3GeminiRelayRuntimeError::from,
         V3GeminiRelayRuntimeError::Target,
-    )?;
-    if let (Some(refill), Some(round)) = (
-        refill,
-        shared_facts.lock().ok().and_then(|mut f| f.1.take()),
-    ) {
-        refill.round = Some(round);
-    }
-    Ok(result)
+    )
 }
 
 struct V3GeminiSseState {
-    provider: routecodex_v3_provider_responses::V3ProviderSseStream,
-    decoder: routecodex_v3_sse::SseIncrementalDecoder,
-    /// 逐帧待展开的客户端 SSE 帧字节队列：共享 encoder 产字节，按 FIFO
-    /// 单帧级推送，禁止整条 collect 后一次性推送。
-    ///
-    /// 必须是队列而非单槽：一次 provider chunk 可能解码出多帧，单槽会让后一帧
-    /// 覆盖前一帧的帧字节并丢帧。
-    inflight_committed: VecDeque<Vec<u8>>,
-    terminal: bool,
-    done: bool,
     compatibility_profile: Option<String>,
     /// 请求侧 VR 路由决策算好的"保留响应密文"标记，SSE 帧级 Resp03 消费。
     retain_response_cipher: bool,
     tool_thinking_enabled: bool,
-    provider_outcome: V3GeminiSseProviderOutcome,
-}
-
-pub(crate) struct V3GeminiSseProviderOutcome {
-    response_control: V3RuntimeStreamObservation,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    failure_session_scope: V3ProviderFailureSessionScope,
-    provider_id: String,
-    interface_id: String,
-    auth_alias: String,
-    model_id: String,
-    recorded: bool,
-}
-
-impl V3GeminiSseProviderOutcome {
-    async fn record_failure(&mut self, reason: &str) -> Result<(), String> {
-        if self.recorded || self.response_control.has_response_governance_failure()? {
-            return Ok(());
-        }
-        let (_, source) = crate::operation_runner::run_v3_err01_source_raised_operator(
-            V3ErrorSourceKind::ProviderFailure,
-            "V3ProviderResp14Raw",
-            "provider_response_sse_stream",
-            reason,
-            crate::operation_runner::V3Err01SourceInput::Plain,
-        )
-        .map_err(|error| error.to_string())?;
-        self.provider_health
-            .record_post_commit_provider_stream_failure_from_source_for_interface(
-                &self.failure_session_scope,
-                &self.provider_id,
-                &self.interface_id,
-                Some(&self.auth_alias),
-                Some(&self.model_id),
-                &source,
-            )?;
-        self.recorded = true;
-        Ok(())
-    }
 }
 
 fn project_sse_stream(
@@ -847,105 +730,34 @@ fn project_sse_stream(
     compatibility_profile: Option<String>,
     retain_response_cipher: bool,
     tool_thinking_enabled: bool,
-    provider_outcome: V3GeminiSseProviderOutcome,
+    provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
-    use futures_util::StreamExt;
     let state = V3GeminiSseState {
-        provider,
-        decoder: routecodex_v3_sse::SseIncrementalDecoder::new(
-            routecodex_v3_sse::SseTransportLimits::default(),
-        ),
-        inflight_committed: VecDeque::new(),
-        terminal: false,
-        done: false,
         compatibility_profile,
         retain_response_cipher,
         tool_thinking_enabled,
-        provider_outcome,
     };
-    Box::pin(futures_util::stream::unfold(
+    super::relay_runtime_shared::drive_v3_relay_sse_stream(
+        provider,
+        provider_outcome,
+        "Gemini SSE ended without terminal finishReason",
         state,
-        |mut state| async move {
-            loop {
-                if let Some(frame) = state.inflight_committed.pop_front() {
-                    return Some((Ok(frame), state));
-                }
-                if state.done {
-                    return None;
-                }
-                let Some(chunk) = state.provider.next().await else {
-                    state.done = true;
-                    let decoder = std::mem::replace(
-                        &mut state.decoder,
-                        routecodex_v3_sse::SseIncrementalDecoder::new(
-                            routecodex_v3_sse::SseTransportLimits::default(),
-                        ),
-                    );
-                    if let Err(error) = decoder.finish() {
-                        let error = error.to_string();
-                        let result = state
-                            .provider_outcome
-                            .record_failure(&error)
-                            .await
-                            .map(|()| error)
-                            .and_then(Err);
-                        return Some((result, state));
-                    }
-                    if !state.terminal {
-                        let error = "Gemini SSE ended without terminal finishReason".to_string();
-                        let result = state
-                            .provider_outcome
-                            .record_failure(&error)
-                            .await
-                            .map(|()| error)
-                            .and_then(Err);
-                        return Some((result, state));
-                    }
-                    // Provider success is committed by Runtime only after complete
-                    // governance and sealing.
-                    return None;
-                };
-                let result = match chunk {
-                    Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
-                        if let Err(observation_error) = state
-                            .provider_outcome
-                            .response_control
-                            .record_client_disconnect()
-                        {
-                            state.done = true;
-                            return Some((Err(observation_error), state));
-                        }
-                        state.done = true;
-                        return Some((Err(error.to_string()), state));
-                    }
-                    Err(error) => Err(error.to_string()),
-                    Ok(chunk) => {
-                        let raw = routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(&chunk);
-                        state.decoder.push(raw).map_err(|error| error.to_string())
-                    }
-                }
-                .and_then(|frames| enqueue_sse_client_chunks(&mut state, frames));
-                if let Err(error) = result {
-                    state.done = true;
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error.to_string())
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
-                }
-            }
+        |state, outcome, pending, terminal, frames| {
+            enqueue_sse_client_chunks(state, outcome, pending, terminal, frames)
         },
-    ))
+        |_state, _pending| {},
+    )
 }
 
 fn enqueue_sse_client_chunks(
     state: &mut V3GeminiSseState,
+    provider_outcome: &super::relay_runtime_shared::V3RelaySseProviderOutcome,
+    pending: &mut VecDeque<Result<Vec<u8>, String>>,
+    terminal_flag: &mut bool,
     frames: Vec<routecodex_v3_sse::SseTransportIn03ValidatedFrameStream>,
 ) -> Result<(), String> {
     for frame in frames {
-        if state.terminal {
+        if *terminal_flag {
             return Err("Gemini SSE emitted a frame after terminal finishReason".into());
         }
         let data = crate::hub_v1::normalize_v3_provider_sse_json_data_for_event_name(
@@ -975,12 +787,10 @@ fn enqueue_sse_client_chunks(
             state.compatibility_profile.as_deref(),
             state.retain_response_cipher,
             state.tool_thinking_enabled,
-            &state.provider_outcome.response_control,
+            &provider_outcome.response_control,
         )?;
-        state.terminal = terminal;
-        state
-            .inflight_committed
-            .push_back(project_v3_gemini_client_sse_frame(client_payload)?);
+        *terminal_flag = terminal;
+        pending.push_back(Ok(project_v3_gemini_client_sse_frame(client_payload)?));
     }
     Ok(())
 }

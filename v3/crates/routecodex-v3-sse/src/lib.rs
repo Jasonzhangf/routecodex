@@ -7,6 +7,14 @@
 use std::time::Duration;
 use thiserror::Error;
 
+pub mod commit_fsm;
+pub use commit_fsm::{
+    apply_client_sse_commit_transition, apply_sse_transport_transition,
+    enabled_client_sse_commit_operations, enabled_sse_transport_operations,
+    evaluate_client_sse_commit_transition, evaluate_sse_transport_event, V3ClientSseCommitOp,
+    V3ClientSseCommitPhase, V3ClientSseCommitTransitionPlan, V3ClientSseOutcomeContext,
+    V3SseEnabledOp, V3SseTransportOp, V3SseTransportTransitionPlan,
+};
 mod frame_splitter;
 pub use frame_splitter::{split_sse_text_segments, SseBytesFrames, SseFrameSplitter};
 
@@ -149,36 +157,26 @@ impl SseTransportLifecycle {
         if let Some(result) = &self.terminal_result {
             return SseTransportLifecycleEffect::AlreadyTerminal(result.clone());
         }
-
-        match event {
-            SseTransportLifecycleEvent::DownstreamWriteBlocked
-                if self.state == SseTransportLifecycleState::Flowing =>
-            {
-                self.state = SseTransportLifecycleState::Paused;
+        let Ok(plan) = evaluate_sse_transport_event(self.state, event) else {
+            return SseTransportLifecycleEffect::AlreadyTerminal(
+                self.terminal_result.clone().unwrap_or(Ok(())),
+            );
+        };
+        let next_state = apply_sse_transport_transition(self.state, &plan);
+        match plan {
+            V3SseTransportTransitionPlan::PauseUpstream { .. } => {
+                self.state = next_state;
                 SseTransportLifecycleEffect::PauseUpstream
             }
-            SseTransportLifecycleEvent::DownstreamDrain
-                if self.state == SseTransportLifecycleState::Paused =>
-            {
-                self.state = SseTransportLifecycleState::Flowing;
+            V3SseTransportTransitionPlan::ResumeUpstream { .. } => {
+                self.state = next_state;
                 SseTransportLifecycleEffect::ResumeUpstream
             }
-            SseTransportLifecycleEvent::DownstreamWriteAccepted
-            | SseTransportLifecycleEvent::DownstreamWriteBlocked
-            | SseTransportLifecycleEvent::DownstreamDrain => {
+            V3SseTransportTransitionPlan::KeepRunning { .. } => {
+                self.state = next_state;
                 SseTransportLifecycleEffect::StillRunning
             }
-            SseTransportLifecycleEvent::UpstreamEof => self.close(Ok(())),
-            SseTransportLifecycleEvent::Abort => self.close(Err(SseTransportError::Aborted)),
-            SseTransportLifecycleEvent::Timeout(timeout) => {
-                self.close(Err(SseTransportError::Timeout { timeout }))
-            }
-            SseTransportLifecycleEvent::UpstreamReadFailed(message) => {
-                self.close(Err(SseTransportError::UpstreamRead { message }))
-            }
-            SseTransportLifecycleEvent::DownstreamWriteFailed(message) => {
-                self.close(Err(SseTransportError::DownstreamWrite { message }))
-            }
+            V3SseTransportTransitionPlan::CloseAndRelease { result } => self.close(result),
         }
     }
 

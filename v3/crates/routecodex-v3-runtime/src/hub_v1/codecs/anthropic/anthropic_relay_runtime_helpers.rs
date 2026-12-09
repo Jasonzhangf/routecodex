@@ -199,20 +199,12 @@ pub(crate) fn project_v3_anthropic_relay_runtime_failure_with_trace(
             "V3Target10ConcreteProviderSelected",
             &attempted_candidates,
         ),
-        V3AnthropicRelayRuntimeError::ProviderCompat(error) => match error.classification() {
-            V3ProviderCompatErrorClassification::PayloadBoundaryViolation => {
-                super::provider_compat_boundary_source("ProviderRespCompat02ProviderCompat", &error)
-            }
-            V3ProviderCompatErrorClassification::RequestPayloadInvalid => {
-                super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", &error)
-            }
-            V3ProviderCompatErrorClassification::Other => crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3HubRuntime",
+        V3AnthropicRelayRuntimeError::ProviderCompat(error) => {
+            super::relay_runtime_shared::classify_v3_relay_provider_compat_error(
+                &error,
                 "anthropic_relay_runtime_error",
-                error.to_string(),
-            ),
-        },
+            )
+        }
         V3AnthropicRelayRuntimeError::ExecutionControlRequest(message) => {
             crate::shared_parts::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
