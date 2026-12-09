@@ -291,7 +291,6 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
         route_selection_event_sink,
         initial_selected_target,
         initial_expanded,
-        initial_request_local_excluded_candidates,
     );
     match transport_override {
         Some(transport) => {
@@ -304,6 +303,7 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 provider_health,
                 initial_relay_seeds,
                 refill_enabled,
+                initial_request_local_excluded_candidates.clone(),
             )
             .await
         }
@@ -317,6 +317,7 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 provider_health,
                 initial_relay_seeds,
                 refill_enabled,
+                initial_request_local_excluded_candidates.clone(),
             )
             .await
         }
@@ -371,6 +372,7 @@ async fn execute_v3_responses_relay_runtime_codec_loop<T>(
     provider_health: &V3ResponsesRelayProviderHealthHandle,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
     refill_enabled: bool,
+    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError>
 where
     T: routecodex_v3_provider_responses::ResponsesTransport,
@@ -407,6 +409,8 @@ where
                 invocation_source,
             )),
             refill_enabled,
+            relay_seeds.refill_prefix.clone(),
+            initial_request_local_excluded_candidates,
         )
         .await
         .map_err(map_response_codec_core_error)?;
@@ -432,6 +436,8 @@ fn response_codec_entry(
         server_id_for_response_hooks: String::new(),
         session_id_for_response_hooks: String::new(),
         image_history_for_request: seeds.image_history.clone(),
+        request_execution_control: seeds.request_execution_control.clone(),
+        request_origin_kind: seeds.request_origin_kind,
         namespace_registry_for_response_hooks: Default::default(),
         selected_for_observability: None,
     }

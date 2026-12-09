@@ -467,6 +467,11 @@ async fn execute_responses_direct_server_outcome_inner(
                 .unwrap_or_default();
             relay_events.extend(next_handoff.provider_failure_events);
             let request_execution_control = next_handoff.request_execution_control;
+            // 续杯轮次交接必须继续同一轮的真实请求；客户端首轮用原始请求体。
+            let nested_payload = next_handoff.refill_request.as_ref().map_or_else(
+                || next_handoff.request_payload.clone(),
+                |(payload, _)| payload.clone(),
+            );
             let mut nested_outcome = Box::pin(execute_responses_direct_server_outcome(
                 state,
                 request_headers,
@@ -475,7 +480,7 @@ async fn execute_responses_direct_server_outcome_inner(
                 request_id,
                 Some(pipeline_id.clone()),
                 execution_id,
-                next_handoff.request_payload.clone(),
+                nested_payload,
                 Some(&next_handoff.plan),
                 Some(next_handoff.observability_accumulator),
                 Some(request_execution_control),

@@ -664,6 +664,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     provider_snapshots: None,
                     protocol_direct_handoff: Some(V3ResponsesProtocolDirectHandoff {
                         request_payload: (*original_client_payload).clone(),
+                        refill_request: None,
                         plan: V3ResponsesProtocolExecutionPlan {
                             refill_prefix: Default::default(),
                             request_origin_kind: if invocation_source

@@ -391,7 +391,32 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         );
         return Ok(Some(failure));
     }
+    // 协议 owner 已判定的终态在两种情况下直通策略：没有活跃 key 轮转，或该终态
+    // 在 active-key 分类里是 Neutral（例如 ClientDisconnect）。Neutral 必须在
+    // 进入 provider 策略之前短路：否则本地语义会以 provider 失败事件与健康
+    // 副作用的形式被记录，事后再修正已经太晚。
+    let active_key_neutral = match (active_keys, episode.as_deref()) {
+        (Some(_), Some(_)) => failure
+            .terminal_projection
+            .as_ref()
+            .is_some_and(|projection| {
+                matches!(
+                    routecodex_v3_error::classify_v3_active_key_failure(
+                        &projection.diagnostic_source,
+                        dispatched,
+                    ),
+                    routecodex_v3_error::V3ActiveKeyFailureClass::Neutral,
+                )
+            }),
+        _ => false,
+    };
     if failure.terminal_projection.is_some() && (active_keys.is_none() || episode.is_none()) {
+        return Ok(Some(failure));
+    }
+    if active_key_neutral {
+        if let Some(episode) = episode {
+            episode.cancel();
+        }
         return Ok(Some(failure));
     }
     let terminal_source = failure
@@ -1503,9 +1528,15 @@ pub(crate) fn relay_request_execution_control(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
     handoff: Option<&crate::V3ResponsesProtocolRelayHandoff>,
+    seed: Option<&crate::nodes::V3RequestExecutionControl>,
 ) -> Result<crate::nodes::V3RequestExecutionControl, V3RelayCoreError> {
-    match handoff {
-        Some(handoff) => Ok(handoff.request_execution_control.clone()),
+    // 同一次请求的执行控制只能有一个：Direct 交接优先，其次是入口种子
+    // （Responses 入口经 seeds 携带），只有都没有时才是新请求。
+    match handoff
+        .map(|handoff| &handoff.request_execution_control)
+        .or(seed)
+    {
+        Some(control) => Ok(control.clone()),
         None => crate::nodes::V3RequestExecutionControl::from_manifest(manifest, server_id)
             .map_err(|error| {
                 V3RelayCoreError::Target(format!(

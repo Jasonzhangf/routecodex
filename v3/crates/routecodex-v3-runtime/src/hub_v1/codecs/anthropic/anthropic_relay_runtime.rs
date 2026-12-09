@@ -803,6 +803,10 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
         request_execution_control,
         accumulated_items: Vec::new(),
         accumulated_usage: None,
+        accumulated_trace: Vec::new(),
+        accumulated_failures: Vec::new(),
+        accumulated_attempts: None,
+        initial_failures: None,
         round: None,
         entry: None,
     };

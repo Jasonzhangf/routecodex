@@ -132,6 +132,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         expanded: &routecodex_v3_target::V3Target09CandidateSetExpanded,
         request_execution_control: &crate::nodes::V3RequestExecutionControl,
         _entry: Option<&V3RelayProtocolEntry>,
+        attempt: &super::relay_runtime_core::V3RelayHandoffAttemptState<'_>,
     ) -> Option<Self::Output> {
         if !matches!(
             protocol_decision.mode,
@@ -140,10 +141,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             return None;
         }
         // Relay 侧不发送 provider：把候选原样交回 Direct，由 Direct 继续执行。
-        let mut handoff_trace = vec![
-            "V3Target10ConcreteProviderSelected",
-            "V3Execution11ProtocolDecision",
-        ];
+        // 交接轨迹是本轮真实执行轨迹，接收方据此继续同一份节点序列。
+        let mut handoff_trace = attempt.trace.to_vec();
         // 候选键计算沿用 Responses 原 owner；失败不应吞掉整条 handoff，
         // 因此退化为空键集并保留真实 handoff 交付。
         let protocol_candidate_keys = crate::kernel::protocol_candidate_keys_for_decision_mode(
@@ -167,26 +166,30 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             provider_snapshots: None,
             protocol_direct_handoff: Some(V3ResponsesProtocolDirectHandoff {
                 request_payload: original_client_payload.clone(),
+                // 续杯轮次交接时必须把本轮真实请求一起移交，接收方才能继续同一
+                // 轮续杯；客户端首轮没有额外请求，保持 `None`。
+                refill_request: (attempt.request_origin_kind
+                    == crate::operation_runner::V3RequestOriginKind::InternalFollowup)
+                    .then(|| (attempt.current_payload.clone(), attempt.request_origin_kind)),
                 plan: V3ResponsesProtocolExecutionPlan {
                     refill_prefix: Default::default(),
-                    request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
+                    request_origin_kind: attempt.request_origin_kind,
                     native_ingress: None,
                     decision: protocol_decision.clone(),
                     node_trace: handoff_trace,
                     expanded: expanded.clone(),
                     protocol_candidate_keys,
-                    request_local_excluded_candidates: Default::default(),
-                    request_local_busy_candidates: Default::default(),
+                    // 本请求已经真实失败的候选随交接一起移交：Direct 不得重发
+                    // 同一批 provider 身份。
+                    request_local_excluded_candidates: attempt.failures.clone(),
+                    request_local_busy_candidates: attempt.busy_candidates.clone(),
                     _route_policy_pending: None,
                     _route_policy_scope: None,
                 },
                 route_policy_pending: None,
                 route_policy_scope: None,
-                node_trace: vec![
-                    "V3Target10ConcreteProviderSelected",
-                    "V3Execution11ProtocolDecision",
-                ],
-                provider_failure_events: Vec::new(),
+                node_trace: attempt.trace.to_vec(),
+                provider_failure_events: attempt.provider_failure_events.to_vec(),
                 observability_accumulator:
                     crate::runtime_timing::V3RuntimeObservabilityAccumulator::start(),
                 request_execution_control: request_execution_control.clone(),
@@ -267,9 +270,23 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             &mut finalized,
             &semantic_body,
         );
-        // Responses 的 chat-process 续杯由 Responses 自己的信号通道持有，本
-        // 入口只交付本轮投影结果，不向共享骨架发布续杯轮次。
-        refill.round = None;
+        // 本轮事实与治理后 canonical payload 发布给共享续杯策略：生命周期判定
+        // 只有一处实现，Responses 不再持有第二套续杯信号。发布的是本轮自身结果，
+        // 前几轮业务项由累积状态单独持有，否则续杯会把同一批 items 重复收集。
+        let round_local = finalized.clone();
+        let response_completed =
+            super::read_v3_runtime_response_status(&round_local).as_deref() == Some("completed");
+        refill.round = Some(super::relay_runtime_core::V3RelayChatProcessRound {
+            facts,
+            response_completed,
+            finalized_response: round_local,
+        });
+        // 交付体本身承载全部轮次：前几轮业务项与 usage 在这里并入末轮结果。
+        super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
+            &mut finalized,
+            &refill.accumulated_items,
+            refill.accumulated_usage.as_ref(),
+        );
         Ok(finalized)
     }
 
@@ -375,13 +392,20 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 &mut finalized,
                 &semantic_body,
             );
-            let response_completed =
-                super::read_v3_runtime_response_status(&finalized).as_deref() == Some("completed");
+            let round_local = finalized.clone();
+            let response_completed = super::read_v3_runtime_response_status(&round_local)
+                .as_deref()
+                == Some("completed");
             refill.round = Some(super::relay_runtime_core::V3RelayChatProcessRound {
                 facts,
                 response_completed,
-                finalized_response: finalized.clone(),
+                finalized_response: round_local,
             });
+            super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
+                &mut finalized,
+                &refill.accumulated_items,
+                refill.accumulated_usage.as_ref(),
+            );
             Ok((finalized, observation))
         })
     }
@@ -536,6 +560,74 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         }
         if observability.provider_failure_events.is_empty() {
             observability.provider_failure_events = provider_failure_events.to_vec();
+        }
+    }
+
+    fn take_refill_round_evidence(
+        output: &mut V3ResponsesRelayRuntimeOutput,
+    ) -> super::relay_runtime_core::V3RelayRefillRoundEvidence {
+        let attempts = output
+            .observability
+            .as_ref()
+            .and_then(|observability| observability.attempts);
+        let failures = match output.protocol_direct_handoff.as_mut() {
+            Some(handoff) => std::mem::take(&mut handoff.provider_failure_events),
+            None => output
+                .observability
+                .as_mut()
+                .map(|observability| std::mem::take(&mut observability.provider_failure_events))
+                .unwrap_or_default(),
+        };
+        super::relay_runtime_core::V3RelayRefillRoundEvidence {
+            trace: std::mem::take(&mut output.node_trace),
+            attempts,
+            failures,
+        }
+    }
+
+    fn attach_refill_prefix(
+        output: &mut V3ResponsesRelayRuntimeOutput,
+        items: &[Value],
+        usage: Option<&V3RuntimeUsageSummary>,
+    ) {
+        if let Some(handoff) = output.protocol_direct_handoff.as_mut() {
+            handoff.plan.refill_prefix = crate::kernel::V3ResponsesRefillPrefix {
+                items: items.to_vec(),
+                usage: usage.cloned(),
+            };
+        }
+    }
+
+    /// 续杯交付：把前几轮关闭证据按发生顺序接在末轮之前，并把失败身份与
+    /// 尝试次数写回同一侧信道。业务载荷不参与，只有 observability 与节点轨迹。
+    fn attach_refill_observability(
+        output: &mut V3ResponsesRelayRuntimeOutput,
+        prior_trace: &[&'static str],
+        prior_attempts: Option<usize>,
+        prior_failures: &[V3RuntimeProviderFailureObservation],
+    ) {
+        let mut trace = prior_trace.to_vec();
+        trace.append(&mut output.node_trace);
+        output.node_trace = trace;
+        if prior_failures.is_empty() && prior_attempts.is_none() {
+            return;
+        }
+        let events = match output.protocol_direct_handoff.as_mut() {
+            Some(handoff) => &mut handoff.provider_failure_events,
+            None => {
+                &mut output
+                    .observability
+                    .get_or_insert_with(V3RuntimeObservability::default)
+                    .provider_failure_events
+            }
+        };
+        let mut merged = prior_failures.to_vec();
+        merged.append(events);
+        *events = merged;
+        if let Some(attempts) = prior_attempts {
+            if let Some(observability) = output.observability.as_mut() {
+                observability.attempts = Some(attempts);
+            }
         }
     }
 

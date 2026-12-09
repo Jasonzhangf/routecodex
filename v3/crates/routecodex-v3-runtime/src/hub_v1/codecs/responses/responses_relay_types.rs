@@ -82,6 +82,8 @@ impl V3ResponsesRelayRefillSignal {
 #[derive(Debug)]
 pub struct V3ResponsesProtocolDirectHandoff {
     pub request_payload: Value,
+    /// 续杯轮次交接时本轮真实请求与来源；客户端首轮为 `None`。
+    pub refill_request: Option<(Value, crate::operation_runner::V3RequestOriginKind)>,
     pub plan: V3ResponsesProtocolExecutionPlan,
     pub route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,

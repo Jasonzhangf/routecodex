@@ -477,6 +477,32 @@ pub(crate) struct V3RelayChatProcessRound {
     pub(crate) finalized_response: Value,
 }
 
+/// 交给 Direct 继续执行时，本请求已经真实失败/占用的候选事实。
+///
+/// 交接后 Direct 从同一份排除集合继续，不会把已经失败的 provider 再发一次。
+pub(crate) struct V3RelayHandoffAttemptState<'a> {
+    pub(crate) failures: &'a std::collections::BTreeMap<String, u8>,
+    pub(crate) busy_candidates: &'a std::collections::BTreeSet<String>,
+    pub(crate) provider_failure_events: &'a [V3RuntimeProviderFailureObservation],
+    /// 本次执行是客户端首轮还是续杯：交接后由接收方继承，否则续杯会被当作
+    /// 新请求重新获得额度。
+    pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
+    /// 本次执行真实的客户端 JSON。续杯轮次交接时接收方必须继续用这份请求，
+    /// 而不是原始客户端请求体。
+    pub(crate) current_payload: &'a Value,
+    /// 本次执行已产生的完整节点轨迹。
+    pub(crate) trace: &'a [&'static str],
+}
+
+/// 一次执行产生的关闭证据。续杯循环在发起下一次执行前取走它，末轮交付时与
+/// 前几轮一起发布。只含控制侧事实，不含业务载荷。
+#[derive(Default)]
+pub(crate) struct V3RelayRefillRoundEvidence {
+    pub(crate) trace: Vec<&'static str>,
+    pub(crate) attempts: Option<usize>,
+    pub(crate) failures: Vec<V3RuntimeProviderFailureObservation>,
+}
+
 /// 单个客户端请求的续杯载体，由入口调用方创建一次并在该请求的每次执行间复用，
 /// 因此连续续杯额度不会在轮间被重置。骨架只写 `round`，调用方只读它并决定是否
 /// 发起下一次执行。
@@ -490,6 +516,12 @@ pub(crate) struct V3RelayRefillCarrier {
     pub(crate) accumulated_items: Vec<Value>,
     /// 前几轮已完成执行的 usage 合计；`None` 表示还没有已合并的轮次。
     pub(crate) accumulated_usage: Option<V3RuntimeUsageSummary>,
+    /// 前几轮关闭证据按发生顺序累积，最终交付时与末轮一并发布。
+    pub(crate) accumulated_trace: Vec<&'static str>,
+    pub(crate) accumulated_failures: Vec<V3RuntimeProviderFailureObservation>,
+    pub(crate) accumulated_attempts: Option<usize>,
+    /// 进入 Relay 前已经真实失败的候选：只被首次执行取用一次。
+    pub(crate) initial_failures: Option<std::collections::BTreeMap<String, u8>>,
     /// 骨架在成功的 JSON 出口发布；SSE 出口与失败出口不发布。
     pub(crate) round: Option<V3RelayChatProcessRound>,
     /// 协议入口载荷：由 codec 入口填充，骨架只读。`None` 表示该协议不需要，
@@ -510,6 +542,11 @@ pub(crate) struct V3RelayProtocolEntry {
     /// 响应侧 hook 需要的 manifest 视图（memory raw capture 开关等）。骨架在入口
     /// 填充一次，避免在响应侧接缝里改动既有签名。
     pub(crate) manifest_for_response_hooks: Option<V3Config05ManifestPublished>,
+    /// 本请求的执行控制：入口从 seeds 携带时由骨架复用，不新建第二份额度。
+    pub(crate) request_execution_control: Option<crate::nodes::V3RequestExecutionControl>,
+    /// 本次执行的请求来源：续杯必须保持 InternalFollowup，否则会被当作新客户端
+    /// 请求并重新获得续杯额度。
+    pub(crate) request_origin_kind: Option<crate::operation_runner::V3RequestOriginKind>,
     /// 响应侧 hook 需要的 server id。
     pub(crate) server_id_for_response_hooks: String,
     /// 响应侧 hook 需要的 session id。
@@ -532,6 +569,8 @@ impl Default for V3RelayProtocolEntry {
             compact_generation: None,
             manifest_for_response_hooks: None,
             image_history_for_request: None,
+            request_execution_control: None,
+            request_origin_kind: None,
             server_id_for_response_hooks: String::new(),
             session_id_for_response_hooks: String::new(),
             namespace_registry_for_response_hooks: Default::default(),
@@ -1091,6 +1130,31 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _selected: Option<&routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     ) {
     }
+    /// Take this execution's closeout evidence so the bounded-refill loop can
+    /// carry it into the final delivery. Default: the protocol has no refill
+    /// output contract, so nothing is carried.
+    fn take_refill_round_evidence(_output: &mut Self::Output) -> V3RelayRefillRoundEvidence {
+        V3RelayRefillRoundEvidence::default()
+    }
+
+    /// Preserve a completed refill prefix when this execution hands the same
+    /// request to another protocol runtime. Default: nothing to carry.
+    fn attach_refill_prefix(
+        _output: &mut Self::Output,
+        _items: &[Value],
+        _usage: Option<&V3RuntimeUsageSummary>,
+    ) {
+    }
+
+    /// Reattach prior execution closeout evidence to a final bounded-refill
+    /// output. Protocols without a refill output contract remain unchanged.
+    fn attach_refill_observability(
+        _output: &mut Self::Output,
+        _prior_trace: &[&'static str],
+        _prior_attempts: Option<usize>,
+        _prior_failures: &[V3RuntimeProviderFailureObservation],
+    ) {
+    }
 
     /// request 失败 body 形状（协议 wire 差异：gemini/responses 用 error.code，
     /// openai_chat 用 error.type，anthropic 用 {"type":"error",...}）。
@@ -1256,6 +1320,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _expanded: &routecodex_v3_target::V3Target09CandidateSetExpanded,
         _request_execution_control: &crate::nodes::V3RequestExecutionControl,
         _entry: Option<&V3RelayProtocolEntry>,
+        _attempt: &V3RelayHandoffAttemptState<'_>,
     ) -> Option<Self::Output> {
         None
     }
@@ -1384,6 +1449,8 @@ where
         .pointer("/stream_options/include_usage")
         .and_then(Value::as_bool)
         == Some(true);
+    // 交接需要本轮真实请求：payload 在 ReqInbound01 之后被 move，先留句柄。
+    let current_payload_for_handoff = payload.clone();
     let req01 = build_v3_hub_req_inbound_01_client_raw(
         payload,
         C::ENTRY_PROTOCOL,
@@ -1478,6 +1545,19 @@ where
     };
     // Reuse the incoming absolute deadline, including during initial planning.
     let mut request_execution_control = refill.request_execution_control.clone();
+    // 本请求进入 Relay 前已失败的候选是首次执行的起点：否则同一批 provider
+    // 身份会被重新发送一次。
+    if let Some(initial_failures) = refill.initial_failures.take() {
+        failed_candidates.extend(initial_failures);
+    }
+    if refill.request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup
+    {
+        failed_candidates.extend(
+            request_execution_control
+                .take_refill_excluded_candidates()
+                .map_err(|error| V3RelayCoreError::Target(error.to_string()))?,
+        );
+    }
     let plan = prepare_attempt_planning(
         manifest,
         target_source,
@@ -1671,6 +1751,14 @@ where
                 &retained_expanded,
                 &request_execution_control,
                 refill.entry.as_ref(),
+                &V3RelayHandoffAttemptState {
+                    failures: &failed_candidates,
+                    busy_candidates: &failed_candidates.busy_candidates,
+                    provider_failure_events: failure_events,
+                    request_origin_kind: refill.request_origin_kind,
+                    current_payload: &current_payload_for_handoff,
+                    trace: &trace,
+                },
             ) {
                 return Ok(handoff);
             }
@@ -2256,6 +2344,11 @@ where
                         );
                     }
                 }
+                // Keep failed identities for a possible continuation. They are only
+                // consumed after the loop marks that continuation as InternalFollowup.
+                request_execution_control
+                    .store_refill_excluded_candidates(std::mem::take(&mut *failed_candidates))
+                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 observability.provider_failure_events = std::mem::take(failure_events);
                 let output = C::assemble_json_output(
                     client_response,
@@ -2410,7 +2503,10 @@ where
                                     provider_wire_protocol,
                                 )
                                 .await;
-                            failure.provider_status = Some(provider_status);
+                            // 协议 owner 已给出分类时保留其结论：覆盖它会把已判定的
+                            // 业务内容失败改写成 provider HTTP 200 witness。仅在
+                            // owner 未表态时补上游真实状态。
+                            failure.provider_status.get_or_insert(provider_status);
                             if let Some(failure) = active_failure!(
                                 &failure_context,
                                 selected,
@@ -2524,6 +2620,11 @@ where
                         );
                     }
                 }
+                // Keep failed identities for a possible continuation. They are only
+                // consumed after the loop marks that continuation as InternalFollowup.
+                request_execution_control
+                    .store_refill_excluded_candidates(std::mem::take(&mut *failed_candidates))
+                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
                 observability.provider_failure_events = std::mem::take(failure_events);
                 let output = C::assemble_json_output(
                     client_response,
@@ -3264,6 +3365,8 @@ pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_entry<
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     entry: Option<V3RelayProtocolEntry>,
     refill_enabled: bool,
+    refill_prefix: crate::kernel::V3ResponsesRefillPrefix,
+    initial_failures: std::collections::BTreeMap<String, u8>,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
     (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
@@ -3288,6 +3391,8 @@ where
         active_keys,
         entry,
         refill_enabled,
+        refill_prefix,
+        initial_failures,
     )
     .await
 }
@@ -3331,6 +3436,8 @@ where
         active_keys,
         None,
         true,
+        Default::default(),
+        Default::default(),
     )
     .await
 }
@@ -3352,6 +3459,8 @@ async fn execute_v3_relay_runtime_refill_loop<C, T>(
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     entry: Option<V3RelayProtocolEntry>,
     refill_enabled: bool,
+    refill_prefix: crate::kernel::V3ResponsesRefillPrefix,
+    initial_failures: std::collections::BTreeMap<String, u8>,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
     (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
@@ -3364,6 +3473,9 @@ where
         manifest,
         server_id,
         initial_handoff.as_ref(),
+        entry
+            .as_ref()
+            .and_then(|entry| entry.request_execution_control.as_ref()),
     )
     .map_err(|error| (error, Vec::new()))?;
     let max_refills =
@@ -3377,22 +3489,35 @@ where
         .as_mut()
         .map(|handoff| std::mem::take(&mut handoff.provider_failure_events))
         .unwrap_or_default();
+    // Direct 阶段已接受的轮次随 handoff 一起到达：它们必须作为本次 Relay 的
+    // 起点，否则最终交付只剩 Relay 自己的轮次。
+    let prefix = match initial_handoff.as_mut() {
+        Some(handoff) => std::mem::take(&mut handoff.refill_prefix),
+        None => refill_prefix,
+    };
     let mut carrier = V3RelayRefillCarrier {
-        request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
+        request_origin_kind: entry
+            .as_ref()
+            .and_then(|entry| entry.request_origin_kind)
+            .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry),
         restore_plan: None,
         active_keys: initial_handoff
             .as_ref()
             .and_then(|handoff| handoff.active_keys.clone())
             .or(active_keys),
         request_execution_control,
-        accumulated_items: Vec::new(),
-        accumulated_usage: None,
+        accumulated_items: prefix.items,
+        accumulated_usage: prefix.usage,
+        accumulated_trace: Vec::new(),
+        accumulated_failures: Vec::new(),
+        accumulated_attempts: None,
+        initial_failures: (!initial_failures.is_empty()).then_some(initial_failures),
         round: None,
         entry: entry.clone(),
     };
     loop {
         carrier.round = None;
-        let output = Box::pin(execute_v3_relay_runtime_core::<C, T>(
+        let mut output = Box::pin(execute_v3_relay_runtime_core::<C, T>(
             manifest,
             server_id,
             failure_session_scope.clone(),
@@ -3420,6 +3545,19 @@ where
                     .entry
                     .as_ref()
                     .and_then(|entry| entry.selected_for_observability.as_ref()),
+            );
+            if !carrier.accumulated_trace.is_empty() {
+                C::attach_refill_observability(
+                    &mut output,
+                    &carrier.accumulated_trace,
+                    carrier.accumulated_attempts,
+                    &carrier.accumulated_failures,
+                );
+            }
+            C::attach_refill_prefix(
+                &mut output,
+                &carrier.accumulated_items,
+                carrier.accumulated_usage.as_ref(),
             );
             return Ok((output, failure_events));
         };
@@ -3451,6 +3589,16 @@ where
                         .try_admit_refill(max_refills)
                 {
                     carrier.request_execution_control.begin_refill_execution();
+                    let mut evidence = C::take_refill_round_evidence(&mut output);
+                    if let Some(attempts) = evidence.attempts {
+                        carrier.accumulated_attempts = Some(
+                            carrier.accumulated_attempts.unwrap_or(0).saturating_add(attempts),
+                        );
+                    }
+                    carrier.accumulated_trace.append(&mut evidence.trace);
+                    carrier
+                        .accumulated_failures
+                        .append(&mut evidence.failures);
                     carrier.accumulated_items.extend(
                         super::resp_chat_process_03_governed::
                             collect_v3_chat_process_business_output_items(
@@ -3472,11 +3620,25 @@ where
                     .map_err(|error| {
                         (V3RelayCoreError::StaticRegistry(error.to_string()), failure_events.clone())
                     })?;
+                    carrier.accumulated_trace.push("capture_client_json");
                     continued = true;
                 }
             }
         }
         if !continued {
+            if !carrier.accumulated_trace.is_empty() {
+                C::attach_refill_observability(
+                    &mut output,
+                    &carrier.accumulated_trace,
+                    carrier.accumulated_attempts,
+                    &carrier.accumulated_failures,
+                );
+            }
+            C::attach_refill_prefix(
+                &mut output,
+                &carrier.accumulated_items,
+                carrier.accumulated_usage.as_ref(),
+            );
             return Ok((output, failure_events));
         }
     }
