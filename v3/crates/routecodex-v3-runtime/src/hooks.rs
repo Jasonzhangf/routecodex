@@ -737,17 +737,29 @@ fn project_responses_direct_standard_request(
     Ok((request_body, namespace_registry))
 }
 
-fn responses_direct_compat_failure(
+fn direct_compat_failure(
+    stage: &'static str,
+    code: &'static str,
     error: crate::hub_v1::V3ProviderCompatError,
 ) -> V3DirectSourceError {
     raise_v3_source_via_err01(
         V3ErrorSourceKind::RuntimeFailure,
-        "V3ResponsesDirect11Policy",
-        "responses_direct_provider_compat_failed",
+        stage,
+        code,
         error.to_string(),
         V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
     )
     .map(|(_, source)| source)
+}
+
+fn responses_direct_compat_failure(
+    error: crate::hub_v1::V3ProviderCompatError,
+) -> V3DirectSourceError {
+    direct_compat_failure(
+        "V3ResponsesDirect11Policy",
+        "responses_direct_provider_compat_failed",
+        error,
+    )
 }
 
 fn encode_responses_direct_provider_wire(
@@ -783,6 +795,29 @@ fn encode_responses_direct_provider_wire(
     .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
 }
 
+fn direct_provider_transport_hook(
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    wire: V3Provider12ResponsesWirePayload,
+    retain_request_cipher: bool,
+    error_code: &'static str,
+) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
+    crate::hub_v1::construct_direct_provider_transport(
+        provider_protocol,
+        wire,
+        retain_request_cipher,
+    )
+    .map_err(|error| {
+        raise_v3_source_via_err01(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3Transport13ResponsesHttpRequest",
+            error_code,
+            error,
+            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Transport13ResponsesHttpRequest),
+        )
+        .map(|(_, source)| source)
+    })
+}
+
 fn responses_direct_provider_transport_hook(
     wire: V3Provider12ResponsesWirePayload,
     retain_request_cipher: bool,
@@ -801,21 +836,12 @@ fn responses_direct_provider_transport_hook(
         )
         .map(|(_, source)| source)
     })?;
-    crate::hub_v1::construct_direct_provider_transport(
+    direct_provider_transport_hook(
         provider_protocol,
         wire,
         retain_request_cipher,
+        "responses_provider_transport_error",
     )
-    .map_err(|error| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Transport13ResponsesHttpRequest",
-            "responses_provider_transport_error",
-            error,
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Transport13ResponsesHttpRequest),
-        )
-        .map(|(_, source)| source)
-    })
 }
 
 pub(crate) fn responses_direct_response_projection_hook_with_context(
@@ -1021,14 +1047,11 @@ fn project_chat_direct_standard_request(
 }
 
 fn chat_direct_compat_failure(error: crate::hub_v1::V3ProviderCompatError) -> V3DirectSourceError {
-    raise_v3_source_via_err01(
-        V3ErrorSourceKind::RuntimeFailure,
+    direct_compat_failure(
         "V3ChatDirect11Policy",
         "chat_direct_provider_compat_failed",
-        error.to_string(),
-        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
+        error,
     )
-    .map(|(_, source)| source)
 }
 
 fn encode_chat_direct_provider_wire(
@@ -1054,23 +1077,12 @@ fn chat_direct_provider_transport_hook(
     wire: V3Provider12ResponsesWirePayload,
     retain_request_cipher: bool,
 ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest> {
-    crate::hub_v1::construct_direct_provider_transport(
+    direct_provider_transport_hook(
         crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
         wire,
         retain_request_cipher,
+        "chat_provider_transport_error",
     )
-    .map_err(|error| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Transport13ResponsesHttpRequest",
-            "chat_provider_transport_error",
-            error,
-            V3Err01SourceInput::Internal(internal_error_code_for_stage(
-                "V3Transport13ResponsesHttpRequest",
-            )),
-        )
-        .map(|(_, source)| source)
-    })
 }
 
 pub(crate) fn build_v3_provider_error_source(
