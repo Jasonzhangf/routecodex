@@ -428,20 +428,20 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             )
             .await
             .map_err(|error| {
-                let failure =
-                    provider_response_stream_relay_failure(error, request_id, provider_id, None)
-                        .unwrap_or_else(|err| {
-                            super::responses_relay_failures::provider_runtime_failure(
-                                V3ProviderError::ResponseBody {
-                                    request_id: request_id.to_string(),
-                                    provider_id: provider_id.to_string(),
-                                    reason: err.to_string(),
-                                },
-                                provider_id,
-                                None,
-                            )
-                        });
-                responses_failure_to_relay_failure(failure).0
+                provider_response_stream_relay_failure(error, request_id, provider_id, None)
+                    .map(responses_failure_to_relay_failure)
+                    .unwrap_or_else(|err| {
+                        let failure = super::responses_relay_failures::provider_runtime_failure(
+                            V3ProviderError::ResponseBody {
+                                request_id: request_id.to_string(),
+                                provider_id: provider_id.to_string(),
+                                reason: err.to_string(),
+                            },
+                            provider_id,
+                            None,
+                        );
+                        responses_failure_to_relay_failure(failure)
+                    })
             })
         })
     }
