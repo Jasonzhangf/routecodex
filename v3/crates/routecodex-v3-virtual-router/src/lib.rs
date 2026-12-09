@@ -7,6 +7,14 @@ use routecodex_v3_route_classifier::DEFAULT_ROUTE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
+mod router_fsm;
+pub use router_fsm::{
+    apply_virtual_router_transition, enabled_virtual_router_operations,
+    evaluate_virtual_router_transition, resolve_virtual_router_pool_path, V3VirtualRouterEnabledOp,
+    V3VirtualRouterOp, V3VirtualRouterOpContext, V3VirtualRouterPoolPath, V3VirtualRouterState,
+    V3VirtualRouterTransitionPlan,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3RouterRequestFacts {
     pub entry_protocol: String,
@@ -241,23 +249,37 @@ impl V3VirtualRouter {
                 .ends_with("/responses/compact");
         let has_image = classified.facts.capabilities.contains("vision");
         let mut classified = classified;
-        if !is_compaction && !has_image && !has_unprojected_history_images {
-            if let Some(route_pool_id) = classified.route_policy_pool.take() {
-                return resolve_single_pool_plan(manifest, classified, &route_pool_id);
-            }
-        }
-        if is_compaction {
-            return resolve_compaction_pool_plan(manifest, classified);
-        }
-        if let Some(direct) = resolve_v3_direct_model_plan(manifest, &classified) {
-            return direct;
-        }
-        resolve_classified_pool_plan(
-            manifest,
-            classified,
+        let direct_candidate = (!is_compaction)
+            .then(|| resolve_v3_direct_model_plan(manifest, &classified))
+            .flatten();
+        let router_ctx = V3VirtualRouterOpContext {
+            is_compaction,
             has_image,
             has_unprojected_history_images,
-        )
+            has_route_policy_pool: classified.route_policy_pool.is_some(),
+            has_direct_model_match: direct_candidate.is_some(),
+        };
+        match resolve_virtual_router_pool_path(&router_ctx) {
+            V3VirtualRouterPoolPath::RoutePolicyPool => {
+                let route_pool_id = classified
+                    .route_policy_pool
+                    .take()
+                    .expect("route policy pool enabled by router_fsm");
+                resolve_single_pool_plan(manifest, classified, &route_pool_id)
+            }
+            V3VirtualRouterPoolPath::CompactionPool => {
+                resolve_compaction_pool_plan(manifest, classified)
+            }
+            V3VirtualRouterPoolPath::DirectModelPool => {
+                direct_candidate.expect("direct model plan enabled by router_fsm")
+            }
+            V3VirtualRouterPoolPath::ClassifiedPool => resolve_classified_pool_plan(
+                manifest,
+                classified,
+                has_image,
+                has_unprojected_history_images,
+            ),
+        }
     }
 
     pub fn hit_opaque_target_plan_once(
