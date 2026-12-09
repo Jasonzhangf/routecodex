@@ -13,10 +13,19 @@ use std::sync::{Arc, Mutex};
 
 mod active_keys;
 pub use active_keys::*;
+mod active_keys_fsm;
+pub use active_keys_fsm::*;
 mod affinity;
 pub use affinity::*;
 mod account_rotation;
 pub use account_rotation::V3ProviderAccountSelection;
+mod scheduler_fsm;
+pub use scheduler_fsm::{
+    apply_target_scheduler_transition, enabled_target_scheduler_operations,
+    evaluate_target_scheduler_transition, resolve_bucket_selection_action,
+    V3TargetSchedulerEnabledOp, V3TargetSchedulerOp, V3TargetSchedulerOpContext,
+    V3TargetSchedulerState, V3TargetSchedulerTransitionPlan, V3TargetSelectionStrategy,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3Target08KindClassified {
@@ -1067,6 +1076,7 @@ impl V3TargetInterpreter {
             active,
             account_state,
         );
+        let mut scheduler_state = V3TargetSchedulerState::ScanningBuckets;
         while let Some(best) = eligible.iter().map(|item| item.bucket).max() {
             let pool_id = eligible
                 .iter()
@@ -1102,77 +1112,102 @@ impl V3TargetInterpreter {
             } else {
                 None
             };
-            if is_active && active_selection.is_none() {
-                // Observation is not a selection witness. A concurrent hold
-                // makes this bucket unavailable; only declared successors remain.
-                unavailable.push(format!("{pool_id}:active_bucket_unavailable"));
-                eligible.retain(|item| item.bucket != best || item.occurrence.pool_id != pool_id);
-                continue;
-            }
-            let chosen = active_selection
-                .as_ref()
-                .and_then(|selection| {
-                    tier.iter()
-                        .position(|item| item.candidate.active_key_identity() == selection.identity)
-                })
-                .or_else(|| {
-                    if is_active {
-                        return None;
-                    }
-                    let context = active?;
-                    let session_id = context
-                        .session_id
-                        .filter(|value| !value.trim().is_empty())?;
-                    if !context.state.route_affinity_enabled() {
-                        return None;
-                    }
+            let active_position = active_selection.as_ref().and_then(|selection| {
+                tier.iter()
+                    .position(|item| item.candidate.active_key_identity() == selection.identity)
+            });
+            let session_id = active
+                .and_then(|context| context.session_id)
+                .filter(|value| !value.trim().is_empty());
+            let route_affinity_enabled = active
+                .is_some_and(|context| context.state.route_affinity_enabled());
+            let sticky_position = if !is_active && route_affinity_enabled {
+                if let (Some(context), Some(session_id)) = (active, session_id) {
                     let eligible_identities: BTreeSet<_> = tier
                         .iter()
                         .map(|item| item.candidate.active_key_identity())
                         .collect();
-                    if let Some((preferred, _decision)) = context.state.choose_route_affinity(
-                        context.listener_id,
-                        &expanded.route.routing_group_id,
-                        &pool_id,
-                        session_id,
-                        &eligible_identities,
-                        now_ms,
-                    ) {
-                        if let Some(position) = tier
-                            .iter()
-                            .position(|item| item.candidate.active_key_identity() == preferred)
-                        {
-                            return Some(position);
-                        }
-                    }
-                    let weighted_identities: Vec<_> = tier
-                        .iter()
-                        .map(|item| {
-                            (
-                                item.candidate.active_key_identity(),
-                                item.projection.effective_weight_milli,
-                            )
+                    context
+                        .state
+                        .choose_route_affinity(
+                            context.listener_id,
+                            &expanded.route.routing_group_id,
+                            &pool_id,
+                            session_id,
+                            &eligible_identities,
+                            now_ms,
+                        )
+                        .and_then(|(preferred, _)| {
+                            tier.iter()
+                                .position(|item| item.candidate.active_key_identity() == preferred)
                         })
-                        .collect();
-                    Some(affinity::choose_hrw_weighted(
-                        session_id,
-                        &weighted_identities,
-                    ))
-                })
-                .unwrap_or_else(|| {
-                    let total_weight = tier
-                        .iter()
-                        .map(|item| item.projection.effective_weight_milli)
-                        .sum::<u64>();
-                    let mut point = deterministic_sample % total_weight.max(1);
-                    for (index, item) in tier.iter().enumerate() {
-                        if point < item.projection.effective_weight_milli {
-                            return index;
-                        }
-                        point = point.saturating_sub(item.projection.effective_weight_milli);
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let scheduler_ctx = V3TargetSchedulerOpContext {
+                has_bucket: !tier.is_empty(),
+                is_active_pool: is_active,
+                active_selection_available: active_position.is_some(),
+                has_session_id: session_id.is_some(),
+                route_affinity_enabled,
+                sticky_affinity_hit: sticky_position.is_some(),
+            };
+            let plan = resolve_bucket_selection_action(scheduler_state, &scheduler_ctx);
+            scheduler_state = apply_target_scheduler_transition(scheduler_state, &plan);
+            let chosen = match plan {
+                V3TargetSchedulerTransitionPlan::DropBucketAndContinue => {
+                    // Observation is not a selection witness. A concurrent hold
+                    // makes this bucket unavailable; only declared successors remain.
+                    unavailable.push(format!("{pool_id}:active_bucket_unavailable"));
+                    eligible
+                        .retain(|item| item.bucket != best || item.occurrence.pool_id != pool_id);
+                    continue;
+                }
+                V3TargetSchedulerTransitionPlan::ExhaustTarget => break,
+                V3TargetSchedulerTransitionPlan::SelectCandidate { strategy } => match strategy {
+                    V3TargetSelectionStrategy::ActiveKeyQueue => {
+                        active_position.expect("active selection enabled by scheduler_fsm")
                     }
-                    0
-                });
+                    V3TargetSelectionStrategy::RouteAffinitySticky => {
+                        sticky_position.expect("sticky affinity enabled by scheduler_fsm")
+                    }
+                    V3TargetSelectionStrategy::RouteAffinityHrw => {
+                        let weighted_identities: Vec<_> = tier
+                            .iter()
+                            .map(|item| {
+                                (
+                                    item.candidate.active_key_identity(),
+                                    item.projection.effective_weight_milli,
+                                )
+                            })
+                            .collect();
+                        affinity::choose_hrw_weighted(
+                            session_id.expect("session_id enabled by scheduler_fsm"),
+                            &weighted_identities,
+                        )
+                    }
+                    V3TargetSelectionStrategy::DeterministicWeightedSample => {
+                        let total_weight = tier
+                            .iter()
+                            .map(|item| item.projection.effective_weight_milli)
+                            .sum::<u64>();
+                        let mut point = deterministic_sample % total_weight.max(1);
+                        let mut selected_idx = 0;
+                        for (index, item) in tier.iter().enumerate() {
+                            if point < item.projection.effective_weight_milli {
+                                selected_idx = index;
+                                break;
+                            }
+                            point = point.saturating_sub(item.projection.effective_weight_milli);
+                        }
+                        selected_idx
+                    }
+                },
+            };
             let item = tier[chosen];
             let candidate_count = eligible
                 .iter()

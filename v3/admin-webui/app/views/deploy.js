@@ -6,7 +6,9 @@ import {
   copyText,
   el,
   fmtMs,
+  isOpEnabled,
   kv,
+  opReason,
   showStatus,
   startAutoRefresh,
   timeText,
@@ -150,9 +152,10 @@ function renderEnvironment(environment) {
       ];
   environmentHost.appendChild(
     card("Managed instance", instanceRows, {
-      badge: instance && instance.state === "running" && instance.pid_alive ? badge("running") : badge(instance?.state || "stopped"),
+      badge: badge(instance?.display_state || "stopped"),
     }),
   );
+  syncLifecycleButtons(instance);
 
   const listenerRows = [];
   for (const listener of environment.listeners || []) {
@@ -284,6 +287,7 @@ function renderLifecycleShell() {
   lifecycleHost.textContent = "";
   const actions = el("div", "actions");
   const restart = el("button", "btn primary", "Restart runtime");
+  restart.id = "deploy-restart-btn";
   restart.type = "button";
   restart.addEventListener("click", () => restartRuntime());
   const reload = el("button", "btn", "Reload config");
@@ -303,6 +307,19 @@ function renderLifecycleShell() {
   terminal.id = "lifecycle-output";
   terminal.appendChild(el("div", "terminal-line dim", "no lifecycle command run yet"));
   lifecycleHost.appendChild(terminal);
+}
+
+function syncLifecycleButtons(instance) {
+  const restart = document.getElementById("deploy-restart-btn");
+  if (!restart) return;
+  if (!instance || !Array.isArray(instance.availableOperations)) {
+    restart.disabled = false;
+    restart.title = "";
+    return;
+  }
+  const enabled = isOpEnabled(instance, "restart", true);
+  restart.disabled = !enabled;
+  restart.title = enabled ? "" : opReason(instance, "restart") || "Restart unavailable";
 }
 
 function appendTerminalLine(className, text) {

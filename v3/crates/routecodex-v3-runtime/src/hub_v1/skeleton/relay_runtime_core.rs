@@ -720,17 +720,27 @@ where
     FFrame: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
 {
     struct State<E> {
+        fsm: crate::operation_runner::V3ResponsePipelineDriver,
         resp01: Option<super::V3ProviderRespInbound01Raw>,
         compat: Option<super::ProviderRespCompat02ProviderCompat>,
         resp02: Option<super::V3HubRespInbound02Normalized>,
-        trace: Vec<&'static str>,
         typed_error: Option<E>,
     }
 
-    let frame_at_commit = matches!(
-        &input,
-        V3RelayResponseGraphInput::RawForSse(_) | V3RelayResponseGraphInput::NormalizedForSse(_)
-    );
+    let route = match &input {
+        V3RelayResponseGraphInput::Raw(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::FullJson
+        }
+        V3RelayResponseGraphInput::RawForSse(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::FullDeferredFrame
+        }
+        V3RelayResponseGraphInput::Normalized(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::NormalizedJson
+        }
+        V3RelayResponseGraphInput::NormalizedForSse(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::NormalizedDeferredFrame
+        }
+    };
     let (initial_payload, resp01, resp02, normalize) = match input {
         V3RelayResponseGraphInput::Raw(mut raw) | V3RelayResponseGraphInput::RawForSse(mut raw) => {
             (
@@ -748,10 +758,10 @@ where
     };
 
     let state = Arc::new(Mutex::new(State {
+        fsm: crate::operation_runner::V3ResponsePipelineDriver::new(route),
         resp01,
         compat: None,
         resp02,
-        trace: Vec::new(),
         typed_error: None,
     }));
 
@@ -759,7 +769,7 @@ where
     let s2 = Arc::clone(&state);
     let s3 = Arc::clone(&state);
     let s4 = Arc::clone(&state);
-    let is_raw = normalize.is_some();
+    let s5 = Arc::clone(&state);
     let mut operators: Vec<Box<dyn pipeline_runtime::Operator>> = if let Some(normalize) = normalize
     {
         vec![
@@ -778,13 +788,14 @@ where
                         Err(err) => {
                             let typed = map_compat_err(err);
                             let msg = typed.to_string();
+                            g.fsm.mark_failed();
                             g.typed_error = Some(typed);
                             return Err(msg);
                         }
                     };
                 let compat_payload = Arc::unwrap_or_clone(std::mem::take(&mut compat.previous.payload.0));
                 g.compat = Some(compat);
-                g.trace.push("ProviderRespCompat02ProviderCompat");
+                g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::AdjustCompat)?;
                 Ok(compat_payload)
             },
         )),
@@ -799,13 +810,14 @@ where
                     Ok(v) => v,
                     Err(err) => {
                         let msg = err.to_string();
+                        g.fsm.mark_failed();
                         g.typed_error = Some(err);
                         return Err(msg);
                     }
                 };
                 let out = Arc::unwrap_or_clone(std::mem::take(resp02.provider_payload_mut()));
                 g.resp02 = Some(resp02);
-                g.trace.push("V3HubRespInbound02Normalized");
+                g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Normalize)?;
                 Ok(out)
             },
         )),
@@ -829,6 +841,7 @@ where
                         Ok(v) => v,
                         Err(err) => {
                             let msg = err.to_string();
+                            g.fsm.mark_failed();
                             g.typed_error = Some(err);
                             return Err(msg);
                         }
@@ -836,7 +849,7 @@ where
                     let out = Arc::unwrap_or_clone(std::mem::take(
                         resp03.previous.provider_payload_mut(),
                     ));
-                    g.trace.push("V3HubRespChatProcess03Governed");
+                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Govern)?;
                     Ok(out)
                 },
             ),
@@ -851,11 +864,12 @@ where
                         Ok(v) => v,
                         Err(err) => {
                             let msg = err.to_string();
+                            g.fsm.mark_failed();
                             g.typed_error = Some(err);
                             return Err(msg);
                         }
                     };
-                    g.trace.push("V3HubRespOutbound05ClientSemantic");
+                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Project)?;
                     Ok(projected)
                 },
             ),
@@ -863,40 +877,38 @@ where
     ];
 
     operators.extend(closeout);
-    if !frame_at_commit {
+    if !route.defers_frame_to_commit() {
         operators.push(Box::new(
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(frame),
+            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
+                move |payload| {
+                    let framed = frame(payload)?;
+                    let mut g = s5
+                        .lock()
+                        .map_err(|_| "relay response state poisoned".to_string())?;
+                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Frame)?;
+                    Ok(framed)
+                },
+            ),
         ));
     }
-    let graph_result = if frame_at_commit {
-        crate::operation_runner::run_precompiled_response_projection_graph(
-            initial_payload,
-            operators,
-            is_raw,
-        )
-    } else if is_raw {
-        crate::operation_runner::run_precompiled_response_graph(initial_payload, operators)
-    } else {
-        crate::operation_runner::run_precompiled_normalized_response_graph(
-            initial_payload,
-            operators,
-        )
-    };
+    let graph_result = crate::operation_runner::response::run_routed_response_graph(
+        route,
+        initial_payload,
+        operators,
+    );
     let mut g = state
         .lock()
         .map_err(|_| map_runner_err("relay response state poisoned".to_string()))?;
-    trace.extend(g.trace.iter().copied());
+    trace.extend(g.fsm.trace().iter().copied());
     match graph_result {
-        Ok(client_payload) => {
-            if !frame_at_commit {
-                trace.push("V3ServerRespOutbound06ClientFrame");
-            }
-            Ok(client_payload)
+        Ok(client_payload) => Ok(client_payload),
+        Err(err) => {
+            g.fsm.mark_failed();
+            Err(g
+                .typed_error
+                .take()
+                .unwrap_or_else(|| map_runner_err(err.to_string())))
         }
-        Err(err) => Err(g
-            .typed_error
-            .take()
-            .unwrap_or_else(|| map_runner_err(err.to_string()))),
     }
 }
 
@@ -1187,6 +1199,63 @@ pub async fn execute_v3_relay_runtime_core<C, T>(
     // 请求作用域的续杯载体：控制由入口创建并在本请求的每次执行间复用，骨架只写
     // `round`。这样连续续杯额度不按执行重置，也不跨请求共享。
     refill: &mut V3RelayRefillCarrier,
+) -> Result<C::Output, V3RelayCoreError>
+where
+    C: V3RelayProtocolCodec,
+    T: ResponsesTransport,
+{
+    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+        request_id,
+        format!("relay-{:?}-{request_id}", C::ENTRY_PROTOCOL),
+        refill.request_origin_kind,
+    )
+    .ok();
+    let result = Box::pin(execute_v3_relay_runtime_core_resident::<C, T>(
+        manifest,
+        server_id,
+        failure_session_scope,
+        request_id,
+        endpoint_path,
+        execution_mode,
+        payload,
+        transport,
+        provider_health,
+        provider_header_overrides,
+        allow_exhaustion_rescue_probe,
+        initial_handoff,
+        failure_events,
+        refill,
+        fsm_driver.as_mut(),
+    ))
+    .await;
+    if let Some(driver) = fsm_driver.as_mut() {
+        let reason = if result.is_ok() {
+            crate::operation_runner::V3RequestFinalizeReason::ClientCommit
+        } else {
+            crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal
+        };
+        let _ = driver.finalize(reason);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_v3_relay_runtime_core_resident<C, T>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    failure_session_scope: V3ProviderFailureSessionScope,
+    request_id: &str,
+    endpoint_path: &str,
+    execution_mode: V3HubExecutionMode,
+    payload: Value,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    provider_header_overrides: Vec<V3ProviderRequestHeader>,
+    allow_exhaustion_rescue_probe: bool,
+    initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
+    refill: &mut V3RelayRefillCarrier,
+    mut fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
 ) -> Result<C::Output, V3RelayCoreError>
 where
     C: V3RelayProtocolCodec,
@@ -1708,11 +1777,15 @@ where
         active_attempt_dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
         let transport_attempt = if active_attempt_dispatched {
             last_external_http = None;
-            attempt_budget.admit_transport_attempt().map_err(|error| {
+            let admitted = attempt_budget.admit_transport_attempt().map_err(|error| {
                 V3RelayCoreError::Target(format!(
                     "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
                 ))
-            })?
+            })?;
+            if let Some(driver) = fsm_driver.as_deref_mut() {
+                let _ = driver.enter_attempt_cycle(format!("relay-{admitted}"));
+            }
+            admitted
         } else {
             attempt_budget.transport_attempts()
         };
@@ -2991,6 +3064,7 @@ where
         accumulated_usage: None,
         round: None,
     };
+    let mut refill_state = crate::operation_runner::V3RefillChainState::InitialRound;
     loop {
         carrier.round = None;
         let output = Box::pin(execute_v3_relay_runtime_core::<C, T>(
@@ -3015,15 +3089,24 @@ where
             // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
             return Ok((output, failure_events));
         };
-        let disposition = super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-            round.facts.has_tool_calls,
-            round.facts.has_source_summary,
-            round.response_completed,
-            carrier.request_execution_control.refill_used(),
-            max_refills,
+        let refill_plan = crate::operation_runner::evaluate_refill_round(
+            refill_state,
+            &crate::operation_runner::V3RefillOpContext {
+                has_tool_calls: round.facts.has_tool_calls,
+                has_source_summary: round.facts.has_source_summary,
+                response_completed: round.response_completed,
+                deliver_immediately: false,
+                refill_used: carrier.request_execution_control.refill_used(),
+                max_consecutive_refills: max_refills,
+                has_finalized_response: true,
+                deadline_active: carrier.request_execution_control.deadline_unix_ms().is_ok(),
+            },
         );
         let mut continued = false;
-        if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
+        if matches!(
+            refill_plan,
+            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
+        ) {
             if let Ok(next_payload) =
                 super::resp_chat_process_03_governed::build_v3_chat_process_refill_continuation_request(
                     C::ENTRY_PROTOCOL,
@@ -3031,13 +3114,14 @@ where
                     &round.finalized_response,
                 )
             {
-                // 请求作用域的取消见证只有驻留截止时间；已过期就交付当前真实结果，
-                // 不再发起新执行。
-                if carrier.request_execution_control.deadline_unix_ms().is_ok()
-                    && carrier
-                        .request_execution_control
-                        .try_admit_refill(max_refills)
+                if carrier
+                    .request_execution_control
+                    .try_admit_refill(max_refills)
                 {
+                    refill_state = crate::operation_runner::apply_refill_transition(
+                        refill_state,
+                        &refill_plan,
+                    );
                     carrier.request_execution_control.begin_refill_execution();
                     carrier.accumulated_items.extend(
                         super::resp_chat_process_03_governed::

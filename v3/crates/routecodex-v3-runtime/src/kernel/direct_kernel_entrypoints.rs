@@ -1,7 +1,7 @@
 use super::direct_protocol_plan::execute_v3_responses_direct_runtime_kernel_with_transport_debug_core;
 use super::direct_runtime_helpers_stream::runtime_source;
 use super::direct_state::{
-    V3ResponsesDirectRefillFacts, V3ResponsesDirectRefillSignal, V3ResponsesDirectRuntimeCoreState,
+    V3ResponsesDirectRefillFacts, V3ResponsesDirectRuntimeCoreState,
     V3ResponsesDirectRuntimeOutput, V3ResponsesDirectRuntimeSharedState,
     V3ResponsesProtocolExecutionPlan, V3ResponsesRefillPrefix,
 };
@@ -121,6 +121,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
         .collect();
     let mut synthesized_output_index = accumulated_items.len();
     let mut rounds = 0usize;
+    let mut refill_state = crate::operation_runner::V3RefillChainState::InitialRound;
     let mut request_origin_kind = initial_plan.map_or(
         crate::operation_runner::V3RequestOriginKind::ClientEntry,
         |plan| plan.request_origin_kind,
@@ -266,15 +267,24 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
             _ => (V3ResponsesDirectRefillFacts::default(), None, false),
         };
 
-        let signal = V3ResponsesDirectRefillSignal::default();
-        signal.publish(&facts, control.refill_used());
-        let disposition = signal
-            .take()
-            .unwrap_or(crate::hub_v1::V3ChatProcessRefillDisposition::Deliver);
+        let refill_plan = crate::operation_runner::evaluate_refill_round(
+            refill_state,
+            &crate::operation_runner::V3RefillOpContext {
+                has_tool_calls: !facts.tool_calls.is_empty(),
+                has_source_summary: facts.has_source_summary,
+                response_completed: facts.response_completed,
+                deliver_immediately,
+                refill_used: control.refill_used(),
+                max_consecutive_refills: max_refills,
+                has_finalized_response: finalized_response.is_some(),
+                deadline_active: control.deadline_unix_ms().is_ok(),
+            },
+        );
 
-        if !deliver_immediately
-            && disposition == crate::hub_v1::V3ChatProcessRefillDisposition::RequestRefill
-        {
+        if matches!(
+            refill_plan,
+            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
+        ) {
             if let Some(finalized) = finalized_response.as_ref() {
                 if let Ok(next_payload) =
                     crate::hub_v1::build_v3_chat_process_refill_continuation_request(
@@ -283,7 +293,9 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                         finalized,
                     )
                 {
-                    if control.deadline_unix_ms().is_ok() && control.try_admit_refill(max_refills) {
+                    if control.try_admit_refill(max_refills) {
+                        refill_state =
+                            crate::operation_runner::apply_refill_transition(refill_state, &refill_plan);
                         control.begin_refill_execution();
                         crate::hub_v1::accumulate_v3_chat_process_refill_usage(
                             &mut accumulated_usage,

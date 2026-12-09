@@ -4,6 +4,10 @@
 //! `auth_key_cooldowns` 与 `provider_cooldown_probes`。没有标记字段、没有
 //! 第二份 map，selection 侧与失败驱动冷却完全同形。
 
+use super::cooldown_fsm::{
+    derive_probe_cooldown_state, evaluate_cooldown_transition, V3CooldownEntryKind,
+    V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
+};
 use super::persistence::persist_cooldown_state;
 use super::{
     V3ProviderCooldown, V3ProviderCooldownProbeState, V3ProviderHealthError, V3ProviderHealthState,
@@ -128,22 +132,31 @@ impl V3ProviderHealthStore {
         if provider_id.is_empty() {
             return Err(invalid_manual_cooldown("provider_id must not be empty"));
         }
-        if !matches!(kind, "auth_key" | "probe") {
-            return Err(invalid_manual_cooldown(format!(
-                "kind {kind:?} is not a manual cooldown kind (auth_key|probe)"
-            )));
-        }
-        if duration_ms == 0 || duration_ms > V3_COOLDOWN_MANUAL_MAX_MS {
-            return Err(invalid_manual_cooldown(format!(
-                "duration_ms {duration_ms} is outside 1..={V3_COOLDOWN_MANUAL_MAX_MS}"
-            )));
-        }
+        let op_ctx = V3CooldownOpContext {
+            kind: V3CooldownEntryKind::parse(kind),
+            has_auth_alias: auth_alias.is_some(),
+            has_model_id: model_id.is_some(),
+            duration_ms: Some(duration_ms),
+        };
+        let V3CooldownTransitionPlan::AddCooldown {
+            kind: parsed_kind,
+            duration_ms,
+            ..
+        } = evaluate_cooldown_transition(
+            V3CooldownLifecycleState::Routable,
+            V3CooldownOp::Add,
+            &op_ctx,
+        )
+        .map_err(invalid_manual_cooldown)?
+        else {
+            return Err(invalid_manual_cooldown("unexpected cooldown transition plan"));
+        };
         let until_ms = now_ms.saturating_add(duration_ms);
         let mut state = self
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        let applied_until_ms = if kind == "auth_key" {
+        let applied_until_ms = if matches!(parsed_kind, V3CooldownEntryKind::AuthKey) {
             // auth_key 冷却的作用域是 provider + auth_alias；失败驱动路径同样
             // 以 model_id=None 建键，selection 只在该键上读取 auth_key 冷却。
             let auth_key = provider_cooldown_probe_key_for_interface(
@@ -215,6 +228,24 @@ impl V3ProviderHealthStore {
             model_id,
         );
         let Some(probe_state) = state.provider_cooldown_probes.get_mut(&key) else {
+            return Ok(false);
+        };
+        let lifecycle_state = derive_probe_cooldown_state(
+            probe_state.active_probe.is_some(),
+            probe_state
+                .blocked_until_ms
+                .is_some_and(|until_ms| until_ms > now_ms),
+            probe_state.next_probe_at_ms.is_some() || probe_state.blocked_until_ms.is_some(),
+        );
+        let op_ctx = V3CooldownOpContext {
+            kind: Some(V3CooldownEntryKind::Probe),
+            has_auth_alias: auth_alias.is_some(),
+            has_model_id: model_id.is_some(),
+            duration_ms: None,
+        };
+        let Ok(V3CooldownTransitionPlan::ScheduleNextTrial { .. }) =
+            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::EnableNextTrial, &op_ctx)
+        else {
             return Ok(false);
         };
         probe_state.next_probe_at_ms = Some(now_ms);

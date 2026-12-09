@@ -21,6 +21,9 @@ pub use global_cooldown::{
     V3ProviderCooldownCoordinator, V3ProviderCooldownFailureClass, V3ProviderCooldownKey,
 };
 pub use health::{
+    apply_cooldown_transition, derive_probe_cooldown_state, enabled_cooldown_operations,
+    evaluate_cooldown_transition, V3CooldownEnabledOp, V3CooldownEntryKind,
+    V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
     V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
     V3ProviderAvailabilityRegistry, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
     V3ProviderFailureRecord, V3ProviderGlobalSubscriptionDecision,

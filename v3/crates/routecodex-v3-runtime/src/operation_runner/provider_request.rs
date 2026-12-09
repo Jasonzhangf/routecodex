@@ -229,12 +229,16 @@ where
     E: Send + 'static,
 {
     let failure = Arc::new(Mutex::new(None));
-    let (plan, planned) = bind_request_stage(RequestStage::Plan, &failure, plan);
-    let (govern, governed) = bind_request_stage(RequestStage::Govern, &failure, move |body| {
-        govern(body, take_stage_output(planned, runner_error)?)
-    });
+    let fsm = Arc::new(Mutex::new(super::V3RequestPipelineDriver::new(
+        super::V3RequestPipelineSlice::Planning,
+    )));
+    let (plan, planned) = bind_request_stage(RequestStage::Plan, &fsm, &failure, plan);
+    let (govern, governed) =
+        bind_request_stage(RequestStage::Govern, &fsm, &failure, move |body| {
+            govern(body, take_stage_output(planned, runner_error)?)
+        });
     let result = super::precompiled::run_precompiled_request_planning(input, vec![plan, govern]);
-    finish_request_graph(result, failure, governed, runner_error)
+    finish_request_graph(result, &fsm, failure, governed, runner_error)
 }
 
 pub(crate) fn run_provider_request_outbound<P, C, W, T, E>(
@@ -254,21 +258,25 @@ where
     E: Send + 'static,
 {
     let failure = Arc::new(Mutex::new(None));
+    let fsm = Arc::new(Mutex::new(super::V3RequestPipelineDriver::new(
+        super::V3RequestPipelineSlice::Outbound,
+    )));
     let (mut operators, encoded) =
-        bind_provider_wire(project, compat, encode, &failure, runner_error);
+        bind_provider_wire(project, compat, encode, &fsm, &failure, runner_error);
     let (construct, transport) =
-        bind_request_stage(RequestStage::Transport, &failure, move |body| {
+        bind_request_stage(RequestStage::Transport, &fsm, &failure, move |body| {
             construct(body, take_stage_output(encoded, runner_error)?)
         });
     operators.push(construct);
     let result = super::precompiled::run_precompiled_request_outbound(input, operators, trace);
-    finish_request_graph(result, failure, transport, runner_error)
+    finish_request_graph(result, &fsm, failure, transport, runner_error)
 }
 
 fn bind_provider_wire<P, C, W, E>(
     project: impl FnOnce(Value) -> Result<(Value, P), E> + Send + 'static,
     compat: impl FnOnce(Value, P) -> Result<(Value, C), E> + Send + 'static,
     encode: impl FnOnce(Value, C) -> Result<(Value, W), E> + Send + 'static,
+    fsm: &Arc<Mutex<super::V3RequestPipelineDriver>>,
     failure: &StageOutput<E>,
     runner_error: impl Fn(String) -> E + Copy + Send + 'static,
 ) -> (Vec<Box<dyn Operator>>, StageOutput<W>)
@@ -278,11 +286,12 @@ where
     W: Send + 'static,
     E: Send + 'static,
 {
-    let (project, projected) = bind_request_stage(RequestStage::Project, failure, project);
-    let (compat, adjusted) = bind_request_stage(RequestStage::Compat, failure, move |body| {
-        compat(body, take_stage_output(projected, runner_error)?)
-    });
-    let (encode, encoded) = bind_request_stage(RequestStage::Wire, failure, move |body| {
+    let (project, projected) = bind_request_stage(RequestStage::Project, fsm, failure, project);
+    let (compat, adjusted) =
+        bind_request_stage(RequestStage::Compat, fsm, failure, move |body| {
+            compat(body, take_stage_output(projected, runner_error)?)
+        });
+    let (encode, encoded) = bind_request_stage(RequestStage::Wire, fsm, failure, move |body| {
         encode(body, take_stage_output(adjusted, runner_error)?)
     });
     (vec![project, compat, encode], encoded)
@@ -290,6 +299,7 @@ where
 
 fn finish_request_graph<T, E>(
     result: Result<Value, super::OperationRunnerError>,
+    fsm: &Arc<Mutex<super::V3RequestPipelineDriver>>,
     failure: StageOutput<E>,
     output: StageOutput<T>,
     runner_error: impl Fn(String) -> E,
@@ -299,14 +309,26 @@ fn finish_request_graph<T, E>(
         .map_err(|error| runner_error(error.to_string()))?
         .take()
     {
+        if let Ok(mut guard) = fsm.lock() {
+            guard.mark_failed();
+        }
         return Err(error);
     }
-    let body = result.map_err(|error| runner_error(error.to_string()))?;
+    let body = match result {
+        Ok(body) => body,
+        Err(error) => {
+            if let Ok(mut guard) = fsm.lock() {
+                guard.mark_failed();
+            }
+            return Err(runner_error(error.to_string()));
+        }
+    };
     Ok((body, take_stage_output(output, runner_error)?))
 }
 
 fn bind_request_stage<T, E>(
     stage: RequestStage,
+    fsm: &Arc<Mutex<super::V3RequestPipelineDriver>>,
     failure: &StageOutput<E>,
     operation: impl FnOnce(Value) -> Result<(Value, T), E> + Send + 'static,
 ) -> (Box<dyn Operator>, StageOutput<T>)
@@ -314,15 +336,23 @@ where
     T: Send + 'static,
     E: Send + 'static,
 {
+    let fsm = Arc::clone(fsm);
     let failure = Arc::clone(failure);
     let output = Arc::new(Mutex::new(None));
     let slot = Arc::clone(&output);
+    let op = stage.pipeline_op();
     let (_, operator) = stage.bind(Box::new(move |input| match operation(input) {
         Ok((body, typed)) => {
+            fsm.lock()
+                .map_err(|error| error.to_string())?
+                .advance(op)?;
             *slot.lock().map_err(|error| error.to_string())? = Some(typed);
             Ok(body)
         }
         Err(error) => {
+            if let Ok(mut guard) = fsm.lock() {
+                guard.mark_failed();
+            }
             *failure.lock().map_err(|error| error.to_string())? = Some(error);
             Err("typed request stage failed".to_string())
         }
@@ -363,6 +393,20 @@ pub(crate) fn govern_v3_direct_request<T: Send + 'static>(
 }
 
 impl RequestStage {
+    pub(crate) fn pipeline_op(self) -> super::V3RequestPipelineOp {
+        match self {
+            Self::Normalize => super::V3RequestPipelineOp::Normalize,
+            #[cfg(test)]
+            Self::Resolve => super::V3RequestPipelineOp::ResolveTarget,
+            Self::Plan => super::V3RequestPipelineOp::PlanExecution,
+            Self::Govern => super::V3RequestPipelineOp::GovernChatRequest,
+            Self::Project => super::V3RequestPipelineOp::ProjectOutbound,
+            Self::Compat => super::V3RequestPipelineOp::AdjustCompat,
+            Self::Wire => super::V3RequestPipelineOp::EncodeWire,
+            Self::Transport => super::V3RequestPipelineOp::ConstructTransport,
+        }
+    }
+
     pub(crate) fn run<T, E>(
         self,
         input: Value,
@@ -374,7 +418,12 @@ impl RequestStage {
         T: Send + 'static,
         E: Send + 'static,
     {
-        run_typed_precompiled_node(
+        let mut driver =
+            super::V3RequestPipelineDriver::new(super::V3RequestPipelineSlice::SingleStage);
+        if let Err(reason) = driver.advance(self.pipeline_op()) {
+            return Err(runner_error(reason));
+        }
+        let result = run_typed_precompiled_node(
             V3OperationGraph::Request,
             input,
             None,
@@ -382,7 +431,11 @@ impl RequestStage {
             operation,
             |callback| self.bind(callback),
             runner_error,
-        )
+        );
+        if result.is_err() {
+            driver.mark_failed();
+        }
+        result
     }
 
     pub(crate) fn bind(self, callback: NodeCallback) -> (&'static str, Box<dyn Operator>) {

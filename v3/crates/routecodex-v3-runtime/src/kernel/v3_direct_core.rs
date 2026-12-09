@@ -15,7 +15,7 @@ use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeMap, BTreeSet,
     ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec,
-    V3Error01SourceRaised, V3Error05ExecutionAction, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind,
     V3ExternalErrorLink, V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody,
     V3ProviderError, V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope,
     V3RuntimeObservability, V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
@@ -133,7 +133,13 @@ where
     C::Standardized: Send + Sync + 'static,
     C::Policy: Send + Sync + 'static,
 {
-    execute_v3_direct_runtime_kernel_core_resident::<C, T>(
+    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+        raw.request_id.clone(),
+        format!("direct-{:?}-{}", C::HUB_ENTRY_PROTOCOL, raw.request_id),
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+    )
+    .ok();
+    let output = Box::pin(execute_v3_direct_runtime_kernel_core_resident::<C, T>(
         control,
         manifest,
         raw,
@@ -145,8 +151,14 @@ where
         route_selection_event_sink,
         request_key_catalog,
         None,
-    )
-    .await
+        fsm_driver.as_mut(),
+    ))
+    .await;
+    if let Some(driver) = fsm_driver.as_mut() {
+        super::finalize_direct_runtime_output(driver, output)
+    } else {
+        output
+    }
 }
 
 pub async fn execute_v3_direct_runtime_kernel_core_with_active_keys<
@@ -171,7 +183,13 @@ where
 {
     let request_key_catalog =
         crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog();
-    execute_v3_direct_runtime_kernel_core_resident::<C, T>(
+    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+        raw.request_id.clone(),
+        format!("direct-{:?}-{}", C::HUB_ENTRY_PROTOCOL, raw.request_id),
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+    )
+    .ok();
+    let output = Box::pin(execute_v3_direct_runtime_kernel_core_resident::<C, T>(
         control,
         manifest,
         raw,
@@ -183,10 +201,17 @@ where
         route_selection_event_sink,
         &request_key_catalog,
         active_keys,
-    )
-    .await
+        fsm_driver.as_mut(),
+    ))
+    .await;
+    if let Some(driver) = fsm_driver.as_mut() {
+        super::finalize_direct_runtime_output(driver, output)
+    } else {
+        output
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_v3_direct_runtime_kernel_core_resident<
     C,
     T: ResponsesTransport + ?Sized + 'static,
@@ -202,6 +227,7 @@ async fn execute_v3_direct_runtime_kernel_core_resident<
     route_selection_event_sink: Option<&V3RuntimeRouteSelectionEventSink>,
     request_key_catalog: &crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog,
     active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    mut fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
 ) -> V3ResponsesDirectRuntimeOutput
 where
     C: V3DirectProtocolCodec + Send + Sync + 'static,
@@ -707,6 +733,8 @@ where
                         "post-selection request build failure entered non-provider Error05 lane",
                     ),
                     &crate::hooks::register_responses_direct_hooks(),
+                    None,
+                    fsm_driver.as_deref_mut(),
                 ) {
                     V3DirectPolicyStepOutcome::Retry(next) => {
                         retry_selected = next;
@@ -917,6 +945,9 @@ where
                     );
                 }
             };
+            if let Some(driver) = fsm_driver.as_deref_mut() {
+                let _ = driver.enter_attempt_cycle(format!("direct-generic-{send_attempts}"));
+            }
         }
         let provider_raw = match transport_result {
             Ok(raw) => raw,
@@ -1031,30 +1062,31 @@ where
                         total_attempts(&accumulator, send_attempts),
                     );
                 }
-                match &policy_result.decision.action {
-                    V3Error05ExecutionAction::ReevaluateTarget => {
-                        retry_selected = None;
+                match crate::operation_runner::resolve_request_error_step(
+                    fsm_driver.as_deref_mut(),
+                    &policy_result.decision.action,
+                    last_external_http.is_some(),
+                )
+                .unwrap_or(
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                    },
+                ) {
+                    crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+                        preserve_retry_selection,
+                        ..
+                    } => {
+                        retry_selected = if preserve_retry_selection {
+                            policy_result.retry_selected.map(|selected| *selected)
+                        } else {
+                            None
+                        };
                         continue;
                     }
-                    V3Error05ExecutionAction::Reselect => {
-                        retry_selected = policy_result.retry_selected.map(|selected| *selected);
-                        if policy_result.retryable_transient {
-                            // 瞬态失败切走：request-local witness 不经过
-                            // provider action gate（无 lane 可等），立即重选。
-                            continue;
-                        }
-                        continue;
-                    }
-                    V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-                        retry_selected = policy_result.retry_selected.map(|selected| *selected);
-                        if policy_result.retryable_transient {
-                            // 瞬态失败重试同一 provider：不经过 provider action
-                            // gate（无 lane 可等），立即重发。
-                            continue;
-                        }
-                        continue;
-                    }
-                    V3Error05ExecutionAction::ProjectTerminal => {
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                        ..
+                    } => {
                         if let Err(release_error) = C::release_after_error(
                             &control,
                             manifest,
@@ -1087,14 +1119,18 @@ where
                             provider_response_snapshot,
                         );
                     }
-                    V3Error05ExecutionAction::ClientDisconnected => {
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+                        ..
+                    } => {
                         return direct_runtime_helpers_stream::client_disconnect_terminal_output(
                             policy_result.decision,
                             trace,
                             None,
                         );
                     }
-                    V3Error05ExecutionAction::RejectNonProviderError => {
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                        ..
+                    } => {
                         return direct_runtime_helpers_stream::source_failure_output(
                             runtime_source(
                                 "V3Error05ExecutionDecision",
@@ -1109,6 +1145,9 @@ where
             }
         };
         trace.push("V3ProviderResp14Raw");
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            let _ = driver.mark_buffering();
+        }
         // The upstream answered: from this instant its head is real evidence,
         // whatever the body turns out to be. Recorded before the body is
         // interpreted so a stream whose payload never decodes is never reported
@@ -1275,32 +1314,33 @@ where
                     total_attempts(&accumulator, send_attempts),
                 );
             }
-            match &policy_result.decision.action {
-                V3Error05ExecutionAction::Reselect => {
-                    retry_selected = policy_result.retry_selected.map(|selected| *selected);
-                    if policy_result.retryable_transient {
-                        // 瞬态失败切走：request-local witness 不经过
-                        // provider action gate（无 lane 可等），立即重选。
-                        continue;
-                    }
+            match crate::operation_runner::resolve_request_error_step(
+                fsm_driver.as_deref_mut(),
+                &policy_result.decision.action,
+                last_external_http.is_some(),
+            )
+            .unwrap_or(
+                crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                    cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                    finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                },
+            ) {
+                crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+                    preserve_retry_selection,
+                    ..
+                } => {
+                    retry_selected = if preserve_retry_selection {
+                        policy_result.retry_selected.map(|selected| *selected)
+                    } else {
+                        None
+                    };
                     continue;
                 }
-                V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-                    retry_selected = policy_result.retry_selected.map(|selected| *selected);
-                    if policy_result.retryable_transient {
-                        // 瞬态失败重试同一 provider：不经过 provider action
-                        // gate（无 lane 可等），立即重发。
-                        continue;
-                    }
-                    continue;
-                }
-                V3Error05ExecutionAction::ReevaluateTarget => {
-                    retry_selected = None;
-                    continue;
-                }
-                V3Error05ExecutionAction::ProjectTerminal
-                | V3Error05ExecutionAction::ClientDisconnected
-                | V3Error05ExecutionAction::RejectNonProviderError => {
+                crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. }
+                | crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+                | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                    ..
+                } => {
                     if let Err(release_error) = C::release_after_error(
                         &control,
                         manifest,
@@ -1450,22 +1490,37 @@ where
                         total_attempts(&accumulator, send_attempts),
                     );
                 }
-                match &policy_result.decision.action {
-                    V3Error05ExecutionAction::Reselect => {
-                        retry_selected = policy_result.retry_selected.map(|selected| *selected);
+                match crate::operation_runner::resolve_request_error_step(
+                    fsm_driver.as_deref_mut(),
+                    &policy_result.decision.action,
+                    last_external_http.is_some(),
+                )
+                .unwrap_or(
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                    },
+                ) {
+                    crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+                        preserve_retry_selection,
+                        ..
+                    } => {
+                        retry_selected = if preserve_retry_selection {
+                            policy_result.retry_selected.map(|selected| *selected)
+                        } else {
+                            None
+                        };
                         continue;
                     }
-                    V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-                        retry_selected = policy_result.retry_selected.map(|selected| *selected);
-                        continue;
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                        ..
                     }
-                    V3Error05ExecutionAction::ReevaluateTarget => {
-                        retry_selected = None;
-                        continue;
+                    | crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+                        ..
                     }
-                    V3Error05ExecutionAction::ProjectTerminal
-                    | V3Error05ExecutionAction::ClientDisconnected
-                    | V3Error05ExecutionAction::RejectNonProviderError => {
+                    | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                        ..
+                    } => {
                         if let Err(release_error) = C::release_after_error(
                             &control,
                             manifest,
@@ -1670,23 +1725,37 @@ where
                             );
                         }
                         let decision = policy_result.decision;
-                        match &decision.action {
-                            V3Error05ExecutionAction::Reselect => {
-                                retry_selected = policy_result.retry_selected.map(|selected| *selected);
+                        match crate::operation_runner::resolve_request_error_step(
+                            fsm_driver.as_deref_mut(),
+                            &decision.action,
+                            last_external_http.is_some(),
+                        )
+                        .unwrap_or(
+                            crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                                cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                                finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                            },
+                        ) {
+                            crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+                                preserve_retry_selection,
+                                ..
+                            } => {
+                                retry_selected = if preserve_retry_selection {
+                                    policy_result.retry_selected.map(|selected| *selected)
+                                } else {
+                                    None
+                                };
                                 continue;
                             }
-                            V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-                                retry_selected =
-                                    policy_result.retry_selected.map(|selected| *selected);
-                                continue;
+                            crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                                ..
                             }
-                            V3Error05ExecutionAction::ReevaluateTarget => {
-                                retry_selected = None;
-                                continue;
+                            | crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+                                ..
                             }
-                            V3Error05ExecutionAction::ProjectTerminal
-                            | V3Error05ExecutionAction::ClientDisconnected
-                            | V3Error05ExecutionAction::RejectNonProviderError => {
+                            | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                                ..
+                            } => {
                                 if let Err(release_error) = C::release_after_error(
                                     &control,
                                     manifest,
@@ -1802,75 +1871,31 @@ where
                                 )
                             }
                         };
-                        if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
-                            provider_failure_events.push(diagnostic);
-                        }
-                        if let Some(event) = policy_result.event.clone() {
-                            provider_failure_events.push(event.clone());
-                            publish_v3_direct_provider_failure_event(
-                                provider_failure_event_sink,
-                                C::policy_target(&policy),
-                                C::ENTRY_PROTOCOL,
-                                "json",
-                                event.external_error_status,
-                                &provider_failure_events,
-                                &event,
-                                total_attempts(&accumulator, send_attempts),
-                            );
-                        }
-                        match &policy_result.decision.action {
-                            V3Error05ExecutionAction::ReevaluateTarget => {
-                                retry_selected = None;
+                        match apply_v3_direct_policy_result(
+                            policy_result,
+                            C::policy_target(&policy),
+                            C::ENTRY_PROTOCOL,
+                            "json",
+                            provider_failure_event_sink,
+                            &mut provider_failure_events,
+                            total_attempts(&accumulator, send_attempts),
+                            last_external_http.clone(),
+                            &trace,
+                            Some(provider_request_snapshot.value()),
+                            provider_response_snapshot.clone(),
+                            runtime_source(
+                                "V3Error05ExecutionDecision",
+                                "post-hook admission entered a non-provider Error05 lane",
+                            ),
+                            &crate::hooks::register_responses_direct_hooks(),
+                            None,
+                            fsm_driver.as_deref_mut(),
+                        ) {
+                            V3DirectPolicyStepOutcome::Retry(next) => {
+                                retry_selected = next;
                                 continue;
                             }
-                            V3Error05ExecutionAction::Reselect => {
-                                retry_selected =
-                                    policy_result.retry_selected.map(|selected| *selected);
-                                continue;
-                            }
-                            V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-                                retry_selected =
-                                    policy_result.retry_selected.map(|selected| *selected);
-                                continue;
-                            }
-                            V3Error05ExecutionAction::ProjectTerminal => {
-                                let mut observability = build_v3_direct_runtime_observability(
-                                    C::policy_target(&policy),
-                                    C::ENTRY_PROTOCOL,
-                                    "json",
-                                    policy_result.event.as_ref().map(|event| event.status),
-                                    "failed",
-                                    provider_failure_events.clone(),
-                                );
-                                observability.attempts =
-                                    Some(total_attempts(&accumulator, send_attempts));
-                                return direct_runtime_helpers_stream::provider_terminal_output(
-                                    policy_result.decision,
-                                    last_external_http,
-                                    trace,
-                                    Some(observability),
-                                    Some(provider_request_snapshot.value()),
-                                    provider_response_snapshot,
-                                );
-                            }
-                            V3Error05ExecutionAction::ClientDisconnected => {
-                                return direct_runtime_helpers_stream::client_disconnect_terminal_output(
-                                    policy_result.decision,
-                                    trace,
-                                    None,
-                                );
-                            }
-                            V3Error05ExecutionAction::RejectNonProviderError => {
-                                return direct_runtime_helpers_stream::source_failure_output(
-                                    runtime_source(
-                                        "V3Error05ExecutionDecision",
-                                        "post-hook admission entered a non-provider Error05 lane",
-                                    ),
-                                    last_external_http.clone(),
-                                    trace,
-                                    &crate::hooks::register_responses_direct_hooks(),
-                                )
-                            }
+                            V3DirectPolicyStepOutcome::Return(output) => return output,
                         }
                     }
                 };
@@ -2000,6 +2025,9 @@ where
         if json_has_source_summary {
             bind_direct_sse_stream_observation(&mut response_projection.stream_observation)
                 .record_source_summary_observed();
+        }
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            let _ = driver.mark_committing();
         }
         return V3ResponsesDirectRuntimeOutput {
             client_payload,

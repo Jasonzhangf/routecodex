@@ -262,6 +262,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     let mut accumulated_trace = Vec::new();
     let mut accumulated_failures = Vec::new();
     let mut rounds = 0usize;
+    let mut refill_state = crate::operation_runner::V3RefillChainState::InitialRound;
     let mut request_origin_kind = initial_relay_seeds
         .request_origin_kind
         .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry);
@@ -314,18 +315,35 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
         {
             accumulated_attempts = Some(accumulated_attempts.unwrap_or(0).saturating_add(attempts));
         }
-        if chat_process_refill == Some(V3ChatProcessRefillDisposition::RequestRefill) {
+        let refill_plan = crate::operation_runner::evaluate_refill_round(
+            refill_state,
+            &crate::operation_runner::V3RefillOpContext {
+                has_tool_calls: false,
+                has_source_summary: false,
+                response_completed: chat_process_refill
+                    == Some(V3ChatProcessRefillDisposition::RequestRefill),
+                deliver_immediately: false,
+                refill_used: control.refill_used(),
+                max_consecutive_refills: max_refills,
+                has_finalized_response: output.finalized_response.is_some(),
+                deadline_active: control.deadline_unix_ms().is_ok(),
+            },
+        );
+        if matches!(
+            refill_plan,
+            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
+        ) {
             if let Some(finalized) = output.finalized_response.as_ref() {
                 if let Ok(next_payload) = build_v3_chat_process_refill_continuation_request(
                     V3HubEntryProtocol::Responses,
                     &payload,
                     finalized,
                 ) {
-                    // Request-local cancellation witness: the control carries no
-                    // independent cancel flag, so the residence deadline is the
-                    // only one. An expired deadline delivers the current real
-                    // result instead of launching another execution.
-                    if control.deadline_unix_ms().is_ok() && control.try_admit_refill(max_refills) {
+                    if control.try_admit_refill(max_refills) {
+                        refill_state = crate::operation_runner::apply_refill_transition(
+                            refill_state,
+                            &refill_plan,
+                        );
                         // A refill is a new execution of the Runtime mainline:
                         // it owns its own provider transport attempt allowance
                         // while the request-scoped refill budget and residence

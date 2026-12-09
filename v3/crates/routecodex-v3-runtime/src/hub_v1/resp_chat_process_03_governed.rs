@@ -439,14 +439,28 @@ pub(crate) fn decide_v3_chat_process_refill(
     refill_used: u32,
     max_consecutive_refills: u32,
 ) -> V3ChatProcessRefillDisposition {
-    if !response_completed
-        || has_tool_calls
-        || has_source_summary
-        || refill_used >= max_consecutive_refills
-    {
-        V3ChatProcessRefillDisposition::Deliver
+    let ctx = crate::operation_runner::V3RefillOpContext {
+        has_tool_calls,
+        has_source_summary,
+        response_completed,
+        deliver_immediately: false,
+        refill_used,
+        max_consecutive_refills,
+        has_finalized_response: true,
+        deadline_active: true,
+    };
+    let state = if refill_used == 0 {
+        crate::operation_runner::V3RefillChainState::InitialRound
     } else {
-        V3ChatProcessRefillDisposition::RequestRefill
+        crate::operation_runner::V3RefillChainState::RefillRound { used: refill_used }
+    };
+    match crate::operation_runner::evaluate_refill_round(state, &ctx) {
+        crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. } => {
+            V3ChatProcessRefillDisposition::RequestRefill
+        }
+        crate::operation_runner::V3RefillTransitionPlan::DeliverFinal => {
+            V3ChatProcessRefillDisposition::Deliver
+        }
     }
 }
 

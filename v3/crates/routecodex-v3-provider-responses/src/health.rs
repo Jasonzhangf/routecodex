@@ -1,8 +1,14 @@
+mod cooldown_fsm;
 mod manual;
 mod persistence;
 mod probe_schedule;
 mod rate_limit;
 
+pub use cooldown_fsm::{
+    apply_cooldown_transition, derive_probe_cooldown_state, enabled_cooldown_operations,
+    evaluate_cooldown_transition, V3CooldownEnabledOp, V3CooldownEntryKind,
+    V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
+};
 pub use manual::V3_COOLDOWN_MANUAL_MAX_MS;
 
 use crate::global_cooldown::{V3ProviderCooldownFailureClass, V3ProviderRateLimitEpisode};
@@ -2378,6 +2384,8 @@ pub struct V3CooldownPoolEntry {
     pub reason: Option<String>,
     pub failure_count: Option<u32>,
     pub kind: String,
+    #[serde(rename = "availableOperations")]
+    pub available_operations: Vec<V3CooldownEnabledOp>,
 }
 
 impl V3ProviderHealthStore {
@@ -2391,13 +2399,32 @@ impl V3ProviderHealthStore {
         model_id: Option<&str>,
         kind: &str,
     ) -> Result<bool, V3ProviderHealthError> {
+        let Some(parsed_kind) = V3CooldownEntryKind::parse(kind) else {
+            return Ok(false);
+        };
+        let lifecycle_state = match parsed_kind {
+            V3CooldownEntryKind::Session => V3CooldownLifecycleState::SessionCooldown,
+            V3CooldownEntryKind::AuthKey => V3CooldownLifecycleState::AuthKeyCooldown,
+            V3CooldownEntryKind::Probe => V3CooldownLifecycleState::Blocked,
+        };
+        let op_ctx = V3CooldownOpContext {
+            kind: Some(parsed_kind),
+            has_auth_alias: auth_alias.is_some(),
+            has_model_id: model_id.is_some(),
+            duration_ms: None,
+        };
+        let Ok(V3CooldownTransitionPlan::ReleaseCooldown { kind: target_kind, .. }) =
+            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
+        else {
+            return Ok(false);
+        };
         let mut state = self
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
         let mut removed = false;
-        match kind {
-            "session" => {
+        match target_kind {
+            V3CooldownEntryKind::Session => {
                 let keys = state
                     .cooldowns
                     .keys()
@@ -2414,7 +2441,7 @@ impl V3ProviderHealthStore {
                     state.consecutive_failures.remove(&key);
                 }
             }
-            "auth_key" => {
+            V3CooldownEntryKind::AuthKey => {
                 let key = provider_cooldown_probe_key_for_interface(
                     provider_id,
                     interface_id,
@@ -2424,7 +2451,7 @@ impl V3ProviderHealthStore {
                 removed |= state.auth_key_cooldowns.remove(&key).is_some();
                 removed |= state.provider_cooldown_probes.remove(&key).is_some();
             }
-            "probe" => {
+            V3CooldownEntryKind::Probe => {
                 let key = provider_cooldown_probe_key_for_interface(
                     provider_id,
                     interface_id,
@@ -2441,7 +2468,6 @@ impl V3ProviderHealthStore {
                     state.adaptive_history.remove(&key);
                 }
             }
-            _ => return Ok(false),
         }
         if removed {
             persist_cooldown_state(state);
@@ -2464,17 +2490,25 @@ impl V3ProviderHealthStore {
                 continue;
             }
             let failure_count = state.consecutive_failures.get(key).map(|f| f.failure_count);
+            let lifecycle_state = V3CooldownLifecycleState::SessionCooldown;
+            let op_ctx = V3CooldownOpContext {
+                kind: Some(V3CooldownEntryKind::Session),
+                has_auth_alias: key.auth_alias.is_some(),
+                has_model_id: key.model_id.is_some(),
+                duration_ms: None,
+            };
             entries.push(V3CooldownPoolEntry {
                 provider_id: key.provider_id.clone(),
                 interface_id: key.interface_id.clone(),
                 auth_alias: key.auth_alias.clone(),
                 model_id: key.model_id.clone(),
-                state: "session_cooldown".to_string(),
+                state: lifecycle_state.as_str().to_string(),
                 until_ms: cooldown.until_ms,
                 remaining_ms: remaining,
                 reason: Some(cooldown.reason.clone()),
                 failure_count,
-                kind: "session".to_string(),
+                kind: V3CooldownEntryKind::Session.as_str().to_string(),
+                available_operations: enabled_cooldown_operations(lifecycle_state, &op_ctx),
             });
         }
 
@@ -2484,17 +2518,25 @@ impl V3ProviderHealthStore {
             if remaining.is_some_and(|r| r <= 0) {
                 continue;
             }
+            let lifecycle_state = V3CooldownLifecycleState::AuthKeyCooldown;
+            let op_ctx = V3CooldownOpContext {
+                kind: Some(V3CooldownEntryKind::AuthKey),
+                has_auth_alias: key.auth_alias.is_some(),
+                has_model_id: false,
+                duration_ms: None,
+            };
             entries.push(V3CooldownPoolEntry {
                 provider_id: key.provider_id.clone(),
                 interface_id: key.interface_id.clone(),
                 auth_alias: key.auth_alias.clone(),
                 model_id: None,
-                state: "auth_key_cooldown".to_string(),
+                state: lifecycle_state.as_str().to_string(),
                 until_ms: cooldown.until_ms,
                 remaining_ms: remaining,
                 reason: Some(cooldown.reason.clone()),
                 failure_count: None,
-                kind: "auth_key".to_string(),
+                kind: V3CooldownEntryKind::AuthKey.as_str().to_string(),
+                available_operations: enabled_cooldown_operations(lifecycle_state, &op_ctx),
             });
         }
 
@@ -2505,17 +2547,25 @@ impl V3ProviderHealthStore {
             let Some(until_ms) = episode.active_short_cooldown(now_ms) else {
                 continue;
             };
+            let lifecycle_state = V3CooldownLifecycleState::Blocked;
+            let op_ctx = V3CooldownOpContext {
+                kind: Some(V3CooldownEntryKind::Probe),
+                has_auth_alias: key.auth_alias.is_some(),
+                has_model_id: key.model_id.is_some(),
+                duration_ms: None,
+            };
             entries.push(V3CooldownPoolEntry {
                 provider_id: key.provider_id.clone(),
                 interface_id: key.interface_id.clone(),
                 auth_alias: key.auth_alias.clone(),
                 model_id: key.model_id.clone(),
-                state: "blocked".to_string(),
+                state: lifecycle_state.as_str().to_string(),
                 until_ms: Some(until_ms),
                 remaining_ms: Some(until_ms.saturating_sub(now_ms) as i64),
                 reason: Some("provider_http_429".to_string()),
                 failure_count: Some(episode.real_429_count),
-                kind: "probe".to_string(),
+                kind: V3CooldownEntryKind::Probe.as_str().to_string(),
+                available_operations: enabled_cooldown_operations(lifecycle_state, &op_ctx),
             });
         }
 
@@ -2527,28 +2577,34 @@ impl V3ProviderHealthStore {
             }
             // A deadline only makes recovery due. Retained exclusions remain
             // in the pool while waiting or probing, until semantic recovery.
-            let state_str = if probe.active_probe.is_some() {
-                "probing".to_string()
-            } else if blocked {
-                "blocked".to_string()
-            } else if probe.next_probe_at_ms.is_some() || probe.blocked_until_ms.is_some() {
-                "waiting".to_string()
-            } else {
+            let lifecycle_state = derive_probe_cooldown_state(
+                probe.active_probe.is_some(),
+                blocked,
+                probe.next_probe_at_ms.is_some() || probe.blocked_until_ms.is_some(),
+            );
+            if matches!(lifecycle_state, V3CooldownLifecycleState::Routable) {
                 continue;
+            }
+            let op_ctx = V3CooldownOpContext {
+                kind: Some(V3CooldownEntryKind::Probe),
+                has_auth_alias: key.auth_alias.is_some(),
+                has_model_id: key.model_id.is_some(),
+                duration_ms: None,
             };
             entries.push(V3CooldownPoolEntry {
                 provider_id: key.provider_id.clone(),
                 interface_id: key.interface_id.clone(),
                 auth_alias: key.auth_alias.clone(),
                 model_id: key.model_id.clone(),
-                state: state_str,
+                state: lifecycle_state.as_str().to_string(),
                 until_ms: probe.blocked_until_ms.filter(|u| *u > now_ms),
                 remaining_ms: probe
                     .blocked_until_ms
                     .map(|u| u.saturating_sub(now_ms) as i64),
                 reason: None,
                 failure_count: Some(u32::from(probe.probe_failure_count)),
-                kind: "probe".to_string(),
+                kind: V3CooldownEntryKind::Probe.as_str().to_string(),
+                available_operations: enabled_cooldown_operations(lifecycle_state, &op_ctx),
             });
         }
 

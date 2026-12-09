@@ -241,14 +241,14 @@ fn apply_v3_typed_responses_event(
     {
         reducer.response_output_slots = terminal_original_slots.to_vec();
     }
-    match reducer.terminal {
-        Some(V3ResponsesSseTerminalState::Completed)
-        | Some(V3ResponsesSseTerminalState::Incomplete) => {
+    match reducer.phase.terminal_kind() {
+        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
+        | Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Incomplete) => {
             build_typed_responses_terminal_response(event, reducer, terminal_original_slots)
                 .map(Some)
         }
-        Some(V3ResponsesSseTerminalState::Failed)
-        | Some(V3ResponsesSseTerminalState::Cancelled) => {
+        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Failed)
+        | Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Cancelled) => {
             let message = event
                 .pointer("/response/error/message")
                 .or_else(|| event.pointer("/error/message"))
@@ -259,7 +259,7 @@ fn apply_v3_typed_responses_event(
                 message.to_owned(),
             ))
         }
-        None => Ok(None),
+        _ => Ok(None),
     }
 }
 

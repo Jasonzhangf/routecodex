@@ -23,7 +23,7 @@ use crate::provider_failure_runtime_policy::{
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
-    V3Error05ExecutionAction, V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter,
+    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter,
     V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
     V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
@@ -468,28 +468,33 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
             result.retry_selected = None;
         }
     }
-    match result.decision.action {
-        V3Error05ExecutionAction::ReevaluateTarget => {
-            *retry_selected = None;
+    let directive = crate::operation_runner::resolve_request_error_step(
+        None,
+        &result.decision.action,
+        result.terminal_disposition.is_some(),
+    )
+    .map_err(|error| error.to_string())?;
+    match directive {
+        crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+            preserve_retry_selection,
+            ..
+        } => {
+            *retry_selected = if preserve_retry_selection {
+                result.retry_selected.map(|selected| *selected)
+            } else {
+                None
+            };
             Ok(None)
         }
-        V3Error05ExecutionAction::Reselect => {
-            *retry_selected = result.retry_selected.map(|selected| *selected);
-            Ok(None)
-        }
-        V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-            *retry_selected = result.retry_selected.map(|selected| *selected);
-            Ok(None)
-        }
-        V3Error05ExecutionAction::ProjectTerminal => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. } => {
             failure.terminal_projection = result.terminal_projection;
             failure.terminal_disposition = result.terminal_disposition;
             Ok(Some(failure))
         }
-        V3Error05ExecutionAction::ClientDisconnected
-        | V3Error05ExecutionAction::RejectNonProviderError => {
-            Err("provider failure entered a non-provider Error05 lane".to_string())
-        }
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+        | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+            ..
+        } => Err("provider failure entered a non-provider Error05 lane".to_string()),
     }
 }
 

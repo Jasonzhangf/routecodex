@@ -452,8 +452,8 @@ fn responses_reducer_keeps_container_item_and_terminal_layers_typed() {
             if item.kind() == V3ResponsesSseOutputItemKind::FunctionCall
     ));
     assert_eq!(
-        reducer.terminal,
-        Some(V3ResponsesSseTerminalState::Completed)
+        reducer.phase.terminal_kind(),
+        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
     );
     assert_eq!(reducer.sequence_number, Some(9));
     assert_eq!(

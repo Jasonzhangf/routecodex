@@ -1,5 +1,10 @@
 //! Active key selection control. Provider health and business payloads have no
 //! ownership here. Callers supply already eligible identities from one bucket.
+use super::active_keys_fsm::{
+    derive_active_key_member_state, enabled_active_key_operations, evaluate_active_key_transition,
+    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyMemberState, V3ActiveKeyOpContext,
+    V3ActiveKeyTransitionPlan, V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+};
 use routecodex_v3_config::{V3ActiveKeyFailureAction, V3ActiveKeyPolicy, V3SelectionStrategy};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,6 +99,15 @@ impl V3ActiveKeyEpisode {
     pub fn cancel(&mut self) {
         self.closed = true;
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct V3ActiveKeyMemberProjection {
+    pub identity: V3ActiveKeyIdentity,
+    pub state: &'static str,
+    pub consecutive_failures: u32,
+    pub available_operations: Vec<V3ActiveKeyEnabledOp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,7 +542,9 @@ impl V3ActiveKeySelectionState {
         &self,
         episode: &mut V3ActiveKeyEpisode,
     ) -> Result<bool, V3ActiveKeyStateError> {
-        if episode.closed || episode.sends == 0 || episode.completed_send == episode.sends {
+        let episode_dispatch_active =
+            !episode.closed && episode.sends > 0 && episode.completed_send != episode.sends;
+        if !episode_dispatch_active {
             return Ok(false);
         }
         episode.closed = true;
@@ -541,8 +557,18 @@ impl V3ActiveKeySelectionState {
             .get_mut(&episode.selection.scope)
             .ok_or(V3ActiveKeyStateError::UnknownScope)?;
         let selection = &episode.selection;
-        if pool.held.contains(&selection.identity)
-            || pool.transitions.get(&selection.identity) != Some(&selection.transition)
+        let configured = pool.transitions.contains_key(&selection.identity);
+        let held = pool.held.contains(&selection.identity);
+        let failures = pool.failures.get(&selection.identity).copied().unwrap_or(0);
+        let stale = pool.transitions.get(&selection.identity) != Some(&selection.transition);
+        let state = derive_active_key_member_state(configured, held, failures);
+        let ctx = V3ActiveKeyOpContext {
+            episode_dispatch_active,
+            stale,
+            on_failure: selection.on_failure,
+            failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+        };
+        if evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordSuccess, &ctx).is_err()
         {
             return Ok(false);
         }
@@ -575,54 +601,89 @@ impl V3ActiveKeySelectionState {
             .pools
             .get_mut(&selection.scope)
             .ok_or(V3ActiveKeyStateError::UnknownScope)?;
+        let configured = pool.transitions.contains_key(&selection.identity);
+        let held = pool.held.contains(&selection.identity);
+        let current_failures = pool.failures.get(&selection.identity).copied().unwrap_or(0);
         let stale = pool.transitions.get(&selection.identity) != Some(&selection.transition);
         let mut feedback = V3ActiveKeyFailureFeedback {
             applied: false,
             stale,
-            consecutive_failures: pool.failures.get(&selection.identity).copied().unwrap_or(0),
+            consecutive_failures: current_failures,
             transitioned: false,
             durability_error: None,
         };
         if stale {
             episode.closed = true;
         }
-        if episode.closed || episode.sends == 0 || episode.completed_send == episode.sends {
-            return Ok(feedback);
-        }
-        episode.completed_send = episode.sends;
-        let count = pool.failures.entry(selection.identity.clone()).or_default();
-        *count += 1;
-        feedback.applied = true;
-        feedback.consecutive_failures = *count;
-        if *count < 4 {
-            return Ok(feedback);
-        }
-        *count = 0;
-        feedback.transitioned = true;
-        episode.closed = true;
-        *pool
-            .transitions
-            .get_mut(&selection.identity)
-            .expect("known transition") += 1;
-        let held_changed = match selection.on_failure {
-            V3ActiveKeyFailureAction::Hold => pool.held.insert(selection.identity.clone()),
-            V3ActiveKeyFailureAction::Tail => {
-                move_to_tail(pool, &selection.identity);
-                false
-            }
+        let episode_dispatch_active =
+            !episode.closed && episode.sends > 0 && episode.completed_send != episode.sends;
+        let state = derive_active_key_member_state(configured, held, current_failures);
+        let ctx = V3ActiveKeyOpContext {
+            episode_dispatch_active,
+            stale,
+            on_failure: selection.on_failure,
+            failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
         };
-        for session in pool.sessions.values_mut() {
-            if session.binding.as_ref() == Some(&selection.identity) {
-                session.binding = None;
+        let Ok(plan) = evaluate_active_key_transition(
+            state,
+            V3ActiveKeyMemberOp::RecordDeliveryFailure,
+            &ctx,
+        ) else {
+            return Ok(feedback);
+        };
+        episode.completed_send = episode.sends;
+        feedback.applied = true;
+        match plan {
+            V3ActiveKeyTransitionPlan::IncrementFailure { next_failures } => {
+                pool.failures
+                    .insert(selection.identity.clone(), next_failures);
+                feedback.consecutive_failures = next_failures;
+                Ok(feedback)
             }
-        }
-        drop(store);
-        if held_changed {
-            if let Err(error) = self.persist() {
-                feedback.durability_error = Some(error.to_string());
+            V3ActiveKeyTransitionPlan::ThresholdTransition {
+                action,
+                next_state,
+                increment_generation,
+                invalidate_sessions,
+                ..
+            } => {
+                pool.failures.insert(selection.identity.clone(), 0);
+                feedback.consecutive_failures = V3_ACTIVE_KEY_FAILURE_THRESHOLD;
+                feedback.transitioned = true;
+                episode.closed = true;
+                if increment_generation {
+                    *pool
+                        .transitions
+                        .get_mut(&selection.identity)
+                        .expect("known transition") += 1;
+                }
+                let held_changed = match (action, next_state) {
+                    (V3ActiveKeyFailureAction::Hold, V3ActiveKeyMemberState::Held) => {
+                        pool.held.insert(selection.identity.clone())
+                    }
+                    (V3ActiveKeyFailureAction::Tail, _) => {
+                        move_to_tail(pool, &selection.identity);
+                        false
+                    }
+                    _ => false,
+                };
+                if invalidate_sessions {
+                    for session in pool.sessions.values_mut() {
+                        if session.binding.as_ref() == Some(&selection.identity) {
+                            session.binding = None;
+                        }
+                    }
+                }
+                drop(store);
+                if held_changed {
+                    if let Err(error) = self.persist() {
+                        feedback.durability_error = Some(error.to_string());
+                    }
+                }
+                Ok(feedback)
             }
+            _ => Ok(feedback),
         }
-        Ok(feedback)
     }
 
     /// Close only this request's episode. Earlier failures stay counted until
@@ -646,20 +707,77 @@ impl V3ActiveKeySelectionState {
             .pools
             .get_mut(scope)
             .ok_or(V3ActiveKeyStateError::UnknownScope)?;
-        let transition = pool
-            .transitions
-            .get_mut(identity)
-            .ok_or(V3ActiveKeyStateError::UnknownMember)?;
-        let changed = pool.held.remove(identity);
-        if changed {
-            *transition += 1;
-            pool.failures.insert(identity.clone(), 0);
-            move_to_tail(pool, identity);
+        if !pool.transitions.contains_key(identity) {
+            return Err(V3ActiveKeyStateError::UnknownMember);
         }
+        let state = derive_active_key_member_state(
+            true,
+            pool.held.contains(identity),
+            pool.failures.get(identity).copied().unwrap_or(0),
+        );
+        let ctx = V3ActiveKeyOpContext {
+            on_failure: pool.policy.on_failure,
+            ..V3ActiveKeyOpContext::default()
+        };
+        let changed = match evaluate_active_key_transition(state, V3ActiveKeyMemberOp::Release, &ctx)
+        {
+            Ok(V3ActiveKeyTransitionPlan::ReleaseToTail {
+                increment_generation,
+                reset_failures,
+            }) => {
+                let removed = pool.held.remove(identity);
+                if removed {
+                    if increment_generation {
+                        *pool
+                            .transitions
+                            .get_mut(identity)
+                            .expect("known transition") += 1;
+                    }
+                    if reset_failures {
+                        pool.failures.insert(identity.clone(), 0);
+                    }
+                    move_to_tail(pool, identity);
+                }
+                removed
+            }
+            _ => false,
+        };
         drop(store);
         // Retry persistence even for an idempotent release after a prior I/O error.
         self.persist()?;
         Ok(changed)
+    }
+
+    pub fn member_projections(
+        &self,
+        scope: &V3ActiveKeyScope,
+    ) -> Result<Vec<V3ActiveKeyMemberProjection>, V3ActiveKeyStateError> {
+        let store = self.store.lock().expect("active key state lock");
+        let pool = store
+            .pools
+            .get(scope)
+            .ok_or(V3ActiveKeyStateError::UnknownScope)?;
+        let ctx = V3ActiveKeyOpContext {
+            on_failure: pool.policy.on_failure,
+            ..V3ActiveKeyOpContext::default()
+        };
+        Ok(pool
+            .order
+            .iter()
+            .map(|identity| {
+                let state = derive_active_key_member_state(
+                    pool.transitions.contains_key(identity),
+                    pool.held.contains(identity),
+                    pool.failures.get(identity).copied().unwrap_or(0),
+                );
+                V3ActiveKeyMemberProjection {
+                    identity: identity.clone(),
+                    state: state.label(),
+                    consecutive_failures: state.consecutive_failures(),
+                    available_operations: enabled_active_key_operations(state, &ctx),
+                }
+            })
+            .collect())
     }
 
     pub fn snapshot(

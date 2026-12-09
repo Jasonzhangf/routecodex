@@ -355,6 +355,25 @@ pub(crate) fn provider_request_relay_failure(
     })
 }
 
+/// Settle the terminal disposition of a failure that already carries a typed
+/// operator fault.
+///
+/// Every terminalizer arm that records a typed Error06 operator fault performs
+/// this one step: keep the real upstream HTTP witness when one really arrived,
+/// otherwise report `NoResponse`. A fault never fabricates a client projection,
+/// so the disposition is the only terminal evidence left to settle.
+fn settle_fault_terminal(
+    failure: &mut V3ResponsesRelayProviderFailure,
+    last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
+) {
+    failure.terminal_disposition = Some(
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+            failure.terminal_disposition.take(),
+            last_external_http,
+        ),
+    );
+}
+
 pub(crate) fn terminalize_v3_responses_relay_provider_failure_with_source(
     mut failure: V3ResponsesRelayProviderFailure,
     source: Option<routecodex_v3_error::V3Error01SourceRaised>,
@@ -367,12 +386,7 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure_with_source(
         return failure;
     }
     if failure.error_operator_fault.is_some() {
-        failure.terminal_disposition = Some(
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(),
-                last_external_http,
-            ),
-        );
+        settle_fault_terminal(&mut failure, last_external_http);
         return failure;
     }
     failure.policy_error_type = source.code.clone();
@@ -397,12 +411,7 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure_with_source(
         }
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
+            settle_fault_terminal(&mut failure, last_external_http);
         }
     }
     failure
@@ -416,12 +425,7 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure(
         return failure;
     }
     if failure.error_operator_fault.is_some() {
-        failure.terminal_disposition = Some(
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(),
-                last_external_http,
-            ),
-        );
+        settle_fault_terminal(&mut failure, last_external_http);
         return failure;
     }
     // A real upstream HTTP status owns the external classification. The typed
@@ -458,12 +462,7 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure(
         Ok(source) => source,
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
+            settle_fault_terminal(&mut failure, last_external_http);
             return failure;
         }
     };
@@ -489,12 +488,7 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure(
         }
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
+            settle_fault_terminal(&mut failure, last_external_http);
         }
     }
     failure
@@ -688,56 +682,41 @@ pub(crate) fn provider_failure_output(
 
 pub(crate) fn provider_failure_output_with_observation(
     failure: V3ResponsesRelayProviderFailure,
-    mut trace: Vec<&'static str>,
+    trace: Vec<&'static str>,
     stream_observation: Option<V3RuntimeStreamObservation>,
 ) -> V3ResponsesRelayRuntimeOutput {
-    if let Some(fault) = failure.error_operator_fault {
-        return V3ResponsesRelayRuntimeOutput {
-            status: 599,
-            terminal_disposition: Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition,
-                    None,
-                ),
-            ),
-            client_body: V3ResponsesRelayClientBody::Json(Value::Null),
-            node_trace: trace,
-            error_chain: None,
-            observability: failure.observability,
-            diagnostic_source: Some(*fault.policy_failure),
-            diagnostic_cause: fault.original_source.map(|s| *s),
-            stream_observation,
-            finalized_response: None,
-            provider_snapshots: None,
-            protocol_direct_handoff: None,
-            request_execution_control: None,
-        };
-    }
-    let projected = failure
-        .terminal_projection
-        .expect("terminal Responses provider failure must carry typed Error06 projection");
-    trace.push("V3Error06ClientProjected");
+    let out = crate::hub_v1::relay_failure_output::assemble_relay_failure_output(
+        failure.error_operator_fault,
+        failure.terminal_projection,
+        failure.terminal_disposition,
+        trace,
+        "terminal Responses provider failure must carry typed Error06 projection",
+    );
+    // Only the Error06 projection path publishes observability; the typed
+    // operator-fault path leaves the runtime side channel untouched.
     let mut observability = failure.observability;
-    if let Some(observability) = observability.as_mut() {
-        observability.response_status = Some("error".to_string());
-        if observability.provider_status.is_none() {
-            // Only a real upstream HTTP status may fill this side channel; the
-            // client-facing projection status must never be mirrored into it.
-            observability.provider_status = failure.provider_status;
-        }
-        if observability.provider_id.is_none() && failure.provider_id != "none" {
-            observability.provider_id = Some(failure.provider_id);
+    if out.error_chain.is_some() {
+        if let Some(observability) = observability.as_mut() {
+            observability.response_status = Some("error".to_string());
+            if observability.provider_status.is_none() {
+                // Only a real upstream HTTP status may fill this side channel; the
+                // client-facing projection status must never be mirrored into it.
+                observability.provider_status = failure.provider_status;
+            }
+            if observability.provider_id.is_none() && failure.provider_id != "none" {
+                observability.provider_id = Some(failure.provider_id);
+            }
         }
     }
     V3ResponsesRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: failure.terminal_disposition,
-        client_body: V3ResponsesRelayClientBody::Json(projected.body),
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_body: V3ResponsesRelayClientBody::Json(out.body),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability,
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation,
         finalized_response: None,
         provider_snapshots: None,

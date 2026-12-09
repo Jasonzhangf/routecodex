@@ -16,6 +16,20 @@ export function getAdminToken() {
   return adminToken;
 }
 
+export function isOpEnabled(entity, op, legacyFallback = false) {
+  const ops = entity?.availableOperations;
+  if (Array.isArray(ops) && ops.length > 0) {
+    return Boolean(ops.find((item) => item?.op === op)?.enabled);
+  }
+  return Boolean(legacyFallback);
+}
+
+export function opReason(entity, op) {
+  const ops = entity?.availableOperations;
+  if (!Array.isArray(ops)) return null;
+  return ops.find((item) => item?.op === op)?.reason || null;
+}
+
 export async function api(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
   if (adminToken) headers["x-routecodex-admin-token"] = adminToken;
