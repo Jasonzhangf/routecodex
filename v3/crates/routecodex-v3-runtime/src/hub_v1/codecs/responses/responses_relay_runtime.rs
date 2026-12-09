@@ -490,6 +490,7 @@ fn response_codec_entry(
         request_execution_control: seeds.request_execution_control.clone(),
         request_origin_kind: seeds.request_origin_kind,
         namespace_registry_for_response_hooks: Default::default(),
+        custom_tool_function_binding: None,
         selected_for_observability: None,
         inbound_normalization_failed: false,
         attempt_drop_context: None,
@@ -1086,6 +1087,7 @@ mod provider_stream_materialization;
 #[path = "responses_relay_runtime/responses_provider_event_codec.rs"]
 mod responses_provider_event_codec;
 
+pub(in crate::hub_v1) use provider_stream_materialization::build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context;
 pub(crate) use provider_stream_materialization::materialize_v3_provider_sse_as_canonical_response_with_observation;
 use provider_stream_materialization::*;
 pub use provider_stream_materialization::{

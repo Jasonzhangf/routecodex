@@ -213,7 +213,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
         refill: &mut V3RelayRefillCarrier,
     ) -> Result<Value, V3RelayCoreError> {
-        let entry = refill.entry.clone().unwrap_or_default();
+        let default_entry = super::relay_runtime_core::V3RelayProtocolEntry::default();
+        let entry = refill.entry.as_ref().unwrap_or(&default_entry);
         let semantic_body = entry.provider_semantic_body.clone().unwrap_or(Value::Null);
         // Anthropic wire 的 provider 响应先逆投影为 Responses 形状，再走同一治理。
         let (hook_value, hook_protocol) = if provider_wire_protocol
@@ -229,7 +230,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                                 error.to_string(),
                             ),
                             request_id,
-                            &entry,
+                            entry,
                         )
                     })?
                     .with_projection_drop_context(
@@ -243,7 +244,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 response_projection_core_error(
                     V3ResponsesRelayRuntimeError::ProviderResponseProjection(error.to_string()),
                     request_id,
-                    &entry,
+                    entry,
                 )
             })?;
             (converted, V3HubProviderWireProtocol::Responses)
@@ -270,7 +271,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 compatibility_profile,
                 opencode_zen_tcm_bridge: None,
                 restore_plan: refill.restore_plan.as_ref(),
-                custom_tool_function_binding: None,
+                custom_tool_function_binding: entry.custom_tool_function_binding.as_ref(),
                 retain_response_cipher,
                 tool_thinking_enabled,
                 tool_thinking_turn_context: &tool_thinking_turn_context,
@@ -342,34 +343,57 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         refill: &'a mut V3RelayRefillCarrier,
     ) -> super::relay_runtime_core::V3RelayBufferedSseFuture<'a> {
         Box::pin(async move {
-            let entry = refill.entry.clone().unwrap_or_default();
+            let default_entry = super::relay_runtime_core::V3RelayProtocolEntry::default();
+            let entry = refill.entry.as_ref().unwrap_or(&default_entry);
             let semantic_body = entry.provider_semantic_body.clone().unwrap_or(Value::Null);
             let observation = V3RuntimeStreamObservation::default()
                 .with_projection_drop_context(attempt_drop_context.clone());
-            let provider_value =
+            let stream = super::relay_runtime_core::buffered_sse_chunks_stream(chunks);
+            let provider_value = if provider_wire_protocol == V3HubProviderWireProtocol::Anthropic {
+                let projection_context =
+                    V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&semantic_body)
+                        .map_err(|error| {
+                            response_projection_core_error(
+                                V3ResponsesRelayRuntimeError::ProviderResponseProjection(
+                                    error.to_string(),
+                                ),
+                                request_id,
+                                entry,
+                            )
+                        })?
+                        .with_projection_drop_context(attempt_drop_context.clone());
+                super::responses_relay_runtime::build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context(
+                    provider_wire_protocol,
+                    stream,
+                    &observation,
+                    &projection_context,
+                )
+                .await
+            } else {
                 super::materialize_v3_provider_sse_as_canonical_response_with_observation(
                     V3HubEntryProtocol::Responses,
                     provider_wire_protocol,
-                    crate::hub_v1::relay_runtime_core::buffered_sse_chunks_stream(chunks),
+                    stream,
                     &observation,
                 )
                 .await
-                .map_err(|error| {
-                    match super::provider_response_stream_relay_failure(error, request_id, "", None)
-                    {
-                        Ok(failure) => {
-                            let code = failure.response_processing_code;
-                            V3RelayCoreError::BufferedResponseFailure(Box::new(
-                                super::relay_runtime_shared::V3RelayBufferedResponseFailure {
-                                    failure: relay_failure_from_responses_failure(failure),
-                                    response_processing_code: code,
-                                },
-                            ))
-                        }
-                        // 原 owner 无法分类时保留原始错误文本，不伪造失败形状。
-                        Err(error) => V3RelayCoreError::Target(error.to_string()),
+            }
+            .map_err(|error| {
+                match super::provider_response_stream_relay_failure(error, request_id, "", None)
+                {
+                    Ok(failure) => {
+                        let code = failure.response_processing_code;
+                        V3RelayCoreError::BufferedResponseFailure(Box::new(
+                            super::relay_runtime_shared::V3RelayBufferedResponseFailure {
+                                failure: relay_failure_from_responses_failure(failure),
+                                response_processing_code: code,
+                            },
+                        ))
                     }
-                })?;
+                    // 原 owner 无法分类时保留原始错误文本，不伪造失败形状。
+                    Err(error) => V3RelayCoreError::Target(error.to_string()),
+                }
+            })?;
             let tool_thinking_turn_context = V3ToolThinkingTurnContext::default();
             let (mut finalized, facts) = run_json_response_hooks_with_invocation_source(
                 V3ResponsesRelayJsonResponseHookInput {
@@ -382,7 +406,14 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                         .as_ref()
                         .expect("Relay entry must carry the manifest for Responses response hooks"),
                     server_id: &entry.server_id_for_response_hooks,
-                    provider_protocol: provider_wire_protocol,
+                    // Anthropic SSE is materialized as Responses; keep its upstream identity.
+                    provider_protocol: if provider_wire_protocol
+                        == V3HubProviderWireProtocol::Anthropic
+                    {
+                        V3HubProviderWireProtocol::Responses
+                    } else {
+                        provider_wire_protocol
+                    },
                     source_provider_protocol: provider_wire_protocol,
                     namespace_registry: &entry.namespace_registry_for_response_hooks,
                     // The provider really returned an SSE body; the client
@@ -391,7 +422,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     compatibility_profile,
                     opencode_zen_tcm_bridge: None,
                     restore_plan: refill.restore_plan.as_ref(),
-                    custom_tool_function_binding: None,
+                    custom_tool_function_binding: entry.custom_tool_function_binding.as_ref(),
                     retain_response_cipher: false,
                     tool_thinking_enabled,
                     tool_thinking_turn_context: &tool_thinking_turn_context,

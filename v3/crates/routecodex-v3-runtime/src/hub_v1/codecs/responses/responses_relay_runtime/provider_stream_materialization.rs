@@ -141,7 +141,7 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for
     .await
 }
 
-pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context(
+pub(in crate::hub_v1) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context(
     provider_protocol: V3HubProviderWireProtocol,
     mut provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     observation: &V3RuntimeStreamObservation,
