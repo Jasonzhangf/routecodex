@@ -1,7 +1,6 @@
 use super::direct_runtime_helpers::{
     apply_v3_direct_policy_result, build_v3_direct_runtime_observability,
     direct_compaction_completed, publish_v3_direct_provider_failure_event,
-    run_v3_direct_provider_failure_policy_with_active_keys,
     run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch,
     v3_direct_client_transport_label, v3_direct_selection_now_ms, V3DirectPolicyStepOutcome,
     V3DirectProviderFailurePolicyContext, V3DirectProviderFailurePolicyState,
@@ -750,6 +749,177 @@ where
             manifest.debug.projection_drop_log_file.clone(),
             client_original_body.clone(),
         );
+        macro_rules! run_direct_core_failure_policy {
+            (
+                apply:
+                source: $source:expr,
+                status: $status:expr,
+                witness: $witness:expr,
+                dispatched: $dispatched:expr,
+                req_snapshot: $req_snapshot:expr,
+                resp_snapshot: $resp_snapshot:expr,
+                error_stage: $error_stage:expr,
+                error_msg: $error_msg:expr $(,)?
+            ) => {{
+                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
+                    &V3DirectProviderFailurePolicyContext {
+                        manifest: Some(manifest),
+                        failure_session_scope: &direct_failure_session_scope,
+                        provider_health: &provider_health,
+                        recovery_control: Some(&request_execution_control),
+                        availability: &availability,
+                        expanded: Some(&expanded),
+                    },
+                    C::policy_target(&policy),
+                    $source,
+                    $status,
+                    &mut V3DirectProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                    },
+                    active_keys.as_deref(),
+                    active_episode.as_mut(),
+                    $witness,
+                    $dispatched,
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(failure) => {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                };
+                match apply_v3_direct_policy_result(
+                    policy_result,
+                    C::policy_target(&policy),
+                    C::ENTRY_PROTOCOL,
+                    "json",
+                    provider_failure_event_sink,
+                    &mut provider_failure_events,
+                    total_attempts(&accumulator, send_attempts),
+                    last_external_http.clone(),
+                    &trace,
+                    $req_snapshot,
+                    $resp_snapshot,
+                    runtime_source($error_stage, $error_msg),
+                    &crate::hooks::register_responses_direct_hooks(),
+                    None,
+                    fsm_driver.as_deref_mut(),
+                ) {
+                    V3DirectPolicyStepOutcome::Retry(next) => {
+                        retry_selected = next;
+                        continue;
+                    }
+                    V3DirectPolicyStepOutcome::Return(output) => return output,
+                }
+            }};
+            (
+                settle:
+                source: $source:expr,
+                status: $status:expr,
+                transport: $transport:expr,
+                witness: $witness:expr,
+                dispatched: $dispatched:expr,
+                evidence: $evidence:expr,
+                check_residence: $check_residence:expr,
+                req_snapshot: $req_snapshot:expr,
+                resp_snapshot: $resp_snapshot:expr,
+                observability_status: $obs_status:expr,
+                record_timing: $record_timing:expr $(,)?
+            ) => {{
+                let mut policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
+                    &V3DirectProviderFailurePolicyContext {
+                        manifest: Some(manifest),
+                        failure_session_scope: &direct_failure_session_scope,
+                        provider_health: &provider_health,
+                        recovery_control: Some(&request_execution_control),
+                        availability: &availability,
+                        expanded: Some(&expanded),
+                    },
+                    C::policy_target(&policy),
+                    $source,
+                    $status,
+                    &mut V3DirectProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                    },
+                    active_keys.as_deref(),
+                    active_episode.as_mut(),
+                    $witness,
+                    $dispatched,
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(failure) => {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                };
+                if $check_residence {
+                    if let Err(failure) =
+                        policy_result.exhaust_if_residence_expired(&attempt_budget)
+                    {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                }
+                if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
+                    provider_failure_events.push(diagnostic);
+                }
+                if let Some(mut event) = policy_result.event.clone() {
+                    if let Some(evidence) = $evidence {
+                        event.failed_attempt_evidence = Some(evidence);
+                    }
+                    provider_failure_events.push(event.clone());
+                    publish_v3_direct_provider_failure_event(
+                        provider_failure_event_sink,
+                        C::policy_target(&policy),
+                        C::ENTRY_PROTOCOL,
+                        $transport,
+                        event.external_error_status,
+                        &provider_failure_events,
+                        &event,
+                        total_attempts(&accumulator, send_attempts),
+                    );
+                }
+                let settled_status =
+                    $obs_status.or_else(|| policy_result.event.as_ref().map(|event| event.status));
+                settle_direct_provider_failure!(
+                    fsm_driver.as_deref_mut(),
+                    retry_selected,
+                    last_external_http,
+                    control,
+                    manifest,
+                    standardized,
+                    policy,
+                    trace,
+                    provider_failure_events,
+                    accumulator,
+                    send_attempts,
+                    policy_result.decision,
+                    policy_result.retry_selected,
+                    $transport,
+                    settled_status,
+                    $req_snapshot,
+                    $resp_snapshot,
+                    $record_timing
+                );
+            }};
+        }
         macro_rules! recover_post_selection_build_error {
             ($source_res:expr, $stage:expr) => {{
                 let source = match $source_res {
@@ -818,65 +988,17 @@ where
                         &crate::hooks::register_responses_direct_hooks(),
                     );
                 }
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: Some(&expanded),
-                    },
-                    C::policy_target(&policy),
-                    source,
-                    502,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    last_external_http.as_ref(),
-                    false,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        );
-                    }
-                };
-                match apply_v3_direct_policy_result(
-                    policy_result,
-                    C::policy_target(&policy),
-                    C::ENTRY_PROTOCOL,
-                    "json",
-                    provider_failure_event_sink,
-                    &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
-                    last_external_http.clone(),
-                    &trace,
-                    None,
-                    None,
-                    runtime_source(
-                        $stage,
-                        "post-selection request build failure entered non-provider Error05 lane",
-                    ),
-                    &crate::hooks::register_responses_direct_hooks(),
-                    None,
-                    fsm_driver.as_deref_mut(),
-                ) {
-                    V3DirectPolicyStepOutcome::Retry(next) => {
-                        retry_selected = next;
-                        continue;
-                    }
-                    V3DirectPolicyStepOutcome::Return(output) => return output,
-                }
+                run_direct_core_failure_policy!(
+                    apply:
+                    source: source,
+                    status: 502,
+                    witness: last_external_http.as_ref(),
+                    dispatched: false,
+                    req_snapshot: None,
+                    resp_snapshot: None,
+                    error_stage: $stage,
+                    error_msg: "post-selection request build failure entered non-provider Error05 lane",
+                );
             }};
         }
         let retain_request_cipher = crate::hub_v1::is_v3_retain_response_cipher(
@@ -1146,76 +1268,19 @@ where
                         &crate::hooks::register_responses_direct_hooks(),
                     );
                 }
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: Some(&expanded),
-                    },
-                    C::policy_target(&policy),
-                    source,
-                    502,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    last_external_http.as_ref().filter(|_| dispatched),
-                    dispatched,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        )
-                    }
-                };
-                if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
-                    provider_failure_events.push(diagnostic);
-                }
-                if let Some(event) = policy_result.event.clone() {
-                    let mut event = event;
-                    event.failed_attempt_evidence = failed_attempt_evidence;
-                    provider_failure_events.push(event.clone());
-                    publish_v3_direct_provider_failure_event(
-                        provider_failure_event_sink,
-                        C::policy_target(&policy),
-                        C::ENTRY_PROTOCOL,
-                        "json",
-                        event.external_error_status,
-                        &provider_failure_events,
-                        &event,
-                        total_attempts(&accumulator, send_attempts),
-                    );
-                }
-                settle_direct_provider_failure!(
-                    fsm_driver.as_deref_mut(),
-                    retry_selected,
-                    last_external_http,
-                    control,
-                    manifest,
-                    standardized,
-                    policy,
-                    trace,
-                    provider_failure_events,
-                    accumulator,
-                    send_attempts,
-                    policy_result.decision,
-                    policy_result.retry_selected,
-                    "json",
-                    policy_result.event.as_ref().map(|event| event.status),
-                    provider_request_snapshot,
-                    provider_response_snapshot,
-                    true
+                run_direct_core_failure_policy!(
+                    settle:
+                    source: source,
+                    status: 502,
+                    transport: "json",
+                    witness: last_external_http.as_ref().filter(|_| dispatched),
+                    dispatched: dispatched,
+                    evidence: failed_attempt_evidence,
+                    check_residence: false,
+                    req_snapshot: provider_request_snapshot,
+                    resp_snapshot: provider_response_snapshot,
+                    observability_status: None::<u16>,
+                    record_timing: true,
                 );
             }
         };
@@ -1341,73 +1406,19 @@ where
                     );
                 }
             };
-            let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                &V3DirectProviderFailurePolicyContext {
-                    manifest: Some(manifest),
-                    failure_session_scope: &direct_failure_session_scope,
-                    provider_health: &provider_health,
-                    recovery_control: Some(&request_execution_control),
-                    availability: &availability,
-                    expanded: Some(&expanded),
-                },
-                C::policy_target(&policy),
-                source,
-                provider_status,
-                &mut V3DirectProviderFailurePolicyState {
-                    failed_candidates: &mut failed_candidates,
-                    trace: &mut trace,
-                },
-                active_keys.as_deref(),
-                active_episode.as_mut(),
-                last_external_http.as_ref(),
-            )
-            .await
-            {
-                Ok(result) => result,
-                Err(failure) => {
-                    return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                        failure,
-                        last_external_http,
-                        trace,
-                        None,
-                    )
-                }
-            };
-            if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
-                provider_failure_events.push(diagnostic);
-            }
-            if let Some(event) = policy_result.event.clone() {
-                provider_failure_events.push(event.clone());
-                publish_v3_direct_provider_failure_event(
-                    provider_failure_event_sink,
-                    C::policy_target(&policy),
-                    C::ENTRY_PROTOCOL,
-                    "json",
-                    event.external_error_status,
-                    &provider_failure_events,
-                    &event,
-                    total_attempts(&accumulator, send_attempts),
-                );
-            }
-            settle_direct_provider_failure!(
-                fsm_driver.as_deref_mut(),
-                retry_selected,
-                last_external_http,
-                control,
-                manifest,
-                standardized,
-                policy,
-                trace,
-                provider_failure_events,
-                accumulator,
-                send_attempts,
-                policy_result.decision,
-                policy_result.retry_selected,
-                "json",
-                Some(provider_status),
-                provider_request_snapshot,
-                provider_response_snapshot,
-                false
+            run_direct_core_failure_policy!(
+                settle:
+                source: source,
+                status: provider_status,
+                transport: "json",
+                witness: last_external_http.as_ref(),
+                dispatched: true,
+                evidence: None,
+                check_residence: false,
+                req_snapshot: provider_request_snapshot,
+                resp_snapshot: provider_response_snapshot,
+                observability_status: Some(provider_status),
+                record_timing: false,
             );
         }
         let provider_status = provider_raw.status();
@@ -1477,73 +1488,19 @@ where
                         provider_response_snapshot,
                     );
                 }
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                        &V3DirectProviderFailurePolicyContext {
-                            manifest: Some(manifest),
-                            failure_session_scope: &direct_failure_session_scope,
-                            provider_health: &provider_health,
-                            recovery_control: Some(&request_execution_control),
-                            availability: &availability,
-                            expanded: Some(&expanded),
-                            },
-                        C::policy_target(&policy),
-                        source,
-                        502,
-                        &mut V3DirectProviderFailurePolicyState {
-                            failed_candidates: &mut failed_candidates,
-                            trace: &mut trace,
-                        },
-                        active_keys.as_deref(),
-                        active_episode.as_mut(),
-                        last_external_http.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok(result) => result,
-                        Err(failure) => {
-                            return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                                failure,
-                                last_external_http,
-                                trace,
-                                None,
-                            )
-                        }
-                    };
-                if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
-                    provider_failure_events.push(diagnostic);
-                }
-                if let Some(event) = policy_result.event.clone() {
-                    provider_failure_events.push(event.clone());
-                    publish_v3_direct_provider_failure_event(
-                        provider_failure_event_sink,
-                        C::policy_target(&policy),
-                        C::ENTRY_PROTOCOL,
-                        "json",
-                        event.external_error_status,
-                        &provider_failure_events,
-                        &event,
-                        total_attempts(&accumulator, send_attempts),
-                    );
-                }
-                settle_direct_provider_failure!(
-                    fsm_driver.as_deref_mut(),
-                    retry_selected,
-                    last_external_http,
-                    control,
-                    manifest,
-                    standardized,
-                    policy,
-                    trace,
-                    provider_failure_events,
-                    accumulator,
-                    send_attempts,
-                    policy_result.decision,
-                    policy_result.retry_selected,
-                    "json",
-                    policy_result.event.as_ref().map(|event| event.status),
-                    provider_request_snapshot,
-                    provider_response_snapshot,
-                    false
+                run_direct_core_failure_policy!(
+                    settle:
+                    source: source,
+                    status: 502,
+                    transport: "json",
+                    witness: last_external_http.as_ref(),
+                    dispatched: true,
+                    evidence: None,
+                    check_residence: false,
+                    req_snapshot: provider_request_snapshot,
+                    resp_snapshot: provider_response_snapshot,
+                    observability_status: None::<u16>,
+                    record_timing: false,
                 );
             }
         };
@@ -1657,83 +1614,19 @@ where
                             C::request_id(&standardized),
                             "direct_stream_recoverable",
                         );
-                        let mut policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                            &V3DirectProviderFailurePolicyContext {
-                                manifest: Some(manifest),
-                                failure_session_scope: &direct_failure_session_scope,
-                                provider_health: &provider_health,
-                                recovery_control: Some(&request_execution_control),
-                                availability: &availability,
-                                expanded: Some(&expanded),
-                                    },
-                            C::policy_target(&policy),
-                            source,
-                            provider_status,
-                            &mut V3DirectProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                            },
-                            active_keys.as_deref(),
-                            active_episode.as_mut(),
-                            last_external_http.as_ref(),
-                        )
-                        .await
-                        {
-                            Ok(result) => result,
-                            Err(failure) => {
-                                return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                                    failure,
-                                    last_external_http,
-                                    trace,
-                                    None,
-                                )
-                            }
-                        };
-                        if let Err(failure) =
-                            policy_result.exhaust_if_residence_expired(&attempt_budget)
-                        {
-                            return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                                failure,
-                                last_external_http,
-                                trace,
-                                None,
-                            );
-                        }
-                        if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
-                            provider_failure_events.push(diagnostic);
-                        }
-                        if let Some(event) = policy_result.event.clone() {
-                            provider_failure_events.push(event.clone());
-                            publish_v3_direct_provider_failure_event(
-                                provider_failure_event_sink,
-                                C::policy_target(&policy),
-                                C::ENTRY_PROTOCOL,
-                                client_transport,
-                                event.external_error_status,
-                                &provider_failure_events,
-                                &event,
-                                total_attempts(&accumulator, send_attempts),
-                            );
-                        }
-                        settle_direct_provider_failure!(
-                            fsm_driver.as_deref_mut(),
-                            retry_selected,
-                            last_external_http,
-                            control,
-                            manifest,
-                            standardized,
-                            policy,
-                            trace,
-                            provider_failure_events,
-                            accumulator,
-                            send_attempts,
-                            policy_result.decision,
-                            policy_result.retry_selected,
-                            client_transport,
-                            policy_result.event.as_ref().map(|event| event.status),
-                            provider_request_snapshot,
-                            provider_response_snapshot,
-                            false
+                        run_direct_core_failure_policy!(
+                            settle:
+                            source: source,
+                            status: provider_status,
+                            transport: client_transport,
+                            witness: last_external_http.as_ref(),
+                            dispatched: true,
+                            evidence: None,
+                            check_residence: true,
+                            req_snapshot: provider_request_snapshot,
+                            resp_snapshot: provider_response_snapshot,
+                            observability_status: None::<u16>,
+                            record_timing: false,
                         );
                     }
                 };
@@ -1784,64 +1677,17 @@ where
                         };
                         let frame_failure_status =
                             direct_json_frame_failure_status(&source, provider_status);
-                        let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                            &V3DirectProviderFailurePolicyContext {
-                                manifest: Some(manifest),
-                                failure_session_scope: &direct_failure_session_scope,
-                                provider_health: &provider_health,
-                                recovery_control: Some(&request_execution_control),
-                                availability: &availability,
-                                expanded: Some(&expanded),
-                                    },
-                            C::policy_target(&policy),
-                            source,
-                            frame_failure_status,
-                            &mut V3DirectProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                            },
-                            active_keys.as_deref(),
-                            active_episode.as_mut(),
-                            last_external_http.as_ref(),
-                        )
-                        .await
-                        {
-                            Ok(result) => result,
-                            Err(failure) => {
-                                return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                                    failure,
-                                    last_external_http,
-                                    trace,
-                                    None,
-                                )
-                            }
-                        };
-                        match apply_v3_direct_policy_result(
-                            policy_result,
-                            C::policy_target(&policy),
-                            C::ENTRY_PROTOCOL,
-                            "json",
-                            provider_failure_event_sink,
-                            &mut provider_failure_events,
-                            total_attempts(&accumulator, send_attempts),
-                            last_external_http.clone(),
-                            &trace,
-                            Some(provider_request_snapshot.value()),
-                            provider_response_snapshot.clone(),
-                            runtime_source(
-                                "V3Error05ExecutionDecision",
-                                "post-hook admission entered a non-provider Error05 lane",
-                            ),
-                            &crate::hooks::register_responses_direct_hooks(),
-                            None,
-                            fsm_driver.as_deref_mut(),
-                        ) {
-                            V3DirectPolicyStepOutcome::Retry(next) => {
-                                retry_selected = next;
-                                continue;
-                            }
-                            V3DirectPolicyStepOutcome::Return(output) => return output,
-                        }
+                        run_direct_core_failure_policy!(
+                            apply:
+                            source: source,
+                            status: frame_failure_status,
+                            witness: last_external_http.as_ref(),
+                            dispatched: true,
+                            req_snapshot: Some(provider_request_snapshot.value()),
+                            resp_snapshot: provider_response_snapshot.clone(),
+                            error_stage: "V3Error05ExecutionDecision",
+                            error_msg: "post-hook admission entered a non-provider Error05 lane",
+                        );
                     }
                 };
                 trace.push("V3ServerRespOutbound06ClientFrame");
