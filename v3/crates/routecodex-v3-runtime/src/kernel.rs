@@ -1177,6 +1177,9 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                     )
                 }
             };
+            if let Some(driver) = fsm_driver.as_deref_mut() {
+                let _ = driver.enter_attempt_cycle(format!("direct-responses-{send_attempts}"));
+            }
         }
         let provider_raw = match transport_result {
             Ok(raw) => raw,
@@ -1319,6 +1322,9 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         };
         let provider_response_is_stream =
             provider_raw.body_kind() == V3ProviderResponseBodyKind::Sse;
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            let _ = driver.mark_buffering();
+        }
         // The upstream answered: from this instant its head is real evidence,
         // whatever the body turns out to be. Recorded before the body is
         // interpreted so a stream whose payload never decodes is never reported

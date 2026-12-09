@@ -945,6 +945,9 @@ where
                     );
                 }
             };
+            if let Some(driver) = fsm_driver.as_deref_mut() {
+                let _ = driver.enter_attempt_cycle(format!("direct-generic-{send_attempts}"));
+            }
         }
         let provider_raw = match transport_result {
             Ok(raw) => raw,
@@ -1142,6 +1145,9 @@ where
             }
         };
         trace.push("V3ProviderResp14Raw");
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            let _ = driver.mark_buffering();
+        }
         // The upstream answered: from this instant its head is real evidence,
         // whatever the body turns out to be. Recorded before the body is
         // interpreted so a stream whose payload never decodes is never reported
