@@ -44,7 +44,6 @@ fn late_compact_preserves_newer_conversation_turn_limit_rejections() {
 mod terminal_projection;
 include!("provider_action_gate_tests.rs");
 
-#[path = "classified_global_tests.rs"]
 mod classified_global;
 
 #[path = "tests/no_first_failure.rs"]
@@ -56,10 +55,8 @@ mod cooldown_exhaustion;
 #[path = "tests/provider_compat.rs"]
 mod provider_compat;
 
-#[path = "auth_key_policy_tests.rs"]
 mod auth_key_policy;
 
-#[path = "matched_policy_fingerprint_tests.rs"]
 mod matched_policy_fingerprint;
 
 #[path = "tests/probe_recovery.rs"]

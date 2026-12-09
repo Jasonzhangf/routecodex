@@ -520,5 +520,4 @@ pub fn build_v3_hub_req_inbound_02_responses_chat_canonical_from_v3_hub_req_inbo
 }
 
 #[cfg(test)]
-#[path = "req_inbound_02_normalized_tests.rs"]
 mod tests;

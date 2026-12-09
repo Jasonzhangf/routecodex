@@ -421,5 +421,4 @@ impl SseObjectConsumer for V3ProviderSseErrorConsumer {
 }
 
 #[cfg(test)]
-#[path = "direct_sse_consumers_tests.rs"]
 mod tests;
