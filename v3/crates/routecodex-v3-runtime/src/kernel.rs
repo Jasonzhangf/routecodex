@@ -870,6 +870,93 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             manifest.debug.projection_drop_log_file.clone(),
             client_original_body.clone(),
         );
+        macro_rules! apply_direct_provider_failure_policy {
+            (
+                source: $source:expr,
+                status: $status:expr,
+                transport: $transport:expr,
+                witness: $witness:expr,
+                dispatched: $dispatched:expr,
+                evidence: $evidence:expr,
+                check_residence: $check_residence:expr,
+                req_snapshot: $req_snapshot:expr,
+                error_stage: $error_stage:expr,
+                error_msg: $error_msg:expr,
+                timing: $timing:expr $(,)?
+            ) => {{
+                let mut policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
+                    &V3DirectProviderFailurePolicyContext {
+                        manifest: Some(manifest),
+                        failure_session_scope: &direct_failure_session_scope,
+                        provider_health: &provider_health,
+                        recovery_control: Some(&request_execution_control),
+                        availability: &availability,
+                        expanded: expanded.as_ref(),
+                    },
+                    &policy.target,
+                    $source,
+                    $status,
+                    &mut V3DirectProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                    },
+                    active_keys.as_deref(),
+                    active_episode.as_mut(),
+                    $witness,
+                    $dispatched,
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(failure) => {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                };
+                if $check_residence {
+                    if let Err(failure) =
+                        policy_result.exhaust_if_residence_expired(&attempt_budget)
+                    {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                }
+                if let (Some(event), Some(evidence)) = (policy_result.event.as_mut(), $evidence) {
+                    event.failed_attempt_evidence = Some(evidence);
+                }
+                match apply_v3_direct_policy_result(
+                    policy_result,
+                    &policy.target,
+                    "responses",
+                    $transport,
+                    provider_failure_event_sink.as_ref(),
+                    &mut provider_failure_events,
+                    total_attempts(&accumulator, send_attempts),
+                    last_external_http.clone(),
+                    &trace,
+                    $req_snapshot,
+                    None,
+                    runtime_source($error_stage, $error_msg),
+                    &hook_registry,
+                    $timing,
+                    fsm_driver.as_deref_mut(),
+                ) {
+                    V3DirectPolicyStepOutcome::Retry(next) => {
+                        retry_selected = next;
+                        continue;
+                    }
+                    V3DirectPolicyStepOutcome::Return(output) => return output,
+                }
+            }};
+        }
         macro_rules! recover_post_selection_build_error {
             ($source_res:expr, $stage:expr) => {{
                 let source = match $source_res {
@@ -924,65 +1011,19 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 } else {
                     source
                 };
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: expanded.as_ref(),
-                    },
-                    &policy.target,
-                    source,
-                    502,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    last_external_http.as_ref(),
-                    false,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        );
-                    }
-                };
-                match apply_v3_direct_policy_result(
-                    policy_result,
-                    &policy.target,
-                    "responses",
-                    "json",
-                    provider_failure_event_sink.as_ref(),
-                    &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
-                    last_external_http.clone(),
-                    &trace,
-                    None,
-                    None,
-                    runtime_source(
-                        $stage,
-                        "post-selection request build failure entered non-provider Error05 lane",
-                    ),
-                    &hook_registry,
-                    None,
-                    fsm_driver.as_deref_mut(),
-                ) {
-                    V3DirectPolicyStepOutcome::Retry(next) => {
-                        retry_selected = next;
-                        continue;
-                    }
-                    V3DirectPolicyStepOutcome::Return(output) => return output,
-                }
+                apply_direct_provider_failure_policy!(
+                    source: source,
+                    status: 502,
+                    transport: "json",
+                    witness: last_external_http.as_ref(),
+                    dispatched: false,
+                    evidence: None,
+                    check_residence: false,
+                    req_snapshot: None,
+                    error_stage: $stage,
+                    error_msg: "post-selection request build failure entered non-provider Error05 lane",
+                    timing: None,
+                );
             }};
         }
         let retain_request_cipher = expanded
@@ -1255,69 +1296,19 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 } else {
                     source
                 };
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: expanded.as_ref(),
-                    },
-                    &policy.target,
-                    source,
-                    502,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    last_external_http.as_ref().filter(|_| dispatched),
-                    dispatched,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        )
-                    }
-                };
-                let mut policy_result = policy_result;
-                if let Some(event) = policy_result.event.as_mut() {
-                    event.failed_attempt_evidence = failed_attempt_evidence;
-                }
-                match apply_v3_direct_policy_result(
-                    policy_result,
-                    &policy.target,
-                    "responses",
-                    "json",
-                    provider_failure_event_sink.as_ref(),
-                    &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
-                    last_external_http.clone(),
-                    &trace,
-                    Some(provider_request_snapshot.value()),
-                    None,
-                    runtime_source(
-                        "V3Error05ExecutionDecision",
-                        "provider failure entered a non-provider Error05 lane",
-                    ),
-                    &hook_registry,
-                    Some(&runtime_timing),
-                    fsm_driver.as_deref_mut(),
-                ) {
-                    V3DirectPolicyStepOutcome::Retry(next) => {
-                        retry_selected = next;
-                        continue;
-                    }
-                    V3DirectPolicyStepOutcome::Return(output) => return output,
-                }
+                apply_direct_provider_failure_policy!(
+                    source: source,
+                    status: 502,
+                    transport: "json",
+                    witness: last_external_http.as_ref().filter(|_| dispatched),
+                    dispatched: dispatched,
+                    evidence: failed_attempt_evidence,
+                    check_residence: false,
+                    req_snapshot: Some(provider_request_snapshot.value()),
+                    error_stage: "V3Error05ExecutionDecision",
+                    error_msg: "provider failure entered a non-provider Error05 lane",
+                    timing: Some(&runtime_timing),
+                );
             }
         };
         let provider_response_is_stream =
@@ -1439,68 +1430,23 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                         None,
                     );
                 }
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: expanded.as_ref(),
-                    },
-                    &policy.target,
-                    source,
-                    provider_status,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    last_external_http.as_ref(),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        )
-                    }
-                };
-                match apply_v3_direct_policy_result(
-                    policy_result,
-                    &policy.target,
-                    "responses",
-                    if provider_response_is_stream {
+                apply_direct_provider_failure_policy!(
+                    source: source,
+                    status: provider_status,
+                    transport: if provider_response_is_stream {
                         "sse"
                     } else {
                         "json"
                     },
-                    provider_failure_event_sink.as_ref(),
-                    &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
-                    last_external_http.clone(),
-                    &trace,
-                    Some(provider_request_snapshot.value()),
-                    None,
-                    runtime_source(
-                        "V3Error05ExecutionDecision",
-                        "provider failure entered a non-provider Error05 lane",
-                    ),
-                    &hook_registry,
-                    None,
-                    fsm_driver.as_deref_mut(),
-                ) {
-                    V3DirectPolicyStepOutcome::Retry(next) => {
-                        retry_selected = next;
-                        continue;
-                    }
-                    V3DirectPolicyStepOutcome::Return(output) => return output,
-                }
+                    witness: last_external_http.as_ref(),
+                    dispatched: true,
+                    evidence: None,
+                    check_residence: false,
+                    req_snapshot: Some(provider_request_snapshot.value()),
+                    error_stage: "V3Error05ExecutionDecision",
+                    error_msg: "provider failure entered a non-provider Error05 lane",
+                    timing: None,
+                );
             }
         };
         trace.push("V3DirectResp14ProviderProjectionPrepared");
@@ -1558,64 +1504,19 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                 };
                 let frame_failure_status =
                     direct_json_frame_failure_status(&source, provider_status);
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: expanded.as_ref(),
-                    },
-                    &policy.target,
-                    source,
-                    frame_failure_status,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    last_external_http.as_ref(),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        )
-                    }
-                };
-                match apply_v3_direct_policy_result(
-                    policy_result,
-                    &policy.target,
-                    "responses",
-                    "json",
-                    provider_failure_event_sink.as_ref(),
-                    &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
-                    last_external_http.clone(),
-                    &trace,
-                    Some(provider_request_snapshot.value()),
-                    None,
-                    runtime_source(
-                        "V3Error05ExecutionDecision",
-                        "post-hook admission entered a non-provider Error05 lane",
-                    ),
-                    &hook_registry,
-                    None,
-                    fsm_driver.as_deref_mut(),
-                ) {
-                    V3DirectPolicyStepOutcome::Retry(next) => {
-                        retry_selected = next;
-                        continue;
-                    }
-                    V3DirectPolicyStepOutcome::Return(output) => return output,
-                }
+                apply_direct_provider_failure_policy!(
+                    source: source,
+                    status: frame_failure_status,
+                    transport: "json",
+                    witness: last_external_http.as_ref(),
+                    dispatched: true,
+                    evidence: None,
+                    check_residence: false,
+                    req_snapshot: Some(provider_request_snapshot.value()),
+                    error_stage: "V3Error05ExecutionDecision",
+                    error_msg: "post-hook admission entered a non-provider Error05 lane",
+                    timing: None,
+                );
             }
         }
         let attempt_body = std::mem::replace(
@@ -1687,74 +1588,19 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
                             // candidate exists, and with no replacement the
                             // request ends the client transport without an
                             // error payload instead of sleeping to a deadline.
-                            let mut policy_result = match run_v3_direct_provider_failure_policy_with_active_keys(
-                                &V3DirectProviderFailurePolicyContext {
-                                    manifest: Some(manifest),
-                                    failure_session_scope: &direct_failure_session_scope,
-                                    provider_health: &provider_health,
-                                    recovery_control: Some(&request_execution_control),
-                                    availability: &availability,
-                                    expanded: expanded.as_ref(),
-                                            },
-                                &policy.target,
-                                source,
-                                provider_status,
-                                &mut V3DirectProviderFailurePolicyState {
-                                    failed_candidates: &mut failed_candidates,
-                                    trace: &mut trace,
-                                },
-                                active_keys.as_deref(),
-                                active_episode.as_mut(),
-                                last_external_http.as_ref(),
-                            )
-                            .await
-                            {
-                                Ok(result) => result,
-                                Err(failure) => {
-                                    return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                                        failure,
-                                        last_external_http,
-                                        trace,
-                                        None,
-                                    )
-                                }
-                            };
-                            if let Err(failure) =
-                                policy_result.exhaust_if_residence_expired(&attempt_budget)
-                            {
-                                return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                                    failure,
-                                    last_external_http,
-                                    trace,
-                                    None,
-                                );
-                            }
-                            match apply_v3_direct_policy_result(
-                                policy_result,
-                                &policy.target,
-                                "responses",
-                                "sse",
-                                provider_failure_event_sink.as_ref(),
-                                &mut provider_failure_events,
-                                total_attempts(&accumulator, send_attempts),
-                                last_external_http.clone(),
-                                &trace,
-                                Some(provider_request_snapshot.value()),
-                                None,
-                                runtime_source(
-                                    "V3Error05ExecutionDecision",
-                                    "provider failure entered a non-provider Error05 lane",
-                                ),
-                                &hook_registry,
-                                None,
-                                fsm_driver.as_deref_mut(),
-                            ) {
-                                V3DirectPolicyStepOutcome::Retry(next) => {
-                                    retry_selected = next;
-                                    continue;
-                                }
-                                V3DirectPolicyStepOutcome::Return(output) => return output,
-                            }
+                            apply_direct_provider_failure_policy!(
+                                source: source,
+                                status: provider_status,
+                                transport: "sse",
+                                witness: last_external_http.as_ref(),
+                                dispatched: true,
+                                evidence: None,
+                                check_residence: true,
+                                req_snapshot: Some(provider_request_snapshot.value()),
+                                error_stage: "V3Error05ExecutionDecision",
+                                error_msg: "provider failure entered a non-provider Error05 lane",
+                                timing: None,
+                            );
                         }
                     };
                 let receipt = V3AttemptSuccessReceipt::from_sealed_sse_attempt(&committed);
@@ -1911,7 +1757,6 @@ use direct_runtime_helpers::{
     apply_v3_direct_policy_result, build_v3_direct_runtime_observability,
     build_v3_direct_source_raised_external, direct_compaction_completed,
     record_v3_direct_provider_success,
-    run_v3_direct_provider_failure_policy_with_active_keys,
     run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch,
     v3_direct_admit_pinned_target, v3_direct_client_transport_label,
     v3_direct_retired_continuation_error, v3_direct_selected_available_for_send,

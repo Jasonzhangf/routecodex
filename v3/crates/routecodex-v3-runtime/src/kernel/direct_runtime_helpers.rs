@@ -1150,32 +1150,6 @@ targets = [
     }
 }
 
-pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
-    R: V3ProviderAvailabilityReader,
->(
-    context: &V3DirectProviderFailurePolicyContext<'_, R>,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    source: V3Error01SourceRaised,
-    status: u16,
-    state: &mut V3DirectProviderFailurePolicyState<'_>,
-    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
-    episode: Option<&mut V3ActiveKeyEpisode>,
-    witness: Option<&V3ExternalHttpWitness>,
-) -> Result<V3DirectProviderFailurePolicyResult, DirectPolicyFailure> {
-    run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-        context,
-        selected,
-        source,
-        status,
-        state,
-        active_keys,
-        episode,
-        witness,
-        true,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<
     R: V3ProviderAvailabilityReader,
