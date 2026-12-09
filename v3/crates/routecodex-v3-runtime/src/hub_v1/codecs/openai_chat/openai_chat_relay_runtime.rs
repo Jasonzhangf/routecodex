@@ -2,7 +2,6 @@ use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
-use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{ResponsesTransport, V3ProviderError, V3ProviderSseStream};
@@ -311,20 +310,12 @@ pub fn project_v3_openai_chat_relay_runtime_failure(
             "V3Target10ConcreteProviderSelected",
             &attempted_candidates,
         ),
-        V3OpenAiChatRelayRuntimeError::ProviderCompat(error) => match error.classification() {
-            V3ProviderCompatErrorClassification::PayloadBoundaryViolation => {
-                super::provider_compat_boundary_source("ProviderRespCompat02ProviderCompat", &error)
-            }
-            V3ProviderCompatErrorClassification::RequestPayloadInvalid => {
-                super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", &error)
-            }
-            V3ProviderCompatErrorClassification::Other => crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3HubRuntime",
+        V3OpenAiChatRelayRuntimeError::ProviderCompat(error) => {
+            super::relay_runtime_shared::classify_v3_relay_provider_compat_error(
+                &error,
                 "openai_chat_relay_runtime_error",
-                error.to_string(),
-            ),
-        },
+            )
+        }
         error => crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
@@ -400,23 +391,6 @@ fn project_json_response(
         }
         V3HubProviderWireProtocol::Gemini => {}
     }
-    let resp01 = build_v3_provider_resp_inbound_01_raw_with_compat_profile(
-        provider_value,
-        V3ProviderRespInbound01RawContext::new(
-            V3HubEntryProtocol::OpenAiChat,
-            provider_protocol,
-            V3HubExecutionMode::Relay,
-            V3HubInvocationSource::Client,
-            transport_intent,
-        )
-        .with_restore_plan(
-            refill
-                .as_ref()
-                .and_then(|carrier| carrier.restore_plan.clone()),
-        )
-        .with_compatibility_profile(compatibility_profile),
-    );
-    trace.push("V3ProviderRespInbound01Raw");
     if provider_protocol == V3HubProviderWireProtocol::Gemini {
         request_id.ok_or_else(|| {
             V3OpenAiChatRelayRuntimeError::Target(
@@ -424,40 +398,22 @@ fn project_json_response(
             )
         })?;
     }
-
     let response_profile = V3HubRelayResponseHookProfile::empty()
         .with_complete_provider_attempt(complete_provider_attempt)
         .with_serialized_tool_context(serialized_tool_context.clone())
         .with_retain_response_cipher(retain_response_cipher)
         .with_tool_thinking_enabled(tool_thinking_enabled);
-    let hooks = compile_v3_hub_relay_response_hooks();
     let chat_req = chat_request.clone();
     let req_id = request_id.map(str::to_string);
-    let (accumulated_items, accumulated_usage) = match refill.as_ref() {
-        Some(r) => (
-            Some(r.accumulated_items.clone()),
-            r.accumulated_usage.clone(),
-        ),
-        None => (None, None),
-    };
-    let has_refill = refill.is_some();
-    let shared_facts = std::sync::Arc::new(std::sync::Mutex::new((
-        false,
-        None::<String>,
-        false,
-        None::<super::relay_runtime_core::V3RelayChatProcessRound>,
-    )));
-    let facts_norm = std::sync::Arc::clone(&shared_facts);
-    let facts_gov = std::sync::Arc::clone(&shared_facts);
-    let facts_proj = std::sync::Arc::clone(&shared_facts);
-
-    let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
-        if transport_intent == V3HubTransportIntent::Sse {
-            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
-        } else {
-            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
-        },
+    super::relay_runtime_shared::project_v3_relay_json_response_via_graph(
+        V3HubEntryProtocol::OpenAiChat,
+        provider_value,
+        provider_protocol,
+        transport_intent,
         trace,
+        compatibility_profile,
+        response_profile,
+        refill,
         move |compat| {
             let resp02 =
                 build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_request_and_request_id(
@@ -470,72 +426,23 @@ fn project_json_response(
                 super::resp_chat_process_03_governed::has_v3_source_explicit_nonempty_summary(
                     resp02.provider_payload(),
                 );
-            if let Ok(mut f) = facts_norm.lock() {
-                f.0 = has_source_summary;
-            }
-            Ok(resp02)
+            Ok((resp02, has_source_summary))
         },
-        move |resp02| {
-            let resp03 = hooks
-                .govern(resp02, &response_profile)
-                .map_err(V3OpenAiChatRelayRuntimeError::from)?
-                .into_governed();
-            let source_terminal_reason = resp03.previous.source_terminal_reason.clone();
-            let source_terminal_completed = resp03.previous.source_terminal_completed;
-            let round = if has_refill {
-                let has_source_summary = facts_gov.lock().map(|f| f.0).unwrap_or(false);
-                Some(
-                    super::relay_runtime_core::build_v3_relay_chat_process_round(
-                        &resp03,
-                        has_source_summary,
-                        source_terminal_completed,
-                    ),
-                )
-            } else {
-                None
-            };
-            if let Ok(mut f) = facts_gov.lock() {
-                f.1 = source_terminal_reason;
-                f.2 = source_terminal_completed;
-                f.3 = round;
-            }
-            Ok(resp03)
-        },
-        move |mut payload| {
-            if let Some(accumulated_items) = accumulated_items.as_deref() {
-                super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
-                    &mut payload,
-                    accumulated_items,
-                    accumulated_usage.as_ref(),
-                );
-            }
-            let (source_terminal_reason, source_terminal_completed) = facts_proj
-                .lock()
-                .map(|f| (f.1.clone(), f.2))
-                .unwrap_or((None, false));
-            let projected = if payload.get("output").and_then(Value::as_array).is_some() {
+        move |payload, source_terminal_reason, source_terminal_completed| {
+            if payload.get("output").and_then(Value::as_array).is_some() {
                 super::openai_chat_codec::project_v3_openai_chat_client_response_with_source_terminal(
                     &payload,
                     source_terminal_reason.as_deref(),
                     source_terminal_completed,
                 )
-                .map_err(V3OpenAiChatRelayRuntimeError::Target)?
+                .map_err(V3OpenAiChatRelayRuntimeError::Target)
             } else {
-                payload
-            };
-            Ok(projected)
+                Ok(payload)
+            }
         },
-        Ok,
         V3OpenAiChatRelayRuntimeError::from,
         V3OpenAiChatRelayRuntimeError::Target,
-    )?;
-    if let (Some(refill), Some(round)) = (
-        refill,
-        shared_facts.lock().ok().and_then(|mut f| f.3.take()),
-    ) {
-        refill.round = Some(round);
-    }
-    Ok(result)
+    )
 }
 
 struct V3OpenAiChatRelayTypedSemanticHook<'a> {
@@ -562,56 +469,15 @@ impl V3OpenAiChatSseSemanticHook for V3OpenAiChatRelayTypedSemanticHook<'_> {
 struct V3OpenAiChatSseState {
     request_id: String,
     session_id: String,
-    provider: routecodex_v3_provider_responses::V3ProviderSseStream,
-    decoder: routecodex_v3_sse::SseIncrementalDecoder,
-    pending: VecDeque<Result<Vec<u8>, String>>,
-    terminal: bool,
     seen_done: bool,
-    done: bool,
     compatibility_profile: Option<String>,
     /// 请求侧 VR 路由决策算好的"保留响应密文"标记，SSE 帧级 Resp03 消费。
     retain_response_cipher: bool,
     stream_observation: V3RuntimeStreamObservation,
-    provider_outcome: V3OpenAiChatSseProviderOutcome,
 }
 
-pub(crate) struct V3OpenAiChatSseProviderOutcome {
-    response_control: V3RuntimeStreamObservation,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    failure_session_scope: V3ProviderFailureSessionScope,
-    provider_id: String,
-    interface_id: String,
-    auth_alias: String,
-    model_id: String,
-    recorded: bool,
-}
-
-impl V3OpenAiChatSseProviderOutcome {
-    async fn record_failure(&mut self, reason: &str) -> Result<(), String> {
-        if self.recorded || self.response_control.has_response_governance_failure()? {
-            return Ok(());
-        }
-        let (_, source) = crate::operation_runner::run_v3_err01_source_raised_operator(
-            V3ErrorSourceKind::ProviderFailure,
-            "V3ProviderResp14Raw",
-            "provider_response_sse_stream",
-            reason,
-            crate::operation_runner::V3Err01SourceInput::Plain,
-        )
-        .map_err(|error| error.to_string())?;
-        self.provider_health
-            .record_post_commit_provider_stream_failure_from_source_for_interface(
-                &self.failure_session_scope,
-                &self.provider_id,
-                &self.interface_id,
-                Some(&self.auth_alias),
-                Some(&self.model_id),
-                &source,
-            )?;
-        self.recorded = true;
-        Ok(())
-    }
-}
+#[cfg(test)]
+type V3OpenAiChatSseProviderOutcome = super::relay_runtime_shared::V3RelaySseProviderOutcome;
 
 fn project_sse_stream(
     request_id: String,
@@ -621,103 +487,34 @@ fn project_sse_stream(
     retain_response_cipher: bool,
     _tool_thinking_enabled: bool,
     stream_observation: V3RuntimeStreamObservation,
-    provider_outcome: V3OpenAiChatSseProviderOutcome,
+    provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     let state = V3OpenAiChatSseState {
         request_id,
         session_id,
-        provider,
-        decoder: routecodex_v3_sse::SseIncrementalDecoder::new(
-            routecodex_v3_sse::SseTransportLimits::default(),
-        ),
-        pending: VecDeque::new(),
-        terminal: false,
         seen_done: false,
-        done: false,
         compatibility_profile,
         retain_response_cipher,
         stream_observation,
-        provider_outcome,
     };
-    Box::pin(futures_util::stream::unfold(
+    super::relay_runtime_shared::drive_v3_relay_sse_stream(
+        provider,
+        provider_outcome,
+        "OpenAI Chat SSE ended without terminal finish_reason",
         state,
-        |mut state| async move {
-            loop {
-                if let Some(item) = state.pending.pop_front() {
-                    return Some((item, state));
-                }
-                if state.done {
-                    return None;
-                }
-                let Some(chunk) = state.provider.next().await else {
-                    state.done = true;
-                    let decoder = std::mem::replace(
-                        &mut state.decoder,
-                        routecodex_v3_sse::SseIncrementalDecoder::new(
-                            routecodex_v3_sse::SseTransportLimits::default(),
-                        ),
-                    );
-                    if let Err(error) = decoder.finish() {
-                        let error = error.to_string();
-                        let result = state
-                            .provider_outcome
-                            .record_failure(&error)
-                            .await
-                            .map(|()| error)
-                            .and_then(Err);
-                        return Some((result, state));
-                    }
-                    if !state.terminal {
-                        let error =
-                            "OpenAI Chat SSE ended without terminal finish_reason".to_string();
-                        let result = state
-                            .provider_outcome
-                            .record_failure(&error)
-                            .await
-                            .map(|()| error)
-                            .and_then(Err);
-                        return Some((result, state));
-                    }
-                    // provider 可在 [DONE] 前关闭流；客户端协议仍必须收到终止帧。
-                    if !state.seen_done {
-                        state.seen_done = true;
-                        state.pending.push_back(Ok(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel()));
-                    }
-                    // Provider success is committed by Runtime only after complete
-                    // governance and sealing; the codec reports protocol facts.
-                    return state.pending.pop_front().map(|item| (item, state));
-                };
-                let result = match chunk {
-                    Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
-                        if let Err(observation_error) =
-                            state.stream_observation.record_client_disconnect()
-                        {
-                            state.done = true;
-                            return Some((Err(observation_error), state));
-                        }
-                        state.done = true;
-                        return Some((Err(error.to_string()), state));
-                    }
-                    Err(error) => Err(error.to_string()),
-                    Ok(chunk) => {
-                        let raw = routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(&chunk);
-                        state.decoder.push(raw).map_err(|error| error.to_string())
-                    }
-                }
-                .and_then(|frames| enqueue_sse_client_chunks(&mut state, frames));
-                if let Err(error) = result {
-                    state.done = true;
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error.to_string())
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
-                }
+        |state, outcome, pending, terminal, frames| {
+            enqueue_sse_client_chunks(state, outcome, pending, terminal, frames)
+        },
+        |state, pending| {
+            // provider 可在 [DONE] 前关闭流；客户端协议仍必须收到终止帧。
+            if !state.seen_done {
+                state.seen_done = true;
+                pending.push_back(Ok(
+                    crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+                ));
             }
         },
-    ))
+    )
 }
 
 fn is_v3_openai_chat_settlement_tail_frame(data: &str) -> bool {
@@ -764,6 +561,9 @@ fn is_v3_responses_settlement_tail_frame(data: &str) -> bool {
 
 fn enqueue_sse_client_chunks(
     state: &mut V3OpenAiChatSseState,
+    provider_outcome: &super::relay_runtime_shared::V3RelaySseProviderOutcome,
+    pending: &mut VecDeque<Result<Vec<u8>, String>>,
+    terminal: &mut bool,
     frames: Vec<routecodex_v3_sse::SseTransportIn03ValidatedFrameStream>,
 ) -> Result<(), String> {
     for frame in frames {
@@ -790,11 +590,11 @@ fn enqueue_sse_client_chunks(
         }
         let object = crate::sse_object_pipeline::SseObjectFrame::from_frame(&frame);
         if object.is_done() {
-            if !state.terminal {
+            if !*terminal {
                 return Err("OpenAI Chat SSE emitted [DONE] before terminal finish_reason".into());
             }
             state.seen_done = true;
-            state.pending.push_back(Ok(
+            pending.push_back(Ok(
                 crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
             ));
             continue;
@@ -842,22 +642,22 @@ fn enqueue_sse_client_chunks(
             projected_payload,
             state.compatibility_profile.as_deref(),
             state.retain_response_cipher,
-            state.provider_outcome.model_id.as_str(),
-            &state.provider_outcome.response_control,
+            provider_outcome.model_id.as_str(),
+            &provider_outcome.response_control,
         )
         .map_err(|error| error.to_string())?;
         let choices = client_payload
             .get("choices")
             .and_then(Value::as_array)
             .ok_or_else(|| "OpenAI Chat SSE choices are missing".to_string())?;
-        if state.terminal && !choices.is_empty() {
+        if *terminal && !choices.is_empty() {
             return Err(
                 "OpenAI Chat SSE emitted a non-usage frame after terminal finish_reason".into(),
             );
         }
-        state.terminal =
-            state.terminal || openai_chat_sse_payload_has_terminal_finish_reason(&client_payload)?;
-        state.pending.push_back(Ok(
+        *terminal =
+            *terminal || openai_chat_sse_payload_has_terminal_finish_reason(&client_payload)?;
+        pending.push_back(Ok(
             FrameCommittedClientResponseJsonOperator::encode_sse_data(&client_payload),
         ));
     }
@@ -884,7 +684,7 @@ fn project_responses_sse_as_openai_chat_stream(
     tool_thinking_enabled: bool,
     stream_observation: V3RuntimeStreamObservation,
     client_include_usage: bool,
-    provider_outcome: V3OpenAiChatSseProviderOutcome,
+    provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     use futures_util::StreamExt;
     let decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
@@ -1224,7 +1024,7 @@ pub struct V3OpenAiChatRelayCodec;
 
 impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
     type Output = V3OpenAiChatRelayRuntimeOutput;
-    type SseOutcome = V3OpenAiChatSseProviderOutcome;
+    type SseOutcome = super::relay_runtime_shared::V3RelaySseProviderOutcome;
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::OpenAiChat;
     const ENTRY_KIND: &'static str = "openai_chat";
@@ -1344,17 +1144,16 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         auth_alias: String,
         model_id: String,
         recorded: bool,
-    ) -> V3OpenAiChatSseProviderOutcome {
-        V3OpenAiChatSseProviderOutcome {
-            response_control: V3RuntimeStreamObservation::default(),
-            provider_health: provider_health.clone(),
-            failure_session_scope: failure_session_scope.clone(),
+    ) -> super::relay_runtime_shared::V3RelaySseProviderOutcome {
+        super::relay_runtime_shared::V3RelaySseProviderOutcome::from_parts(
+            provider_health,
+            failure_session_scope,
             provider_id,
             interface_id,
             auth_alias,
             model_id,
             recorded,
-        }
+        )
     }
 
     fn project_sse(
@@ -1366,7 +1165,7 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         tool_thinking_enabled: bool,
         stream_observation: V3RuntimeStreamObservation,
         client_include_usage: bool,
-        mut outcome: V3OpenAiChatSseProviderOutcome,
+        mut outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
     ) -> Result<V3OpenAiChatClientStream, V3RelayCoreError> {
         outcome.response_control = stream_observation.clone();
         let session_id = outcome.failure_session_scope.session_id().to_owned();
