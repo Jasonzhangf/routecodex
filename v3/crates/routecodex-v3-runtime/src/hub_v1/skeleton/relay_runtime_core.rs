@@ -720,17 +720,27 @@ where
     FFrame: FnOnce(Value) -> Result<Value, String> + Send + Sync + 'static,
 {
     struct State<E> {
+        fsm: crate::operation_runner::V3ResponsePipelineDriver,
         resp01: Option<super::V3ProviderRespInbound01Raw>,
         compat: Option<super::ProviderRespCompat02ProviderCompat>,
         resp02: Option<super::V3HubRespInbound02Normalized>,
-        trace: Vec<&'static str>,
         typed_error: Option<E>,
     }
 
-    let frame_at_commit = matches!(
-        &input,
-        V3RelayResponseGraphInput::RawForSse(_) | V3RelayResponseGraphInput::NormalizedForSse(_)
-    );
+    let route = match &input {
+        V3RelayResponseGraphInput::Raw(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::FullJson
+        }
+        V3RelayResponseGraphInput::RawForSse(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::FullDeferredFrame
+        }
+        V3RelayResponseGraphInput::Normalized(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::NormalizedJson
+        }
+        V3RelayResponseGraphInput::NormalizedForSse(_) => {
+            crate::operation_runner::V3ResponsePipelineRoute::NormalizedDeferredFrame
+        }
+    };
     let (initial_payload, resp01, resp02, normalize) = match input {
         V3RelayResponseGraphInput::Raw(mut raw) | V3RelayResponseGraphInput::RawForSse(mut raw) => {
             (
@@ -748,10 +758,10 @@ where
     };
 
     let state = Arc::new(Mutex::new(State {
+        fsm: crate::operation_runner::V3ResponsePipelineDriver::new(route),
         resp01,
         compat: None,
         resp02,
-        trace: Vec::new(),
         typed_error: None,
     }));
 
@@ -759,7 +769,7 @@ where
     let s2 = Arc::clone(&state);
     let s3 = Arc::clone(&state);
     let s4 = Arc::clone(&state);
-    let is_raw = normalize.is_some();
+    let s5 = Arc::clone(&state);
     let mut operators: Vec<Box<dyn pipeline_runtime::Operator>> = if let Some(normalize) = normalize
     {
         vec![
@@ -778,13 +788,14 @@ where
                         Err(err) => {
                             let typed = map_compat_err(err);
                             let msg = typed.to_string();
+                            g.fsm.mark_failed();
                             g.typed_error = Some(typed);
                             return Err(msg);
                         }
                     };
                 let compat_payload = Arc::unwrap_or_clone(std::mem::take(&mut compat.previous.payload.0));
                 g.compat = Some(compat);
-                g.trace.push("ProviderRespCompat02ProviderCompat");
+                g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::AdjustCompat)?;
                 Ok(compat_payload)
             },
         )),
@@ -799,13 +810,14 @@ where
                     Ok(v) => v,
                     Err(err) => {
                         let msg = err.to_string();
+                        g.fsm.mark_failed();
                         g.typed_error = Some(err);
                         return Err(msg);
                     }
                 };
                 let out = Arc::unwrap_or_clone(std::mem::take(resp02.provider_payload_mut()));
                 g.resp02 = Some(resp02);
-                g.trace.push("V3HubRespInbound02Normalized");
+                g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Normalize)?;
                 Ok(out)
             },
         )),
@@ -829,6 +841,7 @@ where
                         Ok(v) => v,
                         Err(err) => {
                             let msg = err.to_string();
+                            g.fsm.mark_failed();
                             g.typed_error = Some(err);
                             return Err(msg);
                         }
@@ -836,7 +849,7 @@ where
                     let out = Arc::unwrap_or_clone(std::mem::take(
                         resp03.previous.provider_payload_mut(),
                     ));
-                    g.trace.push("V3HubRespChatProcess03Governed");
+                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Govern)?;
                     Ok(out)
                 },
             ),
@@ -851,11 +864,12 @@ where
                         Ok(v) => v,
                         Err(err) => {
                             let msg = err.to_string();
+                            g.fsm.mark_failed();
                             g.typed_error = Some(err);
                             return Err(msg);
                         }
                     };
-                    g.trace.push("V3HubRespOutbound05ClientSemantic");
+                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Project)?;
                     Ok(projected)
                 },
             ),
@@ -863,40 +877,38 @@ where
     ];
 
     operators.extend(closeout);
-    if !frame_at_commit {
+    if !route.defers_frame_to_commit() {
         operators.push(Box::new(
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(frame),
+            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
+                move |payload| {
+                    let framed = frame(payload)?;
+                    let mut g = s5
+                        .lock()
+                        .map_err(|_| "relay response state poisoned".to_string())?;
+                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Frame)?;
+                    Ok(framed)
+                },
+            ),
         ));
     }
-    let graph_result = if frame_at_commit {
-        crate::operation_runner::run_precompiled_response_projection_graph(
-            initial_payload,
-            operators,
-            is_raw,
-        )
-    } else if is_raw {
-        crate::operation_runner::run_precompiled_response_graph(initial_payload, operators)
-    } else {
-        crate::operation_runner::run_precompiled_normalized_response_graph(
-            initial_payload,
-            operators,
-        )
-    };
+    let graph_result = crate::operation_runner::response::run_routed_response_graph(
+        route,
+        initial_payload,
+        operators,
+    );
     let mut g = state
         .lock()
         .map_err(|_| map_runner_err("relay response state poisoned".to_string()))?;
-    trace.extend(g.trace.iter().copied());
+    trace.extend(g.fsm.trace().iter().copied());
     match graph_result {
-        Ok(client_payload) => {
-            if !frame_at_commit {
-                trace.push("V3ServerRespOutbound06ClientFrame");
-            }
-            Ok(client_payload)
+        Ok(client_payload) => Ok(client_payload),
+        Err(err) => {
+            g.fsm.mark_failed();
+            Err(g
+                .typed_error
+                .take()
+                .unwrap_or_else(|| map_runner_err(err.to_string())))
         }
-        Err(err) => Err(g
-            .typed_error
-            .take()
-            .unwrap_or_else(|| map_runner_err(err.to_string()))),
     }
 }
 
