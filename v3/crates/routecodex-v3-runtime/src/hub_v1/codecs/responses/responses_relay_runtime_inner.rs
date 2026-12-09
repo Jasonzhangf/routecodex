@@ -197,12 +197,8 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     >,
 > {
     Box::pin(async move {
-        let chat_process_refill = V3ResponsesRelayRefillSignal::default();
-        execute_v3_responses_relay_runtime_inner_with_refill(
-            manifest,
-            input,
-            transport,
-            provider_health,
+        // Responses Relay 的唯一执行路径是共享骨架；本入口只做入口事实映射。
+        let _ = (
             _retry_policy,
             allow_exhaustion_rescue_probe,
             provider_failure_event_sink,
@@ -210,9 +206,19 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
             initial_selected_target,
             initial_expanded,
             initial_request_local_excluded_candidates,
+        );
+        super::responses_relay_runtime::execute_v3_responses_relay_runtime_with_transport_health_override(
+            manifest,
+            input,
+            Some(transport),
+            &V3ResponsesRelayProviderHealthHandle::from_runtime_health(provider_health),
+            V3ResponsesRelayProviderSnapshotCapture::new(false, false),
+            None,
+            None,
+            None,
+            None,
+            BTreeMap::new(),
             initial_relay_seeds,
-            V3HubInvocationSource::Client,
-            chat_process_refill,
         )
         .await
     })

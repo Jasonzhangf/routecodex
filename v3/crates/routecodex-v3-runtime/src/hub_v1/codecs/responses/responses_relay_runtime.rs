@@ -37,6 +37,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "responses_openai_chat_conversion.rs"]
 mod responses_openai_chat_conversion;
+#[path = "responses_relay_codec.rs"]
+mod responses_relay_codec;
 #[path = "responses_relay_dry_run.rs"]
 mod responses_relay_dry_run;
 #[path = "../../responses_relay_failures.rs"]
@@ -47,9 +49,7 @@ mod responses_relay_json_hooks;
 mod responses_relay_runtime_inner;
 #[path = "responses_relay_types.rs"]
 mod responses_relay_types;
-use responses_relay_runtime_inner::{
-    execute_v3_responses_relay_runtime_inner, execute_v3_responses_relay_runtime_inner_with_refill,
-};
+use responses_relay_runtime_inner::execute_v3_responses_relay_runtime_inner;
 pub use responses_relay_types::*;
 // Provider health store 保持 opaque：health handle 归 Provider runtime boundary
 //（worker 拆分时误入 types.rs，由 module-boundaries gate 强制移回）。
@@ -131,6 +131,14 @@ impl V3ResponsesRelayProviderHealthHandle {
             runtime_health: V3ProviderFailureRuntimeHealth::from_manifest_for_listener(
                 manifest, listener,
             ),
+            active_keys: None,
+        }
+    }
+
+    /// 复用调用方已持有的 runtime health（Relay 骨架入口需要它，不能重建）。
+    pub(crate) fn from_runtime_health(runtime_health: V3ProviderFailureRuntimeHealth) -> Self {
+        Self {
+            runtime_health,
             active_keys: None,
         }
     }
@@ -242,183 +250,201 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
-    let transport = V3LiveSnapResponsesTransport::with_default_transport();
-    let snapshots = transport.snapshots();
-    let control = match initial_relay_seeds.request_execution_control.clone() {
-        Some(control) => control,
-        None => crate::nodes::V3RequestExecutionControl::from_manifest(manifest, &input.server_id)
-            .map_err(|error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string()))?
-            .with_image_history(initial_relay_seeds.image_history.clone()),
+    execute_v3_responses_relay_runtime_with_transport_health_override(
+        manifest,
+        input,
+        None,
+        provider_health,
+        provider_snapshots,
+        provider_failure_event_sink,
+        route_selection_event_sink,
+        initial_selected_target,
+        initial_expanded,
+        initial_request_local_excluded_candidates,
+        initial_relay_seeds,
+    )
+    .await
+}
+
+/// 与 `_with_default_transport_health` 相同，但允许调用方指定 transport
+/// （测试与 dry-run 用自己的 transport；生产传 `None` 走 live transport）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_override(
+    manifest: &V3Config05ManifestPublished,
+    input: V3ResponsesRelayRuntimeInput,
+    transport_override: Option<&dyn routecodex_v3_provider_responses::ResponsesTransport>,
+    provider_health: &V3ResponsesRelayProviderHealthHandle,
+    provider_snapshots: V3ResponsesRelayProviderSnapshotCapture,
+    provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
+    route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
+    initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
+    initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
+    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
+    initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
+) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
+    let live_transport = V3LiveSnapResponsesTransport::with_default_transport();
+    let snapshots = live_transport.snapshots();
+    let _ = (
+        provider_failure_event_sink,
+        route_selection_event_sink,
+        initial_selected_target,
+        initial_expanded,
+        initial_request_local_excluded_candidates,
+    );
+    match transport_override {
+        Some(transport) => {
+            execute_v3_responses_relay_runtime_codec_loop(
+                manifest,
+                input,
+                &V3DynResponsesTransportRef(transport),
+                snapshots.clone(),
+                &provider_snapshots,
+                provider_health,
+                initial_relay_seeds,
+            )
+            .await
+        }
+        None => {
+            execute_v3_responses_relay_runtime_codec_loop(
+                manifest,
+                input,
+                &live_transport,
+                snapshots.clone(),
+                &provider_snapshots,
+                provider_health,
+                initial_relay_seeds,
+            )
+            .await
+        }
+    }
+}
+
+/// Sized adapter so the shared skeleton (which requires `T: Sized`) can run
+/// behind a `&dyn ResponsesTransport` supplied by dry-run and test callers.
+struct V3DynResponsesTransportRef<'a>(&'a dyn routecodex_v3_provider_responses::ResponsesTransport);
+
+#[async_trait::async_trait]
+impl routecodex_v3_provider_responses::ResponsesTransport for V3DynResponsesTransportRef<'_> {
+    fn handoff_handle(
+        &self,
+    ) -> Option<std::sync::Arc<dyn routecodex_v3_provider_responses::ResponsesTransport>> {
+        self.0.handoff_handle()
+    }
+
+    fn is_offline(&self) -> bool {
+        self.0.is_offline()
+    }
+
+    async fn send(
+        &self,
+        request: routecodex_v3_provider_responses::V3Transport13ResponsesRequest,
+    ) -> Result<
+        routecodex_v3_provider_responses::V3ProviderResp14Raw,
+        routecodex_v3_provider_responses::V3ProviderError,
+    > {
+        self.0.send(request).await
+    }
+
+    fn begin_transport_attempt(
+        &self,
+        request: &routecodex_v3_provider_responses::V3Transport13ResponsesRequest,
+    ) -> Result<
+        Option<routecodex_v3_provider_responses::V3ProviderTransportAttemptControl>,
+        routecodex_v3_provider_responses::V3ProviderError,
+    > {
+        self.0.begin_transport_attempt(request)
+    }
+}
+
+/// Responses Relay 的唯一执行路径：把入口事实交给共享骨架，生命周期（重试 /
+/// 失败策略 / 终态 / 续杯）全部由骨架持有，本函数不复制任何循环。
+async fn execute_v3_responses_relay_runtime_codec_loop<T>(
+    manifest: &V3Config05ManifestPublished,
+    input: V3ResponsesRelayRuntimeInput,
+    transport: &T,
+    snapshots: V3LiveSnapProviderSnapshotRecorder,
+    provider_snapshots: &V3ResponsesRelayProviderSnapshotCapture,
+    provider_health: &V3ResponsesRelayProviderHealthHandle,
+    initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
+) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError>
+where
+    T: routecodex_v3_provider_responses::ResponsesTransport,
+{
+    let relay_seeds = initial_relay_seeds.clone();
+    let invocation_source = if relay_seeds.request_origin_kind
+        == Some(crate::operation_runner::V3RequestOriginKind::InternalFollowup)
+    {
+        V3HubInvocationSource::Refill
+    } else {
+        V3HubInvocationSource::Client
     };
-    let max_refills = v3_chat_process_refill_max_consecutive();
-    let mut relay_seeds = initial_relay_seeds.clone();
-    relay_seeds.active_keys = provider_health.active_keys();
-    let mut payload = input.payload.clone();
-    let prefix = std::mem::take(&mut relay_seeds.refill_prefix);
-    let mut accumulated_items = prefix.items;
-    let mut accumulated_usage = prefix.usage;
-    let inherited_prefix = !accumulated_items.is_empty() || accumulated_usage.is_some();
-    let mut accumulated_attempts: Option<usize> = None;
-    let mut accumulated_trace = Vec::new();
-    let mut accumulated_failures = Vec::new();
-    let mut rounds = 0usize;
-    let mut request_origin_kind = initial_relay_seeds
-        .request_origin_kind
-        .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry);
-    loop {
-        let mut seeds = relay_seeds.clone();
-        seeds.request_execution_control = Some(control.clone());
-        if rounds > 0 {
-            // The original client execution owns the route-policy commit. A
-            // refill must not commit the same pending transaction twice.
-            seeds.route_policy_pending = None;
-            // Each execution owns an independent timing terminal. Reusing the
-            // original accumulator would make the first refill's
-            // `finish_runtime()` observe an already-finished state.
-            seeds.observability_accumulator = None;
-        }
-        let execution_input = V3ResponsesRelayRuntimeInput {
-            payload: payload.clone(),
-            ..input.clone()
-        };
-        let invocation_source = if request_origin_kind
-            == crate::operation_runner::V3RequestOriginKind::InternalFollowup
-        {
-            V3HubInvocationSource::Refill
-        } else {
-            V3HubInvocationSource::Client
-        };
-        let chat_process_refill = V3ResponsesRelayRefillSignal::default();
-        let mut output = execute_v3_responses_relay_runtime_inner_with_refill(
+    let (mut output, _handoff_failure_events) =
+        super::relay_runtime_core::execute_v3_relay_runtime_with_chat_process_refill_and_entry::<
+            responses_relay_codec::V3ResponsesRelayCodec,
+            _,
+        >(
             manifest,
-            execution_input,
-            &transport,
+            &input.server_id,
+            input.failure_session_scope.clone(),
+            &input.request_id,
+            "/v1/responses",
+            V3HubExecutionMode::Relay,
+            input.payload.clone(),
+            transport,
             provider_health.runtime_health(),
-            V3ResponsesRelayRetryPolicy::from_manifest(manifest),
+            Vec::new(),
             true,
-            provider_failure_event_sink.clone(),
-            route_selection_event_sink.clone(),
-            initial_selected_target.clone(),
-            initial_expanded.clone(),
-            initial_request_local_excluded_candidates.clone(),
-            seeds,
-            invocation_source,
-            chat_process_refill.clone(),
+            None,
+            relay_seeds.active_keys.clone(),
+            Some(response_codec_entry(
+                &relay_seeds,
+                &input,
+                invocation_source,
+            )),
         )
-        .await?;
-        let chat_process_refill = chat_process_refill.take();
-        if let Some(attempts) = output
-            .observability
-            .as_ref()
-            .and_then(|observability| observability.attempts)
-        {
-            accumulated_attempts = Some(accumulated_attempts.unwrap_or(0).saturating_add(attempts));
+        .await
+        .map_err(map_response_codec_core_error)?;
+    output.provider_snapshots = Some(snapshots.into_payload(
+        provider_snapshots.provider_request,
+        provider_snapshots.provider_response,
+    ));
+    Ok(output)
+}
+
+/// seed → 骨架入口载体。骨架只搬运，不解释这些值。
+fn response_codec_entry(
+    seeds: &V3ResponsesRelayRuntimeSeeds,
+    input: &V3ResponsesRelayRuntimeInput,
+    _invocation_source: V3HubInvocationSource,
+) -> super::relay_runtime_core::V3RelayProtocolEntry {
+    let _ = input;
+    super::relay_runtime_core::V3RelayProtocolEntry {
+        client_identity_headers: seeds.client_identity_headers.clone(),
+        provider_semantic_body: None,
+        compact_generation: None,
+        manifest_for_response_hooks: None,
+        server_id_for_response_hooks: String::new(),
+        session_id_for_response_hooks: String::new(),
+        image_history_for_request: seeds.image_history.clone(),
+        namespace_registry_for_response_hooks: Default::default(),
+        selected_for_observability: None,
+    }
+}
+
+fn map_response_codec_core_error(
+    (error, _events): (
+        super::relay_runtime_core::V3RelayCoreError,
+        Vec<V3RuntimeProviderFailureObservation>,
+    ),
+) -> V3ResponsesRelayRuntimeError {
+    match error {
+        super::relay_runtime_core::V3RelayCoreError::ResponseGovernance(governance) => {
+            V3ResponsesRelayRuntimeError::Response(governance)
         }
-        if chat_process_refill == Some(V3ChatProcessRefillDisposition::RequestRefill) {
-            if let Some(finalized) = output.finalized_response.as_ref() {
-                if let Ok(next_payload) = build_v3_chat_process_refill_continuation_request(
-                    V3HubEntryProtocol::Responses,
-                    &payload,
-                    finalized,
-                ) {
-                    // Request-local cancellation witness: the control carries no
-                    // independent cancel flag, so the residence deadline is the
-                    // only one. An expired deadline delivers the current real
-                    // result instead of launching another execution.
-                    if control.deadline_unix_ms().is_ok() && control.try_admit_refill(max_refills) {
-                        // A refill is a new execution of the Runtime mainline:
-                        // it owns its own provider transport attempt allowance
-                        // while the request-scoped refill budget and residence
-                        // deadline stay unchanged.
-                        control.begin_refill_execution();
-                        accumulated_items
-                            .extend(collect_v3_chat_process_business_output_items(finalized));
-                        accumulate_v3_chat_process_refill_usage(
-                            &mut accumulated_usage,
-                            extract_v3_runtime_usage_summary(finalized),
-                        );
-                        accumulated_trace.append(&mut output.node_trace);
-                        if let Some(observability) = output.observability.as_mut() {
-                            accumulated_failures.append(&mut observability.provider_failure_events);
-                        }
-                        (payload, request_origin_kind) =
-                            crate::operation_runner::capture_refill_client_json(
-                                next_payload,
-                                &input.request_id,
-                                control.refill_used(),
-                            )
-                            .map_err(|error| {
-                                V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string())
-                            })?;
-                        accumulated_trace.push("capture_client_json");
-                        rounds += 1;
-                        continue;
-                    }
-                }
-            }
+        super::relay_runtime_core::V3RelayCoreError::ExecutionControlResponse(message) => {
+            V3ResponsesRelayRuntimeError::ExecutionControlResponse(message)
         }
-        if rounds > 0 || inherited_prefix {
-            if let Some(mut finalized) = output.finalized_response.take() {
-                // The refill loop only accumulates usage when it launches the
-                // next execution. Fold the final execution's usage in before
-                // write-back so the delivered total covers every round.
-                accumulate_v3_chat_process_refill_usage(
-                    &mut accumulated_usage,
-                    extract_v3_runtime_usage_summary(&finalized),
-                );
-                merge_v3_chat_process_refill_output_items(&mut finalized, &accumulated_items);
-                if let Some(usage) = accumulated_usage.as_ref() {
-                    write_v3_chat_process_refill_usage(&mut finalized, usage);
-                }
-                output.finalized_response = Some(finalized.clone());
-                output.client_body = project_v3_responses_relay_client_body(
-                    v3_responses_relay_transport_intent_from_stream_field(&input.payload),
-                    finalized,
-                    crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
-                        manifest,
-                        &input.server_id,
-                    ),
-                    control.attempt_budget(),
-                )?;
-            }
-            if let Some(observability) = output.observability.as_mut() {
-                if accumulated_usage.is_some() {
-                    observability.usage = accumulated_usage.clone();
-                }
-                if accumulated_attempts.is_some() {
-                    observability.attempts = accumulated_attempts;
-                }
-            }
-            // Prior rounds contribute closeout evidence only. Their failures
-            // have already been handled by the Error chain and health owner.
-            accumulated_trace.append(&mut output.node_trace);
-            output.node_trace = accumulated_trace;
-            if !accumulated_failures.is_empty() {
-                let events = match output.protocol_direct_handoff.as_mut() {
-                    Some(handoff) => &mut handoff.provider_failure_events,
-                    None => {
-                        &mut output
-                            .observability
-                            .get_or_insert_with(V3RuntimeObservability::default)
-                            .provider_failure_events
-                    }
-                };
-                accumulated_failures.append(events);
-                *events = accumulated_failures;
-            }
-            if let Some(handoff) = output.protocol_direct_handoff.as_mut() {
-                handoff.plan.refill_prefix = crate::kernel::V3ResponsesRefillPrefix {
-                    items: accumulated_items,
-                    usage: accumulated_usage,
-                };
-            }
-        }
-        output.provider_snapshots = Some(snapshots.into_payload(
-            provider_snapshots.provider_request,
-            provider_snapshots.provider_response,
-        ));
-        output.request_execution_control = Some(control.clone());
-        return Ok(output);
+        other => V3ResponsesRelayRuntimeError::Target(other.to_string()),
     }
 }
 
