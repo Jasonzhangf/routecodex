@@ -275,6 +275,128 @@ pub fn apply_cooldown_transition(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3HealthFailureStreakMode<'a> {
+    None,
+    PolicyRule(&'a str),
+    Http403Isolated,
+    GenericNon403,
+    FingerprintReset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V3HealthFailureRule<'a> {
+    pub(crate) is_http_403: bool,
+    pub(crate) is_http_429: bool,
+    pub(crate) failure_threshold: u32,
+    pub(crate) cooldown_duration_ms: u64,
+    pub(crate) score_delta_milli: i32,
+    pub(crate) streak_mode: V3HealthFailureStreakMode<'a>,
+    pub(crate) updates_history: bool,
+}
+
+/// Pure multi-level lookup table for provider failure health rules:
+/// Level 1: recovery kind × scope
+/// Level 2: matched policy rule vs HTTP status class (429 / 403 / generic)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_provider_failure_health_rule<'a>(
+    recovery: super::V3ProviderRecoveryKind,
+    scope: super::V3ProviderHealthScope,
+    http_status: Option<u16>,
+    action_failure_threshold: u32,
+    action_score_delta_milli: i32,
+    matched_policy: Option<super::V3ProviderMatchedPolicyRule<'a>>,
+    default_recoverable_threshold: u32,
+    default_cooldown_ms: u64,
+) -> V3HealthFailureRule<'a> {
+    let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
+    let global_recoverable = recovery == super::V3ProviderRecoveryKind::RecoverableCounted
+        && scope == super::V3ProviderHealthScope::GlobalProviderKey;
+    let active_policy_rule = matched_policy.filter(|_| global_recoverable);
+    match (recovery, active_policy_rule, http_status) {
+        (
+            super::V3ProviderRecoveryKind::NotProviderHealth
+            | super::V3ProviderRecoveryKind::HealthNeutralTransient,
+            _,
+            _,
+        ) => V3HealthFailureRule {
+            is_http_403: false,
+            is_http_429: false,
+            failure_threshold: 0,
+            cooldown_duration_ms: default_cooldown_ms,
+            score_delta_milli: 0,
+            streak_mode: V3HealthFailureStreakMode::None,
+            updates_history: false,
+        },
+        (super::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown, _, status) => {
+            V3HealthFailureRule {
+                is_http_403: status == Some(403),
+                is_http_429: false,
+                failure_threshold: action_failure_threshold.max(1),
+                cooldown_duration_ms: default_cooldown_ms,
+                score_delta_milli: action_score_delta_milli,
+                streak_mode: V3HealthFailureStreakMode::FingerprintReset,
+                updates_history: true,
+            }
+        }
+        (super::V3ProviderRecoveryKind::RecoverableCounted, Some(rule), _) => {
+            V3HealthFailureRule {
+                is_http_403: false,
+                is_http_429: false,
+                failure_threshold: rule.failure_threshold,
+                cooldown_duration_ms: rule.cooldown_ms.max(1),
+                score_delta_milli: action_score_delta_milli,
+                streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
+                updates_history: true,
+            }
+        }
+        (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(429)) => {
+            V3HealthFailureRule {
+                is_http_403: false,
+                is_http_429: true,
+                failure_threshold: default_recoverable_threshold,
+                cooldown_duration_ms: policy.rate_limit_cooldown_cap_ms,
+                score_delta_milli: action_score_delta_milli
+                    .min(policy.rate_limit_429_score_delta_milli),
+                streak_mode: if global_recoverable {
+                    V3HealthFailureStreakMode::GenericNon403
+                } else {
+                    V3HealthFailureStreakMode::None
+                },
+                updates_history: true,
+            }
+        }
+        (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(403)) => {
+            V3HealthFailureRule {
+                is_http_403: true,
+                is_http_429: false,
+                failure_threshold: u32::from(policy.auth_quota_401_402_403_streak_threshold),
+                cooldown_duration_ms: default_cooldown_ms,
+                score_delta_milli: action_score_delta_milli,
+                streak_mode: if global_recoverable {
+                    V3HealthFailureStreakMode::Http403Isolated
+                } else {
+                    V3HealthFailureStreakMode::None
+                },
+                updates_history: true,
+            }
+        }
+        (super::V3ProviderRecoveryKind::RecoverableCounted, None, _) => V3HealthFailureRule {
+            is_http_403: false,
+            is_http_429: false,
+            failure_threshold: default_recoverable_threshold,
+            cooldown_duration_ms: default_cooldown_ms,
+            score_delta_milli: action_score_delta_milli,
+            streak_mode: if global_recoverable {
+                V3HealthFailureStreakMode::GenericNon403
+            } else {
+                V3HealthFailureStreakMode::None
+            },
+            updates_history: true,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
