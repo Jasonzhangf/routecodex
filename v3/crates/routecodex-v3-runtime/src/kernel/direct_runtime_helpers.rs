@@ -325,28 +325,6 @@ pub(crate) fn record_v3_direct_provider_failure_record(
         .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
 }
 
-pub(crate) fn record_v3_direct_provider_success(
-    receipt: &V3AttemptSuccessReceipt,
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    request_control: &crate::execution_control::V3RequestExecutionControl,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    now_epoch_ms: u64,
-) -> crate::shared_parts::V3DirectSourceResult<()> {
-    provider_health
-        .record_provider_success_with_business_recovery(
-            request_control,
-            receipt,
-            failure_session_scope,
-            &selected.candidate.provider_id,
-            &selected.candidate.interface_id,
-            Some(&selected.candidate.auth_alias),
-            Some(&selected.candidate.model_id),
-            now_epoch_ms,
-        )
-        .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
-}
-
 #[cfg(test)]
 mod external_http_witness_tests {
     use super::*;
