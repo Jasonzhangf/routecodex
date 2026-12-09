@@ -265,27 +265,44 @@ impl V3ClientSseChannelStream {
     /// by the typed Server sidecar. Every other non-success outcome keeps its
     /// explicit transport failure.
     fn committed_channel_disposition(response: &Response<Body>) -> V3ClientSseChannelDisposition {
-        if let Some(sidecar) = response
+        let sidecar = response
             .extensions()
-            .get::<crate::V3ClientSseProtocolErrorSidecar>()
-        {
-            return V3ClientSseChannelDisposition::ProtocolError(sidecar.bytes.clone());
-        }
+            .get::<crate::V3ClientSseProtocolErrorSidecar>();
         let content_type = response
             .headers()
             .get(header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        if !response.status().is_success() {
-            return V3ClientSseChannelDisposition::Close(io::Error::other(format!(
+        let outcome_ctx = routecodex_v3_sse::V3ClientSseOutcomeContext {
+            has_protocol_error_sidecar: sidecar.is_some(),
+            is_http_success: response.status().is_success(),
+            is_event_stream_content_type: content_type.starts_with("text/event-stream"),
+        };
+        let plan = routecodex_v3_sse::evaluate_client_sse_commit_transition(
+            routecodex_v3_sse::V3ClientSseCommitPhase::AwaitOutcome {
+                keepalive_sent: true,
+            },
+            routecodex_v3_sse::V3ClientSseCommitOp::AcceptOutcome,
+            &outcome_ctx,
+        );
+        match plan {
+            Ok(routecodex_v3_sse::V3ClientSseCommitTransitionPlan::EmitProtocolErrorAndFinish) => {
+                V3ClientSseChannelDisposition::ProtocolError(
+                    sidecar
+                        .map(|sidecar| sidecar.bytes.clone())
+                        .unwrap_or_default(),
+                )
+            }
+            Ok(routecodex_v3_sse::V3ClientSseCommitTransitionPlan::CommitDrainSse) => {
+                V3ClientSseChannelDisposition::Drain
+            }
+            Ok(routecodex_v3_sse::V3ClientSseCommitTransitionPlan::CommitFrameNonSsePayload) => {
+                V3ClientSseChannelDisposition::FrameCommittedPayload
+            }
+            _ => V3ClientSseChannelDisposition::Close(io::Error::other(format!(
                 "committed client SSE channel cannot carry runtime outcome status {} content-type {content_type:?}; the client transport closes without an error frame",
                 response.status().as_u16()
-            )));
-        }
-        if content_type.starts_with("text/event-stream") {
-            V3ClientSseChannelDisposition::Drain
-        } else {
-            V3ClientSseChannelDisposition::FrameCommittedPayload
+            ))),
         }
     }
 }
