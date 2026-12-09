@@ -739,6 +739,16 @@ impl NamespaceToolIdentityRegistry {
     /// provider boundary. Reserve the existing addresses first, including
     /// implicit addresses used by native additional_tools namespaces.
     pub fn bind_responses_flat_function_names(&mut self, request: &Value) {
+        self.bind_flat_function_names_with_limit(request, usize::MAX);
+    }
+
+    /// Apply the restricted flat function-name alphabet (`^[a-zA-Z0-9_-]+$`,
+    /// at most 64 characters) at the OpenAI Chat provider boundary.
+    pub fn bind_openai_chat_flat_function_names(&mut self, request: &Value) {
+        self.bind_flat_function_names_with_limit(request, 64);
+    }
+
+    fn bind_flat_function_names_with_limit(&mut self, request: &Value, max_len: usize) {
         let allowed =
             |character: char| character.is_ascii_alphanumeric() || matches!(character, '_' | '-');
         let mut used = self.declared_wire_names.clone();
@@ -785,16 +795,24 @@ impl NamespaceToolIdentityRegistry {
                 && identity.kind == ToolKind::Function
                 && !identity.actual_wire_name.chars().all(allowed)
         }) {
-            let base: String = identity
+            let sanitized: String = identity
                 .actual_wire_name
                 .chars()
                 .map(|character| if allowed(character) { character } else { '_' })
                 .collect();
+            let base: String = sanitized.chars().take(max_len).collect();
             let name = if used.insert(base.clone()) {
                 base
             } else {
                 (1..)
-                    .map(|index| format!("{base}_{index}"))
+                    .map(|index| {
+                        let suffix = format!("_{index}");
+                        let prefix: String = base
+                            .chars()
+                            .take(max_len.saturating_sub(suffix.len()))
+                            .collect();
+                        format!("{prefix}{suffix}")
+                    })
                     .find(|name| used.insert(name.clone()))
                     .expect("an unused name follows the finite declaration set")
             };
@@ -802,6 +820,93 @@ impl NamespaceToolIdentityRegistry {
             identity.actual_wire_name = name;
         }
         self.reindex();
+    }
+
+    /// Rewrite only aliased flat function names in-place without reshaping
+    /// non-aliased tool declarations.
+    pub fn project_flat_function_aliases(&self, body: &mut Value) {
+        if self.responses_flat_function_aliases.is_empty() {
+            return;
+        }
+        let forward: HashMap<&str, &str> = self
+            .identities()
+            .filter(|identity| {
+                !identity.is_namespaced()
+                    && identity.kind == ToolKind::Function
+                    && self
+                        .responses_flat_function_aliases
+                        .contains(&identity.actual_wire_name)
+            })
+            .map(|identity| {
+                (
+                    identity.leaf_name.as_str(),
+                    identity.actual_wire_name.as_str(),
+                )
+            })
+            .collect();
+        if forward.is_empty() {
+            return;
+        }
+        let rewrite = |value: Option<&mut Value>| {
+            if let Some(value) = value {
+                if let Some(wire) = value.as_str().and_then(|name| forward.get(name)) {
+                    *value = Value::String((*wire).to_owned());
+                }
+            }
+        };
+        for tool in body
+            .get_mut("tools")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            rewrite(tool.pointer_mut("/function/name"));
+            rewrite(tool.get_mut("name"));
+        }
+        for message in body
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            for call in message
+                .get_mut("tool_calls")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                rewrite(call.pointer_mut("/function/name"));
+            }
+        }
+        for item in body
+            .get_mut("input")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if matches!(
+                item.get("type").and_then(Value::as_str),
+                Some("function_call" | "custom_tool_call" | "tool_call")
+            ) {
+                rewrite(item.get_mut("name"));
+            }
+        }
+        if let Some(choice) = body.get_mut("tool_choice") {
+            if choice["type"] == "allowed_tools" {
+                for tool in choice
+                    .get_mut("tools")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    rewrite(tool.pointer_mut("/function/name"));
+                    rewrite(tool.get_mut("name"));
+                }
+            } else {
+                rewrite(choice.pointer_mut("/function/name"));
+                rewrite(choice.get_mut("name"));
+            }
+        }
     }
 
     pub fn wire_name_for_client(
@@ -973,6 +1078,22 @@ impl NamespaceToolIdentityRegistry {
                 (
                     wire.clone(),
                     (identity.client_namespace(), identity.leaf_name.clone()),
+                )
+            })
+            .collect()
+    }
+
+    pub fn flat_function_restore_aliases(&self) -> NamespaceToolAliases {
+        self.emitted_alias_identities()
+            .filter(|(wire, _)| self.responses_flat_function_aliases.contains(*wire))
+            .map(|(wire, identity)| {
+                (
+                    wire.clone(),
+                    NamespaceToolAlias {
+                        namespace: String::new(),
+                        name: identity.leaf_name.clone(),
+                        kind: Some(identity.kind),
+                    },
                 )
             })
             .collect()

@@ -77,6 +77,11 @@ fn restore_common(payload: &mut Value, plan: &CompatRestorePlan) -> Result<(), C
         if matches!(kind, "function_call" | "custom_tool_call" | "tool_use")
             || item.get("function").is_some()
         {
+            let item_kind = if kind == "custom_tool_call" {
+                crate::namespace_identity::ToolKind::Custom
+            } else {
+                crate::namespace_identity::ToolKind::Function
+            };
             let target = if item.get("function").is_some() {
                 &mut item["function"]
             } else {
@@ -86,6 +91,7 @@ fn restore_common(payload: &mut Value, plan: &CompatRestorePlan) -> Result<(), C
                 .get("name")
                 .and_then(Value::as_str)
                 .and_then(|n| plan.namespace_aliases.get(n))
+                .filter(|alias| alias.kind.is_none_or(|expected| expected == item_kind))
             {
                 target["name"] = Value::String(alias.name.clone());
                 if !alias.namespace.is_empty() {

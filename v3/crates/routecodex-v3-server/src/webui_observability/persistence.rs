@@ -214,6 +214,11 @@ impl V3WebuiObservabilityPersistenceWriter {
         let writer_alarm = Arc::clone(&alarm);
         let writer_gaps = gaps.clone();
         let writer_pending_error = Arc::clone(&pending_write_error);
+        #[cfg(test)]
+        let fact_limits = take_v3_webui_test_fact_limits().unwrap_or_default();
+        #[cfg(not(test))]
+        let fact_limits =
+            routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits::default();
         let spawned = Self::spawn_writer(
             path,
             receiver,
@@ -221,7 +226,7 @@ impl V3WebuiObservabilityPersistenceWriter {
             writer_alarm,
             writer_pending_error,
             history_max_bytes,
-            routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits::default(),
+            fact_limits,
         );
         Self::after_spawn(
             gaps,
@@ -657,11 +662,27 @@ pub(crate) fn take_v3_webui_force_writer_spawn_failure() -> bool {
 thread_local! {
     pub(crate) static V3_WEBUI_TEST_HISTORY_MAX_BYTES: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
+    pub(crate) static V3_WEBUI_TEST_FACT_LIMITS: std::cell::Cell<
+        Option<routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits>,
+    > = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn take_v3_webui_test_history_max_bytes() -> Option<u64> {
     V3_WEBUI_TEST_HISTORY_MAX_BYTES.with(|limit| limit.take())
+}
+
+#[cfg(test)]
+pub(crate) fn set_v3_webui_test_fact_limits(
+    limits: routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits,
+) {
+    V3_WEBUI_TEST_FACT_LIMITS.with(|cell| cell.set(Some(limits)));
+}
+
+#[cfg(test)]
+pub(crate) fn take_v3_webui_test_fact_limits(
+) -> Option<routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits> {
+    V3_WEBUI_TEST_FACT_LIMITS.with(|cell| cell.take())
 }
 
 impl Default for V3WebuiObservability {
