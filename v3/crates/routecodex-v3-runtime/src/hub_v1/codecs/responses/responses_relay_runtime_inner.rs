@@ -809,18 +809,13 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             if let Some(sink) = route_selection_event_sink.as_ref() {
                 sink(&selected_observability);
             }
-            macro_rules! handle_provider_request_failure {
-                ($error:expr) => {{
-                    let failure = provider_request_relay_failure(
-                        $error,
-                        &selected_target_provider_id,
-                        Some(selected_observability.clone()),
-                    )?;
+            macro_rules! fail_or_continue_responses_relay {
+                ($failure:expr) => {{
                     let terminal_failure = handle_error_before_resp03!(
                         handle_v3_responses_relay_provider_failure(
                             &failure_context,
                             selected,
-                            failure,
+                            $failure,
                             &mut V3ResponsesRelayProviderRetryState {
                                 failed_candidates: &mut failed_candidates,
                                 retry_selected: &mut retry_selected,
@@ -840,6 +835,46 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         return Ok(provider_failure_output(failure, trace, 0));
                     }
                     continue;
+                }};
+                ($failure:expr, observation: $obs:expr) => {{
+                    let terminal_failure = handle_error_before_resp03!(
+                        handle_v3_responses_relay_provider_failure(
+                            &failure_context,
+                            selected,
+                            $failure,
+                            &mut V3ResponsesRelayProviderRetryState {
+                                failed_candidates: &mut failed_candidates,
+                                retry_selected: &mut retry_selected,
+                                provider_failure_events: &mut provider_failure_events,
+                                provider_failure_event_sink: provider_failure_event_sink.as_ref(),
+                                selected_observability: &selected_observability,
+                                trace: &mut trace,
+                                last_external_http: &mut last_external_http,
+                                active_keys: active_keys.as_deref(),
+                                active_episode: active_episode.as_mut(),
+                                active_attempt_dispatched,
+                            },
+                        )
+                        .await
+                    );
+                    if let Some(failure) = terminal_failure {
+                        return Ok(provider_failure_output_with_observation(
+                            failure,
+                            trace,
+                            Some($obs),
+                        ));
+                    }
+                    continue;
+                }};
+            }
+            macro_rules! handle_provider_request_failure {
+                ($error:expr) => {{
+                    let failure = provider_request_relay_failure(
+                        $error,
+                        &selected_target_provider_id,
+                        Some(selected_observability.clone()),
+                    )?;
+                    fail_or_continue_responses_relay!(failure);
                 }};
             }
             trace.push("V3HubReqTarget06Resolved");
@@ -1054,30 +1089,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             response.body_read_failure.as_deref(),
                         ),
                     );
-                    let terminal_failure = handle_error_before_resp03!(
-                        handle_v3_responses_relay_provider_failure(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3ResponsesRelayProviderRetryState {
-                                failed_candidates: &mut failed_candidates,
-                                retry_selected: &mut retry_selected,
-                                provider_failure_events: &mut provider_failure_events,
-                                provider_failure_event_sink: provider_failure_event_sink.as_ref(),
-                                selected_observability: &selected_observability,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                                active_keys: active_keys.as_deref(),
-                                active_episode: active_episode.as_mut(),
-                                active_attempt_dispatched,
-                            },
-                        )
-                        .await
-                    );
-                    if let Some(failure) = terminal_failure {
-                        return Ok(provider_failure_output(failure, trace, 0));
-                    }
-                    continue;
+                    fail_or_continue_responses_relay!(failure);
                 }
                 Err(error) => {
                     runtime_timing
@@ -1099,30 +1111,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         Some(selected_observability.clone()),
                     );
                     failure.failed_attempt_evidence = failed_attempt_evidence;
-                    let terminal_failure = handle_error_before_resp03!(
-                        handle_v3_responses_relay_provider_failure(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3ResponsesRelayProviderRetryState {
-                                failed_candidates: &mut failed_candidates,
-                                retry_selected: &mut retry_selected,
-                                provider_failure_events: &mut provider_failure_events,
-                                provider_failure_event_sink: provider_failure_event_sink.as_ref(),
-                                selected_observability: &selected_observability,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                                active_keys: active_keys.as_deref(),
-                                active_episode: active_episode.as_mut(),
-                                active_attempt_dispatched,
-                            },
-                        )
-                        .await
-                    );
-                    if let Some(failure) = terminal_failure {
-                        return Ok(provider_failure_output(failure, trace, 0));
-                    }
-                    continue;
+                    fail_or_continue_responses_relay!(failure);
                 }
             };
             // The upstream answered: from this instant its head is real evidence,
@@ -1159,31 +1148,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 Some(selected_observability.clone()),
                             );
                             failure.provider_status = Some(provider_status);
-                            let terminal_failure = handle_error_before_resp03!(
-                                handle_v3_responses_relay_provider_failure(
-                                    &failure_context,
-                                    selected,
-                                    failure,
-                                    &mut V3ResponsesRelayProviderRetryState {
-                                        failed_candidates: &mut failed_candidates,
-                                        retry_selected: &mut retry_selected,
-                                        provider_failure_events: &mut provider_failure_events,
-                                        provider_failure_event_sink: provider_failure_event_sink
-                                            .as_ref(),
-                                        selected_observability: &selected_observability,
-                                        trace: &mut trace,
-                                        last_external_http: &mut last_external_http,
-                                        active_keys: active_keys.as_deref(),
-                                        active_episode: active_episode.as_mut(),
-                                        active_attempt_dispatched,
-                                    },
-                                )
-                                .await
-                            );
-                            if let Some(failure) = terminal_failure {
-                                return Ok(provider_failure_output(failure, trace, 0));
-                            }
-                            continue;
+                            fail_or_continue_responses_relay!(failure);
                         }
                     };
                     let hook_provider_value = if provider_wire_protocol
@@ -1205,31 +1170,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                         Some(selected_observability.clone()),
                                     )
                                 );
-                                let terminal_failure = handle_error_before_resp03!(
-                                    handle_v3_responses_relay_provider_failure(
-                                        &failure_context,
-                                        selected,
-                                        failure,
-                                        &mut V3ResponsesRelayProviderRetryState {
-                                            failed_candidates: &mut failed_candidates,
-                                            retry_selected: &mut retry_selected,
-                                            provider_failure_events: &mut provider_failure_events,
-                                            provider_failure_event_sink:
-                                                provider_failure_event_sink.as_ref(),
-                                            selected_observability: &selected_observability,
-                                            trace: &mut trace,
-                                            last_external_http: &mut last_external_http,
-                                            active_keys: active_keys.as_deref(),
-                                            active_episode: active_episode.as_mut(),
-                                            active_attempt_dispatched,
-                                        },
-                                    )
-                                    .await
-                                );
-                                if let Some(failure) = terminal_failure {
-                                    return Ok(provider_failure_output(failure, trace, 0));
-                                }
-                                continue;
+                                fail_or_continue_responses_relay!(failure);
                             }
                         }
                     } else {
@@ -1258,31 +1199,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 &selected_target_provider_id,
                                 Some(selected_observability.clone()),
                             ));
-                        let terminal_failure = handle_error_before_resp03!(
-                            handle_v3_responses_relay_provider_failure(
-                                &failure_context,
-                                selected,
-                                failure,
-                                &mut V3ResponsesRelayProviderRetryState {
-                                    failed_candidates: &mut failed_candidates,
-                                    retry_selected: &mut retry_selected,
-                                    provider_failure_events: &mut provider_failure_events,
-                                    provider_failure_event_sink: provider_failure_event_sink
-                                        .as_ref(),
-                                    selected_observability: &selected_observability,
-                                    trace: &mut trace,
-                                    last_external_http: &mut last_external_http,
-                                    active_keys: active_keys.as_deref(),
-                                    active_episode: active_episode.as_mut(),
-                                    active_attempt_dispatched,
-                                },
-                            )
-                            .await
-                        );
-                        if let Some(failure) = terminal_failure {
-                            return Ok(provider_failure_output(failure, trace, 0));
-                        }
-                        continue;
+                        fail_or_continue_responses_relay!(failure);
                     }
                     let (mut finalized_provider_value, governed_facts) =
                         match run_json_response_hooks_with_invocation_source(
@@ -1321,31 +1238,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     &selected_target_provider_id,
                                     Some(selected_observability.clone()),
                                 );
-                                let terminal_failure = handle_error_before_resp03!(
-                                    handle_v3_responses_relay_provider_failure(
-                                        &failure_context,
-                                        selected,
-                                        failure.clone(),
-                                        &mut V3ResponsesRelayProviderRetryState {
-                                            failed_candidates: &mut failed_candidates,
-                                            retry_selected: &mut retry_selected,
-                                            provider_failure_events: &mut provider_failure_events,
-                                            provider_failure_event_sink:
-                                                provider_failure_event_sink.as_ref(),
-                                            selected_observability: &selected_observability,
-                                            trace: &mut trace,
-                                            last_external_http: &mut last_external_http,
-                                            active_keys: active_keys.as_deref(),
-                                            active_episode: active_episode.as_mut(),
-                                            active_attempt_dispatched,
-                                        },
-                                    )
-                                    .await
-                                );
-                                if let Some(failure) = terminal_failure {
-                                    return Ok(provider_failure_output(failure, trace, 0));
-                                }
-                                continue;
+                                fail_or_continue_responses_relay!(failure);
                             }
                             Err(error) => handle_error_before_resp03!(Err(error)),
                         };
@@ -1489,35 +1382,10 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     Some(selected_observability.clone()),
                                 )
                             );
-                            let terminal_failure = handle_error_before_resp03!(
-                                handle_v3_responses_relay_provider_failure(
-                                    &failure_context,
-                                    selected,
-                                    failure,
-                                    &mut V3ResponsesRelayProviderRetryState {
-                                        failed_candidates: &mut failed_candidates,
-                                        retry_selected: &mut retry_selected,
-                                        provider_failure_events: &mut provider_failure_events,
-                                        provider_failure_event_sink: provider_failure_event_sink
-                                            .as_ref(),
-                                        selected_observability: &selected_observability,
-                                        trace: &mut trace,
-                                        last_external_http: &mut last_external_http,
-                                        active_keys: active_keys.as_deref(),
-                                        active_episode: active_episode.as_mut(),
-                                        active_attempt_dispatched,
-                                    },
-                                )
-                                .await
+                            fail_or_continue_responses_relay!(
+                                failure,
+                                observation: stream_observation
                             );
-                            if let Some(failure) = terminal_failure {
-                                return Ok(provider_failure_output_with_observation(
-                                    failure,
-                                    trace,
-                                    Some(stream_observation),
-                                ));
-                            }
-                            continue;
                         }
                     };
                     let hook_provider_protocol =
@@ -1563,31 +1431,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     &selected_target_provider_id,
                                     Some(selected_observability.clone()),
                                 );
-                                let terminal_failure = handle_error_before_resp03!(
-                                    handle_v3_responses_relay_provider_failure(
-                                        &failure_context,
-                                        selected,
-                                        failure.clone(),
-                                        &mut V3ResponsesRelayProviderRetryState {
-                                            failed_candidates: &mut failed_candidates,
-                                            retry_selected: &mut retry_selected,
-                                            provider_failure_events: &mut provider_failure_events,
-                                            provider_failure_event_sink:
-                                                provider_failure_event_sink.as_ref(),
-                                            selected_observability: &selected_observability,
-                                            trace: &mut trace,
-                                            last_external_http: &mut last_external_http,
-                                            active_keys: active_keys.as_deref(),
-                                            active_episode: active_episode.as_mut(),
-                                            active_attempt_dispatched,
-                                        },
-                                    )
-                                    .await
-                                );
-                                if let Some(failure) = terminal_failure {
-                                    return Ok(provider_failure_output(failure, trace, 0));
-                                }
-                                continue;
+                                fail_or_continue_responses_relay!(failure);
                             }
                             Err(error) => handle_error_before_resp03!(Err(error)),
                         };

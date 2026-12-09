@@ -31,6 +31,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[path = "provider_failure_runtime_policy/business_recovery_stale_settlement_tests.rs"]
 mod business_recovery_stale_settlement;
 
+fn matched_cooldown_threshold_policy_id(
+    directive: Option<&V3ProviderErrorActionPolicyManifest>,
+) -> Option<&str> {
+    directive.and_then(|directive| {
+        directive
+            .path
+            .iter()
+            .any(|step| {
+                matches!(
+                    step,
+                    routecodex_v3_config::V3ProviderDispositionStepManifest::Cooldown {
+                        failure_threshold: Some(_),
+                        ..
+                    }
+                )
+            })
+            .then_some(directive.policy_id.as_str())
+    })
+}
+
 pub(crate) fn classify_v3_provider_health_source_via_err02(
     source_projection: Value,
     source: V3Error01SourceRaised,
@@ -494,21 +514,7 @@ impl V3ProviderFailureRuntimeHealth {
         } else {
             None
         };
-        let matched_rule_id = matched_directive.and_then(|directive| {
-            directive
-                .path
-                .iter()
-                .any(|step| {
-                    matches!(
-                        step,
-                        routecodex_v3_config::V3ProviderDispositionStepManifest::Cooldown {
-                            failure_threshold: Some(_),
-                            ..
-                        }
-                    )
-                })
-                .then_some(directive.policy_id.as_str())
-        });
+        let matched_rule_id = matched_cooldown_threshold_policy_id(matched_directive);
         let policy = matched_directive
             .map(|directive| {
                 crate::provider_failure_runtime_policy::provider_failure_policy_from_error_policy_directive(
@@ -682,21 +688,7 @@ impl V3ProviderFailureRuntimeHealth {
             .map_err(Ok)?
             .flatten()
         {
-            let matched_rule_id = matched_policy_directive.and_then(|directive| {
-                directive
-                    .path
-                    .iter()
-                    .any(|step| {
-                        matches!(
-                            step,
-                            routecodex_v3_config::V3ProviderDispositionStepManifest::Cooldown {
-                                failure_threshold: Some(_),
-                                ..
-                            }
-                        )
-                    })
-                    .then_some(directive.policy_id.as_str())
-            });
+            let matched_rule_id = matched_cooldown_threshold_policy_id(matched_policy_directive);
             return self
                 .defer_provider_health_action(
                     failure_session_scope,
