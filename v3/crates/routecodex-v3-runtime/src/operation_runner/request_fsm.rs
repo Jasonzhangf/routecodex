@@ -139,6 +139,107 @@ pub enum V3RequestExecutionTransitionPlan {
     },
 }
 
+/// Unified loop step directive produced by `evaluate_request_error_step` and
+/// consumed by Direct Responses, Direct generic codecs, and Relay loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3RequestErrorStepDirective {
+    ContinueNextAttempt {
+        preserve_retry_selection: bool,
+        cleanup_reason: V3AttemptCleanupReason,
+    },
+    TerminalProjectProvider {
+        cleanup_reason: V3AttemptCleanupReason,
+        finalize_reason: V3RequestFinalizeReason,
+    },
+    TerminalClientDisconnect {
+        cleanup_reason: V3AttemptCleanupReason,
+        finalize_reason: V3RequestFinalizeReason,
+    },
+    TerminalRejectNonProvider {
+        cleanup_reason: V3AttemptCleanupReason,
+        finalize_reason: V3RequestFinalizeReason,
+    },
+}
+
+pub fn evaluate_request_error_step(
+    state: V3RequestExecutionState,
+    action: &V3Error05ExecutionAction,
+    has_external_http_witness: bool,
+) -> Result<(V3RequestErrorStepDirective, V3RequestExecutionTransitionPlan), String> {
+    let terminal_reason = match action {
+        V3Error05ExecutionAction::ClientDisconnected => Some(V3RequestFinalizeReason::Disconnect),
+        V3Error05ExecutionAction::ProjectTerminal => Some(if has_external_http_witness {
+            V3RequestFinalizeReason::QualifiedFinalHttpProjection
+        } else {
+            V3RequestFinalizeReason::UnqualifiedTerminal
+        }),
+        V3Error05ExecutionAction::RejectNonProviderError => {
+            Some(V3RequestFinalizeReason::UnqualifiedTerminal)
+        }
+        V3Error05ExecutionAction::ReevaluateTarget
+        | V3Error05ExecutionAction::Reselect
+        | V3Error05ExecutionAction::WaitThenRetrySame { .. } => None,
+    };
+    let ctx = V3RequestExecutionOpContext {
+        error_action: Some(action.clone()),
+        finalize_reason: terminal_reason,
+        next_attempt_ordinal: None,
+    };
+    let plan = evaluate_request_execution_transition(
+        state,
+        V3RequestExecutionOp::ApplyErrorDecision,
+        &ctx,
+    )?;
+    let directive = match (action, plan) {
+        (
+            V3Error05ExecutionAction::ReevaluateTarget,
+            V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. },
+        ) => V3RequestErrorStepDirective::ContinueNextAttempt {
+            preserve_retry_selection: false,
+            cleanup_reason,
+        },
+        (
+            V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::WaitThenRetrySame { .. },
+            V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. },
+        ) => V3RequestErrorStepDirective::ContinueNextAttempt {
+            preserve_retry_selection: true,
+            cleanup_reason,
+        },
+        (
+            V3Error05ExecutionAction::ProjectTerminal,
+            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+                cleanup_reason,
+                finalize_reason,
+            },
+        ) => V3RequestErrorStepDirective::TerminalProjectProvider {
+            cleanup_reason,
+            finalize_reason,
+        },
+        (
+            V3Error05ExecutionAction::ClientDisconnected,
+            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+                cleanup_reason,
+                finalize_reason,
+            },
+        ) => V3RequestErrorStepDirective::TerminalClientDisconnect {
+            cleanup_reason,
+            finalize_reason,
+        },
+        (
+            V3Error05ExecutionAction::RejectNonProviderError,
+            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+                cleanup_reason,
+                finalize_reason,
+            },
+        ) => V3RequestErrorStepDirective::TerminalRejectNonProvider {
+            cleanup_reason,
+            finalize_reason,
+        },
+        _ => return Err("inconsistent error-step plan for Error05 action".to_string()),
+    };
+    Ok((directive, plan))
+}
+
 pub fn enabled_request_execution_operations(
     state: V3RequestExecutionState,
     ctx: &V3RequestExecutionOpContext,
@@ -613,6 +714,65 @@ impl V3RequestExecutionDriver {
         Ok(plan)
     }
 
+    pub fn enter_attempt_cycle(
+        &mut self,
+        attempt_id: impl Into<String>,
+    ) -> Result<u32, OperationRunnerError> {
+        if matches!(self.state, V3RequestExecutionState::Ingress) {
+            self.mark_planned()?;
+        }
+        if self.state.active_attempt_ordinal().is_some() {
+            let receipt = self
+                .control
+                .cleanup_attempt(V3AttemptCleanupReason::RetryLaunch)?;
+            self.attempt_cleanups.push(receipt);
+            self.state = V3RequestExecutionState::Planned;
+        }
+        self.begin_attempt(attempt_id)
+    }
+
+    pub fn resolve_attempt_error(
+        &mut self,
+        action: &V3Error05ExecutionAction,
+        has_external_http_witness: bool,
+    ) -> Result<V3RequestErrorStepDirective, OperationRunnerError> {
+        if matches!(
+            self.state,
+            V3RequestExecutionState::Ingress | V3RequestExecutionState::Planned
+        ) {
+            let attempt_id = format!("attempt-{}", self.next_attempt_ordinal);
+            self.enter_attempt_cycle(attempt_id)?;
+        }
+        if matches!(
+            self.state,
+            V3RequestExecutionState::Attempting { .. } | V3RequestExecutionState::Buffering { .. }
+        ) {
+            self.raise_attempt_error()?;
+        }
+        let (directive, plan) =
+            evaluate_request_error_step(self.state, action, has_external_http_witness)
+                .map_err(OperationRunnerError::new)?;
+        match plan {
+            V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. } => {
+                let receipt = self.control.cleanup_attempt(cleanup_reason)?;
+                self.attempt_cleanups.push(receipt);
+                self.state = apply_request_execution_transition(self.state, &plan);
+            }
+            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+                cleanup_reason,
+                finalize_reason,
+            } => {
+                let cleanup = self.control.cleanup_attempt(cleanup_reason)?;
+                self.attempt_cleanups.push(cleanup);
+                let finalized = self.control.finalize(finalize_reason)?;
+                self.finalize_receipt = Some(finalized);
+                self.state = apply_request_execution_transition(self.state, &plan);
+            }
+            _ => {}
+        }
+        Ok(directive)
+    }
+
     /// Single Finalize Funnel: releases any active attempt resources first and
     /// then finalizes request-scoped resources once.
     pub fn finalize(
@@ -742,5 +902,68 @@ mod tests {
         driver.mark_planned().unwrap();
         driver.begin_attempt("attempt-1").unwrap();
         drop(driver);
+    }
+
+    #[test]
+    fn resolve_attempt_error_unifies_reevaluate_reselect_and_terminal_directives() {
+        let mut driver =
+            V3RequestExecutionDriver::start("req-4", "inv-4", V3RequestOriginKind::ClientEntry)
+                .unwrap();
+        driver.enter_attempt_cycle("attempt-1").unwrap();
+        let d1 = driver
+            .resolve_attempt_error(&V3Error05ExecutionAction::ReevaluateTarget, false)
+            .unwrap();
+        assert_eq!(
+            d1,
+            V3RequestErrorStepDirective::ContinueNextAttempt {
+                preserve_retry_selection: false,
+                cleanup_reason: V3AttemptCleanupReason::RetryLaunch,
+            }
+        );
+        assert_eq!(driver.state(), V3RequestExecutionState::Planned);
+
+        driver.enter_attempt_cycle("attempt-2").unwrap();
+        let d2 = driver
+            .resolve_attempt_error(&V3Error05ExecutionAction::Reselect, false)
+            .unwrap();
+        assert_eq!(
+            d2,
+            V3RequestErrorStepDirective::ContinueNextAttempt {
+                preserve_retry_selection: true,
+                cleanup_reason: V3AttemptCleanupReason::RetryLaunch,
+            }
+        );
+
+        driver.enter_attempt_cycle("attempt-3").unwrap();
+        let d3 = driver
+            .resolve_attempt_error(&V3Error05ExecutionAction::ProjectTerminal, true)
+            .unwrap();
+        assert_eq!(
+            d3,
+            V3RequestErrorStepDirective::TerminalProjectProvider {
+                cleanup_reason: V3AttemptCleanupReason::TerminalClientError,
+                finalize_reason: V3RequestFinalizeReason::QualifiedFinalHttpProjection,
+            }
+        );
+        assert!(driver.state().is_finalized());
+        assert_eq!(driver.attempt_cleanups().len(), 3);
+    }
+}
+
+pub fn resolve_request_error_step(
+    driver: Option<&mut V3RequestExecutionDriver>,
+    action: &V3Error05ExecutionAction,
+    has_external_http_witness: bool,
+) -> Result<V3RequestErrorStepDirective, OperationRunnerError> {
+    if let Some(driver) = driver {
+        driver.resolve_attempt_error(action, has_external_http_witness)
+    } else {
+        evaluate_request_error_step(
+            V3RequestExecutionState::ErrorEvaluating { attempt_ordinal: 1 },
+            action,
+            has_external_http_witness,
+        )
+        .map(|(directive, _)| directive)
+        .map_err(OperationRunnerError::new)
     }
 }
