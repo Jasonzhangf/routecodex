@@ -24,7 +24,6 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
-  'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/provider_action_gate_tests.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs',
