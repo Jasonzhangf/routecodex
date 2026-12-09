@@ -556,9 +556,6 @@ pub(crate) struct V3RelayProtocolEntry {
     /// 响应侧 hook 需要的 namespace 注册表。
     pub(crate) namespace_registry_for_response_hooks:
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
-    /// Custom tool identity for the current outbound attempt.
-    pub(crate) custom_tool_function_binding:
-        Option<provider_compat_core::CustomToolFunctionBinding>,
     /// 本轮已选定目标（失败出口的 observability 由它派生，骨架每轮刷新）。
     pub(crate) selected_for_observability:
         Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
@@ -582,7 +579,6 @@ impl Default for V3RelayProtocolEntry {
             server_id_for_response_hooks: String::new(),
             session_id_for_response_hooks: String::new(),
             namespace_registry_for_response_hooks: Default::default(),
-            custom_tool_function_binding: None,
             selected_for_observability: None,
             inbound_normalization_failed: false,
             attempt_drop_context: None,
@@ -1950,7 +1946,6 @@ where
         // 响应侧 hook 需要的 namespace registry 只在出站图之后可得，就地补齐载体。
         if let Some(entry) = refill.entry.as_mut() {
             entry.namespace_registry_for_response_hooks = namespace_registry.clone();
-            entry.custom_tool_function_binding = outbound_graph.custom_tool_function_binding;
         }
         let transport_request = outbound_graph.transport_request;
         // 协议入口契约（身份头 / transport intent）只由 codec 声明一次。

@@ -490,7 +490,6 @@ fn response_codec_entry(
         request_execution_control: seeds.request_execution_control.clone(),
         request_origin_kind: seeds.request_origin_kind,
         namespace_registry_for_response_hooks: Default::default(),
-        custom_tool_function_binding: None,
         selected_for_observability: None,
         inbound_normalization_failed: false,
         attempt_drop_context: None,
