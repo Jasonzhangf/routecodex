@@ -22,10 +22,12 @@ async fn relay_planning_timeout_keeps_the_source_and_terminates_without_a_prior_
         panic!("expired planning must return the original timeout");
     };
     let prior = V3ExternalHttpWitness::new(429, vec![], b"prior provider response".to_vec());
-    let failure = map_relay_plan_stop_to_failure::<V3GeminiRelayCodec>(
+    let (failure, _obs) = map_relay_plan_stop_to_failure::<V3GeminiRelayCodec>(
         V3PlanExecutionStop::Failed(source.clone()),
         &mut control,
         Some(&prior),
+        V3HubTransportIntent::Sse,
+        1,
     )
     .expect("the Relay adapter must consume the typed timeout");
     let output = V3GeminiRelayCodec::assemble_failure_output(failure, Vec::new(), Vec::new());

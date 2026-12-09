@@ -1479,6 +1479,96 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
     }
 }
 
+/// Shared Direct + Relay successor-candidate observation table.
+/// Observes eligible untried successors without mutating queue turns or session choices.
+pub(crate) struct V3FailureSuccessorObservation {
+    pub(crate) remaining: usize,
+    pub(crate) next_provider_key: Option<String>,
+    pub(crate) retry_alternative: Option<V3Target10ConcreteProviderSelected>,
+    pub(crate) eligible_active_candidate: Option<(V3TargetCandidate, bool)>,
+    #[cfg(test)]
+    pub(crate) exhausted_attempted_candidates: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn observe_v3_failure_successor_candidates<R: V3ProviderAvailabilityReader>(
+    expanded: &V3Target09CandidateSetExpanded,
+    availability: &R,
+    provider_health: &V3ProviderFailureRuntimeHealth,
+    failed_candidates: &BTreeMap<String, u8>,
+    failure_session_scope: &V3ProviderFailureSessionScope,
+    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+    now_ms: u64,
+    deterministic_sample: u64,
+) -> V3FailureSuccessorObservation {
+    if !expanded.active_pools.is_empty() || !expanded.account_rotation_initial_aliases.is_empty() {
+        let observed = observe_v3_target_successors(
+            expanded,
+            availability,
+            provider_health,
+            failed_candidates,
+            failure_session_scope,
+            active_keys,
+            now_ms,
+        );
+        let identities = observed
+            .iter()
+            .flat_map(|entry| entry.identities.iter())
+            .collect::<BTreeSet<_>>();
+        let next_provider_key = identities.first().map(|identity| {
+            v3_relay_provider_candidate_key_parts_for_interface(
+                &identity.provider_id,
+                &identity.interface_id,
+                Some(&identity.auth_alias),
+                Some(&identity.model_id),
+            )
+        });
+        let eligible_active_candidate = observed.iter().find_map(|entry| {
+            expanded
+                .candidates
+                .iter()
+                .find(|candidate| entry.identities.contains(&candidate.active_key_identity()))
+                .map(|candidate| (candidate.clone(), entry.occurrence.pool_id == "default"))
+        });
+        return V3FailureSuccessorObservation {
+            remaining: identities.len(),
+            next_provider_key,
+            retry_alternative: None,
+            eligible_active_candidate,
+            #[cfg(test)]
+            exhausted_attempted_candidates: Vec::new(),
+        };
+    }
+    match select_v3_target_with_session_then_global(
+        &V3TargetInterpreter::default(),
+        expanded.clone(),
+        failure_session_scope,
+        availability,
+        provider_health,
+        failed_candidates,
+        now_ms,
+        deterministic_sample,
+        None,
+    ) {
+        Ok(selected) => V3FailureSuccessorObservation {
+            remaining: 1,
+            next_provider_key: Some(v3_relay_provider_candidate_key(&selected.candidate)),
+            retry_alternative: Some(selected),
+            eligible_active_candidate: None,
+            #[cfg(test)]
+            exhausted_attempted_candidates: Vec::new(),
+        },
+        Err(_exhausted) => V3FailureSuccessorObservation {
+            remaining: 0,
+            next_provider_key: None,
+            retry_alternative: None,
+            eligible_active_candidate: None,
+            #[cfg(test)]
+            exhausted_attempted_candidates: _exhausted.attempted_candidates,
+        },
+    }
+}
+
 async fn reselect_from_captured_target_plan(
     context: &V3RelayProviderFailurePolicyContext<'_>,
     selected: &V3Target10ConcreteProviderSelected,
@@ -1517,66 +1607,31 @@ async fn reselect_from_captured_target_plan(
         &selected.candidate.provider_id,
         request_local_excluded_candidates,
     );
-    // Error policy observes whether an eligible successor exists. It must not
-    // consume an active queue turn or assign a provisional session choice.
-    if !expanded.active_pools.is_empty() || !expanded.account_rotation_initial_aliases.is_empty() {
-        let observed = observe_v3_target_successors(
-            &expanded,
-            &context
-                .provider_health
-                .session_bound_availability(&context.failure_session_scope),
-            context.provider_health,
-            request_local_excluded_candidates,
-            &context.failure_session_scope,
-            active_keys,
-            now_ms,
-        );
-        if let Some((occurrence, candidate)) = observed.iter().find_map(|observed| {
-            expanded
-                .candidates
-                .iter()
-                .find(|candidate| {
-                    observed
-                        .identities
-                        .contains(&candidate.active_key_identity())
-                })
-                .map(|candidate| (&observed.occurrence, candidate))
-        }) {
-            return V3RelayProviderSuccessorObservation::Eligible {
-                candidate: candidate.clone(),
-                default_pool: occurrence.pool_id == "default",
-            };
-        }
-        return V3RelayProviderSuccessorObservation::Resolution(
-            V3RelayProviderTargetResolution::Exhausted {
-                #[cfg(test)]
-                attempted_candidates: Vec::new(),
-            },
-        );
+    let observed = observe_v3_failure_successor_candidates(
+        &expanded,
+        &context
+            .provider_health
+            .session_bound_availability(&context.failure_session_scope),
+        context.provider_health,
+        request_local_excluded_candidates,
+        &context.failure_session_scope,
+        active_keys,
+        now_ms,
+        context.deterministic_sample,
+    );
+    if let Some((candidate, default_pool)) = observed.eligible_active_candidate {
+        return V3RelayProviderSuccessorObservation::Eligible {
+            candidate,
+            default_pool,
+        };
     }
-    // This is an observation before Error03's health effects, not a recovery
-    // event. It must not start probes or wait on an alternative's recovery.
-    V3RelayProviderSuccessorObservation::Resolution(
-        match select_v3_target_with_session_then_global(
-            &V3TargetInterpreter::default(),
-            expanded,
-            &context.failure_session_scope,
-            &context
-                .provider_health
-                .session_bound_availability(&context.failure_session_scope),
-            context.provider_health,
-            request_local_excluded_candidates,
-            now_ms,
-            context.deterministic_sample,
-            None,
-        ) {
-            Ok(selected) => V3RelayProviderTargetResolution::Selected(selected),
-            Err(_exhausted) => V3RelayProviderTargetResolution::Exhausted {
-                #[cfg(test)]
-                attempted_candidates: _exhausted.attempted_candidates,
-            },
+    V3RelayProviderSuccessorObservation::Resolution(match observed.retry_alternative {
+        Some(selected) => V3RelayProviderTargetResolution::Selected(selected),
+        None => V3RelayProviderTargetResolution::Exhausted {
+            #[cfg(test)]
+            attempted_candidates: observed.exhausted_attempted_candidates,
         },
-    )
+    })
 }
 
 fn v3_relay_provider_policy_ordinary_error(

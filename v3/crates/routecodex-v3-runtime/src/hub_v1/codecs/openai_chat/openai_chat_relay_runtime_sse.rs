@@ -42,7 +42,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
     retain_response_cipher: bool,
     _tool_thinking_enabled: bool,
     _stream_observation: V3RuntimeStreamObservation,
-    provider_outcome: V3OpenAiChatSseProviderOutcome,
+    provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     use futures_util::StreamExt;
     let decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
@@ -318,7 +318,7 @@ fn project_gemini_sse_as_openai_chat_stream(
     tool_thinking_enabled: bool,
     _stream_observation: V3RuntimeStreamObservation,
     _client_include_usage: bool,
-    mut provider_outcome: V3OpenAiChatSseProviderOutcome,
+    mut provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     use futures_util::StreamExt;
 

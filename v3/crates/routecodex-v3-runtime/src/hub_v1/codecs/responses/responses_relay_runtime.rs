@@ -3,9 +3,11 @@ use super::*;
 #[cfg(test)]
 use crate::project_v3_debug_failure;
 use crate::provider_failure_runtime_policy::{
-    project_v3_client_disconnect, provider_runtime_failure_stage,
-    v3_relay_provider_policy_now_epoch_ms, v3_relay_provider_target_selection_sample,
-    V3ProviderFailureRuntimeHealth, V3RelayProviderFailurePolicyContext,
+    project_v3_client_disconnect, provider_runtime_failure_stage, V3ProviderFailureRuntimeHealth,
+};
+#[cfg(test)]
+use crate::provider_failure_runtime_policy::{
+    v3_relay_provider_target_selection_sample, V3RelayProviderFailurePolicyContext,
     V3RelayProviderFailurePolicyState,
 };
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};
@@ -15,7 +17,7 @@ use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPol
 #[cfg(test)]
 use routecodex_v3_debug::V3DebugError;
 use routecodex_v3_error::{
-    V3Error05ExecutionAction, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
+    V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
     V3ProviderFailureSessionScope, V3_ERROR_CHAIN_NODE_IDS,
 };
 #[cfg(test)]
@@ -33,7 +35,6 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "responses_openai_chat_conversion.rs"]
 mod responses_openai_chat_conversion;
@@ -167,11 +168,9 @@ pub use responses_relay_dry_run::{
 };
 pub(crate) use responses_relay_failures::provider_response_stream_relay_failure;
 use responses_relay_failures::{
-    allowed_execution_modes_for_relay_server, error_output,
-    is_v3_responses_provider_response_failure, provider_failure_output,
-    provider_failure_output_with_observation, provider_http_failure,
-    provider_request_relay_failure, provider_response_hook_failure, provider_runtime_failure,
-    terminalize_v3_responses_relay_provider_failure,
+    error_output, is_v3_responses_provider_response_failure, provider_failure_output,
+    provider_failure_output_with_observation, provider_request_relay_failure,
+    provider_response_hook_failure, terminalize_v3_responses_relay_provider_failure,
 };
 use responses_relay_json_hooks::*;
 
@@ -495,170 +494,6 @@ pub async fn execute_v3_responses_relay_runtime_with_health_and_retry_policy<
     .await
 }
 
-async fn handle_v3_responses_relay_provider_failure(
-    context: &V3RelayProviderFailurePolicyContext<'_>,
-    selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    mut failure: V3ResponsesRelayProviderFailure,
-    state: &mut V3ResponsesRelayProviderRetryState<'_>,
-) -> Result<Option<V3ResponsesRelayProviderFailure>, V3ResponsesRelayRuntimeError> {
-    if let Some(fault) = failure.error_operator_fault.take() {
-        return Ok(Some(responses_policy_fault_output(
-            failure, fault, &selected, state,
-        )));
-    }
-    if failure.terminal_projection.is_some() {
-        return Ok(Some(failure));
-    }
-    let attempt_source = failure.attempt_source.clone();
-    let mut result = match crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
-        context,
-        selected.clone(),
-        failure.source_stage,
-        failure.status,
-        Some(failure.policy_error_type.clone()),
-        v3_responses_relay_provider_failure_reason(&failure)
-            .unwrap_or("provider failure")
-            .to_string(),
-        failure
-            .matched_policy
-            .as_ref()
-            .map(V3ProviderFailureDirective::policy),
-        &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: state.failed_candidates,
-            trace: state.trace,
-            last_external_http: state.last_external_http,
-        },
-        failure.response_processing_code,
-        attempt_source,
-        failure.provider_status,
-        failure.provider_body_read_failure.as_deref(),
-        state.active_keys,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(Ok(error)) => return Err(V3ResponsesRelayRuntimeError::ProviderHealth(error)),
-        Err(Err(fault)) => {
-            return Ok(Some(responses_policy_fault_output(failure, fault, &selected, state)));
-        }
-    };
-    if let Some(control) = context.recovery_control {
-        control.record_failure(
-            &selected,
-            &result.event.diagnostic_source,
-            state.last_external_http.as_ref(),
-            state.active_attempt_dispatched,
-        );
-    }
-    // Carry the real upstream HTTP status (if any) into the policy event so the
-    // failure observation can separate it from the client projection status.
-    let mut policy_event = result.event.clone();
-    policy_event.provider_status = failure.provider_status;
-    policy_event.failed_attempt_evidence = failure.failed_attempt_evidence.clone();
-    let event = build_v3_runtime_provider_failure_observation_from_policy_event(&policy_event);
-    state.provider_failure_events.push(event.clone());
-    if let Some(sink) = state.provider_failure_event_sink {
-        let mut observability = state.selected_observability.clone();
-        observability.provider_failure_events = state.provider_failure_events.clone();
-        sink(&observability, &event);
-    }
-    failure = attach_v3_provider_failure_events_to_failure(failure, state.provider_failure_events);
-    if let (Some(active_keys), Some(episode)) =
-        (state.active_keys, state.active_episode.as_deref_mut())
-    {
-        use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
-        let class = classify_v3_active_key_failure(
-            &result.event.diagnostic_source,
-            state.active_attempt_dispatched,
-        );
-        if class == V3ActiveKeyFailureClass::Neutral {
-            episode.cancel();
-        } else {
-            let feedback = active_keys
-                .record_delivery_failure(episode)
-                .map_err(|error| V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string()))?;
-            if let Some(diagnostic) =
-                crate::provider_failure_runtime_policy::active_key_durability_diagnostic(
-                    &selected,
-                    feedback.durability_error.clone(),
-                )
-            {
-                state.provider_failure_events.push(diagnostic.clone());
-                if let Some(sink) = state.provider_failure_event_sink {
-                    let mut observability = state.selected_observability.clone();
-                    observability.provider_failure_events = state.provider_failure_events.clone();
-                    sink(&observability, &diagnostic);
-                }
-            }
-            active_keys
-                .close_failure(episode)
-                .map_err(|error| V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string()))?;
-            result.retry_selected = None;
-        }
-    }
-    match result.decision.action {
-        V3Error05ExecutionAction::ReevaluateTarget => {
-            *state.retry_selected = None;
-            Ok(None)
-        }
-        V3Error05ExecutionAction::Reselect => {
-            *state.retry_selected = result.retry_selected.map(|selected| *selected);
-            Ok(None)
-        }
-        V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-            *state.retry_selected = result.retry_selected.map(|selected| *selected);
-            Ok(None)
-        }
-        V3Error05ExecutionAction::ProjectTerminal => {
-            failure.terminal_projection = result.terminal_projection;
-            failure.terminal_disposition = result.terminal_disposition;
-            Ok(Some(failure))
-        }
-        V3Error05ExecutionAction::ClientDisconnected
-        | V3Error05ExecutionAction::RejectNonProviderError => {
-            Err(V3ResponsesRelayRuntimeError::ProviderHealth(
-                "provider failure entered a non-provider Error05 lane".to_string(),
-            ))
-        }
-    }
-}
-
-fn responses_policy_fault_output(
-    mut failure: V3ResponsesRelayProviderFailure,
-    fault: crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    state: &mut V3ResponsesRelayProviderRetryState<'_>,
-) -> V3ResponsesRelayProviderFailure {
-    if let Some(diagnostic) = crate::provider_failure_runtime_policy::settle_relay_fault_delivery(
-        &fault,
-        selected,
-        state.active_keys,
-        state.active_episode.as_deref_mut(),
-        state.active_attempt_dispatched,
-    ) {
-        state.provider_failure_events.push(diagnostic.clone());
-        if let Some(sink) = state.provider_failure_event_sink {
-            let mut observability = state.selected_observability.clone();
-            observability.provider_failure_events = state.provider_failure_events.clone();
-            sink(&observability, &diagnostic);
-        }
-    }
-    failure.error_operator_fault = Some(fault);
-    failure.terminal_disposition = Some(
-        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-            failure.terminal_disposition.take(),
-            state.last_external_http.take(),
-        ),
-    );
-    attach_v3_provider_failure_events_to_failure(failure, state.provider_failure_events)
-}
-
-fn v3_responses_relay_provider_failure_reason(
-    failure: &V3ResponsesRelayProviderFailure,
-) -> Option<&str> {
-    Some(failure.policy_error_message.as_str()).filter(|message| !message.is_empty())
-}
-
 fn v3_provider_failure_error_type_from_body(body: &Value) -> String {
     routecodex_v3_error::v3_irrecoverable_provider_http_body_code(body)
         .or_else(|| body.pointer("/error/type").and_then(Value::as_str))
@@ -685,19 +520,6 @@ fn attach_v3_provider_failure_events_to_failure(
         observability.provider_failure_events = provider_failure_events.to_vec();
     }
     failure
-}
-
-fn build_v3_relay_observability_from_selected(
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    transport_intent: V3HubTransportIntent,
-) -> V3RuntimeObservability {
-    // 唯一共享 relay observability 构建器（chat/gemini/anthropic 同源，
-    // 禁止各 runtime 复制字段映射）。
-    super::relay_runtime_shared::build_v3_relay_observability(
-        "responses",
-        selected,
-        v3_transport_intent_label(transport_intent),
-    )
 }
 
 fn v3_transport_intent_label(intent: V3HubTransportIntent) -> &'static str {
@@ -753,17 +575,6 @@ fn project_v3_responses_relay_client_body(
             .map_err(V3ResponsesRelayRuntimeError::ExecutionControlResponse)?,
         )),
     }
-}
-
-fn v3_responses_relay_now_epoch_ms() -> Result<u64, V3ResponsesRelayRuntimeError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .map_err(|error| {
-            V3ResponsesRelayRuntimeError::ProviderHealth(format!(
-                "system time precedes Unix epoch: {error}"
-            ))
-        })
 }
 
 fn read_v3_runtime_response_status(value: &Value) -> Option<String> {
@@ -1493,26 +1304,29 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         )]);
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
-        let selected_observability = V3RuntimeObservability::default();
         let mut trace = Vec::new();
-        let mut state = V3ResponsesRelayProviderRetryState {
-            active_keys: None,
-            active_episode: None,
-            active_attempt_dispatched: false,
-            failed_candidates: &mut failed_candidates,
-            retry_selected: &mut retry_selected,
-            provider_failure_events: &mut provider_failure_events,
-            provider_failure_event_sink: None,
-            selected_observability: &selected_observability,
-            trace: &mut trace,
-            last_external_http: &mut last_external_http,
-        };
-
+        let (relay_failure, response_code) =
+            responses_relay_runtime_inner::responses_failure_to_relay_failure(failure);
         let output =
-            handle_v3_responses_relay_provider_failure(&context, selected, failure, &mut state)
-                .await
-                .expect("compat Other must use the ordinary failure policy")
-                .expect("single-candidate compat Other must terminate");
+            super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
+                &context,
+                selected,
+                relay_failure,
+                &mut V3RelayProviderFailurePolicyState {
+                    failed_candidates: &mut failed_candidates,
+                    trace: &mut trace,
+                    last_external_http: &mut last_external_http,
+                },
+                &mut retry_selected,
+                &mut provider_failure_events,
+                response_code,
+                None,
+                None,
+                false,
+            )
+            .await
+            .expect("compat Other must use the ordinary failure policy")
+            .expect("single-candidate compat Other must terminate");
         let projected = output
             .terminal_projection
             .as_ref()
@@ -1627,25 +1441,28 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         let mut failed_candidates = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
-        let selected_observability = V3RuntimeObservability::default();
         let mut trace = Vec::new();
-        let mut state = V3ResponsesRelayProviderRetryState {
-            active_keys: None,
-            active_episode: None,
-            active_attempt_dispatched: false,
-            failed_candidates: &mut failed_candidates,
-            retry_selected: &mut retry_selected,
-            provider_failure_events: &mut provider_failure_events,
-            provider_failure_event_sink: None,
-            selected_observability: &selected_observability,
-            trace: &mut trace,
-            last_external_http: &mut last_external_http,
-        };
-
+        let (relay_failure, response_code) =
+            responses_relay_runtime_inner::responses_failure_to_relay_failure(failure);
         let output =
-            handle_v3_responses_relay_provider_failure(&context, selected, failure, &mut state)
-                .await
-                .expect("operator fault must exit without a policy error");
+            super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
+                &context,
+                selected,
+                relay_failure,
+                &mut V3RelayProviderFailurePolicyState {
+                    failed_candidates: &mut failed_candidates,
+                    trace: &mut trace,
+                    last_external_http: &mut last_external_http,
+                },
+                &mut retry_selected,
+                &mut provider_failure_events,
+                response_code,
+                None,
+                None,
+                false,
+            )
+            .await
+            .expect("operator fault must exit without a policy error");
 
         let output = output.expect("operator fault must remain terminal");
         assert_eq!(output.error_operator_fault, Some(fault));

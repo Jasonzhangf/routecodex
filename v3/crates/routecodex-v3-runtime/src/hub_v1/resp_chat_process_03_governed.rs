@@ -471,25 +471,32 @@ pub(crate) fn decide_v3_chat_process_refill(
 /// Responses wire contract and the `*_call` suffix for opaque hosted call
 /// shapes. Output items (`*_output`) are explicitly rejected even when they
 /// carry a `call_id`, because an output is not a new tool call.
+const V3_GOVERNED_TOOL_CALL_KIND_TABLE: &[(&str, V3HubRelayToolKind)] = &[
+    ("function_call", V3HubRelayToolKind::Function),
+    ("function", V3HubRelayToolKind::Function),
+    ("custom_tool_call", V3HubRelayToolKind::Custom),
+    ("custom", V3HubRelayToolKind::Custom),
+    ("tool_search_call", V3HubRelayToolKind::Native),
+    ("tool_search", V3HubRelayToolKind::Native),
+    ("web_search_call", V3HubRelayToolKind::Native),
+    ("web_search", V3HubRelayToolKind::Native),
+    ("mcp_call", V3HubRelayToolKind::Mcp),
+    ("mcp", V3HubRelayToolKind::Mcp),
+    ("computer_call", V3HubRelayToolKind::Native),
+    ("computer", V3HubRelayToolKind::Native),
+    ("code_interpreter_call", V3HubRelayToolKind::Native),
+    ("code_interpreter", V3HubRelayToolKind::Native),
+    ("local_shell_call", V3HubRelayToolKind::Native),
+    ("local_shell", V3HubRelayToolKind::Native),
+    ("image_generation_call", V3HubRelayToolKind::Native),
+    ("image_generation", V3HubRelayToolKind::Native),
+];
+
 fn v3_governed_tool_call_kind(item_type: &str) -> Option<V3HubRelayToolKind> {
-    match item_type {
-        "function_call" | "function" => Some(V3HubRelayToolKind::Function),
-        "custom_tool_call" | "custom" => Some(V3HubRelayToolKind::Custom),
-        "tool_search_call" | "tool_search" | "web_search_call" | "web_search" => {
-            Some(V3HubRelayToolKind::Native)
-        }
-        "mcp_call" | "mcp" => Some(V3HubRelayToolKind::Mcp),
-        "computer_call"
-        | "computer"
-        | "code_interpreter_call"
-        | "code_interpreter"
-        | "local_shell_call"
-        | "local_shell"
-        | "image_generation_call"
-        | "image_generation" => Some(V3HubRelayToolKind::Native),
-        other if other.ends_with("_call") => Some(V3HubRelayToolKind::Native),
-        _ => None,
-    }
+    V3_GOVERNED_TOOL_CALL_KIND_TABLE
+        .iter()
+        .find_map(|&(key, kind)| (key == item_type).then_some(kind))
+        .or_else(|| item_type.ends_with("_call").then_some(V3HubRelayToolKind::Native))
 }
 
 /// Structural tool-call facts for Direct response payloads.
@@ -1637,63 +1644,61 @@ struct V3Resp03ProtocolGovernance {
     tool_calls: Vec<V3HubResponseToolCall>,
 }
 
+const V3_RESP03_FINISH_REASON_PATHS: &[&[&str]] = &[
+    &["finish_reason"],
+    &["finishReason"],
+    &["stop_reason"],
+    &["stopReason"],
+    &["response", "finish_reason"],
+    &["response", "finishReason"],
+    &["response", "stop_reason"],
+    &["response", "stopReason"],
+    &["choices", "0", "finish_reason"],
+    &["candidates", "0", "finishReason"],
+];
+
+const V3_RESP03_TOOL_CALL_REASONS: &[&str] = &["tool_calls", "tool_call"];
+const V3_RESP03_STOP_REASONS: &[&str] = &["stop", "end_turn", "complete", "completed", "STOP"];
+
+const V3_RESPONSES_STATUS_TERMINALITY_TABLE: &[(&str, V3HubResponseTerminality)] = &[
+    ("completed", V3HubResponseTerminality::Terminal),
+    ("incomplete", V3HubResponseTerminality::Terminal),
+    ("requires_action", V3HubResponseTerminality::NonTerminal),
+    ("in_progress", V3HubResponseTerminality::NonTerminal),
+    ("queued", V3HubResponseTerminality::NonTerminal),
+];
+
 fn inspect_v3_resp03_finish_reason(
     input: &V3HubRespInbound02Normalized,
     governance: &V3Resp03ProtocolGovernance,
 ) -> V3Resp03FinishReasonBranch {
-    if !governance.tool_calls.is_empty() || response_has_v3_resp03_tool_call_finish_reason(input) {
+    let payload = input.provider_payload().as_ref();
+    let finish_reasons = response_v3_resp03_finish_reasons(payload);
+    if !governance.tool_calls.is_empty()
+        || finish_reasons
+            .iter()
+            .any(|v| V3_RESP03_TOOL_CALL_REASONS.contains(&v.as_str()))
+    {
         return V3Resp03FinishReasonBranch::ToolCall;
     }
-    if governance.status_terminality == V3HubResponseTerminality::Terminal
-        && response_has_v3_resp03_stop_finish_reason(input)
-    {
+    let has_stop = if finish_reasons.is_empty() {
+        payload.get("status").and_then(Value::as_str) == Some("completed")
+    } else {
+        finish_reasons
+            .iter()
+            .any(|v| V3_RESP03_STOP_REASONS.contains(&v.as_str()))
+    };
+    if governance.status_terminality == V3HubResponseTerminality::Terminal && has_stop {
         return V3Resp03FinishReasonBranch::Stop;
     }
     V3Resp03FinishReasonBranch::Other
 }
 
-fn response_has_v3_resp03_tool_call_finish_reason(input: &V3HubRespInbound02Normalized) -> bool {
-    response_v3_resp03_finish_reasons(input.provider_payload().as_ref())
-        .iter()
-        .any(|value| matches!(value.as_str(), "tool_calls" | "tool_call"))
-}
-
-fn response_has_v3_resp03_stop_finish_reason(input: &V3HubRespInbound02Normalized) -> bool {
-    let finish_reasons = response_v3_resp03_finish_reasons(input.provider_payload().as_ref());
-    if finish_reasons.is_empty() {
-        return input
-            .provider_payload()
-            .get("status")
-            .and_then(Value::as_str)
-            == Some("completed");
-    }
-    finish_reasons.iter().any(|value| {
-        matches!(
-            value.as_str(),
-            "stop" | "end_turn" | "complete" | "completed" | "STOP"
-        )
-    })
-}
-
 fn response_v3_resp03_finish_reasons(payload: &Value) -> Vec<String> {
-    let mut values = Vec::new();
-    for path in [
-        &["finish_reason"][..],
-        &["finishReason"][..],
-        &["stop_reason"][..],
-        &["stopReason"][..],
-        &["response", "finish_reason"][..],
-        &["response", "finishReason"][..],
-        &["response", "stop_reason"][..],
-        &["response", "stopReason"][..],
-        &["choices", "0", "finish_reason"][..],
-        &["candidates", "0", "finishReason"][..],
-    ] {
-        if let Some(value) = v3_resp03_string_path(payload, path) {
-            values.push(value);
-        }
-    }
-    values
+    V3_RESP03_FINISH_REASON_PATHS
+        .iter()
+        .filter_map(|path| v3_resp03_string_path(payload, path))
+        .collect()
 }
 
 fn v3_resp03_string_path(value: &Value, path: &[&str]) -> Option<String> {
@@ -1747,15 +1752,12 @@ fn build_v3_responses_resp03_protocol_governance(
         .get("status")
         .and_then(Value::as_str)
         .ok_or(V3HubRelayResponseError::MissingStatus)?;
-    let status_terminality = match status {
-        "completed" | "incomplete" => V3HubResponseTerminality::Terminal,
-        "requires_action" | "in_progress" | "queued" => V3HubResponseTerminality::NonTerminal,
-        _ => {
-            return Err(V3HubRelayResponseError::UnsupportedStatus {
-                status: status.to_owned(),
-            });
-        }
-    };
+    let status_terminality = V3_RESPONSES_STATUS_TERMINALITY_TABLE
+        .iter()
+        .find_map(|&(key, terminality)| (key == status).then_some(terminality))
+        .ok_or_else(|| V3HubRelayResponseError::UnsupportedStatus {
+            status: status.to_owned(),
+        })?;
     Ok(V3Resp03ProtocolGovernance {
         status_terminality,
         tool_calls,
@@ -1895,6 +1897,13 @@ fn build_v3_gemini_resp03_protocol_governance(
     })
 }
 
+const V3_RELAY_TOOL_KIND_PREFIX_TABLE: &[(&str, V3HubRelayToolKind)] = &[
+    ("mcp.", V3HubRelayToolKind::Mcp),
+    ("mcp__", V3HubRelayToolKind::Mcp),
+    ("native.", V3HubRelayToolKind::Native),
+    ("native__", V3HubRelayToolKind::Native),
+];
+
 pub(crate) fn classify_v3_hub_relay_tool_kind(raw_kind: &str, name: &str) -> V3HubRelayToolKind {
     if name == "apply_patch" {
         return V3HubRelayToolKind::ApplyPatch;
@@ -1902,13 +1911,10 @@ pub(crate) fn classify_v3_hub_relay_tool_kind(raw_kind: &str, name: &str) -> V3H
     if raw_kind == "custom_tool_call" {
         return V3HubRelayToolKind::Custom;
     }
-    if name.strip_prefix("mcp.").is_some() || name.strip_prefix("mcp__").is_some() {
-        return V3HubRelayToolKind::Mcp;
-    }
-    if name.strip_prefix("native.").is_some() || name.strip_prefix("native__").is_some() {
-        return V3HubRelayToolKind::Native;
-    }
-    V3HubRelayToolKind::Function
+    V3_RELAY_TOOL_KIND_PREFIX_TABLE
+        .iter()
+        .find_map(|&(prefix, kind)| name.starts_with(prefix).then_some(kind))
+        .unwrap_or(V3HubRelayToolKind::Function)
 }
 
 fn resp03_payload_contains(value: &Value, predicate: &impl Fn(&str, &Value) -> bool) -> bool {

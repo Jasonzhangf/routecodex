@@ -47,6 +47,12 @@ pub enum V3RelayCoreError {
     StaticRegistry(String),
     EndpointPath(String),
     Target(String),
+    Request(super::V3HubRelayRequestError),
+    ClientInboundCanonical(String),
+    ProviderWireEncoding(String),
+    ProviderHealth(String),
+    ExecutionControl(String),
+    ProviderResponseEventCodec(String),
     ResponseGovernance(super::V3HubRelayResponseError),
     ExecutionControlResponse(String),
 }
@@ -57,6 +63,20 @@ impl fmt::Display for V3RelayCoreError {
             V3RelayCoreError::StaticRegistry(message) => write!(f, "static registry: {message}"),
             V3RelayCoreError::EndpointPath(message) => write!(f, "endpoint path: {message}"),
             V3RelayCoreError::Target(message) => write!(f, "target: {message}"),
+            V3RelayCoreError::Request(error) => error.fmt(f),
+            V3RelayCoreError::ClientInboundCanonical(message) => {
+                write!(f, "client inbound canonical: {message}")
+            }
+            V3RelayCoreError::ProviderWireEncoding(message) => {
+                write!(f, "provider wire encoding: {message}")
+            }
+            V3RelayCoreError::ProviderHealth(message) => write!(f, "provider health: {message}"),
+            V3RelayCoreError::ExecutionControl(message) => {
+                write!(f, "execution control: {message}")
+            }
+            V3RelayCoreError::ProviderResponseEventCodec(message) => {
+                write!(f, "provider response event codec: {message}")
+            }
             V3RelayCoreError::ResponseGovernance(error) => error.fmt(f),
             V3RelayCoreError::ExecutionControlResponse(message) => {
                 write!(f, "execution control response: {message}")
@@ -1494,6 +1514,350 @@ pub(crate) fn relay_request_execution_control(
                 ))
             }),
     }
+}
+
+pub(crate) struct V3RelaySseProviderOutcome {
+    pub(crate) response_control: V3RuntimeStreamObservation,
+    pub(crate) provider_health: crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+    pub(crate) failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope,
+    pub(crate) provider_id: String,
+    pub(crate) interface_id: String,
+    pub(crate) auth_alias: String,
+    pub(crate) model_id: String,
+    pub(crate) recorded: bool,
+}
+
+impl V3RelaySseProviderOutcome {
+    pub(crate) fn from_parts(
+        provider_health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        failure_session_scope: &routecodex_v3_error::V3ProviderFailureSessionScope,
+        provider_id: String,
+        interface_id: String,
+        auth_alias: String,
+        model_id: String,
+        recorded: bool,
+    ) -> Self {
+        Self {
+            response_control: V3RuntimeStreamObservation::default(),
+            provider_health: provider_health.clone(),
+            failure_session_scope: failure_session_scope.clone(),
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            recorded,
+        }
+    }
+
+    pub(crate) async fn record_failure(&mut self, reason: &str) -> Result<(), String> {
+        if self.recorded || self.response_control.has_response_governance_failure()? {
+            return Ok(());
+        }
+        let (_, source) = crate::operation_runner::run_v3_err01_source_raised_operator(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_stream",
+            reason,
+            crate::operation_runner::V3Err01SourceInput::Plain,
+        )
+        .map_err(|error| error.to_string())?;
+        self.provider_health
+            .record_post_commit_provider_stream_failure_from_source_for_interface(
+                &self.failure_session_scope,
+                &self.provider_id,
+                &self.interface_id,
+                Some(&self.auth_alias),
+                Some(&self.model_id),
+                &source,
+            )?;
+        self.recorded = true;
+        Ok(())
+    }
+}
+
+/// Pure lookup table mapping a Relay ProviderCompat error classification into
+/// its typed Err01 source.
+pub(crate) fn classify_v3_relay_provider_compat_error(
+    error: &super::V3ProviderCompatError,
+    fallback_error_code: &'static str,
+) -> Result<
+    routecodex_v3_error::V3Error01SourceRaised,
+    crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+> {
+    match error.classification() {
+        super::V3ProviderCompatErrorClassification::PayloadBoundaryViolation => {
+            super::provider_compat_boundary_source("ProviderRespCompat02ProviderCompat", error)
+        }
+        super::V3ProviderCompatErrorClassification::RequestPayloadInvalid => {
+            super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", error)
+        }
+        super::V3ProviderCompatErrorClassification::Other => {
+            crate::shared_parts::direct_plain_error(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3HubRuntime",
+                fallback_error_code,
+                error.to_string(),
+            )
+        }
+    }
+}
+
+/// Unified Relay JSON response projection pipeline (`RespInbound01 -> RespInbound02
+/// -> RespChatProcess03Governed -> refill round -> client protocol projection`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn project_v3_relay_json_response_via_graph<E, FNorm, FProj>(
+    entry_protocol: V3HubEntryProtocol,
+    provider_value: Value,
+    provider_protocol: V3HubProviderWireProtocol,
+    transport_intent: crate::V3HubTransportIntent,
+    trace: &mut Vec<&'static str>,
+    compatibility_profile: Option<&str>,
+    response_profile: super::V3HubRelayResponseHookProfile,
+    refill: Option<&mut super::relay_runtime_core::V3RelayRefillCarrier>,
+    normalize_resp02: FNorm,
+    project_client_payload: FProj,
+    map_compat: fn(super::V3ProviderCompatError) -> E,
+    map_target: fn(String) -> E,
+) -> Result<Value, E>
+where
+    E: std::fmt::Display + Send + 'static + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
+    FNorm: FnOnce(
+            super::ProviderRespCompat02ProviderCompat,
+        ) -> Result<(super::V3HubRespInbound02Normalized, bool), E>
+        + Send
+        + 'static,
+    FProj: FnOnce(Value, Option<String>, bool) -> Result<Value, E> + Send + 'static,
+{
+    let resp01 = super::build_v3_provider_resp_inbound_01_raw_with_compat_profile(
+        provider_value,
+        super::V3ProviderRespInbound01RawContext::new(
+            entry_protocol,
+            provider_protocol,
+            super::V3HubExecutionMode::Relay,
+            super::V3HubInvocationSource::Client,
+            transport_intent,
+        )
+        .with_restore_plan(
+            refill
+                .as_ref()
+                .and_then(|carrier| carrier.restore_plan.clone()),
+        )
+        .with_compatibility_profile(compatibility_profile),
+    );
+    trace.push("V3ProviderRespInbound01Raw");
+    let hooks = super::compile_v3_hub_relay_response_hooks();
+    let (accumulated_items, accumulated_usage) = match refill.as_ref() {
+        Some(r) => (
+            Some(r.accumulated_items.clone()),
+            r.accumulated_usage.clone(),
+        ),
+        None => (None, None),
+    };
+    let has_refill = refill.is_some();
+    let shared_facts = std::sync::Arc::new(std::sync::Mutex::new((
+        false,
+        None::<String>,
+        false,
+        None::<super::relay_runtime_core::V3RelayChatProcessRound>,
+    )));
+    let facts_norm = std::sync::Arc::clone(&shared_facts);
+    let facts_gov = std::sync::Arc::clone(&shared_facts);
+    let facts_proj = std::sync::Arc::clone(&shared_facts);
+
+    let result = super::relay_runtime_core::run_v3_relay_response_json_graph(
+        if transport_intent == crate::V3HubTransportIntent::Sse {
+            super::relay_runtime_core::V3RelayResponseGraphInput::RawForSse(resp01)
+        } else {
+            super::relay_runtime_core::V3RelayResponseGraphInput::Raw(resp01)
+        },
+        trace,
+        move |compat| {
+            let (resp02, has_source_summary) = normalize_resp02(compat)?;
+            if let Ok(mut f) = facts_norm.lock() {
+                f.0 = has_source_summary;
+            }
+            Ok(resp02)
+        },
+        move |resp02| {
+            let resp03 = hooks
+                .govern(resp02, &response_profile)
+                .map_err(E::from)?
+                .into_governed();
+            let source_terminal_reason = resp03.previous.source_terminal_reason.clone();
+            let source_terminal_completed = resp03.previous.source_terminal_completed;
+            let round = if has_refill {
+                let has_source_summary = facts_gov.lock().map(|f| f.0).unwrap_or(false);
+                Some(
+                    super::relay_runtime_core::build_v3_relay_chat_process_round(
+                        &resp03,
+                        has_source_summary,
+                        source_terminal_completed,
+                    ),
+                )
+            } else {
+                None
+            };
+            if let Ok(mut f) = facts_gov.lock() {
+                f.1 = source_terminal_reason;
+                f.2 = source_terminal_completed;
+                f.3 = round;
+            }
+            Ok(resp03)
+        },
+        move |mut payload| {
+            if let Some(accumulated_items) = accumulated_items.as_deref() {
+                super::resp_chat_process_03_governed::apply_v3_chat_process_refill_accumulation(
+                    &mut payload,
+                    accumulated_items,
+                    accumulated_usage.as_ref(),
+                );
+            }
+            let (source_terminal_reason, source_terminal_completed) = facts_proj
+                .lock()
+                .map(|f| (f.1.clone(), f.2))
+                .unwrap_or((None, false));
+            project_client_payload(payload, source_terminal_reason, source_terminal_completed)
+        },
+        Ok,
+        map_compat,
+        map_target,
+    )?;
+    if let (Some(refill), Some(round)) = (
+        refill,
+        shared_facts.lock().ok().and_then(|mut f| f.3.take()),
+    ) {
+        refill.round = Some(round);
+    }
+    Ok(result)
+}
+
+/// Shared Relay SSE decoder + unfold loop for protocol SSE projections
+/// (OpenAI Chat, Gemini, etc.). Owns `SseIncrementalDecoder`, EOF terminal
+/// verification, `ClientDisconnect` observation, and `V3RelaySseProviderOutcome`
+/// failure recording in one place.
+pub(crate) fn drive_v3_relay_sse_stream<S, FFrames, FEof>(
+    provider: routecodex_v3_provider_responses::V3ProviderSseStream,
+    provider_outcome: V3RelaySseProviderOutcome,
+    missing_terminal_error: &'static str,
+    user_state: S,
+    on_frames: FFrames,
+    on_eof_after_terminal: FEof,
+) -> super::V3RelayProjectedSseStream
+where
+    S: Send + 'static,
+    FFrames: FnMut(
+            &mut S,
+            &V3RelaySseProviderOutcome,
+            &mut std::collections::VecDeque<Result<Vec<u8>, String>>,
+            &mut bool,
+            Vec<routecodex_v3_sse::SseTransportIn03ValidatedFrameStream>,
+        ) -> Result<(), String>
+        + Send
+        + 'static,
+    FEof: FnMut(&mut S, &mut std::collections::VecDeque<Result<Vec<u8>, String>>) + Send + 'static,
+{
+    use futures_util::StreamExt;
+    struct DriverState<S, FFrames, FEof> {
+        provider: routecodex_v3_provider_responses::V3ProviderSseStream,
+        decoder: SseIncrementalDecoder,
+        pending: std::collections::VecDeque<Result<Vec<u8>, String>>,
+        terminal: bool,
+        done: bool,
+        provider_outcome: V3RelaySseProviderOutcome,
+        missing_terminal_error: &'static str,
+        user_state: S,
+        on_frames: FFrames,
+        on_eof_after_terminal: FEof,
+    }
+    let state = DriverState {
+        provider,
+        decoder: SseIncrementalDecoder::new(SseTransportLimits::default()),
+        pending: std::collections::VecDeque::new(),
+        terminal: false,
+        done: false,
+        provider_outcome,
+        missing_terminal_error,
+        user_state,
+        on_frames,
+        on_eof_after_terminal,
+    };
+    Box::pin(futures_util::stream::unfold(state, |mut state| async move {
+        loop {
+            if let Some(item) = state.pending.pop_front() {
+                return Some((item, state));
+            }
+            if state.done {
+                return None;
+            }
+            let Some(chunk) = state.provider.next().await else {
+                state.done = true;
+                let decoder = std::mem::replace(
+                    &mut state.decoder,
+                    SseIncrementalDecoder::new(SseTransportLimits::default()),
+                );
+                if let Err(error) = decoder.finish() {
+                    let error = error.to_string();
+                    let result = state
+                        .provider_outcome
+                        .record_failure(&error)
+                        .await
+                        .map(|()| error)
+                        .and_then(Err);
+                    return Some((result, state));
+                }
+                if !state.terminal {
+                    let error = state.missing_terminal_error.to_string();
+                    let result = state
+                        .provider_outcome
+                        .record_failure(&error)
+                        .await
+                        .map(|()| error)
+                        .and_then(Err);
+                    return Some((result, state));
+                }
+                (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
+                return state.pending.pop_front().map(|item| (item, state));
+            };
+            let result = match chunk {
+                Err(error @ routecodex_v3_provider_responses::V3ProviderError::ClientDisconnect { .. }) => {
+                    if let Err(observation_error) = state
+                        .provider_outcome
+                        .response_control
+                        .record_client_disconnect()
+                    {
+                        state.done = true;
+                        return Some((Err(observation_error), state));
+                    }
+                    state.done = true;
+                    return Some((Err(error.to_string()), state));
+                }
+                Err(error) => Err(error.to_string()),
+                Ok(chunk) => {
+                    let raw = build_v3_sse_transport_in_01_raw_chunk(&chunk);
+                    state.decoder.push(raw).map_err(|error| error.to_string())
+                }
+            }
+            .and_then(|frames| {
+                (state.on_frames)(
+                    &mut state.user_state,
+                    &state.provider_outcome,
+                    &mut state.pending,
+                    &mut state.terminal,
+                    frames,
+                )
+            });
+            if let Err(error) = result {
+                state.done = true;
+                let result = state
+                    .provider_outcome
+                    .record_failure(&error)
+                    .await
+                    .map(|()| error)
+                    .and_then(Err);
+                return Some((result, state));
+            }
+        }
+    }))
 }
 
 #[cfg(test)]

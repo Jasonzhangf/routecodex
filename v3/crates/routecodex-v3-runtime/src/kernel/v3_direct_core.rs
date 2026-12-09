@@ -969,14 +969,7 @@ where
                 &hook_registry,
             );
         };
-        if active_episode.as_ref().map(|episode| &episode.selection)
-            != selected.active_selection.as_ref()
-        {
-            active_episode = selected
-                .active_selection
-                .clone()
-                .map(V3ActiveKeyEpisode::new);
-        }
+        crate::hub_v1::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
         trace.push("V3Target10ConcreteProviderSelected");
         if let Some(sink) = route_selection_event_sink.as_ref() {
             let transport_label = if C::body(&standardized)
@@ -1510,88 +1503,42 @@ where
                     })
             })
             .flatten();
-        if !request_is_compaction
-            && provider_health.provider_blocked_until_compact(
-                &direct_failure_session_scope,
-                &selected.candidate.provider_id,
-            )
-        {
-            failed_candidates.exclude_candidate(
-                &selected,
-                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-            );
-            continue;
-        }
-        match crate::provider_failure_runtime_policy::prepare_selected_dispatch(
-            C::policy_target(&policy),
-            expanded.as_ref(),
-            active_keys.as_deref(),
-            active_episode.as_mut(),
-            &request_execution_control,
-            &provider_health,
-            &direct_failure_session_scope,
-            &mut failed_candidates,
-            now_epoch_ms.saturating_add(active_dispatch_clock.elapsed().as_millis() as u64),
-            transport.is_offline(),
-        ) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(error) => {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3ProviderHealthStateMutated", error),
-                    None,
-                    trace,
-                    &crate::hooks::register_responses_direct_hooks(),
-                )
-            }
-        }
-        runtime_timing.start_external_nonfatal(C::request_id(&standardized), "direct_send");
-        use crate::provider_failure_runtime_policy::account_rotation;
-        let (transport_request, rotation_started) = account_rotation::bind_dispatch(
-            transport_request,
-            C::policy_target(&policy),
-            active_keys.as_ref(),
-            &request_execution_control,
-        );
-        let mut transport_result = tokio::time::timeout(
+        let attempt_timeout =
             crate::kernel::default_transport::responses_direct_transport_send_timeout(
                 manifest,
                 &C::policy_target(&policy).candidate.provider_id,
                 transport_request.stream_intent(),
-            ),
-            crate::attempt_recovery::send_with_recovery(
+            );
+        let (transport_result, dispatched) = match failed_candidates
+            .prepare_and_dispatch_provider_attempt(
                 transport,
-                transport_request,
                 manifest,
-                &selected.candidate,
+                C::request_id(&standardized),
+                "direct_send",
+                crate::kernel::default_transport::V3_DIRECT_TRANSPORT_HANG_REASON,
+                C::policy_target(&policy),
+                expanded.as_ref(),
+                active_keys.as_ref(),
+                active_episode.as_mut(),
+                &request_execution_control,
                 &provider_health,
                 &direct_failure_session_scope,
-                &request_execution_control,
-            ),
-        )
-        .await
-        .unwrap_or_else(|_elapsed| {
-            Err(V3ProviderError::Transport {
-                request_id: C::request_id(&standardized).to_string(),
-                provider_id: C::policy_target(&policy).candidate.provider_id.clone(),
-                reason: crate::kernel::default_transport::V3_DIRECT_TRANSPORT_HANG_REASON
-                    .to_string(),
-            })
-        });
-        match account_rotation::observe_dispatch_result(
-            &mut transport_result,
-            C::policy_target(&policy),
-            active_keys.as_deref(),
-            &request_execution_control,
-            rotation_started.as_deref(),
-            &mut failed_candidates,
-        ) {
-            Ok(true) => {}
-            Ok(false) => {
-                runtime_timing
-                    .finish_external_nonfatal(C::request_id(&standardized), "direct_send");
+                &runtime_timing,
+                now_epoch_ms.saturating_add(active_dispatch_clock.elapsed().as_millis() as u64),
+                !request_is_compaction,
+                attempt_timeout,
+                transport_request,
+            )
+            .await
+        {
+            Ok(crate::hub_v1::skeleton::unified_attempt::V3SharedDispatchOutcome::SkipCandidate) => {
                 continue;
             }
+            Ok(crate::hub_v1::skeleton::unified_attempt::V3SharedDispatchOutcome::Completed {
+                result,
+                dispatched,
+                ..
+            }) => (result, dispatched),
             Err(error) => {
                 return direct_runtime_helpers_stream::source_failure_output(
                     runtime_source("V3ProviderHealthStateMutated", error),
@@ -1600,8 +1547,7 @@ where
                     &crate::hooks::register_responses_direct_hooks(),
                 )
             }
-        }
-        let dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
+        };
         if dispatched {
             last_external_http = None;
             send_attempts = match attempt_budget.admit_transport_attempt() {
@@ -2266,16 +2212,11 @@ where
                 now_epoch_ms,
             );
         }
-        if let Err(error) = route_policy_pending
-            .as_ref()
-            .map(|pending| pending.commit::<String>())
-            .transpose()
-        {
-            eprintln!(
-                "[route-policy] non-fatal commit warning req={}: {error}",
-                C::request_id(&standardized)
-            );
-        }
+        crate::hub_v1::skeleton::unified_attempt::commit_route_policy_pending_nonfatal(
+            route_policy_pending.as_ref(),
+            C::request_id(&standardized),
+            "direct_complete",
+        );
         if C::ENTRY_PROTOCOL == "responses" {
             trace.push("V3DirectResp15ClientPayloadReady");
             trace.push("V3Resp15ClientPayload");

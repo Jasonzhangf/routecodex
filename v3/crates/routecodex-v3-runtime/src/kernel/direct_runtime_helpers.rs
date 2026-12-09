@@ -4,7 +4,7 @@ use super::direct_runtime_helpers_stream::{candidate_key, runtime_source};
 use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    direct_runtime_helpers_stream, BTreeMap, BTreeSet, V3ActiveKeyEpisode,
+    direct_runtime_helpers_stream, BTreeMap, V3ActiveKeyEpisode,
     V3Config05ManifestPublished, V3Error01SourceRaised, V3Error05ExecutionAction,
     V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
     V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
@@ -1383,62 +1383,21 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             );
         }
     }
-    let occurrence_observation = context
-        .expanded
-        .filter(|expanded| {
-            !expanded.active_pools.is_empty()
-                || !expanded.account_rotation_initial_aliases.is_empty()
-        })
-        .map(|expanded| {
-            crate::provider_failure_runtime_policy::observe_v3_target_successors(
-                expanded,
-                context.availability,
-                context.provider_health,
-                &failed_with_current,
-                context.failure_session_scope,
-                active_keys,
-                failure_now_ms,
-            )
-        });
-    let unified_alternative = if occurrence_observation.is_none() {
-        context.expanded.and_then(|expanded| {
-            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global(
-                &routecodex_v3_target::V3TargetInterpreter::default(),
-                expanded.clone(),
-                context.failure_session_scope,
-                context.availability,
-                context.provider_health,
-                &failed_with_current,
-                failure_now_ms,
-                0,
-                None,
-            )
-            .ok()
-        })
-    } else {
-        None
-    };
-    let (remaining, next_provider_key, retry_alternative) = if let Some(observed) =
-        occurrence_observation
-    {
-        let identities = observed
-            .iter()
-            .flat_map(|entry| entry.identities.iter())
-            .collect::<BTreeSet<_>>();
-        let rem = identities.len();
-        let next_key = identities.first().map(|identity| {
-            crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key_parts_for_interface(
-                &identity.provider_id, &identity.interface_id, Some(&identity.auth_alias), Some(&identity.model_id),
-            )
-        });
-        (rem, next_key, None)
-    } else {
-        let rem = usize::from(unified_alternative.is_some());
-        let next_key = unified_alternative
-            .as_ref()
-            .map(|alternative| candidate_key(&alternative.candidate));
-        (rem, next_key, unified_alternative)
-    };
+    let observed = crate::provider_failure_runtime_policy::observe_v3_failure_successor_candidates(
+        expanded,
+        context.availability,
+        context.provider_health,
+        &failed_with_current,
+        context.failure_session_scope,
+        active_keys,
+        failure_now_ms,
+        0,
+    );
+    let (remaining, next_provider_key, retry_alternative) = (
+        observed.remaining,
+        observed.next_provider_key,
+        observed.retry_alternative,
+    );
     let final_eligible = remaining == 0 && next_provider_key.is_none();
     let reason = (!source.message.trim().is_empty()).then_some(source.message.as_str());
     // Health changes are allowed only after the captured target proves that
@@ -1506,60 +1465,47 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     state
         .trace
         .extend(V3_ERROR_CHAIN_NODE_IDS.iter().take(5).copied());
-    if matches!(
-        decision.action,
-        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::ReevaluateTarget
-    ) {
-        state.trace.push("V3TargetLocalReselected");
-        let event = Some(build_v3_direct_provider_failure_observation(
-            selected,
-            observed_status,
-            &source,
-            &health_record,
+    let (trace_stage, action_label, event_next_key, retry_selected) = match decision.action {
+        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::ReevaluateTarget => (
+            "V3TargetLocalReselected",
             "switch_provider",
             next_provider_key,
-            Some(0),
-        ));
-        return Ok(V3DirectProviderFailurePolicyResult {
-            decision,
-            retry_selected: retry_alternative.map(Box::new),
-            event,
-            durability_diagnostic: None,
-        });
-    }
-    if matches!(
-        decision.action,
-        V3Error05ExecutionAction::WaitThenRetrySame { .. }
-    ) {
-        return Err(direct_policy_failure(
-            &source,
-            "V3Error05ExecutionDecision",
-            "retry_same is not a production provider failure action",
-        ));
-    }
-    if !matches!(decision.action, V3Error05ExecutionAction::ProjectTerminal) {
-        return Err(direct_policy_failure(
-            &source,
-            "V3Error05ExecutionDecision",
-            format!(
-                "provider failure produced invalid Error05 action {:?}",
-                decision.action
-            ),
-        ));
-    }
-    state.trace.push("V3Error06ClientProjected");
+            retry_alternative.map(Box::new),
+        ),
+        V3Error05ExecutionAction::ProjectTerminal => (
+            "V3Error06ClientProjected",
+            "terminal_default_floor_exhausted",
+            None,
+            None,
+        ),
+        V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
+            return Err(direct_policy_failure(
+                &source,
+                "V3Error05ExecutionDecision",
+                "retry_same is not a production provider failure action",
+            ));
+        }
+        other => {
+            return Err(direct_policy_failure(
+                &source,
+                "V3Error05ExecutionDecision",
+                format!("provider failure produced invalid Error05 action {other:?}"),
+            ));
+        }
+    };
+    state.trace.push(trace_stage);
     let event = Some(build_v3_direct_provider_failure_observation(
         selected,
         observed_status,
         &source,
         &health_record,
-        "terminal_default_floor_exhausted",
-        None,
+        action_label,
+        event_next_key,
         Some(0),
     ));
     Ok(V3DirectProviderFailurePolicyResult {
         decision,
-        retry_selected: None,
+        retry_selected,
         event,
         durability_diagnostic: None,
     })
