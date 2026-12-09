@@ -79,7 +79,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         match V3RequestExecutionControl::from_manifest(&state.manifest, &state.server.id) {
             Ok(control) => control,
             Err(error) => {
-                return error_output_response_for_server_with_project_path(
+                return error_output_response_for_server(
                     &state.server,
                     &path,
                     &request_id,
@@ -184,7 +184,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     ) {
             Ok(scope) => scope,
             Err(message) => {
-                return error_output_response_for_server_with_project_path(
+                return error_output_response_for_server(
                     &state.server,
                     &path,
                     &request_id,
@@ -208,7 +208,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         ) {
         Ok(scope) => scope,
         Err(message) => {
-            return error_output_response_for_server_with_project_path(
+            return error_output_response_for_server(
                 &state.server,
                 &path,
                 &request_id,
@@ -227,7 +227,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     let payload = match routecodex_v3_runtime::operation_runner::execute_v3_operation_runner_request_capture_client_json(payload) {
         Ok(captured) => captured,
         Err(error) => {
-            return error_output_response_for_server_with_project_path(
+            return error_output_response_for_server(
                 &state.server,
                 &path,
                 &request_id,
@@ -945,7 +945,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     } else if execution_mode == V3EntryProtocolExecutionMode::PendingNotImplemented {
         let pending_not_implemented = execution_mode.as_str();
         let Some(pending_owner) = pending_owner_symbol else {
-            return error_output_response_for_server_with_project_path(
+            return error_output_response_for_server(
                 &state.server,
                 &path,
                 &request_id,
@@ -989,7 +989,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &pending_owner,
         )
     } else {
-        error_output_response_for_server_with_project_path(
+        error_output_response_for_server(
             &state.server,
             &path,
             &request_id,

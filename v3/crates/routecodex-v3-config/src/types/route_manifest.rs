@@ -1,3 +1,5 @@
+use super::*;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3RouteGroupManifest {
     pub id: String,
@@ -70,21 +72,4 @@ pub struct V3RoutePoolTargetManifest {
     pub interface: Option<String>,
     pub priority: Option<i32>,
     pub weight: Option<u32>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_hub_v1_skeleton() -> String {
-    "hub_v1".to_string()
-}
-
-fn default_all_entry_protocols() -> Vec<String> {
-    vec![
-        "responses".to_string(),
-        "anthropic".to_string(),
-        "gemini".to_string(),
-        "openai_chat".to_string(),
-    ]
 }

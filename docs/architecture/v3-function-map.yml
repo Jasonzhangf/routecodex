@@ -715,7 +715,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
   - v3/crates/routecodex-v3-runtime/src/provider_error_policy_matching.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_configured.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err01_source_raised.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs
@@ -1148,7 +1148,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/nodes.rs
   - v3/crates/routecodex-v3-runtime/src/route_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_configured.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   resource_bindings:
   - v3.config.published_manifest
@@ -2843,7 +2843,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_extra_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_extra_tests.rs
@@ -3006,7 +3006,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_terminal_semantics.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_inline_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection_tests.rs
   - v3/crates/routecodex-v3-server/tests/namespace_cross_protocol_public.rs
@@ -3912,7 +3912,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/resp_chat_process_03_governed_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_sse_consumers.rs
@@ -4405,9 +4405,9 @@ features:
   - V3ProviderActionGate::record_failure_and_commit_terminal_projection
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_precool_hold.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
@@ -4960,10 +4960,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
   - v3/crates/routecodex-v3-runtime/tests/anthropic_relay_mixed_pool_failover_integration.rs
   - v3/crates/routecodex-v3-runtime/src/lib.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_precool_hold.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests/probe_recovery.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs
@@ -5090,7 +5090,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_sse_provider_outcome.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
@@ -5104,9 +5104,9 @@ features:
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests/cooldown_exhaustion.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_probe_lifecycle.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_precool_hold.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests/probe_recovery.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server.rs
   - v3/crates/routecodex-v3-server/tests/fa22072_recovery_isolation.rs
@@ -5183,7 +5183,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_configured.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   resource_bindings:
   - v3.response.provider_raw
@@ -5241,7 +5241,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime_sse.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_configured.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   - v3/crates/routecodex-v3-runtime/tests
   - docs/architecture
@@ -5710,7 +5710,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/responses_sse_tree.rs
   test_files:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/resp_chat_process_03_governed_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/openai_chat_sse_tree_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format_extra_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs
@@ -5755,7 +5755,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_sse_consumers.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/resp_chat_process_03_governed_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/openai_chat_sse_tree_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format_extra_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs
@@ -6647,7 +6647,7 @@ features:
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_tool_markup.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/resp_chat_process_03_governed_tests.rs
   - v3/crates/routecodex-v3-runtime/src/tool_markup/parser.rs
   - v3/crates/routecodex-v3-runtime/src/lib.rs
   - v3/crates/routecodex-v3-runtime/src/tool_markup/harvest.rs

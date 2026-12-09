@@ -1655,11 +1655,9 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
 }
 
 #[cfg(test)]
-#[path = "responses_relay_runtime_multi_interface_tests.rs"]
 mod responses_relay_runtime_multi_interface_tests;
 
 #[cfg(test)]
-#[path = "responses_relay_runtime_tests.rs"]
 mod responses_relay_runtime_tests;
 #[cfg(test)]
 #[path = "responses_relay_runtime_tests_extra.rs"]
@@ -1670,5 +1668,4 @@ mod responses_relay_runtime_tests_extra;
 mod responses_relay_runtime_failure_propagation_test;
 
 #[cfg(test)]
-#[path = "responses_relay_output_cap_tests.rs"]
 mod responses_relay_output_cap_tests;

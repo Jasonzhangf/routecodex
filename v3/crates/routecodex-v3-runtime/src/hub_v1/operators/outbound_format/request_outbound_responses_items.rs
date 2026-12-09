@@ -9,7 +9,6 @@ use super::super::request_outbound_tool_id::compact_tool_id;
 use super::V3OutboundTargetProtocol;
 
 #[cfg(test)]
-#[path = "signature_target_projection_tests.rs"]
 mod signature_target_projection_tests;
 
 pub(super) fn normalize_responses_content_part_for_role(

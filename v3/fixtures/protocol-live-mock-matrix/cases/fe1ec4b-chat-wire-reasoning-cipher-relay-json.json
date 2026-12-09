@@ -138,7 +138,7 @@
   },
   "source": {
     "files": [
-      "v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed_provider_tests.rs"
+      "v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/resp_chat_process_03_governed_tests/extracted_tests_tail.rs"
     ],
     "tests": [
       "v3/scripts/tests/v3-protocol-live-mock-matrix.mjs::--case fe1ec4b-chat-wire-reasoning-cipher-relay-json"

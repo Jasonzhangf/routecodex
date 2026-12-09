@@ -223,6 +223,7 @@ async fn http_boundary_sdk_fault_preserves_typed_source_cause_and_model_transpor
                     "/v1/responses",
                     "pre-request",
                     Err(fault),
+                    None,
                 );
                 commit_model_transport_outcome(&state, Some(connection), response)
             }

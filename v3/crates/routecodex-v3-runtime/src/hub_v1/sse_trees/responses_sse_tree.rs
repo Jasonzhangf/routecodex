@@ -1673,7 +1673,9 @@ fn u64_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<u64
 
 #[path = "responses_sse_tree_projection.rs"]
 mod responses_sse_tree_projection;
-pub use responses_sse_tree_projection::*;
+pub(crate) use responses_sse_tree_projection::{
+    project_v3_responses_sse_event_json, rewrite_v3_responses_sse_content,
+};
 
 #[cfg(test)]
 #[path = "responses_sse_tree_tests.rs"]

@@ -13,7 +13,7 @@
       "v3/crates/routecodex-v3-provider-responses/src/lib.rs",
       "v3/crates/routecodex-v3-provider-responses/src/transport.rs",
       "v3/crates/routecodex-v3-runtime/src/hooks.rs",
-      "v3/crates/routecodex-v3-runtime/src/hooks_tests.rs",
+      "v3/crates/routecodex-v3-runtime/src/hooks/tests.rs",
       "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs",
       "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs",
       "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_failures.rs",

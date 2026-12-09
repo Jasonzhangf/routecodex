@@ -1403,5 +1403,4 @@ pub(crate) fn responses_direct_error_hook(
 }
 
 #[cfg(test)]
-#[path = "hooks_tests.rs"]
 mod tests;

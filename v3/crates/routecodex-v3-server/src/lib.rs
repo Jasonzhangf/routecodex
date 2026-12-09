@@ -1504,6 +1504,7 @@ async fn virtual_router_status(
                 Some(403),
                 None,
             ),
+            None,
         );
     }
     match project_v3_virtual_router_status(
@@ -1534,6 +1535,7 @@ async fn virtual_router_status(
                 Some(500),
                 None,
             ),
+            None,
         ),
     }
 }
@@ -1556,6 +1558,7 @@ async fn virtual_router_dry_run(
                 Some(403),
                 None,
             ),
+            None,
         );
     }
     let payload = match read_json_payload(request).await {
@@ -1566,6 +1569,7 @@ async fn virtual_router_dry_run(
                 "/_routecodex/diagnostics/virtual-router/dry-run",
                 "pre-request",
                 *projected,
+                None,
             );
         }
     };
@@ -1599,6 +1603,7 @@ async fn virtual_router_dry_run(
                 Some(500),
                 None,
             ),
+            None,
         ),
     }
 }
@@ -1922,6 +1927,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                 },
                 format!("endpoint path {path} has no entry protocol binding"),
             ),
+            None,
         );
     };
     let entry_protocol = binding.entry_protocol.clone();
@@ -1939,6 +1945,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                 &path,
                 &request_id,
                 project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, message),
+                None,
             );
         }
     };
@@ -1963,6 +1970,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                     state.server.id
                 ),
             ),
+            None,
         );
     }
     let payload = match read_json_payload(request).await {
