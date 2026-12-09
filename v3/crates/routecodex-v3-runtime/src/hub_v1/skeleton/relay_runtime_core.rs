@@ -1192,6 +1192,60 @@ where
     C: V3RelayProtocolCodec,
     T: ResponsesTransport,
 {
+    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+        request_id,
+        format!("relay-{:?}-{request_id}", C::ENTRY_PROTOCOL),
+        refill.request_origin_kind,
+    )
+    .ok();
+    let result = Box::pin(execute_v3_relay_runtime_core_resident::<C, T>(
+        manifest,
+        server_id,
+        failure_session_scope,
+        request_id,
+        endpoint_path,
+        execution_mode,
+        payload,
+        transport,
+        provider_health,
+        provider_header_overrides,
+        allow_exhaustion_rescue_probe,
+        initial_handoff,
+        failure_events,
+        refill,
+    ))
+    .await;
+    if let Some(driver) = fsm_driver.as_mut() {
+        let reason = if result.is_ok() {
+            crate::operation_runner::V3RequestFinalizeReason::ClientCommit
+        } else {
+            crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal
+        };
+        let _ = driver.finalize(reason);
+    }
+    result
+}
+
+async fn execute_v3_relay_runtime_core_resident<C, T>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    failure_session_scope: V3ProviderFailureSessionScope,
+    request_id: &str,
+    endpoint_path: &str,
+    execution_mode: V3HubExecutionMode,
+    payload: Value,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    provider_header_overrides: Vec<V3ProviderRequestHeader>,
+    allow_exhaustion_rescue_probe: bool,
+    initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
+    refill: &mut V3RelayRefillCarrier,
+) -> Result<C::Output, V3RelayCoreError>
+where
+    C: V3RelayProtocolCodec,
+    T: ResponsesTransport,
+{
     compile_v3_hub_v1_static_registry()
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
     let mut trace = Vec::with_capacity(17);

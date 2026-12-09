@@ -123,6 +123,23 @@ pub use direct_state::{
     V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
     V3ResponsesProtocolExecutionPlanFailure, V3ResponsesProtocolRelayHandoff,
 };
+pub(crate) fn finalize_direct_runtime_output(
+    driver: &mut crate::operation_runner::V3RequestExecutionDriver,
+    output: V3ResponsesDirectRuntimeOutput,
+) -> V3ResponsesDirectRuntimeOutput {
+    let is_business_commit = output.error_chain.is_none()
+        && output.protocol_relay_handoff.is_none()
+        && output.terminal_disposition.is_none();
+    let reason = crate::operation_runner::derive_request_finalize_reason(
+        is_business_commit,
+        output.protocol_relay_handoff.is_some(),
+        output.terminal_disposition.as_ref(),
+        output.diagnostic_source.as_ref(),
+    );
+    let _ = driver.finalize(reason);
+    output
+}
+
 async fn execute_v3_responses_direct_runtime_kernel_core<T: ResponsesTransport + ?Sized>(
     state: V3ResponsesDirectRuntimeCoreState,
     manifest: &V3Config05ManifestPublished,
@@ -130,14 +147,25 @@ async fn execute_v3_responses_direct_runtime_kernel_core<T: ResponsesTransport +
     hook_registry: V3HookRegistry,
     transport: &T,
 ) -> V3ResponsesDirectRuntimeOutput {
-    execute_v3_responses_direct_runtime_kernel_core_resident(
+    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+        raw.request_id.clone(),
+        format!("responses-direct-{}", raw.request_id),
+        state.request_origin_kind,
+    )
+    .ok();
+    let output = Box::pin(execute_v3_responses_direct_runtime_kernel_core_resident(
         state,
         manifest,
         raw,
         hook_registry,
         transport,
-    )
-    .await
+    ))
+    .await;
+    if let Some(driver) = fsm_driver.as_mut() {
+        finalize_direct_runtime_output(driver, output)
+    } else {
+        output
+    }
 }
 
 async fn execute_v3_responses_direct_runtime_kernel_core_resident<
