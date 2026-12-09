@@ -531,18 +531,8 @@ impl V3ServerAggregateHandle {
                     );
                 }
                 Err(_) => {
-                    let error =
-                        "observability persistence preparation timed out; restart continues"
-                            .to_string();
-                    eprintln!(
-                        "[RouteCodexV3] observability persistence preparation warning (non-blocking): {error}"
-                    );
-                    observability_persist_failures.push(
-                        routecodex_v3_debug::V3CodexSamplePersistFailure {
-                            request_id: "runtime-exec-prepare".into(),
-                            file_name: "observability".into(),
-                            reason: error,
-                        },
+                    return Err(
+                        "runtime persistence preparation timed out; owner retained".to_string()
                     );
                 }
             }
