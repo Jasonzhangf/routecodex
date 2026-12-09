@@ -22,6 +22,14 @@ pub(crate) mod provider_request;
 pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod precompiled;
+mod request_fsm;
+pub use request_fsm::{
+    apply_request_execution_transition, attempt_cleanup_reason_for_finalize,
+    derive_request_finalize_reason, enabled_request_execution_operations,
+    evaluate_request_execution_transition, V3RequestExecutionDriver, V3RequestExecutionEnabledOp,
+    V3RequestExecutionOp, V3RequestExecutionOpContext, V3RequestExecutionState,
+    V3RequestExecutionTransitionPlan,
+};
 mod request_ingress;
 pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
 mod resolve_target;

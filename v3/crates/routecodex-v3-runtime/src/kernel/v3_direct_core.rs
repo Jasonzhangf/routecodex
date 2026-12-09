@@ -171,7 +171,13 @@ where
 {
     let request_key_catalog =
         crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog();
-    execute_v3_direct_runtime_kernel_core_resident::<C, T>(
+    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+        raw.request_id.clone(),
+        format!("direct-{:?}-{}", C::HUB_ENTRY_PROTOCOL, raw.request_id),
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+    )
+    .ok();
+    let output = Box::pin(execute_v3_direct_runtime_kernel_core_resident::<C, T>(
         control,
         manifest,
         raw,
@@ -183,8 +189,13 @@ where
         route_selection_event_sink,
         &request_key_catalog,
         active_keys,
-    )
-    .await
+    ))
+    .await;
+    if let Some(driver) = fsm_driver.as_mut() {
+        super::finalize_direct_runtime_output(driver, output)
+    } else {
+        output
+    }
 }
 
 async fn execute_v3_direct_runtime_kernel_core_resident<
