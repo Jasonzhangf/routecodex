@@ -1015,5 +1015,4 @@ pub(super) fn responses_tool_choice_as_anthropic_tool_choice(
 }
 
 #[cfg(test)]
-#[path = "responses_to_anthropic_tests.rs"]
 mod tests;
