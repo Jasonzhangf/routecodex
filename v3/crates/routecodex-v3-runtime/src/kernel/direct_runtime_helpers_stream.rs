@@ -1626,24 +1626,15 @@ pub(crate) fn operator_fault_output_with_observability_and_snapshots(
     provider_request_snapshot: Option<serde_json::Value>,
     provider_response_snapshot: Option<serde_json::Value>,
 ) -> V3ResponsesDirectRuntimeOutput {
-    V3ResponsesDirectRuntimeOutput {
+    build_direct_fault_output(
+        *fault.policy_failure,
+        fault.original_source.map(|s| *s),
+        V3ProviderTerminalDisposition::NoResponse,
+        node_trace,
         observability,
-        terminal_disposition: Some(V3ProviderTerminalDisposition::NoResponse),
-        diagnostic_source: Some(*fault.policy_failure),
-        diagnostic_cause: fault.original_source.map(|s| *s),
-        stream_observation: None,
         provider_request_snapshot,
         provider_response_snapshot,
-        client_payload: V3Resp15ClientPayload {
-            status: 599,
-            headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
-            body: V3ClientBody::Json(serde_json::Value::Null),
-        },
-        node_trace,
-        error_chain: None,
-        protocol_relay_handoff: None,
-        request_execution_control: None,
-    }
+    )
 }
 
 pub(crate) fn error_output_with_observability(
@@ -1687,48 +1678,16 @@ pub(crate) fn error_output_with_observability_and_snapshots(
                 )
             }
         };
-    let projected = match crate::operation_runner::run_v3_error_06_terminal_projection_operator(
-        decision_projection,
+    project_direct_decision_terminal_output(
         decision,
-    ) {
-        Ok(Some((_, projected))) => projected,
-        Ok(None) => {
-            return sdk_runtime_fault_output_with_observability_and_snapshots(
-                original_source.clone(),
-                sdk_fault_leaf_source(
-                    "V3Error06ClientProjected",
-                    "normal local terminal decision was not terminal",
-                ),
-                None,
-                node_trace,
-                observability,
-                provider_request_snapshot,
-                provider_response_snapshot,
-            )
-        }
-        Err(error) => {
-            return sdk_runtime_fault_output_with_observability_and_snapshots(
-                original_source,
-                sdk_fault_leaf_source("V3Error06ClientProjected", error),
-                None,
-                node_trace,
-                observability,
-                provider_request_snapshot,
-                provider_response_snapshot,
-            )
-        }
-    };
-    let mut output = projected_error_output_with_observability_and_snapshots(
-        projected,
+        decision_projection,
+        target_exhausted.then_some(V3ProviderTerminalDisposition::NoResponse),
+        "normal local terminal decision was not terminal",
         node_trace,
         observability,
         provider_request_snapshot,
         provider_response_snapshot,
-    );
-    if target_exhausted {
-        output.terminal_disposition = Some(V3ProviderTerminalDisposition::NoResponse);
-    }
-    output
+    )
 }
 
 pub(crate) fn policy_failure_output_with_observability(
@@ -1823,28 +1782,14 @@ pub(crate) fn provider_terminal_output(
     provider_request_snapshot: Option<serde_json::Value>,
     provider_response_snapshot: Option<serde_json::Value>,
 ) -> V3ResponsesDirectRuntimeOutput {
-    let decision_projection = match serde_json::to_value(&decision) {
-        Ok(projection) => projection,
-        Err(error) => {
-            return sdk_runtime_fault_output_with_observability_and_snapshots(
-                decision.exhaustion.local_action.classified.source,
-                sdk_fault_leaf_source("V3Error06ClientProjected", error),
-                witness,
-                node_trace,
-                observability,
-                provider_request_snapshot,
-                provider_response_snapshot,
-            )
-        }
-    };
     let disposition = match decision.clone().try_into_terminal() {
         Ok(terminal) => V3ErrorHandlingCenter::provider_terminal_disposition(terminal, witness),
         Err(_) => provider_terminal_disposition_for_sdk_fault(witness),
     };
-    provider_terminal_output_with_decision_projection(
+    project_serialized_direct_decision_terminal_output(
         decision,
-        decision_projection,
-        disposition,
+        Some(disposition),
+        "provider terminal decision was not terminal",
         node_trace,
         observability,
         provider_request_snapshot,
@@ -1852,10 +1797,72 @@ pub(crate) fn provider_terminal_output(
     )
 }
 
-fn provider_terminal_output_with_decision_projection(
+pub(crate) fn client_disconnect_terminal_output(
+    decision: V3Error05ExecutionDecision,
+    node_trace: Vec<&'static str>,
+    observability: Option<V3RuntimeObservability>,
+) -> V3ResponsesDirectRuntimeOutput {
+    project_serialized_direct_decision_terminal_output(
+        decision,
+        None,
+        "client disconnect decision was not terminal",
+        node_trace,
+        observability,
+        None,
+        None,
+    )
+}
+
+fn disposition_witness(disposition: Option<&V3ProviderTerminalDisposition>) -> Option<V3ExternalHttpWitness> {
+    match disposition {
+        Some(V3ProviderTerminalDisposition::ExternalHttp(w))
+        | Some(V3ProviderTerminalDisposition::ProjectExternalHttp(w)) => Some(w.clone()),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_serialized_direct_decision_terminal_output(
+    decision: V3Error05ExecutionDecision,
+    disposition: Option<V3ProviderTerminalDisposition>,
+    non_terminal_message: &str,
+    node_trace: Vec<&'static str>,
+    observability: Option<V3RuntimeObservability>,
+    provider_request_snapshot: Option<serde_json::Value>,
+    provider_response_snapshot: Option<serde_json::Value>,
+) -> V3ResponsesDirectRuntimeOutput {
+    let decision_projection = match serde_json::to_value(&decision) {
+        Ok(projection) => projection,
+        Err(error) => {
+            return sdk_runtime_fault_output_with_observability_and_snapshots(
+                decision.exhaustion.local_action.classified.source,
+                sdk_fault_leaf_source("V3Error06ClientProjected", error),
+                disposition_witness(disposition.as_ref()),
+                node_trace,
+                observability,
+                provider_request_snapshot,
+                provider_response_snapshot,
+            )
+        }
+    };
+    project_direct_decision_terminal_output(
+        decision,
+        decision_projection,
+        disposition,
+        non_terminal_message,
+        node_trace,
+        observability,
+        provider_request_snapshot,
+        provider_response_snapshot,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_direct_decision_terminal_output(
     decision: V3Error05ExecutionDecision,
     decision_projection: serde_json::Value,
-    disposition: V3ProviderTerminalDisposition,
+    disposition: Option<V3ProviderTerminalDisposition>,
+    non_terminal_message: &str,
     node_trace: Vec<&'static str>,
     observability: Option<V3RuntimeObservability>,
     provider_request_snapshot: Option<serde_json::Value>,
@@ -1874,20 +1881,15 @@ fn provider_terminal_output_with_decision_projection(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(disposition);
+            if let Some(disposition) = disposition {
+                output.terminal_disposition = Some(disposition);
+            }
             output
         }
         Ok(None) => sdk_runtime_fault_output_with_observability_and_snapshots(
-            original_source.clone(),
-            sdk_fault_leaf_source(
-                "V3Error06ClientProjected",
-                "provider terminal decision was not terminal",
-            ),
-            match disposition.clone() {
-                V3ProviderTerminalDisposition::ExternalHttp(witness) => Some(witness),
-                V3ProviderTerminalDisposition::ProjectExternalHttp(witness) => Some(witness),
-                V3ProviderTerminalDisposition::NoResponse => None,
-            },
+            original_source,
+            sdk_fault_leaf_source("V3Error06ClientProjected", non_terminal_message),
+            disposition_witness(disposition.as_ref()),
             node_trace,
             observability,
             provider_request_snapshot,
@@ -1896,87 +1898,7 @@ fn provider_terminal_output_with_decision_projection(
         Err(error) => sdk_runtime_fault_output_with_observability_and_snapshots(
             original_source,
             sdk_fault_leaf_source("V3Error06ClientProjected", error),
-            match disposition {
-                V3ProviderTerminalDisposition::ExternalHttp(witness) => Some(witness),
-                V3ProviderTerminalDisposition::ProjectExternalHttp(witness) => Some(witness),
-                V3ProviderTerminalDisposition::NoResponse => None,
-            },
-            node_trace,
-            observability,
-            provider_request_snapshot,
-            provider_response_snapshot,
-        ),
-    }
-}
-
-pub(crate) fn client_disconnect_terminal_output(
-    decision: V3Error05ExecutionDecision,
-    node_trace: Vec<&'static str>,
-    observability: Option<V3RuntimeObservability>,
-) -> V3ResponsesDirectRuntimeOutput {
-    let decision_projection = match serde_json::to_value(&decision) {
-        Ok(projection) => projection,
-        Err(error) => {
-            return sdk_runtime_fault_output_with_observability_and_snapshots(
-                decision.exhaustion.local_action.classified.source,
-                sdk_fault_leaf_source("V3Error06ClientProjected", error),
-                None,
-                node_trace,
-                observability,
-                None,
-                None,
-            )
-        }
-    };
-    client_disconnect_terminal_output_with_decision_projection(
-        decision,
-        decision_projection,
-        node_trace,
-        observability,
-        None,
-        None,
-    )
-}
-
-fn client_disconnect_terminal_output_with_decision_projection(
-    decision: V3Error05ExecutionDecision,
-    decision_projection: serde_json::Value,
-    node_trace: Vec<&'static str>,
-    observability: Option<V3RuntimeObservability>,
-    provider_request_snapshot: Option<serde_json::Value>,
-    provider_response_snapshot: Option<serde_json::Value>,
-) -> V3ResponsesDirectRuntimeOutput {
-    let original_source = decision.exhaustion.local_action.classified.source.clone();
-    match crate::operation_runner::run_v3_error_06_terminal_projection_operator(
-        decision_projection,
-        decision,
-    ) {
-        Ok(Some((_, projected))) => projected_error_output_with_observability_and_snapshots(
-            projected,
-            node_trace,
-            observability,
-            provider_request_snapshot,
-            provider_response_snapshot,
-        ),
-        Ok(None) => sdk_runtime_fault_output_with_observability_and_snapshots(
-            original_source.clone(),
-            crate::kernel::direct_runtime_helpers_stream::sdk_fault_leaf_source(
-                "V3Error06ClientProjected",
-                "client disconnect decision was not terminal",
-            ),
-            None,
-            node_trace,
-            observability,
-            provider_request_snapshot,
-            provider_response_snapshot,
-        ),
-        Err(error) => sdk_runtime_fault_output_with_observability_and_snapshots(
-            original_source,
-            crate::kernel::direct_runtime_helpers_stream::sdk_fault_leaf_source(
-                "V3Error06ClientProjected",
-                error,
-            ),
-            None,
+            disposition_witness(disposition.as_ref()),
             node_trace,
             observability,
             provider_request_snapshot,
@@ -1994,11 +1916,31 @@ fn sdk_runtime_fault_output_with_observability_and_snapshots(
     provider_request_snapshot: Option<serde_json::Value>,
     provider_response_snapshot: Option<serde_json::Value>,
 ) -> V3ResponsesDirectRuntimeOutput {
+    build_direct_fault_output(
+        sdk_fault,
+        Some(original_source),
+        provider_terminal_disposition_for_sdk_fault(witness),
+        node_trace,
+        observability,
+        provider_request_snapshot,
+        provider_response_snapshot,
+    )
+}
+
+fn build_direct_fault_output(
+    diagnostic_source: V3Error01SourceRaised,
+    diagnostic_cause: Option<V3Error01SourceRaised>,
+    terminal_disposition: V3ProviderTerminalDisposition,
+    node_trace: Vec<&'static str>,
+    observability: Option<V3RuntimeObservability>,
+    provider_request_snapshot: Option<serde_json::Value>,
+    provider_response_snapshot: Option<serde_json::Value>,
+) -> V3ResponsesDirectRuntimeOutput {
     V3ResponsesDirectRuntimeOutput {
         observability,
-        terminal_disposition: Some(provider_terminal_disposition_for_sdk_fault(witness)),
-        diagnostic_source: Some(sdk_fault),
-        diagnostic_cause: Some(original_source),
+        terminal_disposition: Some(terminal_disposition),
+        diagnostic_source: Some(diagnostic_source),
+        diagnostic_cause,
         stream_observation: None,
         provider_request_snapshot,
         provider_response_snapshot,
@@ -2316,10 +2258,11 @@ mod target_exhaustion_disposition_tests {
             V3ClientBody::Json(value) if value.is_null()
         ));
 
-        let output = provider_terminal_output_with_decision_projection(
+        let output = project_direct_decision_terminal_output(
             decision,
             serde_json::Value::Null,
-            V3ProviderTerminalDisposition::ExternalHttp(witness.clone()),
+            Some(V3ProviderTerminalDisposition::ExternalHttp(witness.clone())),
+            "provider terminal decision was not terminal",
             vec!["V3ProviderResp14Raw"],
             Some(observability.clone()),
             Some(request_snapshot.clone()),
@@ -2372,10 +2315,11 @@ mod target_exhaustion_disposition_tests {
             provider_status: None,
             ..Default::default()
         };
-        let no_response = provider_terminal_output_with_decision_projection(
+        let no_response = project_direct_decision_terminal_output(
             no_response_decision,
             serde_json::Value::Null,
-            V3ProviderTerminalDisposition::NoResponse,
+            Some(V3ProviderTerminalDisposition::NoResponse),
+            "provider terminal decision was not terminal",
             vec!["V3ProviderResp14Raw"],
             Some(no_response_observability.clone()),
             Some(request_snapshot.clone()),
@@ -2453,9 +2397,11 @@ mod target_exhaustion_disposition_tests {
     #[test]
     fn disconnect_sdk_fault_uses_no_response_and_preserves_existing_source() {
         let (source, decision) = client_disconnect_decision();
-        let output = client_disconnect_terminal_output_with_decision_projection(
+        let output = project_direct_decision_terminal_output(
             decision,
             serde_json::Value::Null,
+            None,
+            "client disconnect decision was not terminal",
             vec!["V3Transport13ResponsesHttpRequest"],
             None,
             None,

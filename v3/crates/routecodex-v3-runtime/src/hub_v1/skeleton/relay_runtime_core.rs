@@ -1976,14 +1976,7 @@ where
                 }
             }
         };
-        if active_episode.as_ref().map(|episode| &episode.selection)
-            != selected.active_selection.as_ref()
-        {
-            active_episode = selected
-                .active_selection
-                .clone()
-                .map(routecodex_v3_target::V3ActiveKeyEpisode::new);
-        }
+        super::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
         active_attempt_dispatched = false;
         if !matches!(
             failed_candidates
@@ -2221,85 +2214,42 @@ where
             .image_history
             .as_ref()
             .map(|history| history.capture_attempt(transport_request.body(), provider_wire_protocol));
-        if selected.route.estimated_history_turns.is_some()
-            && provider_health.provider_blocked_until_compact(
-                &failure_context.failure_session_scope,
-                &selected_target_provider_id,
-            )
-        {
-            failed_candidates.exclude_candidate(
-                &selected,
-                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-            );
-            continue;
-        }
-        if !crate::provider_failure_runtime_policy::prepare_selected_dispatch(
-            &selected,
-            Some(&retained_expanded),
-            active_keys.as_deref(),
-            active_episode.as_mut(),
-            &request_execution_control,
-            &provider_health,
-            &failure_session_scope,
-            &mut failed_candidates,
-            v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
-            transport.is_offline(),
-        )
-        .map_err(V3RelayCoreError::Target)?
-        {
-            continue;
-        }
-        runtime_timing.start_external_nonfatal(request_id, "relay_transport_send");
         let attempt_timeout = v3_relay_transport_send_timeout(
             manifest,
             &selected_target_provider_id,
             transport_request.stream_intent(),
         );
-        let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
-        use crate::provider_failure_runtime_policy::account_rotation;
-        let (transport_request, rotation_started) = account_rotation::bind_dispatch(
-            transport_request,
-            &selected,
-            active_keys.as_ref(),
-            &request_execution_control,
-        );
-        let mut transport_result = tokio::time::timeout_at(
-            attempt_deadline,
-            crate::attempt_recovery::send_with_recovery(
+        let (transport_result, dispatched, attempt_deadline) = match failed_candidates
+            .prepare_and_dispatch_provider_attempt(
                 transport,
-                transport_request,
                 manifest,
-                &selected.candidate,
+                request_id,
+                "relay_transport_send",
+                "provider response header timed out (suspected hang)",
+                &selected,
+                Some(&retained_expanded),
+                active_keys.as_ref(),
+                active_episode.as_mut(),
+                &request_execution_control,
                 &provider_health,
                 &failure_session_scope,
-                &request_execution_control,
-            ),
-        )
-        .await
-        .unwrap_or_else(|_elapsed| {
-            // provider 挂起（响应头等待超时）：归一化为 Transport 错误进入错误链
-            // （记录 provider failure + reselect 切 provider + 连续失败拉黑），
-            // 避免客户端无限重试命中同一挂起 provider。
-            Err(V3ProviderError::Transport {
-                request_id: request_id.to_string(),
-                provider_id: selected_target_provider_id.clone(),
-                reason: "provider response header timed out (suspected hang)".to_string(),
-            })
-        });
-        if !account_rotation::observe_dispatch_result(
-            &mut transport_result,
-            &selected,
-            active_keys.as_deref(),
-            &request_execution_control,
-            rotation_started.as_deref(),
-            &mut failed_candidates,
-        )
-        .map_err(V3RelayCoreError::Target)?
+                &runtime_timing,
+                v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
+                selected.route.estimated_history_turns.is_some(),
+                attempt_timeout,
+                transport_request,
+            )
+            .await
+            .map_err(V3RelayCoreError::Target)?
         {
-            runtime_timing.finish_external_nonfatal(request_id, "relay_transport_send");
-            continue;
-        }
-        active_attempt_dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
+            super::skeleton::unified_attempt::V3SharedDispatchOutcome::SkipCandidate => continue,
+            super::skeleton::unified_attempt::V3SharedDispatchOutcome::Completed {
+                result,
+                dispatched,
+                attempt_deadline,
+            } => (result, dispatched, attempt_deadline),
+        };
+        active_attempt_dispatched = dispatched;
         let transport_attempt = if active_attempt_dispatched {
             last_external_http = None;
             let admitted = attempt_budget.admit_transport_attempt().map_err(|error| {
@@ -2427,14 +2377,11 @@ where
                 observability.usage = $usage;
                 observability.timing =
                     runtime_timing.finish_runtime_nonfatal(request_id, $timing_stage);
-                if let Some(pending) = route_policy_pending.as_ref() {
-                    if let Err(error) = pending.commit::<String>() {
-                        eprintln!(
-                            "[route-policy] non-fatal commit warning req={request_id} stage={}: {error}",
-                            $timing_stage
-                        );
-                    }
-                }
+                super::skeleton::unified_attempt::commit_route_policy_pending_nonfatal(
+                    route_policy_pending.as_ref(),
+                    request_id,
+                    $timing_stage,
+                );
                 observability.provider_failure_events = std::mem::take(failure_events);
                 let snapshots = V3RelayProviderSnapshots {
                     provider_request: (crate::attempt_recovery::capture_snapshot_stage(
