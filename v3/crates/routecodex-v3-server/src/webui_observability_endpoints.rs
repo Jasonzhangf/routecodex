@@ -106,8 +106,32 @@ pub(crate) async fn remove_cooldown(
     if let Some(response) = loopback_guard(&state, "/_routecodex/health/cooldown-pool", remote) {
         return response;
     }
+    let parsed_kind =
+        routecodex_v3_runtime::V3CooldownEntryKind::parse(request.kind.as_str());
+    let release_ctx = routecodex_v3_runtime::V3CooldownOpContext {
+        kind: parsed_kind,
+        has_auth_alias: request.auth_alias.is_some(),
+        has_model_id: request.model_id.is_some(),
+        duration_ms: None,
+    };
+    let release_state = match parsed_kind {
+        Some(routecodex_v3_runtime::V3CooldownEntryKind::Session) => {
+            routecodex_v3_runtime::V3CooldownLifecycleState::SessionCooldown
+        }
+        Some(routecodex_v3_runtime::V3CooldownEntryKind::AuthKey) => {
+            routecodex_v3_runtime::V3CooldownLifecycleState::AuthKeyCooldown
+        }
+        Some(routecodex_v3_runtime::V3CooldownEntryKind::Probe) | None => {
+            routecodex_v3_runtime::V3CooldownLifecycleState::Blocked
+        }
+    };
     if request.provider_id.trim().is_empty()
-        || !matches!(request.kind.as_str(), "session" | "auth_key" | "probe")
+        || routecodex_v3_runtime::evaluate_cooldown_transition(
+            release_state,
+            routecodex_v3_runtime::V3CooldownOp::Release,
+            &release_ctx,
+        )
+        .is_err()
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -263,16 +287,34 @@ pub(crate) async fn probe_cooldown(
             .into_response();
     }
     if request.allow_paid_diagnostic {
-        let (Some(auth_alias), Some(model_id)) = (
-            request
-                .auth_alias
-                .as_deref()
-                .filter(|value| !value.trim().is_empty()),
-            request
-                .model_id
-                .as_deref()
-                .filter(|value| !value.trim().is_empty()),
-        ) else {
+        let auth_alias = request
+            .auth_alias
+            .as_deref()
+            .filter(|value| !value.trim().is_empty());
+        let model_id = request
+            .model_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty());
+        let diag_ctx = routecodex_v3_runtime::V3CooldownOpContext {
+            kind: Some(routecodex_v3_runtime::V3CooldownEntryKind::Probe),
+            has_auth_alias: auth_alias.is_some(),
+            has_model_id: model_id.is_some(),
+            duration_ms: None,
+        };
+        if let Err(reason) = routecodex_v3_runtime::evaluate_cooldown_transition(
+            routecodex_v3_runtime::V3CooldownLifecycleState::Blocked,
+            routecodex_v3_runtime::V3CooldownOp::PaidDiagnostic,
+            &diag_ctx,
+        ) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": reason,
+                })),
+            )
+                .into_response();
+        }
+        let (Some(auth_alias), Some(model_id)) = (auth_alias, model_id) else {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({

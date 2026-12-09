@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 mod active_keys;
 pub use active_keys::*;
+mod active_keys_fsm;
+pub use active_keys_fsm::*;
 mod affinity;
 pub use affinity::*;
 mod account_rotation;

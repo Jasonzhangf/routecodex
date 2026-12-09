@@ -1,5 +1,5 @@
 // Runtime cooldown pool panel and manual cooldown actions.
-import { api, badge, el, fmtMs, showStatus, timeText } from "../../core.js";
+import { api, badge, el, fmtMs, isOpEnabled, opReason, showStatus, timeText } from "../../core.js";
 import { handlers, setUsageNotice, state } from "./context.js";
 
 // ---------- cooldown panel ----------
@@ -187,13 +187,25 @@ export function cooldownRow(listener, entry, revivalRank = null) {
   const probeBtn = el("button", "btn cooldown-action", "Enable next trial");
   const diagnosticBtn = el("button", "btn cooldown-action", "Run paid diagnostic…");
   const releaseBtn = el("button", "btn cooldown-action cooldown-release", "Release");
-  if (kind === "session") {
+  const probeAllowed = isOpEnabled(entry, "enable_next_trial", kind !== "session");
+  if (!probeAllowed) {
     probeBtn.disabled = true;
-    probeBtn.title = "Recovery trials apply to provider cooldowns";
+    probeBtn.title = opReason(entry, "enable_next_trial") || "Recovery trials apply to provider cooldowns";
   }
-  if (kind === "session" || !authAlias || !modelId) {
+  const diagnosticAllowed = isOpEnabled(
+    entry,
+    "paid_diagnostic",
+    kind !== "session" && Boolean(authAlias && modelId),
+  );
+  if (!diagnosticAllowed) {
     diagnosticBtn.disabled = true;
-    diagnosticBtn.title = "Diagnostics require a provider, interface, key and model";
+    diagnosticBtn.title =
+      opReason(entry, "paid_diagnostic") || "Diagnostics require a provider, interface, key and model";
+  }
+  const releaseAllowed = isOpEnabled(entry, "release", true);
+  if (!releaseAllowed) {
+    releaseBtn.disabled = true;
+    releaseBtn.title = opReason(entry, "release") || "Release unavailable";
   }
   const buttons = [probeBtn, diagnosticBtn, releaseBtn];
   probeBtn.addEventListener("click", () => manualCooldownProbe(identity, buttons));

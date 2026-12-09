@@ -2,6 +2,13 @@ mod attempt_store;
 mod auth_types;
 mod defaults;
 mod entry_protocol_validation;
+pub mod lifecycle_fsm;
+pub use lifecycle_fsm::{
+    apply_lifecycle_transition, derive_managed_display_state, enabled_lifecycle_operations,
+    evaluate_lifecycle_transition, managed_run_state_label, parse_managed_run_state,
+    V3ManagedLifecycleEnabledOp, V3ManagedLifecycleOp, V3ManagedLifecycleOpContext,
+    V3ManagedLifecycleTransitionPlan, V3ManagedRunState,
+};
 mod memory_raw_capture;
 mod operation_runner_manifest;
 mod provider_config;
