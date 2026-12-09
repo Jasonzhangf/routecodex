@@ -64,19 +64,6 @@ impl V3ProviderFailureAction {
 pub fn build_v3_provider_failure_action_from_v3_error_02(
     classified: &V3Error02Classified,
 ) -> V3ProviderFailureAction {
-    if classified.source.source_kind != V3ErrorSourceKind::ProviderFailure {
-        return V3ProviderFailureAction {
-            class_code: classified.class.to_string(),
-            failure_fingerprint: None,
-            recovery: V3ProviderRecoveryKind::NotProviderHealth,
-            scope: V3ProviderHealthScope::None,
-            score_delta_milli: 0,
-            failure_threshold: 0,
-            cooldown_ms: 0,
-            long_probe_backoff: false,
-            advisory_probe: false,
-        };
-    }
     let status = classified
         .source
         .external_error
@@ -88,36 +75,50 @@ pub fn build_v3_provider_failure_action_from_v3_error_02(
         .as_ref()
         .and_then(|error| error.provider_http_status())
         == Some(403);
-    let failure_fingerprint = build_v3_provider_failure_identity_from_classified(classified);
-    // HTTP 403 requires a consecutive streak even when its body reports a
-    // permission error. Other confirmed account failures remain immediate.
-    if !is_http_403
-        && (matches!(status, Some(401..=403))
-            || is_irrecoverable_provider_failure_code(&classified.source.code))
-    {
-        let cooldown_ms = crate::V3_PROVIDER_HEALTH_COOLDOWN_MS;
-        return V3ProviderFailureAction {
+    let is_irrecoverable_code = is_irrecoverable_provider_failure_code(&classified.source.code);
+    let is_irrecoverable = !is_http_403 && (matches!(status, Some(401..=403)) || is_irrecoverable_code);
+
+    // Pure 2-level lookup table: (source_kind, is_irrecoverable, global_status_policy).
+    match (
+        classified.source.source_kind == V3ErrorSourceKind::ProviderFailure,
+        is_irrecoverable,
+    ) {
+        (false, _) => V3ProviderFailureAction {
+            class_code: classified.class.to_string(),
+            failure_fingerprint: None,
+            recovery: V3ProviderRecoveryKind::NotProviderHealth,
+            scope: V3ProviderHealthScope::None,
+            score_delta_milli: 0,
+            failure_threshold: 0,
+            cooldown_ms: 0,
+            long_probe_backoff: false,
+            advisory_probe: false,
+        },
+        (true, true) => V3ProviderFailureAction {
             class_code: classified.source.code.clone(),
-            failure_fingerprint,
+            failure_fingerprint: build_v3_provider_failure_identity_from_classified(classified),
             recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
             scope: V3ProviderHealthScope::GlobalProviderKey,
             score_delta_milli: -20,
             failure_threshold: 5,
-            cooldown_ms,
+            cooldown_ms: crate::V3_PROVIDER_HEALTH_COOLDOWN_MS,
             long_probe_backoff: true,
             advisory_probe: false,
-        };
-    }
-    let mut action = V3ProviderFailureAction::recoverable(&classified.source.code);
-    action.failure_fingerprint = failure_fingerprint;
-    if let Some(status) = status {
-        if let Some(policy) = build_v3_provider_global_failure_policy(status) {
-            action.failure_threshold = policy.failure_threshold;
-            action.cooldown_ms = policy.cooldown_ms;
-            action.long_probe_backoff = matches!(status, 503);
+        },
+        (true, false) => {
+            let mut action = V3ProviderFailureAction::recoverable(&classified.source.code);
+            action.failure_fingerprint =
+                build_v3_provider_failure_identity_from_classified(classified);
+            if let Some((status, policy)) =
+                status.and_then(|s| build_v3_provider_global_failure_policy(s).map(|p| (s, p)))
+            {
+                action.failure_threshold = policy.failure_threshold;
+                action.cooldown_ms = policy.cooldown_ms;
+                action.long_probe_backoff = matches!(status, 503);
+            }
+            action
         }
     }
-    action
 }
 
 pub(crate) fn is_irrecoverable_provider_failure_code(code: &str) -> bool {

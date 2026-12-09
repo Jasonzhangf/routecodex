@@ -110,45 +110,37 @@ pub async fn probe_v3_provider_global_target(
     probe_v3_provider_global_target_impl(target).await
 }
 
-/// Resolve the typed health action for the complete provider identity.
+/// Resolve the typed health action for the complete provider identity via a
+/// pure 2-level lookup table: (recovery_kind, global_status_policy, threshold_unset).
 /// Store owns consecutive observations and cooldown state.
 pub(crate) fn apply_v3_internal_provider_failure_policy(
     mut action: V3ProviderFailureAction,
-    source_stage: &str,
+    _source_stage: &str,
     status: u16,
-    code: &str,
+    _code: &str,
 ) -> V3ProviderFailureAction {
-    let _ = (source_stage, code);
-    if matches!(
-        action.recovery,
-        V3ProviderRecoveryKind::NotProviderHealth | V3ProviderRecoveryKind::HealthNeutralTransient
-    ) {
-        return action;
-    }
-    // 状态码阈值只作用在可恢复类：已注册的不可恢复账户/计费代码即使上游返回
-    // 503 等可恢复状态，也必须保持首次冷却。
-    if action.recovery != V3ProviderRecoveryKind::IrrecoverableGlobalCooldown {
-        if let Some(policy) = build_v3_provider_global_failure_policy(status) {
+    let global_policy = build_v3_provider_global_failure_policy(status);
+    match (action.recovery, global_policy, action.failure_threshold == 0) {
+        (
+            V3ProviderRecoveryKind::NotProviderHealth
+            | V3ProviderRecoveryKind::HealthNeutralTransient,
+            _,
+            _,
+        ) => {}
+        (V3ProviderRecoveryKind::RecoverableCounted, Some(policy), _) => {
             action.failure_threshold = policy.failure_threshold;
             action.cooldown_ms = policy.cooldown_ms;
             action.long_probe_backoff = matches!(status, 401 | 402 | 403 | 503);
             action.scope = V3ProviderHealthScope::GlobalProviderKey;
-            return action;
         }
-    }
-    if action.failure_threshold == 0 {
-        // Error owns the shared recoverable threshold; terminal policy stays
-        // declared in internal.toml.
-        let internal = routecodex_v3_config::internal::v3_internal_error_handling();
-        action.failure_threshold = match action.recovery {
-            V3ProviderRecoveryKind::IrrecoverableGlobalCooldown => {
-                internal.unrecoverable_failure_threshold
-            }
-            V3ProviderRecoveryKind::RecoverableCounted => {
-                routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD
-            }
-            _ => 0,
-        };
+        (V3ProviderRecoveryKind::IrrecoverableGlobalCooldown, _, true) => {
+            action.failure_threshold = routecodex_v3_config::internal::v3_internal_error_handling()
+                .unrecoverable_failure_threshold;
+        }
+        (V3ProviderRecoveryKind::RecoverableCounted, None, true) => {
+            action.failure_threshold = routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD;
+        }
+        (_, _, false) => {}
     }
     action
 }
@@ -1069,12 +1061,14 @@ fn active_selection_invalidation(
             });
             admitted_count == 1 || !has_available_alternative
         });
-    if !projection.available && !cooled_fallback_allowed {
-        Some(V3SelectionInvalidation::Unavailable)
-    } else if !keys.selection_current(selection) {
-        Some(V3SelectionInvalidation::OccurrenceChanged)
-    } else {
-        None
+    match (
+        projection.available,
+        cooled_fallback_allowed,
+        keys.selection_current(selection),
+    ) {
+        (false, false, _) => Some(V3SelectionInvalidation::Unavailable),
+        (_, _, false) => Some(V3SelectionInvalidation::OccurrenceChanged),
+        (_, _, true) => None,
     }
 }
 
@@ -2239,48 +2233,44 @@ pub(crate) fn provider_failure_policy_from_error_policy_directive(
     status: u16,
     recovery: V3ProviderRecoveryKind,
 ) -> Result<Option<V3ProviderFailurePolicy>, String> {
-    // Error owns recoverable thresholds; internal.toml owns account thresholds; typed class wins over status.
-    let internal = routecodex_v3_config::internal::v3_internal_error_handling();
-    let failure_threshold = if recovery == V3ProviderRecoveryKind::IrrecoverableGlobalCooldown {
-        internal.unrecoverable_failure_threshold
-    } else {
-        build_v3_provider_global_failure_policy(status)
+    let Some((scope, duration_ms, until_restart, step_threshold)) =
+        policy.path.iter().find_map(|step| match step {
+            V3ProviderDispositionStepManifest::Cooldown {
+                scope,
+                duration_ms,
+                until_restart,
+                failure_threshold,
+                ..
+            } => Some((*scope, *duration_ms, *until_restart, *failure_threshold)),
+            _ => None,
+        })
+    else {
+        return Ok(None);
+    };
+    let default_threshold = match recovery {
+        V3ProviderRecoveryKind::IrrecoverableGlobalCooldown => {
+            routecodex_v3_config::internal::v3_internal_error_handling()
+                .unrecoverable_failure_threshold
+        }
+        _ => build_v3_provider_global_failure_policy(status)
             .map(|policy| policy.failure_threshold)
-            .unwrap_or(routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD)
+            .unwrap_or(routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD),
     };
-    let Some(cooldown) = policy.path.iter().find_map(|step| match step {
-        V3ProviderDispositionStepManifest::Cooldown {
-            scope,
-            duration_ms,
-            until_restart,
-            failure_threshold: step_threshold,
-            ..
-        } => Some((*scope, *duration_ms, *until_restart, *step_threshold)),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
-    let (scope, duration_ms, until_restart, step_threshold) = cooldown;
-    let failure_threshold = step_threshold.unwrap_or(failure_threshold);
-    if !matches!(
-        scope,
-        V3ProviderErrorActionScope::AuthKey | V3ProviderErrorActionScope::ProviderModel
-    ) {
-        // Automatic health cooldown is owned by the exact provider+auth+model
-        // key-health path. Administrative provider-instance policies keep their
-        // declared scope rather than being silently widened.
-        return Ok(None);
+    match scope {
+        V3ProviderErrorActionScope::AuthKey | V3ProviderErrorActionScope::ProviderModel => {
+            Ok(Some(V3ProviderFailurePolicy {
+                failure_threshold: step_threshold.unwrap_or(default_threshold),
+                cooldown_ms: duration_ms.unwrap_or(1),
+                probe_interval_ms: 5_000,
+                max_probe_interval_ms: None,
+                long_probe_backoff: matches!(status, 401 | 402 | 403 | 503),
+                until_restart: until_restart.unwrap_or(false),
+                advisory_probe: false,
+                cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,
+            }))
+        }
+        _ => Ok(None),
     }
-    Ok(Some(V3ProviderFailurePolicy {
-        failure_threshold,
-        cooldown_ms: duration_ms.unwrap_or(1),
-        probe_interval_ms: 5_000,
-        max_probe_interval_ms: None,
-        long_probe_backoff: matches!(status, 401 | 402 | 403 | 503),
-        until_restart: until_restart.unwrap_or(false),
-        advisory_probe: false,
-        cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,
-    }))
 }
 
 fn build_v3_relay_provider_attempt_source(
