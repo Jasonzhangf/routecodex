@@ -116,8 +116,47 @@ pub(crate) struct V3AnthropicSseReducerState {
 impl V3AnthropicSseReducerState {
     pub(crate) fn apply_event(&mut self, event: &Value) -> Result<(), V3AnthropicSseTreeError> {
         let protocol = V3AnthropicSseProtocolMetadata::from_event(event)?;
-        if self.message_stop_seen && protocol.event_type != "ping" {
-            return Err(V3AnthropicSseTreeError::EventAfterMessageStop);
+        let current_phase = if self.message_stop_seen {
+            crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::Terminal {
+                kind: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed,
+            }
+        } else if self.message_start_seen {
+            crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::Streaming
+        } else {
+            crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart
+        };
+        let op = match protocol.event_type.as_str() {
+            "ping" => crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceivePing,
+            "message_start" => {
+                crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceiveStart
+            }
+            "message_stop" | "error" => {
+                crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal
+            }
+            _ => crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceiveDelta,
+        };
+        let observed_terminal = match protocol.event_type.as_str() {
+            "message_stop" => {
+                Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
+            }
+            "error" => Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Failed),
+            _ => None,
+        };
+        let fsm_ctx = crate::hub_v1::sse_terminal_fsm::V3UpstreamSseOpContext {
+            protocol: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseProtocol::Anthropic,
+            observed_terminal,
+        };
+        if crate::hub_v1::sse_terminal_fsm::evaluate_upstream_sse_transition(
+            current_phase,
+            op,
+            &fsm_ctx,
+        )
+        .is_err()
+        {
+            if self.message_stop_seen {
+                return Err(V3AnthropicSseTreeError::EventAfterMessageStop);
+            }
+            return Err(V3AnthropicSseTreeError::MessageStartRequired);
         }
         match protocol.event_type.as_str() {
             "ping" => Ok(()),
@@ -137,9 +176,6 @@ impl V3AnthropicSseReducerState {
             "content_block_stop" => self.apply_block_stop(&protocol),
             "message_delta" => self.apply_message_delta(event),
             "message_stop" => {
-                if !self.message_start_seen {
-                    return Err(V3AnthropicSseTreeError::MessageStartRequired);
-                }
                 for block in self.blocks.values_mut() {
                     if matches!(
                         block.kind,

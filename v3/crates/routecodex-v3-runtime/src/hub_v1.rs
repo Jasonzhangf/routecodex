@@ -65,6 +65,8 @@ mod responses_openai_codec;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_reasoning_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
+#[path = "hub_v1/sse_trees/sse_terminal_fsm.rs"]
+pub mod sse_terminal_fsm;
 #[path = "hub_v1/sse_trees/responses_sse_tree.rs"]
 mod responses_sse_tree;
 pub use responses_sse_tree::*;
