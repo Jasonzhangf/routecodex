@@ -9,6 +9,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 mod error_decision;
+mod error_pipeline_fsm;
+pub use error_pipeline_fsm::{
+    apply_error_pipeline_transition, enabled_error_pipeline_operations,
+    evaluate_error_pipeline_transition, V3ErrorPipelineDriver, V3ErrorPipelineEnabledOp,
+    V3ErrorPipelineOp, V3ErrorPipelineOpContext, V3ErrorPipelineSlice, V3ErrorPipelineState,
+    V3ErrorPipelineTransitionPlan,
+};
 pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{
