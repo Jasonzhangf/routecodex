@@ -2026,6 +2026,9 @@ where
             bind_direct_sse_stream_observation(&mut response_projection.stream_observation)
                 .record_source_summary_observed();
         }
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            let _ = driver.mark_committing();
+        }
         return V3ResponsesDirectRuntimeOutput {
             client_payload,
             terminal_disposition: None,
