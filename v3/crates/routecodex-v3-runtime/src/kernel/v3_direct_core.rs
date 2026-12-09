@@ -112,7 +112,7 @@ where
     .await
 }
 
-pub async fn execute_v3_direct_runtime_kernel_core_with_key_catalog<
+async fn execute_v3_direct_runtime_kernel_core_with_fsm<
     C,
     T: ResponsesTransport + ?Sized + 'static,
 >(
@@ -126,6 +126,7 @@ pub async fn execute_v3_direct_runtime_kernel_core_with_key_catalog<
     provider_failure_event_sink: Option<&V3RuntimeProviderFailureEventSink>,
     route_selection_event_sink: Option<&V3RuntimeRouteSelectionEventSink>,
     request_key_catalog: &crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog,
+    active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 ) -> V3ResponsesDirectRuntimeOutput
 where
     C: V3DirectProtocolCodec + Send + Sync + 'static,
@@ -150,7 +151,7 @@ where
         provider_failure_event_sink,
         route_selection_event_sink,
         request_key_catalog,
-        None,
+        active_keys,
         fsm_driver.as_mut(),
     ))
     .await;
@@ -159,6 +160,43 @@ where
     } else {
         output
     }
+}
+
+pub async fn execute_v3_direct_runtime_kernel_core_with_key_catalog<
+    C,
+    T: ResponsesTransport + ?Sized + 'static,
+>(
+    control: C::Control,
+    manifest: &V3Config05ManifestPublished,
+    raw: V3Server03HttpRequestRaw,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    now_epoch_ms: u64,
+    allow_exhaustion_rescue_probe: bool,
+    provider_failure_event_sink: Option<&V3RuntimeProviderFailureEventSink>,
+    route_selection_event_sink: Option<&V3RuntimeRouteSelectionEventSink>,
+    request_key_catalog: &crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog,
+) -> V3ResponsesDirectRuntimeOutput
+where
+    C: V3DirectProtocolCodec + Send + Sync + 'static,
+    C::Control: Send + Sync + 'static,
+    C::Standardized: Send + Sync + 'static,
+    C::Policy: Send + Sync + 'static,
+{
+    execute_v3_direct_runtime_kernel_core_with_fsm::<C, T>(
+        control,
+        manifest,
+        raw,
+        transport,
+        provider_health,
+        now_epoch_ms,
+        allow_exhaustion_rescue_probe,
+        provider_failure_event_sink,
+        route_selection_event_sink,
+        request_key_catalog,
+        None,
+    )
+    .await
 }
 
 pub async fn execute_v3_direct_runtime_kernel_core_with_active_keys<
@@ -183,13 +221,7 @@ where
 {
     let request_key_catalog =
         crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog();
-    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
-        raw.request_id.clone(),
-        format!("direct-{:?}-{}", C::HUB_ENTRY_PROTOCOL, raw.request_id),
-        crate::operation_runner::V3RequestOriginKind::ClientEntry,
-    )
-    .ok();
-    let output = Box::pin(execute_v3_direct_runtime_kernel_core_resident::<C, T>(
+    execute_v3_direct_runtime_kernel_core_with_fsm::<C, T>(
         control,
         manifest,
         raw,
@@ -201,14 +233,8 @@ where
         route_selection_event_sink,
         &request_key_catalog,
         active_keys,
-        fsm_driver.as_mut(),
-    ))
-    .await;
-    if let Some(driver) = fsm_driver.as_mut() {
-        super::finalize_direct_runtime_output(driver, output)
-    } else {
-        output
-    }
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -238,6 +264,115 @@ where
     let accumulator = V3RuntimeObservabilityAccumulator::start();
     let runtime_timing = accumulator.timing();
     let mut trace = vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"];
+    macro_rules! settle_direct_provider_failure {
+        (
+            $fsm_driver:expr,
+            $retry_selected:expr,
+            $last_external_http:expr,
+            $control:expr,
+            $manifest:expr,
+            $standardized:expr,
+            $policy:expr,
+            $trace:expr,
+            $provider_failure_events:expr,
+            $accumulator:expr,
+            $send_attempts:expr,
+            $decision:expr,
+            $retry_sel:expr,
+            $transport_label:expr,
+            $status_opt:expr,
+            $req_snap:expr,
+            $resp_snap:expr,
+            $strict_non_provider:expr
+        ) => {{
+            let directive = crate::operation_runner::resolve_request_error_step(
+                $fsm_driver,
+                &$decision.action,
+                $last_external_http.is_some(),
+            )
+            .unwrap_or_else(|_| {
+                if $strict_non_provider {
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                    }
+                } else {
+                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                    }
+                }
+            });
+            match directive {
+                crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
+                    preserve_retry_selection,
+                    ..
+                } => {
+                    $retry_selected = if preserve_retry_selection {
+                        $retry_sel.map(|selected| *selected)
+                    } else {
+                        None
+                    };
+                    continue;
+                }
+                crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+                    if $strict_non_provider =>
+                {
+                    return direct_runtime_helpers_stream::client_disconnect_terminal_output(
+                        $decision,
+                        $trace,
+                        None,
+                    );
+                }
+                crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider { .. }
+                    if $strict_non_provider =>
+                {
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        runtime_source(
+                            "V3Error05ExecutionDecision",
+                            "provider failure entered a non-provider Error05 lane",
+                        ),
+                        $last_external_http.clone(),
+                        $trace,
+                        &crate::hooks::register_responses_direct_hooks(),
+                    );
+                }
+                _ => {
+                    if let Err(release_error) = C::release_after_error(
+                        &$control,
+                        $manifest,
+                        C::server_id(&$standardized),
+                        &$standardized,
+                        C::request_id(&$standardized),
+                        &mut $trace,
+                    ) {
+                        return error_output(
+                            release_error,
+                            $trace,
+                            &crate::hooks::register_responses_direct_hooks(),
+                        );
+                    }
+                    let mut observability = build_v3_direct_runtime_observability(
+                        C::policy_target(&$policy),
+                        C::ENTRY_PROTOCOL,
+                        $transport_label,
+                        $status_opt,
+                        "failed",
+                        $provider_failure_events.clone(),
+                    );
+                    observability.attempts = Some(total_attempts(&$accumulator, $send_attempts));
+                    return direct_runtime_helpers_stream::provider_terminal_output(
+                        $decision,
+                        $last_external_http,
+                        $trace,
+                        Some(observability),
+                        Some($req_snap.value()),
+                        $resp_snap,
+                    );
+                }
+            }
+        }};
+    }
     // stage-3 丢弃记录要写「客户端原始值」，必须在 codec 标准化之前取句柄：
     // `standardized` 之后还会被 before-send prepare 改写。
     let client_original_body = std::sync::Arc::new(raw.body.clone());
@@ -1062,86 +1197,26 @@ where
                         total_attempts(&accumulator, send_attempts),
                     );
                 }
-                match crate::operation_runner::resolve_request_error_step(
+                settle_direct_provider_failure!(
                     fsm_driver.as_deref_mut(),
-                    &policy_result.decision.action,
-                    last_external_http.is_some(),
-                )
-                .unwrap_or(
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-                    },
-                ) {
-                    crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
-                        preserve_retry_selection,
-                        ..
-                    } => {
-                        retry_selected = if preserve_retry_selection {
-                            policy_result.retry_selected.map(|selected| *selected)
-                        } else {
-                            None
-                        };
-                        continue;
-                    }
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                        ..
-                    } => {
-                        if let Err(release_error) = C::release_after_error(
-                            &control,
-                            manifest,
-                            C::server_id(&standardized),
-                            &standardized,
-                            C::request_id(&standardized),
-                            &mut trace,
-                        ) {
-                            return error_output(
-                                release_error,
-                                trace,
-                                &crate::hooks::register_responses_direct_hooks(),
-                            );
-                        }
-                        let mut observability = build_v3_direct_runtime_observability(
-                            C::policy_target(&policy),
-                            C::ENTRY_PROTOCOL,
-                            "json",
-                            policy_result.event.as_ref().map(|event| event.status),
-                            "failed",
-                            provider_failure_events.clone(),
-                        );
-                        observability.attempts = Some(total_attempts(&accumulator, send_attempts));
-                        return direct_runtime_helpers_stream::provider_terminal_output(
-                            policy_result.decision,
-                            last_external_http,
-                            trace,
-                            Some(observability),
-                            Some(provider_request_snapshot.value()),
-                            provider_response_snapshot,
-                        );
-                    }
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
-                        ..
-                    } => {
-                        return direct_runtime_helpers_stream::client_disconnect_terminal_output(
-                            policy_result.decision,
-                            trace,
-                            None,
-                        );
-                    }
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                        ..
-                    } => {
-                        return direct_runtime_helpers_stream::source_failure_output(
-                            runtime_source(
-                                "V3Error05ExecutionDecision",
-                                "provider failure entered a non-provider Error05 lane",
-                            ),
-                            last_external_http.clone(),
-                            trace,
-                            &crate::hooks::register_responses_direct_hooks(),
-                        )
-                    }
-                }
+                    retry_selected,
+                    last_external_http,
+                    control,
+                    manifest,
+                    standardized,
+                    policy,
+                    trace,
+                    provider_failure_events,
+                    accumulator,
+                    send_attempts,
+                    policy_result.decision,
+                    policy_result.retry_selected,
+                    "json",
+                    policy_result.event.as_ref().map(|event| event.status),
+                    provider_request_snapshot,
+                    provider_response_snapshot,
+                    true
+                );
             }
         };
         trace.push("V3ProviderResp14Raw");
@@ -1314,66 +1389,26 @@ where
                     total_attempts(&accumulator, send_attempts),
                 );
             }
-            match crate::operation_runner::resolve_request_error_step(
+            settle_direct_provider_failure!(
                 fsm_driver.as_deref_mut(),
-                &policy_result.decision.action,
-                last_external_http.is_some(),
-            )
-            .unwrap_or(
-                crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                    cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                    finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-                },
-            ) {
-                crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
-                    preserve_retry_selection,
-                    ..
-                } => {
-                    retry_selected = if preserve_retry_selection {
-                        policy_result.retry_selected.map(|selected| *selected)
-                    } else {
-                        None
-                    };
-                    continue;
-                }
-                crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. }
-                | crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
-                | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                    ..
-                } => {
-                    if let Err(release_error) = C::release_after_error(
-                        &control,
-                        manifest,
-                        C::server_id(&standardized),
-                        &standardized,
-                        C::request_id(&standardized),
-                        &mut trace,
-                    ) {
-                        return error_output(
-                            release_error,
-                            trace,
-                            &crate::hooks::register_responses_direct_hooks(),
-                        );
-                    }
-                    let mut observability = build_v3_direct_runtime_observability(
-                        C::policy_target(&policy),
-                        C::ENTRY_PROTOCOL,
-                        "json",
-                        Some(provider_status),
-                        "failed",
-                        provider_failure_events.clone(),
-                    );
-                    observability.attempts = Some(total_attempts(&accumulator, send_attempts));
-                    return direct_runtime_helpers_stream::provider_terminal_output(
-                        policy_result.decision,
-                        last_external_http,
-                        trace,
-                        Some(observability),
-                        Some(provider_request_snapshot.value()),
-                        provider_response_snapshot,
-                    );
-                }
-            }
+                retry_selected,
+                last_external_http,
+                control,
+                manifest,
+                standardized,
+                policy,
+                trace,
+                provider_failure_events,
+                accumulator,
+                send_attempts,
+                policy_result.decision,
+                policy_result.retry_selected,
+                "json",
+                Some(provider_status),
+                provider_request_snapshot,
+                provider_response_snapshot,
+                false
+            );
         }
         let provider_status = provider_raw.status();
         let response_projection_context =
@@ -1490,70 +1525,26 @@ where
                         total_attempts(&accumulator, send_attempts),
                     );
                 }
-                match crate::operation_runner::resolve_request_error_step(
+                settle_direct_provider_failure!(
                     fsm_driver.as_deref_mut(),
-                    &policy_result.decision.action,
-                    last_external_http.is_some(),
-                )
-                .unwrap_or(
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-                    },
-                ) {
-                    crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
-                        preserve_retry_selection,
-                        ..
-                    } => {
-                        retry_selected = if preserve_retry_selection {
-                            policy_result.retry_selected.map(|selected| *selected)
-                        } else {
-                            None
-                        };
-                        continue;
-                    }
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                        ..
-                    }
-                    | crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
-                        ..
-                    }
-                    | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                        ..
-                    } => {
-                        if let Err(release_error) = C::release_after_error(
-                            &control,
-                            manifest,
-                            C::server_id(&standardized),
-                            &standardized,
-                            C::request_id(&standardized),
-                            &mut trace,
-                        ) {
-                            return error_output(
-                                release_error,
-                                trace,
-                                &crate::hooks::register_responses_direct_hooks(),
-                            );
-                        }
-                        let mut observability = build_v3_direct_runtime_observability(
-                            C::policy_target(&policy),
-                            C::ENTRY_PROTOCOL,
-                            "json",
-                            policy_result.event.as_ref().map(|event| event.status),
-                            "failed",
-                            provider_failure_events.clone(),
-                        );
-                        observability.attempts = Some(total_attempts(&accumulator, send_attempts));
-                        return direct_runtime_helpers_stream::provider_terminal_output(
-                            policy_result.decision,
-                            last_external_http,
-                            trace,
-                            Some(observability),
-                            Some(provider_request_snapshot.value()),
-                            provider_response_snapshot,
-                        );
-                    }
-                }
+                    retry_selected,
+                    last_external_http,
+                    control,
+                    manifest,
+                    standardized,
+                    policy,
+                    trace,
+                    provider_failure_events,
+                    accumulator,
+                    send_attempts,
+                    policy_result.decision,
+                    policy_result.retry_selected,
+                    "json",
+                    policy_result.event.as_ref().map(|event| event.status),
+                    provider_request_snapshot,
+                    provider_response_snapshot,
+                    false
+                );
             }
         };
         let attempt_body = std::mem::replace(
@@ -1724,72 +1715,26 @@ where
                                 total_attempts(&accumulator, send_attempts),
                             );
                         }
-                        let decision = policy_result.decision;
-                        match crate::operation_runner::resolve_request_error_step(
+                        settle_direct_provider_failure!(
                             fsm_driver.as_deref_mut(),
-                            &decision.action,
-                            last_external_http.is_some(),
-                        )
-                        .unwrap_or(
-                            crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                                cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                                finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-                            },
-                        ) {
-                            crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
-                                preserve_retry_selection,
-                                ..
-                            } => {
-                                retry_selected = if preserve_retry_selection {
-                                    policy_result.retry_selected.map(|selected| *selected)
-                                } else {
-                                    None
-                                };
-                                continue;
-                            }
-                            crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                                ..
-                            }
-                            | crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
-                                ..
-                            }
-                            | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                                ..
-                            } => {
-                                if let Err(release_error) = C::release_after_error(
-                                    &control,
-                                    manifest,
-                                    C::server_id(&standardized),
-                                    &standardized,
-                                    C::request_id(&standardized),
-                                    &mut trace,
-                                ) {
-                                    return error_output(
-                                        release_error,
-                                        trace,
-                                        &crate::hooks::register_responses_direct_hooks(),
-                                    );
-                                }
-                                let mut observability = build_v3_direct_runtime_observability(
-                                    C::policy_target(&policy),
-                                    C::ENTRY_PROTOCOL,
-                                    client_transport,
-                                    policy_result.event.as_ref().map(|event| event.status),
-                                    "failed",
-                provider_failure_events.clone(),
-                                );
-                                observability.attempts =
-                                    Some(total_attempts(&accumulator, send_attempts));
-                                return direct_runtime_helpers_stream::provider_terminal_output(
-                                    decision,
-                                    last_external_http,
-                                    trace,
-                                    Some(observability),
-                                    Some(provider_request_snapshot.value()),
-                                    provider_response_snapshot,
-                                );
-                            }
-                        }
+                            retry_selected,
+                            last_external_http,
+                            control,
+                            manifest,
+                            standardized,
+                            policy,
+                            trace,
+                            provider_failure_events,
+                            accumulator,
+                            send_attempts,
+                            policy_result.decision,
+                            policy_result.retry_selected,
+                            client_transport,
+                            policy_result.event.as_ref().map(|event| event.status),
+                            provider_request_snapshot,
+                            provider_response_snapshot,
+                            false
+                        );
                     }
                 };
                 let receipt = match &client_body {
