@@ -122,9 +122,6 @@ pub(crate) struct V3DirectProviderFailurePolicyResult {
         Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
     pub(crate) event: Option<V3RuntimeProviderFailureObservation>,
     pub(crate) durability_diagnostic: Option<V3RuntimeProviderFailureObservation>,
-    /// health-neutral 瞬态失败（SSE 流内/挂起）：重试与切换不经过任何
-    /// provider action gate / recovery witness 等待，立即执行。
-    pub(crate) retryable_transient: bool,
 }
 
 impl V3DirectProviderFailurePolicyResult {
@@ -438,7 +435,6 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
                 ..Default::default()
             }),
             durability_diagnostic: None,
-            retryable_transient: false,
         }
     }
 
@@ -1354,7 +1350,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             retry_selected: None,
             event: None,
             durability_diagnostic: None,
-            retryable_transient: false,
         });
     }
     let failure_now_ms = v3_direct_selection_now_ms(context.provider_health).map_err(|error| {
@@ -1625,10 +1620,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
             retry_selected: retry_alternative.map(Box::new),
             event,
             durability_diagnostic: None,
-            // Candidate-scoped request/provider compatibility failures are
-            // health-neutral and must reselect immediately without entering
-            // the provider action gate.
-            retryable_transient: is_health_neutral_failure,
         });
     }
     if matches!(
@@ -1666,7 +1657,6 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         retry_selected: None,
         event,
         durability_diagnostic: None,
-        retryable_transient: false,
     })
 }
 

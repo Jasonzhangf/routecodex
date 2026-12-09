@@ -14,6 +14,7 @@ pub mod operation_runner;
 pub mod projection_drop_log;
 pub mod protocol_tables;
 mod provider_action_gate;
+pub mod provider_action_gate_fsm;
 mod provider_error_policy_matching;
 mod provider_failure_global_probe;
 mod provider_failure_runtime_policy;

@@ -1213,6 +1213,7 @@ where
         initial_handoff,
         failure_events,
         refill,
+        fsm_driver.as_mut(),
     ))
     .await;
     if let Some(driver) = fsm_driver.as_mut() {
@@ -1226,6 +1227,7 @@ where
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_v3_relay_runtime_core_resident<C, T>(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
@@ -1241,6 +1243,7 @@ async fn execute_v3_relay_runtime_core_resident<C, T>(
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
     failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
     refill: &mut V3RelayRefillCarrier,
+    mut fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
 ) -> Result<C::Output, V3RelayCoreError>
 where
     C: V3RelayProtocolCodec,
@@ -1762,11 +1765,15 @@ where
         active_attempt_dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
         let transport_attempt = if active_attempt_dispatched {
             last_external_http = None;
-            attempt_budget.admit_transport_attempt().map_err(|error| {
+            let admitted = attempt_budget.admit_transport_attempt().map_err(|error| {
                 V3RelayCoreError::Target(format!(
                     "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
                 ))
-            })?
+            })?;
+            if let Some(driver) = fsm_driver.as_deref_mut() {
+                let _ = driver.enter_attempt_cycle(format!("relay-{admitted}"));
+            }
+            admitted
         } else {
             attempt_budget.transport_attempts()
         };
