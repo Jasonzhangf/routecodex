@@ -364,7 +364,7 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
                 continue;
             };
             if data == "[DONE]" {
-                if !typed_state.message_stop_seen {
+                if !typed_state.is_message_stop() {
                     return Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
                         "Anthropic provider event stream emitted [DONE] before message_stop"
                             .to_string(),
@@ -373,7 +373,7 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
                 decoder.done_seen = true;
                 continue;
             }
-            if decoder.done_seen || typed_state.message_stop_seen {
+            if decoder.done_seen || typed_state.is_message_stop() {
                 return Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
                     "Anthropic provider event stream emitted data after message_stop".to_string(),
                 ));
@@ -418,7 +418,7 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
             .map_err(|error| {
                 V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(error.to_string())
             })?;
-            if typed_state.message_stop_seen {
+            if typed_state.is_message_stop() {
                 decoder.terminal_seen = true;
                 break;
             }
@@ -432,7 +432,7 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })?;
     }
-    if !typed_state.message_stop_seen {
+    if !typed_state.is_message_stop() {
         return Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
             "Anthropic provider event stream ended without message_stop".to_string(),
         ));
@@ -633,7 +633,7 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_openai_chat_provider_strea
             if decoder.terminal_seen && is_v3_openai_chat_usage_closeout_frame(&projected) {
                 terminal_usage_closeout_seen = true;
             }
-            decoder.terminal_seen = reducer.terminal.is_some();
+            decoder.terminal_seen = reducer.phase.is_terminal();
         }
         if (decoder.terminal_seen && (terminal_usage_closeout_seen || decoder.done_seen))
             || stop_after_terminal

@@ -2399,13 +2399,32 @@ impl V3ProviderHealthStore {
         model_id: Option<&str>,
         kind: &str,
     ) -> Result<bool, V3ProviderHealthError> {
+        let Some(parsed_kind) = V3CooldownEntryKind::parse(kind) else {
+            return Ok(false);
+        };
+        let lifecycle_state = match parsed_kind {
+            V3CooldownEntryKind::Session => V3CooldownLifecycleState::SessionCooldown,
+            V3CooldownEntryKind::AuthKey => V3CooldownLifecycleState::AuthKeyCooldown,
+            V3CooldownEntryKind::Probe => V3CooldownLifecycleState::Blocked,
+        };
+        let op_ctx = V3CooldownOpContext {
+            kind: Some(parsed_kind),
+            has_auth_alias: auth_alias.is_some(),
+            has_model_id: model_id.is_some(),
+            duration_ms: None,
+        };
+        let Ok(V3CooldownTransitionPlan::ReleaseCooldown { kind: target_kind, .. }) =
+            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
+        else {
+            return Ok(false);
+        };
         let mut state = self
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
         let mut removed = false;
-        match kind {
-            "session" => {
+        match target_kind {
+            V3CooldownEntryKind::Session => {
                 let keys = state
                     .cooldowns
                     .keys()
@@ -2422,7 +2441,7 @@ impl V3ProviderHealthStore {
                     state.consecutive_failures.remove(&key);
                 }
             }
-            "auth_key" => {
+            V3CooldownEntryKind::AuthKey => {
                 let key = provider_cooldown_probe_key_for_interface(
                     provider_id,
                     interface_id,
@@ -2432,7 +2451,7 @@ impl V3ProviderHealthStore {
                 removed |= state.auth_key_cooldowns.remove(&key).is_some();
                 removed |= state.provider_cooldown_probes.remove(&key).is_some();
             }
-            "probe" => {
+            V3CooldownEntryKind::Probe => {
                 let key = provider_cooldown_probe_key_for_interface(
                     provider_id,
                     interface_id,
@@ -2449,7 +2468,6 @@ impl V3ProviderHealthStore {
                     state.adaptive_history.remove(&key);
                 }
             }
-            _ => return Ok(false),
         }
         if removed {
             persist_cooldown_state(state);

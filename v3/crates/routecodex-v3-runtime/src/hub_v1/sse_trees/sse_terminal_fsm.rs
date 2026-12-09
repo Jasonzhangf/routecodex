@@ -5,8 +5,7 @@
 //! - Stream lifecycle phase (`AwaitingStart -> Streaming -> Terminal`)
 //! - Operation enablement (`enabled_upstream_sse_operations`)
 //! - Zero-side-effect transition evaluation (`evaluate_upstream_sse_transition`)
-//! - Deterministic state folding (`apply_upstream_sse_transition`)
-//! - Protocol-neutral deliverability verdict (`evaluate_upstream_sse_deliverability`).
+//! - Deterministic state folding (`apply_upstream_sse_transition`).
 
 use serde::{Deserialize, Serialize};
 
@@ -32,9 +31,10 @@ pub enum V3UpstreamSseTerminalKind {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3UpstreamSseStreamPhase {
+    #[default]
     AwaitingStart,
     Streaming,
     Terminal { kind: V3UpstreamSseTerminalKind },
@@ -106,25 +106,6 @@ pub enum V3UpstreamSseTransitionPlan {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct V3UpstreamSseDeliverabilityFacts {
-    pub has_visible_text: bool,
-    pub has_complete_tool_call: bool,
-    pub has_refusal: bool,
-    pub has_other_business_result: bool,
-    pub has_reasoning_only: bool,
-    pub has_unharvestable_tool_leakage: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3UpstreamSseDeliverabilityVerdict {
-    DeliverableTerminal,
-    ProviderFailureTerminal,
-    EmptyUndeliverable502,
-    UnharvestableToolLeakage502,
-    IncompleteWithoutTerminal502,
-}
-
 /// Canonical OpenAI Chat `finish_reason` normalization and terminal mapping.
 pub fn normalize_openai_chat_finish_reason(raw: &str) -> (String, V3UpstreamSseTerminalKind) {
     let normalized = match raw.to_ascii_lowercase().as_str() {
@@ -183,7 +164,15 @@ pub fn enabled_upstream_sse_operations(
     }
 
     let receive_start = V3UpstreamSseEnabledOp::allow(V3UpstreamSseStreamOp::ReceiveStart);
-    let receive_delta = V3UpstreamSseEnabledOp::allow(V3UpstreamSseStreamOp::ReceiveDelta);
+    let receive_delta = match (ctx.protocol, phase) {
+        (V3UpstreamSseProtocol::Anthropic, V3UpstreamSseStreamPhase::AwaitingStart) => {
+            V3UpstreamSseEnabledOp::deny(
+                V3UpstreamSseStreamOp::ReceiveDelta,
+                "Anthropic stream requires message_start before deltas",
+            )
+        }
+        _ => V3UpstreamSseEnabledOp::allow(V3UpstreamSseStreamOp::ReceiveDelta),
+    };
 
     let observe_terminal = match (ctx.protocol, phase, ctx.observed_terminal) {
         (_, _, None) => V3UpstreamSseEnabledOp::deny(
@@ -247,45 +236,6 @@ pub fn apply_upstream_sse_transition(
     }
 }
 
-pub fn evaluate_upstream_sse_deliverability(
-    phase: V3UpstreamSseStreamPhase,
-    facts: &V3UpstreamSseDeliverabilityFacts,
-) -> V3UpstreamSseDeliverabilityVerdict {
-    if facts.has_unharvestable_tool_leakage {
-        return V3UpstreamSseDeliverabilityVerdict::UnharvestableToolLeakage502;
-    }
-    let Some(kind) = phase.terminal_kind() else {
-        return V3UpstreamSseDeliverabilityVerdict::IncompleteWithoutTerminal502;
-    };
-    match kind {
-        V3UpstreamSseTerminalKind::Failed | V3UpstreamSseTerminalKind::Cancelled => {
-            V3UpstreamSseDeliverabilityVerdict::ProviderFailureTerminal
-        }
-        V3UpstreamSseTerminalKind::ContentFilter => {
-            // `content_filter` is a legal provider terminal, never a provider failure.
-            V3UpstreamSseDeliverabilityVerdict::DeliverableTerminal
-        }
-        V3UpstreamSseTerminalKind::Completed
-        | V3UpstreamSseTerminalKind::ToolCalls
-        | V3UpstreamSseTerminalKind::Length
-        | V3UpstreamSseTerminalKind::FunctionCall
-        | V3UpstreamSseTerminalKind::Opaque
-        | V3UpstreamSseTerminalKind::Incomplete => {
-            let has_deliverable = facts.has_visible_text
-                || facts.has_complete_tool_call
-                || facts.has_refusal
-                || facts.has_other_business_result;
-            if has_deliverable {
-                V3UpstreamSseDeliverabilityVerdict::DeliverableTerminal
-            } else {
-                // Reasoning alone without a deliverable body does not authorize success.
-                let _ = facts.has_reasoning_only;
-                V3UpstreamSseDeliverabilityVerdict::EmptyUndeliverable502
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,44 +284,6 @@ mod tests {
             &stop_ctx,
         )
         .is_err());
-    }
-
-    #[test]
-    fn deliverability_treats_content_filter_as_legal_and_reasoning_only_as_empty_502() {
-        assert_eq!(
-            evaluate_upstream_sse_deliverability(
-                V3UpstreamSseStreamPhase::Terminal {
-                    kind: V3UpstreamSseTerminalKind::ContentFilter
-                },
-                &V3UpstreamSseDeliverabilityFacts::default(),
-            ),
-            V3UpstreamSseDeliverabilityVerdict::DeliverableTerminal
-        );
-        assert_eq!(
-            evaluate_upstream_sse_deliverability(
-                V3UpstreamSseStreamPhase::Terminal {
-                    kind: V3UpstreamSseTerminalKind::Completed
-                },
-                &V3UpstreamSseDeliverabilityFacts {
-                    has_reasoning_only: true,
-                    ..V3UpstreamSseDeliverabilityFacts::default()
-                },
-            ),
-            V3UpstreamSseDeliverabilityVerdict::EmptyUndeliverable502
-        );
-        assert_eq!(
-            evaluate_upstream_sse_deliverability(
-                V3UpstreamSseStreamPhase::Terminal {
-                    kind: V3UpstreamSseTerminalKind::Completed
-                },
-                &V3UpstreamSseDeliverabilityFacts {
-                    has_visible_text: true,
-                    has_unharvestable_tool_leakage: true,
-                    ..V3UpstreamSseDeliverabilityFacts::default()
-                },
-            ),
-            V3UpstreamSseDeliverabilityVerdict::UnharvestableToolLeakage502
-        );
     }
 
     #[test]

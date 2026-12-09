@@ -5,8 +5,8 @@
 //! 第二份 map，selection 侧与失败驱动冷却完全同形。
 
 use super::cooldown_fsm::{
-    evaluate_cooldown_transition, V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownOp,
-    V3CooldownOpContext, V3CooldownTransitionPlan,
+    derive_probe_cooldown_state, evaluate_cooldown_transition, V3CooldownEntryKind,
+    V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
 };
 use super::persistence::persist_cooldown_state;
 use super::{
@@ -228,6 +228,24 @@ impl V3ProviderHealthStore {
             model_id,
         );
         let Some(probe_state) = state.provider_cooldown_probes.get_mut(&key) else {
+            return Ok(false);
+        };
+        let lifecycle_state = derive_probe_cooldown_state(
+            probe_state.active_probe.is_some(),
+            probe_state
+                .blocked_until_ms
+                .is_some_and(|until_ms| until_ms > now_ms),
+            probe_state.next_probe_at_ms.is_some() || probe_state.blocked_until_ms.is_some(),
+        );
+        let op_ctx = V3CooldownOpContext {
+            kind: Some(V3CooldownEntryKind::Probe),
+            has_auth_alias: auth_alias.is_some(),
+            has_model_id: model_id.is_some(),
+            duration_ms: None,
+        };
+        let Ok(V3CooldownTransitionPlan::ScheduleNextTrial { .. }) =
+            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::EnableNextTrial, &op_ctx)
+        else {
             return Ok(false);
         };
         probe_state.next_probe_at_ms = Some(now_ms);

@@ -80,16 +80,6 @@ pub struct V3OpenAiChatSseUsage {
     pub extensions: Vec<V3OpenAiChatSseExtension>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3OpenAiChatSseTerminalState {
-    Stop,
-    Length,
-    ToolCalls,
-    ContentFilter,
-    FunctionCall,
-    Opaque,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct V3OpenAiChatSseReducerState {
     pub id: Option<String>,
@@ -98,7 +88,7 @@ pub struct V3OpenAiChatSseReducerState {
     pub system_fingerprint: Option<String>,
     pub choices: Vec<V3OpenAiChatSseChoice>,
     pub usage: Option<V3OpenAiChatSseUsage>,
-    pub terminal: Option<V3OpenAiChatSseTerminalState>,
+    pub phase: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     pub extensions: Vec<V3OpenAiChatSseExtension>,
 }
 
@@ -344,25 +334,40 @@ impl V3OpenAiChatSseReducerState {
         for extension in &semantic.extensions {
             self.extensions.push(extension.clone());
         }
+        use crate::hub_v1::sse_terminal_fsm::{
+            apply_upstream_sse_transition, evaluate_upstream_sse_transition,
+            normalize_openai_chat_finish_reason, V3UpstreamSseOpContext, V3UpstreamSseProtocol,
+            V3UpstreamSseStreamOp,
+        };
         for mut choice in semantic.choices {
             if let Some(reason) = choice
                 .finish_reason
                 .as_deref()
                 .filter(|reason| !reason.trim().is_empty())
             {
-                let (normalized, canonical_kind) =
-                    crate::hub_v1::sse_terminal_fsm::normalize_openai_chat_finish_reason(reason);
-                let _ = crate::hub_v1::sse_terminal_fsm::evaluate_upstream_sse_transition(
-                    crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::Streaming,
-                    crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
-                    &crate::hub_v1::sse_terminal_fsm::V3UpstreamSseOpContext {
-                        protocol:
-                            crate::hub_v1::sse_terminal_fsm::V3UpstreamSseProtocol::OpenAiChat,
+                let (normalized, canonical_kind) = normalize_openai_chat_finish_reason(reason);
+                let plan = evaluate_upstream_sse_transition(
+                    self.phase,
+                    V3UpstreamSseStreamOp::ObserveTerminal,
+                    &V3UpstreamSseOpContext {
+                        protocol: V3UpstreamSseProtocol::OpenAiChat,
                         observed_terminal: Some(canonical_kind),
                     },
-                );
-                choice.finish_reason = Some(normalized.clone());
-                self.terminal = Some(parse_terminal_state(&normalized)?);
+                )
+                .map_err(V3OpenAiChatSseTreeError::Projection)?;
+                self.phase = apply_upstream_sse_transition(self.phase, &plan);
+                choice.finish_reason = Some(normalized);
+            } else {
+                let plan = evaluate_upstream_sse_transition(
+                    self.phase,
+                    V3UpstreamSseStreamOp::ReceiveDelta,
+                    &V3UpstreamSseOpContext {
+                        protocol: V3UpstreamSseProtocol::OpenAiChat,
+                        observed_terminal: None,
+                    },
+                )
+                .map_err(V3OpenAiChatSseTreeError::Projection)?;
+                self.phase = apply_upstream_sse_transition(self.phase, &plan);
             }
             self.choices.push(choice);
         }
@@ -992,19 +997,6 @@ fn tool_call_extensions(
         });
     }
     extensions
-}
-
-fn parse_terminal_state(
-    finish_reason: &str,
-) -> Result<V3OpenAiChatSseTerminalState, V3OpenAiChatSseTreeError> {
-    match finish_reason {
-        "stop" => Ok(V3OpenAiChatSseTerminalState::Stop),
-        "length" | "max_tokens" | "max_output_tokens" => Ok(V3OpenAiChatSseTerminalState::Length),
-        "tool_calls" => Ok(V3OpenAiChatSseTerminalState::ToolCalls),
-        "content_filter" => Ok(V3OpenAiChatSseTerminalState::ContentFilter),
-        "function_call" => Ok(V3OpenAiChatSseTerminalState::FunctionCall),
-        _ => Ok(V3OpenAiChatSseTerminalState::Opaque),
-    }
 }
 
 fn parse_chat_usage(value: &Value) -> Result<V3OpenAiChatSseUsage, V3OpenAiChatSseTreeError> {
