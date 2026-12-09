@@ -251,8 +251,16 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
                 V3RelayCoreError::Target(message)
                 | V3RelayCoreError::StaticRegistry(message)
                 | V3RelayCoreError::EndpointPath(message)
-                | V3RelayCoreError::ExecutionControlResponse(message) => {
+                | V3RelayCoreError::ExecutionControlResponse(message)
+                | V3RelayCoreError::ClientInboundCanonical(message)
+                | V3RelayCoreError::ProviderWireEncoding(message)
+                | V3RelayCoreError::ProviderHealth(message)
+                | V3RelayCoreError::ExecutionControl(message)
+                | V3RelayCoreError::ProviderResponseEventCodec(message) => {
                     V3OpenAiChatRelayRuntimeError::Target(message)
+                }
+                V3RelayCoreError::Request(error) => {
+                    V3OpenAiChatRelayRuntimeError::Target(error.to_string())
                 }
             };
             if failure_events.is_empty() {
@@ -1025,6 +1033,7 @@ pub struct V3OpenAiChatRelayCodec;
 impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
     type Output = V3OpenAiChatRelayRuntimeOutput;
     type SseOutcome = super::relay_runtime_shared::V3RelaySseProviderOutcome;
+    type RequestState = ();
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::OpenAiChat;
     const ENTRY_KIND: &'static str = "openai_chat";

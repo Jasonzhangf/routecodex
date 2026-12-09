@@ -44,8 +44,7 @@ pub(crate) use relay_runtime_shared::handle_provider_failure_with_response_code_
 pub(crate) use relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, build_v3_relay_observability,
     build_v3_runtime_provider_failed_attempt_evidence_from_error,
-    build_v3_runtime_provider_failed_attempt_evidence_from_response,
-    build_v3_runtime_provider_failure_observation_from_policy_event, error_output,
+    build_v3_runtime_provider_failed_attempt_evidence_from_response, error_output,
     external_http_witness_from_provider_error, external_http_witness_head,
     extract_error_type_style, extract_message_type_style, provider_pool_exhausted_source,
     provider_request_failure, provider_runtime_failure, provider_target,
