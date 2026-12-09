@@ -46,6 +46,13 @@ pub use request_fsm::{
 };
 mod request_ingress;
 pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
+mod request_pipeline_fsm;
+pub use request_pipeline_fsm::{
+    apply_request_pipeline_transition, enabled_request_pipeline_operations,
+    evaluate_request_pipeline_transition, V3RequestPipelineDriver, V3RequestPipelineEnabledOp,
+    V3RequestPipelineOp, V3RequestPipelineOpContext, V3RequestPipelineSlice,
+    V3RequestPipelineState, V3RequestPipelineTransitionPlan,
+};
 mod resolve_target;
 pub(crate) mod response;
 mod response_pipeline_fsm;

@@ -67,6 +67,11 @@ where
     PE: Send + 'static,
 {
     let payload = std::mem::take(&mut request.body);
+    let fsm = Arc::new(Mutex::new(super::V3RequestPipelineDriver::new(
+        super::V3RequestPipelineSlice::Ingress,
+    )));
+    let fsm_norm = Arc::clone(&fsm);
+    let fsm_resolve = Arc::clone(&fsm);
     let normalized = Arc::new(Mutex::new(None));
     let prepared = Arc::new(Mutex::new(None::<Result<P, PE>>));
     let resolved = Arc::new(Mutex::new(
@@ -84,12 +89,19 @@ where
                 let mut standardized = match normalize(request) {
                     Ok(standardized) => standardized,
                     Err(error) => {
+                        if let Ok(mut guard) = fsm_norm.lock() {
+                            guard.mark_failed();
+                        }
                         *normalize_outcome
                             .lock()
                             .map_err(|error| error.to_string())? = Some(Err(error));
                         return Err("request normalization failed".to_string());
                     }
                 };
+                fsm_norm
+                    .lock()
+                    .map_err(|error| error.to_string())?
+                    .advance(super::V3RequestPipelineOp::Normalize)?;
                 let payload = std::mem::take(body_mut(&mut standardized));
                 *normalize_outcome
                     .lock()
@@ -109,6 +121,9 @@ where
                 let prepared_value = match prepare(standardized) {
                     Ok(prepared) => prepared,
                     Err(error) => {
+                        if let Ok(mut guard) = fsm_resolve.lock() {
+                            guard.mark_failed();
+                        }
                         *prepared_outcome.lock().map_err(|error| error.to_string())? =
                             Some(Err(error));
                         return Err("request ingress preparation failed".to_string());
@@ -122,11 +137,18 @@ where
                 drop(normalized);
                 match resolve_request_target(payload, mode, has_history_images) {
                     Ok((payload, target)) => {
+                        fsm_resolve
+                            .lock()
+                            .map_err(|error| error.to_string())?
+                            .advance(super::V3RequestPipelineOp::ResolveTarget)?;
                         *resolved_outcome.lock().map_err(|error| error.to_string())? =
                             Some(Ok(target));
                         Ok(payload)
                     }
                     Err(error) => {
+                        if let Ok(mut guard) = fsm_resolve.lock() {
+                            guard.mark_failed();
+                        }
                         *resolved_outcome
                             .lock()
                             .map_err(|lock_error| lock_error.to_string())? = Some(Err(error));
@@ -197,6 +219,11 @@ pub(crate) fn run_v3_relay_request_ingress<E: Send + 'static>(
         V3HubInvocationSource::DryRun => None,
     };
     let payload = Arc::unwrap_or_clone(std::mem::take(&mut request.payload.0));
+    let fsm = Arc::new(Mutex::new(super::V3RequestPipelineDriver::new(
+        super::V3RequestPipelineSlice::Ingress,
+    )));
+    let fsm_norm = Arc::clone(&fsm);
+    let fsm_resolve = Arc::clone(&fsm);
     let normalized = Arc::new(Mutex::new(None));
     let resolved = Arc::new(Mutex::new(None));
     let normalized_outcome = Arc::clone(&normalized);
@@ -211,12 +238,19 @@ pub(crate) fn run_v3_relay_request_ingress<E: Send + 'static>(
                     .map_err(|error| error.to_string())?;
                 match normalize(request) {
                     Ok(mut request) => {
+                        fsm_norm
+                            .lock()
+                            .map_err(|error| error.to_string())?
+                            .advance(super::V3RequestPipelineOp::Normalize)?;
                         let payload =
                             Arc::unwrap_or_clone(std::mem::take(&mut request.previous.payload.0));
                         *outcome = Some(Ok(request));
                         Ok(payload)
                     }
                     Err(error) => {
+                        if let Ok(mut guard) = fsm_norm.lock() {
+                            guard.mark_failed();
+                        }
                         *outcome = Some(Err(error));
                         Err("request normalization failed".to_string())
                     }
@@ -227,10 +261,17 @@ pub(crate) fn run_v3_relay_request_ingress<E: Send + 'static>(
                 let mut outcome = resolved_outcome.lock().map_err(|error| error.to_string())?;
                 match resolve_request_target(payload, resolve_mode, has_history_images) {
                     Ok((payload, target)) => {
+                        fsm_resolve
+                            .lock()
+                            .map_err(|error| error.to_string())?
+                            .advance(super::V3RequestPipelineOp::ResolveTarget)?;
                         *outcome = Some(Ok(target));
                         Ok(payload)
                     }
                     Err(error) => {
+                        if let Ok(mut guard) = fsm_resolve.lock() {
+                            guard.mark_failed();
+                        }
                         *outcome = Some(Err(error));
                         Err("request target resolution failed".to_string())
                     }
