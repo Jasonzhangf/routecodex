@@ -37,6 +37,12 @@ mod reap;
 use reap::*;
 mod hooks_sidecar;
 use hooks_sidecar::*;
+pub use routecodex_v3_config::lifecycle_fsm::{
+    apply_lifecycle_transition, derive_managed_display_state, enabled_lifecycle_operations,
+    evaluate_lifecycle_transition, managed_run_state_label, parse_managed_run_state,
+    V3ManagedLifecycleEnabledOp, V3ManagedLifecycleOp, V3ManagedLifecycleOpContext,
+    V3ManagedLifecycleTransitionPlan, V3ManagedRunState,
+};
 mod restart_plan;
 use restart_plan::*;
 
@@ -127,16 +133,6 @@ pub struct V3RetainedControlGeneration {
     instance_id: String,
     start_nonce: String,
     started_at_epoch_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum V3ManagedRunState {
-    Starting,
-    Running,
-    Stopping,
-    Stopped,
-    Failed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

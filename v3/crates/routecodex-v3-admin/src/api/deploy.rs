@@ -11,6 +11,10 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config_mgmt::{list_provider_ids, read_provider_file};
+use routecodex_v3_config::lifecycle_fsm::{
+    derive_managed_display_state, enabled_lifecycle_operations, parse_managed_run_state,
+    V3ManagedLifecycleEnabledOp, V3ManagedLifecycleOpContext,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -165,6 +169,9 @@ pub struct ManagedInstanceProjection {
     pub config_digest: Option<String>,
     pub executable_path: Option<String>,
     pub state: Option<String>,
+    pub display_state: String,
+    #[serde(rename = "availableOperations")]
+    pub available_operations: Vec<V3ManagedLifecycleEnabledOp>,
     pub status_updated_at_epoch_ms: Option<u64>,
     pub status_detail: Option<serde_json::Value>,
     pub pid: Option<u32>,
@@ -829,6 +836,14 @@ fn project_instance_with(
                     PidOwnershipLiveness::AliveUnverified => None,
                 }
             });
+    let raw_state = status.ok().map(|status| status.state.clone());
+    let parsed_state = parse_managed_run_state(raw_state.as_deref());
+    let lifecycle_ctx = V3ManagedLifecycleOpContext {
+        pid_alive,
+        config_match,
+    };
+    let display_state = derive_managed_display_state(parsed_state, pid_alive).to_string();
+    let available_operations = enabled_lifecycle_operations(parsed_state, &lifecycle_ctx);
     ManagedInstanceProjection {
         state_root: managed_state_root()
             .map(|root| root.display().to_string())
@@ -845,7 +860,9 @@ fn project_instance_with(
         executable_path: declaration
             .ok()
             .map(|declaration| declaration.executable_path.clone()),
-        state: status.ok().map(|status| status.state.clone()),
+        state: raw_state,
+        display_state,
+        available_operations,
         status_updated_at_epoch_ms: status
             .ok()
             .map(|status| status.updated_at_epoch_ms)
