@@ -559,6 +559,11 @@ pub(crate) struct V3RelayProtocolEntry {
     /// 本轮已选定目标（失败出口的 observability 由它派生，骨架每轮刷新）。
     pub(crate) selected_for_observability:
         Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
+    /// Set only at the existing Inbound02 boundary; carried back to the protocol entry.
+    pub(crate) inbound_normalization_failed: bool,
+    pub(crate) attempt_drop_context: Option<crate::projection_drop_log::V3ProjectionDropContext>,
+    pub(crate) provider_failure_event_sink: Option<super::V3RuntimeProviderFailureEventSink>,
+    pub(crate) route_selection_event_sink: Option<super::V3RuntimeRouteSelectionEventSink>,
 }
 
 impl Default for V3RelayProtocolEntry {
@@ -575,6 +580,10 @@ impl Default for V3RelayProtocolEntry {
             session_id_for_response_hooks: String::new(),
             namespace_registry_for_response_hooks: Default::default(),
             selected_for_observability: None,
+            inbound_normalization_failed: false,
+            attempt_drop_context: None,
+            provider_failure_event_sink: None,
+            route_selection_event_sink: None,
         }
     }
 }
@@ -1513,7 +1522,12 @@ where
         &mut trace,
     ) {
         Ok(ingress) => ingress,
-        Err(V3RelayRequestIngressError::Normalize(error)) => return Err(error),
+        Err(V3RelayRequestIngressError::Normalize(error)) => {
+            if let Some(entry) = refill.entry.as_mut() {
+                entry.inbound_normalization_failed = true;
+            }
+            return Err(error);
+        }
         Err(V3RelayRequestIngressError::Runner(error)) => {
             return Err(V3RelayCoreError::StaticRegistry(error.to_string()));
         }
@@ -1632,18 +1646,28 @@ where
             active_failure!($context, $selected, $failure, $state, $retry, $events, None)
         };
         ($context:expr, $selected:expr, $failure:expr, $state:expr, $retry:expr, $events:expr, $code:expr $(,)?) => {
-            super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
-                $context,
-                $selected,
-                $failure,
-                $state,
-                $retry,
-                $events,
-                $code,
-                active_keys.as_deref(),
-                active_episode.as_mut(),
-                active_attempt_dispatched,
-            )
+            async {
+                let selected = $selected;
+                let events = &mut *$events;
+                let first_new_event = events.len();
+                let sink = refill.entry.as_ref().and_then(|entry| entry.provider_failure_event_sink.clone());
+                let selected_observability = build_v3_relay_observability(
+                    C::ENTRY_KIND, &selected,
+                    if transport_intent == V3HubTransportIntent::Sse { "sse" } else { "json" },
+                );
+                let result = super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
+                    $context, selected, $failure, $state, $retry, events, $code,
+                    active_keys.as_deref(), active_episode.as_mut(), active_attempt_dispatched,
+                ).await;
+                // Publish only events appended by this attempt, before the next
+                // selection or terminal return. Final aggregates are not replayed.
+                if let Some(sink) = sink {
+                    for event in &events[first_new_event..] {
+                        sink(&selected_observability, event);
+                    }
+                }
+                result
+            }
         };
     }
     let attempt_budget = request_execution_control.attempt_budget();
@@ -1764,6 +1788,28 @@ where
             }
         }
         let selected_target_provider_id = selected.candidate.provider_id.clone();
+        if let Some(entry) = refill.entry.as_mut() {
+            entry.attempt_drop_context = Some(
+                drop_ctx
+                    .clone()
+                    .with_attempt_target(&selected.route.pool_id, &selected_target_provider_id),
+            );
+            if let Some(sink) = entry.route_selection_event_sink.as_ref() {
+                let mut observability = build_v3_relay_observability(
+                    C::ENTRY_KIND,
+                    &selected,
+                    if transport_intent == V3HubTransportIntent::Sse {
+                        "sse"
+                    } else {
+                        "json"
+                    },
+                );
+                observability.attempts =
+                    Some(selected.attempts.saturating_add(failure_events.len()));
+                observability.provider_failure_events = failure_events.clone();
+                sink(&observability);
+            }
+        }
         let selected_target_interface_id = selected.candidate.interface_id.clone();
         let selected_target_auth_alias = selected.candidate.auth_alias.clone();
         let selected_target_model_id = selected.candidate.model_id.clone();
@@ -2149,7 +2195,7 @@ where
                 let provider_value: Value = match serde_json::from_slice(&bytes) {
                     Ok(value) => value,
                     Err(error) => {
-                        let mut failure = provider_runtime_failure(
+                        let mut failure = C::provider_transport_failure(
                             V3ProviderError::ResponseBody {
                                 request_id: request_id.to_string(),
                                 provider_id: selected_target_provider_id.clone(),
@@ -3369,7 +3415,11 @@ pub(crate) async fn execute_v3_relay_runtime_with_chat_process_refill_and_entry<
     initial_failures: std::collections::BTreeMap<String, u8>,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
-    (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
+    (
+        V3RelayCoreError,
+        Vec<V3RuntimeProviderFailureObservation>,
+        bool,
+    ),
 >
 where
     C: V3RelayProtocolCodec,
@@ -3440,6 +3490,7 @@ where
         Default::default(),
     )
     .await
+    .map_err(|(error, events, _)| (error, events))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3463,7 +3514,11 @@ async fn execute_v3_relay_runtime_refill_loop<C, T>(
     initial_failures: std::collections::BTreeMap<String, u8>,
 ) -> Result<
     (C::Output, Vec<V3RuntimeProviderFailureObservation>),
-    (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>),
+    (
+        V3RelayCoreError,
+        Vec<V3RuntimeProviderFailureObservation>,
+        bool,
+    ),
 >
 where
     C: V3RelayProtocolCodec,
@@ -3477,7 +3532,7 @@ where
             .as_ref()
             .and_then(|entry| entry.request_execution_control.as_ref()),
     )
-    .map_err(|error| (error, Vec::new()))?;
+    .map_err(|error| (error, Vec::new(), false))?;
     let max_refills =
         super::resp_chat_process_03_governed::v3_chat_process_refill_max_consecutive();
     let mut payload = initial_payload;
@@ -3534,7 +3589,13 @@ where
             &mut carrier,
         ))
         .await
-        .map_err(|error| (error, failure_events.clone()))?;
+        .map_err(|error| {
+            let inbound_normalization_failed = carrier
+                .entry
+                .as_ref()
+                .is_some_and(|entry| entry.inbound_normalization_failed);
+            (error, failure_events.clone(), inbound_normalization_failed)
+        })?;
         let Some(round) = carrier.round.take() else {
             // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
             let mut output = output;
@@ -3618,7 +3679,7 @@ where
                         carrier.request_execution_control.refill_used(),
                     )
                     .map_err(|error| {
-                        (V3RelayCoreError::StaticRegistry(error.to_string()), failure_events.clone())
+                        (V3RelayCoreError::StaticRegistry(error.to_string()), failure_events.clone(), false)
                     })?;
                     carrier.accumulated_trace.push("capture_client_json");
                     continued = true;

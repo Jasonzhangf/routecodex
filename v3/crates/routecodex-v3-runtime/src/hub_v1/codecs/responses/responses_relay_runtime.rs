@@ -281,9 +281,14 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
-    initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
+    mut initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
     refill_enabled: bool,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
+    // The production preplanned entry carries listener state on the health handle.
+    // Keep an explicit handoff seed, otherwise reuse that same shared state.
+    if initial_relay_seeds.active_keys.is_none() {
+        initial_relay_seeds.active_keys = provider_health.active_keys();
+    }
     let live_transport = V3LiveSnapResponsesTransport::with_default_transport();
     let snapshots = live_transport.snapshots();
     // 入口已捕获的路由（HTTP 预规划或 Direct→Relay 交接）只能经骨架的
@@ -321,7 +326,6 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
         _ => None,
     };
     // handoff 已携带同一份排除集合；重复注入会让同一失败尝试被计两次。
-    let _ = (provider_failure_event_sink, route_selection_event_sink);
     match transport_override {
         Some(transport) => {
             execute_v3_responses_relay_runtime_codec_loop(
@@ -335,6 +339,8 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 refill_enabled,
                 initial_request_local_excluded_candidates,
                 initial_handoff,
+                provider_failure_event_sink,
+                route_selection_event_sink,
             )
             .await
         }
@@ -350,6 +356,8 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 refill_enabled,
                 initial_request_local_excluded_candidates,
                 initial_handoff,
+                provider_failure_event_sink,
+                route_selection_event_sink,
             )
             .await
         }
@@ -406,6 +414,8 @@ async fn execute_v3_responses_relay_runtime_codec_loop<T>(
     refill_enabled: bool,
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
+    route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError>
 where
     T: routecodex_v3_provider_responses::ResponsesTransport,
@@ -427,6 +437,9 @@ where
             initial_request_local_excluded_candidates,
         ),
     };
+    let mut entry = response_codec_entry(&relay_seeds, &input, invocation_source);
+    entry.provider_failure_event_sink = provider_failure_event_sink;
+    entry.route_selection_event_sink = route_selection_event_sink;
     let (mut output, _handoff_failure_events) =
         super::relay_runtime_core::execute_v3_relay_runtime_with_chat_process_refill_and_entry::<
             responses_relay_codec::V3ResponsesRelayCodec,
@@ -445,11 +458,7 @@ where
             true,
             initial_handoff,
             relay_seeds.active_keys.clone(),
-            Some(response_codec_entry(
-                &relay_seeds,
-                &input,
-                invocation_source,
-            )),
+            Some(entry),
             refill_enabled,
             refill_prefix,
             initial_failures,
@@ -482,15 +491,27 @@ fn response_codec_entry(
         request_origin_kind: seeds.request_origin_kind,
         namespace_registry_for_response_hooks: Default::default(),
         selected_for_observability: None,
+        inbound_normalization_failed: false,
+        attempt_drop_context: None,
+        provider_failure_event_sink: None,
+        route_selection_event_sink: None,
     }
 }
 
 fn map_response_codec_core_error(
-    (error, _events): (
+    (error, _events, inbound_normalization_failed): (
         super::relay_runtime_core::V3RelayCoreError,
         Vec<V3RuntimeProviderFailureObservation>,
+        bool,
     ),
 ) -> V3ResponsesRelayRuntimeError {
+    if inbound_normalization_failed {
+        let message = match error {
+            super::relay_runtime_core::V3RelayCoreError::Target(message) => message,
+            other => other.to_string(),
+        };
+        return V3ResponsesRelayRuntimeError::ClientInboundCanonical(message);
+    }
     match error {
         super::relay_runtime_core::V3RelayCoreError::ResponseGovernance(governance) => {
             V3ResponsesRelayRuntimeError::Response(governance)

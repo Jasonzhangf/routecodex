@@ -224,14 +224,27 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             let projection_context =
                 V3AnthropicResponsesProjectionContext::from_chat_canonical_request(&semantic_body)
                     .map_err(|error| {
-                        V3RelayCoreError::Target(format!("provider_response_error: {error}"))
-                    })?;
+                        response_projection_core_error(
+                            V3ResponsesRelayRuntimeError::ProviderResponseProjection(
+                                error.to_string(),
+                            ),
+                            request_id,
+                            &entry,
+                        )
+                    })?
+                    .with_projection_drop_context(
+                        entry.attempt_drop_context.clone().unwrap_or_default(),
+                    );
             let converted = super::project_v3_anthropic_message_as_responses_response_with_context(
                 &provider_value,
                 &projection_context.with_native_search_blocks(),
             )
             .map_err(|error| {
-                V3RelayCoreError::Target(format!("provider_response_error: {error}"))
+                response_projection_core_error(
+                    V3ResponsesRelayRuntimeError::ProviderResponseProjection(error.to_string()),
+                    request_id,
+                    &entry,
+                )
             })?;
             (converted, V3HubProviderWireProtocol::Responses)
         } else {
@@ -670,17 +683,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         super::relay_runtime_shared::V3RelayProviderFailure,
         Option<routecodex_v3_error::V3InternalErrorCode>,
     ) {
-        if let V3RelayCoreError::Target(ref message) = error {
-            if let Some(reason) = message.strip_prefix("provider_response_error: ") {
-                return (
-                    super::relay_runtime_shared::provider_request_failure(
-                        "V3ProviderRespInbound01Raw",
-                        "provider_response_error",
-                        reason,
-                    ),
-                    None,
-                );
-            }
+        if let V3RelayCoreError::BufferedResponseFailure(error) = error {
+            return (error.failure, error.response_processing_code);
         }
         super::relay_runtime_shared::provider_response_governance_failure(
             error,
@@ -706,6 +710,39 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 );
             }
         }
+    }
+}
+
+// The existing Responses failure owner classifies response projection failures.
+// Both JSON and buffered SSE carry its result through the same typed core error.
+fn response_projection_core_error(
+    error: V3ResponsesRelayRuntimeError,
+    request_id: &str,
+    entry: &V3RelayProtocolEntry,
+) -> V3RelayCoreError {
+    let selected = entry.selected_for_observability.as_ref();
+    let provider_id = selected
+        .map(|selected| selected.candidate.provider_id.as_str())
+        .unwrap_or("");
+    let observability = selected.map(|selected| {
+        super::relay_runtime_shared::build_v3_relay_observability("responses", selected, "json")
+    });
+    match super::provider_response_stream_relay_failure(
+        error,
+        request_id,
+        provider_id,
+        observability,
+    ) {
+        Ok(failure) => {
+            let response_processing_code = failure.response_processing_code;
+            V3RelayCoreError::BufferedResponseFailure(Box::new(
+                super::relay_runtime_shared::V3RelayBufferedResponseFailure {
+                    failure: relay_failure_from_responses_failure(failure),
+                    response_processing_code,
+                },
+            ))
+        }
+        Err(error) => map_responses_core_error(error),
     }
 }
 
