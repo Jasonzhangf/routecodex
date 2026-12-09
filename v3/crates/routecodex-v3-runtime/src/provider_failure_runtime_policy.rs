@@ -2653,9 +2653,7 @@ mod configured;
 pub(crate) mod tests;
 
 #[cfg(test)]
-#[path = "provider_failure_runtime_policy/req03_opaque_owner_tests.rs"]
 mod req03_opaque_owner_tests;
 
 #[cfg(test)]
-#[path = "provider_failure_runtime_policy/req04_target_owner_tests.rs"]
 mod req04_target_owner_tests;

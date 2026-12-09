@@ -1076,5 +1076,4 @@ fn read_direct_responses_explicit_reason(payload: &Value) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "provider_sse_json_codec_tests.rs"]
 mod provider_sse_json_codec_tests;
