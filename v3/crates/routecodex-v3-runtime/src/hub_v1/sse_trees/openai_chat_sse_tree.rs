@@ -350,11 +350,17 @@ impl V3OpenAiChatSseReducerState {
                 .as_deref()
                 .filter(|reason| !reason.trim().is_empty())
             {
-                let normalized = match reason.to_ascii_lowercase().as_str() {
-                    "max_tokens" | "max-tokens" => "length".to_owned(),
-                    "max_output_tokens" | "max-output-tokens" => "length".to_owned(),
-                    _ => reason.to_owned(),
-                };
+                let (normalized, canonical_kind) =
+                    crate::hub_v1::sse_terminal_fsm::normalize_openai_chat_finish_reason(reason);
+                let _ = crate::hub_v1::sse_terminal_fsm::evaluate_upstream_sse_transition(
+                    crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::Streaming,
+                    crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
+                    &crate::hub_v1::sse_terminal_fsm::V3UpstreamSseOpContext {
+                        protocol:
+                            crate::hub_v1::sse_terminal_fsm::V3UpstreamSseProtocol::OpenAiChat,
+                        observed_terminal: Some(canonical_kind),
+                    },
+                );
                 choice.finish_reason = Some(normalized.clone());
                 self.terminal = Some(parse_terminal_state(&normalized)?);
             }

@@ -768,10 +768,43 @@ impl V3ResponsesSseReducerState {
                     }
                 }
             }
-            "response.completed" => self.terminal = Some(V3ResponsesSseTerminalState::Completed),
-            "response.incomplete" => self.terminal = Some(V3ResponsesSseTerminalState::Incomplete),
-            "response.failed" => self.terminal = Some(V3ResponsesSseTerminalState::Failed),
-            "response.cancelled" => self.terminal = Some(V3ResponsesSseTerminalState::Cancelled),
+            event_type
+                if crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(
+                    event_type,
+                )
+                .is_some() =>
+            {
+                if let Some(kind) =
+                    crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(
+                        event_type,
+                    )
+                {
+                    let _ = crate::hub_v1::sse_terminal_fsm::evaluate_upstream_sse_transition(
+                        crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::Streaming,
+                        crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
+                        &crate::hub_v1::sse_terminal_fsm::V3UpstreamSseOpContext {
+                            protocol:
+                                crate::hub_v1::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
+                            observed_terminal: Some(kind),
+                        },
+                    );
+                    self.terminal = Some(match kind {
+                        crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed => {
+                            V3ResponsesSseTerminalState::Completed
+                        }
+                        crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Incomplete => {
+                            V3ResponsesSseTerminalState::Incomplete
+                        }
+                        crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Failed => {
+                            V3ResponsesSseTerminalState::Failed
+                        }
+                        crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Cancelled => {
+                            V3ResponsesSseTerminalState::Cancelled
+                        }
+                        _ => V3ResponsesSseTerminalState::Completed,
+                    });
+                }
+            }
             _ => {}
         }
         Ok(())
