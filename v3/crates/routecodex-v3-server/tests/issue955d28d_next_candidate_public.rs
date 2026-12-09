@@ -585,7 +585,7 @@ fn followup_request(original: &Value, call: &Value, client_output: &str) -> Valu
 fn assert_chat_wire(capture: &Capture) {
     assert_eq!(capture.path, "/v1/chat/completions");
     assert_eq!(capture.body["model"], CHAT_MODEL);
-    assert_tool_declaration(&capture.body["tools"][0]["function"], TOOL_NAME);
+    assert_tool_declaration(&capture.body["tools"][0]["function"], RESPONSES_TOOL_NAME);
     assert_eq!(
         capture.body["messages"][1]["tool_calls"][0]["id"],
         HISTORY_CALL_ID

@@ -91,11 +91,32 @@ pub(crate) fn adjust_relay_provider_request(
     let namespace_registry = input.namespace_registry.clone();
     let mut drops = input.drops.clone();
     let AdjustProviderPrivateRequestOutcome {
-        restore_plan,
+        mut restore_plan,
         opencode_zen_tcm_bridge,
         custom_tool_function_binding,
         projection_drops,
     } = outcome;
+    let flat_aliases = namespace_registry.flat_function_restore_aliases();
+    if !flat_aliases.is_empty() {
+        let mut plan = restore_plan
+            .take()
+            .map(|existing| {
+                let mut cloned = provider_compat_core::CompatRestorePlan::default();
+                cloned.namespace_aliases = existing.0.namespace_aliases.clone();
+                cloned.xml_aliases = existing.0.xml_aliases.clone();
+                cloned.response_fields = existing.0.response_fields.clone();
+                cloned.zen_tcm_binding = existing.0.zen_tcm_binding.clone();
+                if let Some(binding) = &custom_tool_function_binding {
+                    cloned.set_custom_binding(binding.clone());
+                }
+                cloned
+            })
+            .unwrap_or_default();
+        for (wire, alias) in flat_aliases {
+            plan.namespace_aliases.entry(wire).or_insert(alias);
+        }
+        restore_plan = Some(V3CompatRestorePlan(Arc::new(plan)));
+    }
     drops.extend(projection_drops);
     Ok(ProviderReqCompat06Projected {
         node: ProviderReqCompat06ProviderCompat {

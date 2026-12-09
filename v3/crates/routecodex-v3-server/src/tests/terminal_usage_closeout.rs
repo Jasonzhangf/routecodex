@@ -247,3 +247,69 @@ fn terminal_writer_close_internal_boundaries() {
     crate::webui_observability::tests::terminal_close_waits_for_queued_work_before_closing_generation();
     crate::webui_observability::tests::terminal_close_returns_pending_write_failure_after_joining_the_writer();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepare_exec_attempt_does_not_block_on_latest_fact_bytes_capacity_error() {
+    let _home_lock = super::TEST_HOME_LOCK.lock().await;
+    let home = isolated_home("latest-fact-bytes-exec-prepare");
+    std::fs::create_dir_all(&home).unwrap();
+    let _home = TestHomeGuard::set(&home);
+    std::env::set_var(TERMINAL_USAGE_KEY_ENV, "terminal-usage-secret");
+
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let upstream_task = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::post(terminal_usage_upstream_response),
+        );
+        axum::serve(upstream, app).await.unwrap();
+    });
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    crate::webui_observability::set_v3_webui_test_fact_limits(
+        routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits {
+            latest_encoded_fact_bytes: 1,
+            ..Default::default()
+        },
+    );
+    let handle = spawn_v3_server_aggregate(terminal_usage_manifest(port, upstream_addr))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let response = reqwest::Client::new()
+        .post(&endpoint)
+        .json(&json!({
+            "model": "client-auto",
+            "input": "latest-fact-bytes-restart-nonblocking",
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+
+    let preparation = handle
+        .prepare_exec_attempt()
+        .await
+        .expect("LatestFactBytes observability capacity error must never block exec restart");
+    assert!(
+        preparation
+            .codex_sample_persist_failures
+            .iter()
+            .any(|failure| {
+                failure.file_name == "observability" && failure.reason.contains("LatestFactBytes")
+            }),
+        "expected non-blocking observability capacity warning in preparation, got: {:?}",
+        preparation.codex_sample_persist_failures
+    );
+    drop(preparation);
+    let _ = handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+    std::env::remove_var(TERMINAL_USAGE_KEY_ENV);
+    upstream_task.abort();
+    let _ = upstream_task.await;
+}
