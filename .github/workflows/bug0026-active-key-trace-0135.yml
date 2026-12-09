@@ -1,0 +1,416 @@
+name: BUG-0026 active-key trace 0135
+
+on:
+  push:
+    branches:
+      - codex/bug0026-active-key-trace-0135
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    if: github.repository == 'Jasonzhangf/routecodex' && github.ref == 'refs/heads/codex/bug0026-active-key-trace-0135'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [parallel, serial]
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Initialize private evidence and tracer
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/bug0026-0135"
+          cat > "$RUNNER_TEMP/bug0026-0135/capture.py" <<'PY_CAPTURE'
+          import json
+          import os
+          from pathlib import Path
+          import platform
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import threading
+
+          BASE = 'feba75d3df20d2391724f5f176d6811ffbe37085'
+          ROOT = Path(__file__).resolve().parent
+          PRIVATE = ROOT / 'private'
+          PUBLISH = ROOT / 'publish'
+          CODES = PUBLISH / 'exit-codes.json'
+          UNKNOWN = 'unknown'
+          LOCK = '.active-key-control.lock'
+          FIXTURE_DIR = r'active-key-(?:storage-contention|control-record)-[0-9]+'
+          LOCK_PATH = re.compile(r'^(/[^\n]*/' + FIXTURE_DIR + r')/' + re.escape(LOCK) + r'$')
+          FIXTURE_TEST = {'active_key_control::tests::active_key_storage_expiry_and_cancel_leave_no_waiter',
+                          'active_key_control::tests::record_cleanup_removes_only_the_published_owner_endpoint'}
+          # Explicit allowlist: descriptor and lock lifecycle only.
+          SYSCALLS = ('open', 'openat', 'openat2', 'close', 'close_range', 'dup', 'dup2', 'dup3', 'fcntl', 'flock')
+
+
+          def save(path, value):
+              path.write_text(json.dumps(value, sort_keys=True, indent=2) + '\n')
+
+
+          def update_codes(**values):
+              state = json.loads(CODES.read_text())
+              state.update(values)
+              save(CODES, state)
+
+
+          def init():
+              PRIVATE.mkdir(mode=0o700)
+              PUBLISH.mkdir(mode=0o700)
+              save(CODES, dict(setup_exit=None, tracer_exit=None, trace_process_exit=None,
+                               test_exit=None, output_projector_exit=None, sanitizer_exit=None))
+
+
+          def tool_version(argv):
+              result = subprocess.run(argv, capture_output=True, text=True)
+              text = result.stdout.strip()
+              return (text if re.fullmatch(r'[A-Za-z0-9 .()+_:/-]{1,180}', text) else UNKNOWN), result.returncode
+
+
+          def setup():
+              versions = {name: tool_version(argv) for name, argv in (
+                  ('node', ['node', '--version']), ('npm', ['npm', '--version']),
+                  ('rustc', ['rustc', '--version']), ('cargo', ['cargo', '--version']))}
+              save(PUBLISH / 'runner.json', {
+                  'baseline': BASE,
+                  'machine': platform.machine(),
+                  'runner_image_label': 'ubuntu-26.04',
+                  'runner_image_version': 'see the GitHub Set up job log; the label is not a historical image pin',
+                  **{name: versions[name][0] for name in versions},
+                  'scope_delta': 'server --lib only; the historical job ran a wider workspace scope with --nocapture',
+                  'setup_delta': 'no shared cache, CLI install, previous-release fixture, consumer package, protocol matrix, or other workspace tests',
+                  'trace_syscalls': list(SYSCALLS),
+                  'trace_boundary': 'only the two fixture lock pathnames, dev/inode when still resolvable, PID/TID, fd and dup-proven OFD links are retained',
+              })
+              steps = [['git', 'diff', '--quiet', BASE, '--'],
+                       ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
+                       ['npm', 'ci', '--prefix', 'v3', '--ignore-scripts', '--no-audit', '--no-fund'],
+                       ['cargo', 'fetch', '--locked', '--manifest-path', 'v3/Cargo.toml']]
+              results, exit_code = [], 0
+              if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+                  exit_code = 90
+              elif shutil.which('strace') is None:
+                  exit_code = 91
+              elif subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip() != BASE:
+                  exit_code = 92
+              elif any(code != 0 for _, code in versions.values()):
+                  exit_code = 93
+              else:
+                  for index, command in enumerate(steps):
+                      result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                      results.append({'step': index, 'exit': result.returncode})
+                      if result.returncode != 0:
+                          exit_code = result.returncode
+                          break
+              save(PUBLISH / 'setup.json', {'commands': results, 'setup_exit': exit_code})
+              update_codes(setup_exit=exit_code)
+              return exit_code
+
+
+          def project_outcome(line, stream):
+              line = line.strip()
+              match = re.fullmatch(r'running ([0-9]+) tests?', line)
+              if match:
+                  stream.write(json.dumps({'kind': 'running', 'count': int(match[1])}, sort_keys=True) + '\n')
+              match = re.fullmatch(r'test ([A-Za-z_][A-Za-z_0-9:]*(?:::[A-Za-z_][A-Za-z_0-9:]*)*) \.\.\. (ok|FAILED|ignored)', line)
+              if match:
+                  stream.write(json.dumps({'kind': 'test', 'name': match[1], 'result': match[2]}, sort_keys=True) + '\n')
+              match = re.fullmatch(r'test result: (ok|FAILED)\. ([0-9]+) passed; ([0-9]+) failed; ([0-9]+) ignored; '
+                                   r'([0-9]+) measured; ([0-9]+) filtered out; finished in [0-9.]+s', line)
+              if match:
+                  stream.write(json.dumps({'kind': 'summary', 'result': match[1], 'passed': int(match[2]),
+                                           'failed': int(match[3]), 'ignored': int(match[4]),
+                                           'measured': int(match[5]), 'filtered': int(match[6])}, sort_keys=True) + '\n')
+
+
+          def capture(mode):
+              if mode not in ('parallel', 'serial'):
+                  return 94
+              args = ['node', 'v3/scripts/run-v3-cargo-test.mjs', '-p', 'routecodex-v3-server', '--lib']
+              if mode == 'serial':
+                  args += ['--', '--test-threads=1']
+              status_file = PRIVATE / 'test-status'
+              wrapper = PRIVATE / 'runner.sh'
+              wrapper.write_text('#!/bin/sh\n"$@"\nstatus=$?\nprintf "%s" "$status" > "$TEST_STATUS"\nexit "$status"\n')
+              wrapper.chmod(0o700)
+              command = ['strace', '-ff', '-ttt', '-y', '-o', str(PRIVATE / 'strace'),
+                         '-e', 'trace=' + ','.join(SYSCALLS), '/bin/sh', str(wrapper), *args]
+              environment = dict(os.environ, TEST_STATUS=str(status_file))
+              projector_exit = 0
+              try:
+                  if subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip() != BASE:
+                      raise RuntimeError('baseline_changed')
+                  if subprocess.run(['git', 'diff', '--quiet', BASE, '--']).returncode != 0:
+                      raise RuntimeError('source_changed')
+                  with (PUBLISH / 'outcomes.jsonl').open('w') as outcome:
+                      process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                                 stderr=subprocess.PIPE, text=True, bufsize=1, env=environment)
+
+                      def drain(stream):
+                          nonlocal projector_exit
+                          try:
+                              for line in stream:
+                                  project_outcome(line, outcome)
+                          except Exception:
+                              projector_exit = 95
+
+                      threads = [threading.Thread(target=drain, args=(process.stdout,)),
+                                 threading.Thread(target=drain, args=(process.stderr,))]
+                      for thread in threads:
+                          thread.start()
+                      for thread in threads:
+                          thread.join()
+                      trace_process_exit = process.wait()
+              except Exception:
+                  update_codes(tracer_exit=96, trace_process_exit=None, test_exit=None,
+                               output_projector_exit=projector_exit)
+                  save(PUBLISH / 'invocation.json', {'mode': mode, 'baseline': BASE,
+                                                     'invocations': 0, 'trace_syscalls': list(SYSCALLS)})
+                  return 96
+              recorded = status_file.read_text().strip() if status_file.exists() else ''
+              test_exit = int(recorded) if re.fullmatch(r'[0-9]+', recorded) else None
+              traces = sorted(PRIVATE.glob('strace*'))
+              # strace passes through the traced launcher's status. A nonzero launcher
+              # exit with the exact status captured and trace data produced is a complete
+              # trace of a failed test, not a tracing failure. The raw tracer status stays
+              # recorded separately; only this completeness judgment uses the pair.
+              tracer_complete = trace_process_exit in (0, test_exit) and test_exit is not None and bool(traces)
+              tracer_exit = 0 if tracer_complete else 97
+              update_codes(tracer_exit=tracer_exit, trace_process_exit=trace_process_exit,
+                           test_exit=test_exit, output_projector_exit=projector_exit)
+              save(PUBLISH / 'invocation.json', {'mode': mode, 'baseline': BASE, 'invocations': 1,
+                                                 'trace_syscalls': list(SYSCALLS),
+                                                 'trace_files': len(traces),
+                                                 'tracer_complete': tracer_complete})
+              return 0 if tracer_complete and projector_exit == 0 else 97
+
+
+          def fixture_lock_path(body):
+              """Resolve only the two fixture lock paths; every other path is ignored."""
+              for annotated in re.findall(r'<([^>]*)>', body):
+                  candidate = LOCK_PATH.match(annotated.split(' (deleted)')[0])
+                  if candidate:
+                      return candidate.group(0)
+              parent = None
+              for annotated in re.findall(r'<([^>]*)>', body):
+                  match = re.match(r'^(/[^\n]*/' + FIXTURE_DIR + r')$', annotated.split(' (deleted)')[0])
+                  if match:
+                      parent = match.group(1)
+              if parent and re.search(r'"' + re.escape(LOCK) + r'"', body):
+                  return parent + '/' + LOCK
+              quoted = re.search(r'"([^"\n]*' + re.escape(LOCK) + r')"', body)
+              if quoted and quoted.group(1).startswith('/'):
+                  candidate = LOCK_PATH.match(quoted.group(1))
+                  if candidate:
+                      return candidate.group(0)
+              return None
+
+
+          def stat_identity(path):
+              try:
+                  info = os.stat(path)
+                  return info.st_dev, info.st_ino, None
+              except OSError as error:
+                  return None, None, error.errno
+
+
+          def trace_events(path):
+              """Project one per-PID trace file into bounded metadata events."""
+              match = re.search(r'\.([0-9]+)$', path.name)
+              if not match:
+                  return [], 1
+              pid, events, known = int(match.group(1)), [], {}
+              try:
+                  lines = path.read_text(errors='replace').splitlines()
+              except OSError:
+                  return [], 1
+              for line in lines:
+                  stamp = re.match(r'([0-9]+\.[0-9]+)', line)
+                  body = line[stamp.end():].lstrip() if stamp else line
+                  call = re.match(r'([A-Za-z_][A-Za-z0-9_]*)\(', body)
+                  if not call or call.group(1) not in SYSCALLS:
+                      continue
+                  name = call.group(1)
+                  lock = fixture_lock_path(body)
+                  first = re.match(r'-?[0-9]+', body[len(call.group(0)):])
+                  fd = int(first.group(0)) if first else None
+                  if lock:
+                      known[fd] = lock
+                  elif fd in known:
+                      lock = known[fd]
+                  else:
+                      continue  # Not a fixture lock descriptor or path: never retained.
+                  result = body.rsplit(' = ', 1)[-1] if ' = ' in body else ''
+                  rc = None
+                  error = None
+                  number = re.match(r'(-?[0-9]+)', result)
+                  if number:
+                      rc = int(number.group(1))
+                      if rc < 0:
+                          rc = None
+                          error = result.split()[1].rstrip(',') if len(result.split()) > 1 else UNKNOWN
+                  dev, inode, stat_error = stat_identity(lock)
+                  event = {'kind': 'syscall', 'pid': pid, 'tid': pid, 'at': stamp.group(1) if stamp else None,
+                           'syscall': name, 'fd': fd, 'path': lock, 'dev': dev, 'inode': inode,
+                           'stat_errno': stat_error, 'rc': rc, 'error': error, 'ofd': UNKNOWN}
+                  if name in ('dup', 'dup2', 'dup3') and rc is not None and rc >= 0:
+                      event['new_fd'] = rc
+                      known[rc] = lock
+                      event['ofd'] = 'same'
+                  elif name == 'fcntl' and 'F_DUPFD' in body and rc is not None and rc >= 0:
+                      event['new_fd'] = rc
+                      known[rc] = lock
+                      event['ofd'] = 'same'
+                  events.append(event)
+              return events, 0
+
+
+          def sanitize():
+              accepted = rejected = missing = 0
+              with (PUBLISH / 'events.jsonl').open('w') as destination:
+                  files = sorted(PRIVATE.glob('strace*'))
+                  if not files:
+                      missing += 1
+                  for path in files:
+                      events, bad = trace_events(path)
+                      rejected += bad
+                      for event in events:
+                          if not LOCK_PATH.match(event['path']):
+                              rejected += 1
+                              continue
+                          destination.write(json.dumps(event, sort_keys=True) + '\n')
+                          accepted += 1
+              complete = rejected == 0 and missing == 0
+              save(PUBLISH / 'sanitization.json', {'accepted': accepted, 'rejected': rejected,
+                                                   'missing': missing, 'complete': complete})
+              update_codes(sanitizer_exit=0 if complete else 31)
+              return 0 if complete else 31
+
+
+          def finalize(stages):
+              state = json.loads(CODES.read_text())
+              naming = ('checkout', 'node', 'setup', 'capture', 'sanitize')
+              if len(stages) != len(naming) or any(value not in {'success', 'failure', 'skipped', 'cancelled'} for value in stages):
+                  return 99
+              outcome_file = PUBLISH / 'outcomes.jsonl'
+              observed = [json.loads(line) for line in outcome_file.read_text().splitlines()] if outcome_file.exists() else []
+              failed = [item['name'] for item in observed
+                        if item.get('kind') == 'test' and item.get('result') == 'FAILED' and item.get('name') in FIXTURE_TEST]
+              ready = all(state[key] == 0 for key in ('setup_exit', 'tracer_exit', 'output_projector_exit', 'sanitizer_exit')) \
+                  and state['test_exit'] is not None
+              save(PUBLISH / 'result.json', {
+                  'stages': dict(zip(naming, stages)),
+                  'capture_complete': ready,
+                  'fixture_tests_failed': failed,
+                  'disposition': 'evidence_requires_analysis' if ready and failed else 'inconclusive',
+                  'causality': 'unknown unless overlapping descriptor intervals on one fixture lock path identify the holder',
+                  'limitations': ['trace observation is not atomic',
+                                  'a serial pass cannot rule out a race',
+                                  'dev/inode is unknown once the fixture directory is gone',
+                                  'this server-lib scope is narrower than the historical job'],
+              })
+              return 0
+
+
+          def gate():
+              # Never let a tracing or projection failure mask a real test failure.
+              state = json.loads(CODES.read_text())
+              test = state['test_exit']
+              if isinstance(test, int) and 0 < test < 256:
+                  return test
+              for key in ('setup_exit', 'tracer_exit', 'output_projector_exit', 'sanitizer_exit'):
+                  if state[key] != 0:
+                      return state[key] if isinstance(state[key], int) and 0 < state[key] < 256 else 99
+              return test if isinstance(test, int) and test == 0 else 99
+
+
+          if __name__ == '__main__':
+              operation = sys.argv[1]
+              if operation == 'init':
+                  result = init() or 0
+              elif operation == 'setup':
+                  result = setup()
+              elif operation == 'capture':
+                  result = capture(sys.argv[2])
+              elif operation == 'sanitize':
+                  result = sanitize()
+              elif operation == 'finalize':
+                  result = finalize(sys.argv[2:])
+              elif operation == 'gate':
+                  result = gate()
+              else:
+                  result = 99
+              sys.exit(result)
+          PY_CAPTURE
+          python3 "$RUNNER_TEMP/bug0026-0135/capture.py" init
+
+      - name: Checkout the fixed historical revision
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, original job
+        with:
+          ref: feba75d3df20d2391724f5f176d6811ffbe37085
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Match the original Node version
+        id: node
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, original job
+        with:
+          node-version: '20.20.2'
+
+      # Runner image identity is read from the Set up job log; ubuntu-26.04
+      # is not a pin to the historical image version. Dependency setup mirrors
+      # the original job, without cache, secrets, environments or extra suites.
+      - name: Verify revision and prepare historical dependencies
+        id: setup
+        if: steps.checkout.outcome == 'success' && steps.node.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: python3 "$RUNNER_TEMP/bug0026-0135/capture.py" setup
+
+      - name: Run one official launcher under the metadata tracer
+        id: capture
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: python3 "$RUNNER_TEMP/bug0026-0135/capture.py" capture '${{ matrix.mode }}'
+
+      - name: Project complete allowed metadata only
+        id: sanitize
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: python3 "$RUNNER_TEMP/bug0026-0135/capture.py" sanitize
+
+      - name: Record independent exits and stage outcomes
+        if: always()
+        shell: bash
+        run: |
+          python3 "$RUNNER_TEMP/bug0026-0135/capture.py" finalize \
+            '${{ steps.checkout.outcome }}' '${{ steps.node.outcome }}' \
+            '${{ steps.setup.outcome }}' '${{ steps.capture.outcome }}' '${{ steps.sanitize.outcome }}'
+
+      - name: Upload only sanitized evidence from this independent job
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, original job
+        with:
+          name: bug0026-0135-${{ matrix.mode }}
+          path: ${{ runner.temp }}/bug0026-0135/publish/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Preserve the real test failure after evidence upload
+        if: always()
+        shell: bash
+        run: python3 "$RUNNER_TEMP/bug0026-0135/capture.py" gate
