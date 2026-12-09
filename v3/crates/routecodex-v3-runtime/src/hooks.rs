@@ -77,15 +77,15 @@ type RouteHook = fn(
     V3Target10ConcreteProviderSelected,
     &V3Req04StandardizedResponses,
 ) -> V3ResponsesDirect11Policy;
-type ResponsesProjected = (
+pub(crate) type ResponsesProjected = (
     NamespaceToolIdentityRegistry,
     crate::hub_v1::V3HubProviderWireProtocol,
 );
-type ResponsesCompatible = (
+pub(crate) type ResponsesCompatible = (
     NamespaceToolIdentityRegistry,
     Option<provider_compat_core::CustomToolFunctionBinding>,
 );
-type ResponsesOutboundHooks =
+pub(crate) type ResponsesOutboundHooks =
     V3DirectOutboundHooks<V3ResponsesDirect11Policy, ResponsesProjected, ResponsesCompatible>;
 type ResponseProjectionFuture =
     Pin<Box<dyn Future<Output = V3DirectSourceResult<V3ProviderResponseProjection>> + Send>>;
@@ -517,7 +517,7 @@ pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop
     )
 }
 
-fn responses_direct_outbound_hooks() -> ResponsesOutboundHooks {
+pub(crate) fn responses_direct_outbound_hooks() -> ResponsesOutboundHooks {
     V3DirectOutboundHooks {
         project: |body, policy, key_catalog, drop_context| {
             let candidate = &policy.target.candidate;

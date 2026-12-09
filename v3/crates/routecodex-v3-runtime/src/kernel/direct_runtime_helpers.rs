@@ -325,28 +325,6 @@ pub(crate) fn record_v3_direct_provider_failure_record(
         .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
 }
 
-pub(crate) fn record_v3_direct_provider_success(
-    receipt: &V3AttemptSuccessReceipt,
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    request_control: &crate::execution_control::V3RequestExecutionControl,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    now_epoch_ms: u64,
-) -> crate::shared_parts::V3DirectSourceResult<()> {
-    provider_health
-        .record_provider_success_with_business_recovery(
-            request_control,
-            receipt,
-            failure_session_scope,
-            &selected.candidate.provider_id,
-            &selected.candidate.interface_id,
-            Some(&selected.candidate.auth_alias),
-            Some(&selected.candidate.model_id),
-            now_epoch_ms,
-        )
-        .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
-}
-
 #[cfg(test)]
 mod external_http_witness_tests {
     use super::*;
@@ -1150,32 +1128,6 @@ targets = [
     }
 }
 
-pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys<
-    R: V3ProviderAvailabilityReader,
->(
-    context: &V3DirectProviderFailurePolicyContext<'_, R>,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    source: V3Error01SourceRaised,
-    status: u16,
-    state: &mut V3DirectProviderFailurePolicyState<'_>,
-    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
-    episode: Option<&mut V3ActiveKeyEpisode>,
-    witness: Option<&V3ExternalHttpWitness>,
-) -> Result<V3DirectProviderFailurePolicyResult, DirectPolicyFailure> {
-    run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-        context,
-        selected,
-        source,
-        status,
-        state,
-        active_keys,
-        episode,
-        witness,
-        true,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<
     R: V3ProviderAvailabilityReader,
@@ -1379,27 +1331,16 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
     let session_turn_limit_rejected = ordinary_request
         && provider_http_status == Some(400)
         && witness.is_some_and(V3ExternalHttpWitness::is_session_turn_limit_rejection);
-    if session_turn_limit_rejected {
-        context.provider_health.record_session_turn_limit(
-            context.failure_session_scope,
-            &selected.candidate.provider_id,
-        );
-    }
     let cancel_recovery_trial = session_turn_limit_rejected || frame_failure;
-    if cancel_recovery_trial {
-        if let Some(control) = context.recovery_control {
-            control
-                .cancel_business_recovery_trial(
-                    &selected.candidate.provider_id,
-                    &selected.candidate.interface_id,
-                    &selected.candidate.auth_alias,
-                    &selected.candidate.model_id,
-                )
-                .map_err(|error| {
-                    direct_policy_failure(&source, "V3ProviderHealthStateMutated", error)
-                })?;
-        }
-    }
+    crate::provider_failure_runtime_policy::apply_v3_session_turn_limit_and_trial_cancel(
+        context.provider_health,
+        context.failure_session_scope,
+        context.recovery_control,
+        selected,
+        session_turn_limit_rejected,
+        cancel_recovery_trial,
+    )
+    .map_err(|error| direct_policy_failure(&source, "V3ProviderHealthStateMutated", error))?;
     let is_health_neutral_failure = session_turn_limit_rejected
         || is_response_processing_failure
         || (provider_http_status != Some(403)
@@ -1499,66 +1440,30 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
         (rem, next_key, unified_alternative)
     };
     let final_eligible = remaining == 0 && next_provider_key.is_none();
-    let trial_failed = match context.recovery_control.filter(|_| !cancel_recovery_trial) {
-        Some(control) => context
-            .provider_health
-            .settle_business_recovery_failure(
-                control,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                &selected.candidate.auth_alias,
-                &selected.candidate.model_id,
-                failure_now_ms,
-                !final_eligible,
-            )
-            .map_err(|error| {
-                direct_policy_failure(&source, "V3ProviderHealthStateMutated", error)
-            })?,
-        None => false,
-    };
-    if is_health_neutral_failure
-        && !trial_failed
-        && !session_turn_limit_rejected
-        && !final_eligible
-        && matches!(provider_http_status, Some(400..=402 | 404..=599))
-    {
-        context
-            .provider_health
-            .store()
-            .interrupt_http_403_streak(
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                &selected.candidate.auth_alias,
-                &selected.candidate.model_id,
-            )
-            .map_err(|error| {
-                direct_policy_failure(&source, "V3ProviderHealthStateMutated", error)
-            })?;
-    }
+    let reason = (!source.message.trim().is_empty()).then_some(source.message.as_str());
     // Health changes are allowed only after the captured target proves that
     // another eligible, untried identity can take this request.
-    let health_record = if is_health_neutral_failure || final_eligible || trial_failed {
-        V3ProviderFailureRecord {
-            scope_label: failed_key.clone(),
-            provider_key: failed_key.clone(),
-            state: if session_turn_limit_rejected {
-                "session_turn_limit_exceeded"
-            } else if is_response_processing_failure {
-                "request_local_response_processing"
-            } else if is_health_neutral_failure {
-                "request_local_provider_compat"
-            } else if trial_failed && !final_eligible {
-                "recovery_trial_failed"
-            } else {
-                "last_candidate_terminal"
-            }
-            .to_string(),
-            failure_count: 0,
-            cooldown_until_ms: None,
-            reason: (!source.message.trim().is_empty()).then(|| source.message.clone()),
-        }
-    } else {
-        match record_v3_direct_provider_failure_record(
+    let health_record = match crate::provider_failure_runtime_policy::settle_v3_provider_failure_health_precheck(
+        &crate::provider_failure_runtime_policy::V3SharedProviderFailureHealthInput {
+            provider_health: context.provider_health,
+            recovery_control: context.recovery_control,
+            selected,
+            candidate_key: &failed_key,
+            source_kind: &source.source_kind,
+            provider_http_status,
+            is_response_processing_failure,
+            is_health_neutral_failure,
+            session_turn_limit_rejected,
+            cancel_recovery_trial,
+            has_alternative: !final_eligible,
+            reason,
+            failure_now_ms,
+        },
+    )
+    .map_err(|error| direct_policy_failure(&source, "V3ProviderHealthStateMutated", error))?
+    {
+        Some(record) => record,
+        None => match record_v3_direct_provider_failure_record(
             context.provider_health,
             context.manifest,
             context.failure_session_scope,
@@ -1582,7 +1487,7 @@ async fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityRe
                     policy_failure: fault.policy_failure,
                 })
             }
-        }
+        },
     };
     let provider_key_model_scope = V3ErrorActionScope::ProviderKeyModel {
         provider_id: selected.candidate.provider_id.clone(),

@@ -1245,72 +1245,6 @@ impl V3ProviderHealthStore {
         )
     }
 
-    /// probe 通过：清除 provider 级冷却，provider 复活（业务路由恢复可达）。
-    pub fn complete_provider_cooldown_probe_success(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_success_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-        )
-    }
-
-    pub fn complete_provider_cooldown_probe_success_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_success_at_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            0,
-        )
-    }
-
-    pub fn complete_provider_cooldown_probe_success_at(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_success_at_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            now_ms,
-        )
-    }
-
-    pub fn complete_provider_cooldown_probe_success_at_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_success_impl(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-            None,
-        )
-        .map(|_| ())
-    }
-
     pub fn complete_provider_cooldown_probe_success_with_permit(
         &self,
         permit: &V3ProviderHealthProbePermit,
@@ -1439,23 +1373,6 @@ impl V3ProviderHealthStore {
             self.publish_availability_change();
         }
         Ok(recovered)
-    }
-
-    /// probe 失败：保持冷却，推后下一次探针。
-    pub fn complete_provider_cooldown_probe_failure(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_failure_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            now_ms,
-        )
     }
 
     pub fn complete_provider_cooldown_probe_failure_for_interface(
@@ -1739,14 +1656,20 @@ impl V3ProviderHealthStore {
         {
             return Ok(None);
         }
-        if matches!(
+        let rule = cooldown_fsm::resolve_provider_failure_health_rule(
             action.recovery,
-            V3ProviderRecoveryKind::NotProviderHealth
-                | V3ProviderRecoveryKind::HealthNeutralTransient
-        ) {
-            return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
-        }
-        if state.health_disabled.contains(provider_id) {
+            action.scope,
+            action
+                .failure_fingerprint
+                .as_ref()
+                .map(|fingerprint| fingerprint.http_status),
+            action.failure_threshold,
+            action.score_delta_milli,
+            matched_policy,
+            V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
+            V3_PROVIDER_HEALTH_COOLDOWN_MS,
+        );
+        if !rule.updates_history {
             return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
         }
         let configured_max_probe_interval_ms = state
@@ -1762,45 +1685,6 @@ impl V3ProviderHealthStore {
                 .failure_policies
                 .get(provider_id)
                 .is_some_and(|policy| policy.advisory_probe);
-        let active_policy_rule = matched_policy.filter(|_| {
-            action.recovery == V3ProviderRecoveryKind::RecoverableCounted
-                && action.scope == V3ProviderHealthScope::GlobalProviderKey
-        });
-        let is_http_403 = active_policy_rule.is_none()
-            && action
-                .failure_fingerprint
-                .as_ref()
-                .is_some_and(|fingerprint| fingerprint.http_status == 403);
-        let is_http_429 = active_policy_rule.is_none()
-            && action.recovery == V3ProviderRecoveryKind::RecoverableCounted
-            && action
-                .failure_fingerprint
-                .as_ref()
-                .is_some_and(|fingerprint| fingerprint.http_status == 429);
-        let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
-        let failure_threshold = match action.recovery {
-            V3ProviderRecoveryKind::IrrecoverableGlobalCooldown => action.failure_threshold.max(1),
-            V3ProviderRecoveryKind::RecoverableCounted => active_policy_rule.map_or(
-                if is_http_403 {
-                    u32::from(policy.auth_quota_401_402_403_streak_threshold)
-                } else {
-                    V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD
-                },
-                |rule| rule.failure_threshold,
-            ),
-            _ => 0,
-        };
-        let cooldown_duration_ms = if is_http_429 {
-            // Smooth 429 recovery: cap 429 cooldown at 60s instead of 1h so
-            // traffic can recover quickly once upstream rate limits clear.
-            active_policy_rule.map_or(policy.rate_limit_cooldown_cap_ms, |rule| {
-                rule.cooldown_ms.clamp(1, policy.rate_limit_cooldown_cap_ms)
-            })
-        } else {
-            active_policy_rule.map_or(V3_PROVIDER_HEALTH_COOLDOWN_MS, |rule| {
-                rule.cooldown_ms.max(1)
-            })
-        };
         let probe_cooldown_active = state
             .provider_cooldown_probes
             .get(&key)
@@ -1810,56 +1694,39 @@ impl V3ProviderHealthStore {
                     || probe.active_probe.is_some()
             });
         let history = state.adaptive_history.entry(key.clone()).or_default();
-        if matches!(
-            action.recovery,
-            V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
-                | V3ProviderRecoveryKind::RecoverableCounted
-        ) {
-            let delta = if is_http_429 {
-                action
-                    .score_delta_milli
-                    .min(policy.rate_limit_429_score_delta_milli)
-            } else {
-                action.score_delta_milli
-            };
-            record_health_delta(history, delta);
-        }
+        record_health_delta(history, rule.score_delta_milli);
         history.success_streak = 0;
         let mut active_policy_streak = None;
-        match action.recovery {
-            V3ProviderRecoveryKind::RecoverableCounted
-                if action.scope == V3ProviderHealthScope::GlobalProviderKey =>
-            {
-                if let Some(rule) = active_policy_rule {
-                    // Each matched provider error policy owns an uninterrupted consecutive
-                    // streak without clearing or relabeling generic HTTP/403 streaks.
-                    let next = history
-                        .policy_streaks
-                        .get(rule.policy_id)
-                        .copied()
-                        .unwrap_or(0)
-                        .saturating_add(1);
-                    history.policy_streaks.retain(|id, _| id == rule.policy_id);
-                    history
-                        .policy_streaks
-                        .insert(rule.policy_id.to_string(), next);
-                    active_policy_streak = Some(next);
-                } else {
-                    history.policy_streaks.clear();
-                    // HTTP 403 must form its own uninterrupted streak. The
-                    // previous outcome is persisted alongside the count.
-                    let previous_was_http_403 = history
-                        .rate_limit_episode
-                        .as_ref()
-                        .is_some_and(|episode| episode.failure_streak_is_http_403);
-                    if is_http_403 != previous_was_http_403 {
-                        history.failure_streak = 0;
-                    }
-                    history.failure_streak = history.failure_streak.saturating_add(1);
-                    history.failure_fingerprint = action.failure_fingerprint.clone();
-                }
+        match rule.streak_mode {
+            cooldown_fsm::V3HealthFailureStreakMode::PolicyRule(policy_id) => {
+                // Each matched provider error policy owns an uninterrupted consecutive
+                // streak without clearing or relabeling generic HTTP/403 streaks.
+                let next = history
+                    .policy_streaks
+                    .get(policy_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                history.policy_streaks.retain(|id, _| id == policy_id);
+                history.policy_streaks.insert(policy_id.to_string(), next);
+                active_policy_streak = Some(next);
             }
-            V3ProviderRecoveryKind::IrrecoverableGlobalCooldown => {
+            cooldown_fsm::V3HealthFailureStreakMode::Http403Isolated
+            | cooldown_fsm::V3HealthFailureStreakMode::GenericNon403 => {
+                history.policy_streaks.clear();
+                // HTTP 403 must form its own uninterrupted streak. The
+                // previous outcome is persisted alongside the count.
+                let previous_was_http_403 = history
+                    .rate_limit_episode
+                    .as_ref()
+                    .is_some_and(|episode| episode.failure_streak_is_http_403);
+                if rule.is_http_403 != previous_was_http_403 {
+                    history.failure_streak = 0;
+                }
+                history.failure_streak = history.failure_streak.saturating_add(1);
+                history.failure_fingerprint = action.failure_fingerprint.clone();
+            }
+            cooldown_fsm::V3HealthFailureStreakMode::FingerprintReset => {
                 history.policy_streaks.clear();
                 if history.failure_fingerprint != action.failure_fingerprint {
                     history.failure_streak = 0;
@@ -1867,59 +1734,53 @@ impl V3ProviderHealthStore {
                 history.failure_streak = history.failure_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
             }
-            _ => {}
+            cooldown_fsm::V3HealthFailureStreakMode::None => {}
         }
-        if matches!(
-            action.recovery,
-            V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
-                | V3ProviderRecoveryKind::RecoverableCounted
-        ) {
-            history.attempts = history.attempts.saturating_add(1);
-            history.failures = history.failures.saturating_add(1);
-            history.score_generation = history.score_generation.saturating_add(1);
-            let failure_streak = active_policy_streak.unwrap_or(history.failure_streak);
-            let episode = history
-                .rate_limit_episode
-                .get_or_insert_with(Default::default);
-            if active_policy_rule.is_none() {
-                episode.failure_count = failure_streak;
-                episode.failure_streak_is_http_403 = is_http_403;
-            }
-            episode.last_failure_at_ms = Some(now_ms);
-            let interval = configured_max_probe_interval_ms
-                .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
-                .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)
-                .min(cooldown_duration_ms);
-            let start_probe_cooldown = action.scope == V3ProviderHealthScope::GlobalProviderKey
-                && if is_http_429 {
-                    history
-                        .last_success_at_ms
-                        .is_none_or(|success| now_ms >= success)
-                        && episode.observe_http_429(now_ms, probe_cooldown_active)
-                } else {
-                    failure_streak >= failure_threshold
-                };
-            if start_probe_cooldown && !probe_cooldown_active {
-                let blocked_until_ms = episode
-                    .not_before_ms
-                    .unwrap_or(0)
-                    .max(now_ms.saturating_add(cooldown_duration_ms));
-                episode.not_before_ms = Some(blocked_until_ms);
-                episode.probe_required = true;
-                episode.short_cooldown_until_ms = None;
-                upsert_provider_cooldown_probe_with_interval(
-                    &mut state,
-                    provider_id,
-                    interface_id,
-                    Some(auth_alias),
-                    Some(model_id),
-                    now_ms,
-                    blocked_until_ms,
-                    interval,
-                    action.long_probe_backoff,
-                    advisory_probe,
-                );
-            }
+        history.attempts = history.attempts.saturating_add(1);
+        history.failures = history.failures.saturating_add(1);
+        history.score_generation = history.score_generation.saturating_add(1);
+        let failure_streak = active_policy_streak.unwrap_or(history.failure_streak);
+        let episode = history
+            .rate_limit_episode
+            .get_or_insert_with(Default::default);
+        if active_policy_streak.is_none() {
+            episode.failure_count = failure_streak;
+            episode.failure_streak_is_http_403 = rule.is_http_403;
+        }
+        episode.last_failure_at_ms = Some(now_ms);
+        let interval = configured_max_probe_interval_ms
+            .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
+            .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)
+            .min(rule.cooldown_duration_ms);
+        let start_probe_cooldown = action.scope == V3ProviderHealthScope::GlobalProviderKey
+            && if rule.is_http_429 {
+                history
+                    .last_success_at_ms
+                    .is_none_or(|success| now_ms >= success)
+                    && episode.observe_http_429(now_ms, probe_cooldown_active)
+            } else {
+                failure_streak >= rule.failure_threshold
+            };
+        if start_probe_cooldown && !probe_cooldown_active {
+            let blocked_until_ms = episode
+                .not_before_ms
+                .unwrap_or(0)
+                .max(now_ms.saturating_add(rule.cooldown_duration_ms));
+            episode.not_before_ms = Some(blocked_until_ms);
+            episode.probe_required = true;
+            episode.short_cooldown_until_ms = None;
+            upsert_provider_cooldown_probe_with_interval(
+                &mut state,
+                provider_id,
+                interface_id,
+                Some(auth_alias),
+                Some(model_id),
+                now_ms,
+                blocked_until_ms,
+                interval,
+                action.long_probe_backoff,
+                advisory_probe,
+            );
         }
         let projection = key_health_projection(&state, &key, now_ms);
         persist_cooldown_state(state);
@@ -2014,51 +1875,6 @@ impl V3ProviderHealthStore {
             .consecutive_failures
             .retain(|scope_key, _| scope_key.provider_runtime_identity != identity);
         key_health_projection(state, key, now_ms)
-    }
-
-    pub fn complete_probe_success(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
-        self.complete_probe_success_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            now_ms,
-        )
-    }
-
-    pub fn complete_probe_success_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
-        let key = provider_cooldown_probe_key_for_interface(
-            provider_id,
-            interface_id,
-            Some(auth_alias),
-            Some(model_id),
-        );
-        self.complete_provider_cooldown_probe_success_at_for_interface(
-            provider_id,
-            interface_id,
-            Some(auth_alias),
-            Some(model_id),
-            now_ms,
-        )
-        .map_err(|error| error.to_string())?;
-        let state = self
-            .state
-            .read()
-            .map_err(|error| format!("provider health state poisoned: {error}"))?;
-        Ok(key_health_projection(&state, &key, now_ms))
     }
 
     pub fn complete_probe_failure(

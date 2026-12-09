@@ -271,6 +271,102 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                 }
             }};
         }
+        macro_rules! complete_responses_relay_success {
+            (
+                $finalized_val:expr,
+                $governed_facts:expr,
+                $response_completed:expr,
+                $request_execution_control:expr,
+                $chat_process_refill:expr,
+                $client_response_transport_intent:expr,
+                $attempt_budget:expr,
+                $active_keys:expr,
+                $active_episode:expr,
+                $failure_context:expr,
+                $selected:expr,
+                $failed_candidates:expr,
+                $attempt_images:expr,
+                $attempt_success_receipt:expr,
+                $compact_generation:expr,
+                $provider_health:expr,
+                $trace:expr,
+                $observability:expr,
+                $stream_obs_opt:expr
+            ) => {{
+                let max_refills = super::resp_chat_process_03_governed::
+                    v3_chat_process_refill_max_consecutive();
+                let disposition =
+                    super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
+                        $governed_facts.has_tool_calls,
+                        $governed_facts.has_source_summary,
+                        $response_completed,
+                        $request_execution_control.refill_used(),
+                        max_refills,
+                    );
+                $chat_process_refill.set(disposition);
+                let finalized_response = $finalized_val.clone();
+                let client_body = project_v3_responses_relay_client_body(
+                    $client_response_transport_intent,
+                    $finalized_val,
+                    crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
+                        manifest,
+                        &input.server_id,
+                    ),
+                    $attempt_budget.clone(),
+                )?;
+                if let (Some(active_keys), Some(episode)) =
+                    ($active_keys.as_deref(), $active_episode.as_mut())
+                {
+                    active_keys.accepted_success(episode).map_err(|error| {
+                        V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
+                    })?;
+                }
+                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                    $active_keys.as_deref(),
+                    &$failure_context.failure_session_scope,
+                    &$selected,
+                    v3_responses_relay_now_epoch_ms()?,
+                );
+                commit_route_policy_if_present!();
+                if disposition == V3ChatProcessRefillDisposition::RequestRefill {
+                    $request_execution_control
+                        .store_refill_excluded_candidates($failed_candidates.into_failures())
+                        .map_err(|error| {
+                            V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
+                        })?;
+                }
+                if let (Some(history), Some(images)) =
+                    (&$request_execution_control.image_history, $attempt_images)
+                {
+                    history.record_success(&$attempt_success_receipt, images);
+                }
+                if let Some(generation) = $compact_generation.filter(|_| {
+                    disposition != V3ChatProcessRefillDisposition::RequestRefill
+                        && super::v3_responses_compact_summary_completed(&finalized_response)
+                }) {
+                    $provider_health.clear_turn_limits_after_compaction(
+                        &$failure_context.failure_session_scope,
+                        generation,
+                        &$attempt_success_receipt,
+                    );
+                }
+                return Ok(V3ResponsesRelayRuntimeOutput {
+                    status: 200,
+                    terminal_disposition: None,
+                    client_body,
+                    node_trace: $trace,
+                    error_chain: None,
+                    observability: Some($observability),
+                    diagnostic_source: None,
+                    diagnostic_cause: None,
+                    stream_observation: $stream_obs_opt,
+                    finalized_response: Some(finalized_response),
+                    provider_snapshots: None,
+                    protocol_direct_handoff: None,
+                    request_execution_control: Some($request_execution_control.clone()),
+                });
+            }};
+        }
         compile_v3_hub_v1_static_registry()
             .map_err(|error| V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string()))?;
         let mut trace = Vec::with_capacity(17);
@@ -713,18 +809,13 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             if let Some(sink) = route_selection_event_sink.as_ref() {
                 sink(&selected_observability);
             }
-            macro_rules! handle_provider_request_failure {
-                ($error:expr) => {{
-                    let failure = provider_request_relay_failure(
-                        $error,
-                        &selected_target_provider_id,
-                        Some(selected_observability.clone()),
-                    )?;
+            macro_rules! fail_or_continue_responses_relay {
+                ($failure:expr) => {{
                     let terminal_failure = handle_error_before_resp03!(
                         handle_v3_responses_relay_provider_failure(
                             &failure_context,
                             selected,
-                            failure,
+                            $failure,
                             &mut V3ResponsesRelayProviderRetryState {
                                 failed_candidates: &mut failed_candidates,
                                 retry_selected: &mut retry_selected,
@@ -744,6 +835,46 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         return Ok(provider_failure_output(failure, trace, 0));
                     }
                     continue;
+                }};
+                ($failure:expr, observation: $obs:expr) => {{
+                    let terminal_failure = handle_error_before_resp03!(
+                        handle_v3_responses_relay_provider_failure(
+                            &failure_context,
+                            selected,
+                            $failure,
+                            &mut V3ResponsesRelayProviderRetryState {
+                                failed_candidates: &mut failed_candidates,
+                                retry_selected: &mut retry_selected,
+                                provider_failure_events: &mut provider_failure_events,
+                                provider_failure_event_sink: provider_failure_event_sink.as_ref(),
+                                selected_observability: &selected_observability,
+                                trace: &mut trace,
+                                last_external_http: &mut last_external_http,
+                                active_keys: active_keys.as_deref(),
+                                active_episode: active_episode.as_mut(),
+                                active_attempt_dispatched,
+                            },
+                        )
+                        .await
+                    );
+                    if let Some(failure) = terminal_failure {
+                        return Ok(provider_failure_output_with_observation(
+                            failure,
+                            trace,
+                            Some($obs),
+                        ));
+                    }
+                    continue;
+                }};
+            }
+            macro_rules! handle_provider_request_failure {
+                ($error:expr) => {{
+                    let failure = provider_request_relay_failure(
+                        $error,
+                        &selected_target_provider_id,
+                        Some(selected_observability.clone()),
+                    )?;
+                    fail_or_continue_responses_relay!(failure);
                 }};
             }
             trace.push("V3HubReqTarget06Resolved");
@@ -958,30 +1089,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                             response.body_read_failure.as_deref(),
                         ),
                     );
-                    let terminal_failure = handle_error_before_resp03!(
-                        handle_v3_responses_relay_provider_failure(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3ResponsesRelayProviderRetryState {
-                                failed_candidates: &mut failed_candidates,
-                                retry_selected: &mut retry_selected,
-                                provider_failure_events: &mut provider_failure_events,
-                                provider_failure_event_sink: provider_failure_event_sink.as_ref(),
-                                selected_observability: &selected_observability,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                                active_keys: active_keys.as_deref(),
-                                active_episode: active_episode.as_mut(),
-                                active_attempt_dispatched,
-                            },
-                        )
-                        .await
-                    );
-                    if let Some(failure) = terminal_failure {
-                        return Ok(provider_failure_output(failure, trace, 0));
-                    }
-                    continue;
+                    fail_or_continue_responses_relay!(failure);
                 }
                 Err(error) => {
                     runtime_timing
@@ -1003,30 +1111,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                         Some(selected_observability.clone()),
                     );
                     failure.failed_attempt_evidence = failed_attempt_evidence;
-                    let terminal_failure = handle_error_before_resp03!(
-                        handle_v3_responses_relay_provider_failure(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3ResponsesRelayProviderRetryState {
-                                failed_candidates: &mut failed_candidates,
-                                retry_selected: &mut retry_selected,
-                                provider_failure_events: &mut provider_failure_events,
-                                provider_failure_event_sink: provider_failure_event_sink.as_ref(),
-                                selected_observability: &selected_observability,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                                active_keys: active_keys.as_deref(),
-                                active_episode: active_episode.as_mut(),
-                                active_attempt_dispatched,
-                            },
-                        )
-                        .await
-                    );
-                    if let Some(failure) = terminal_failure {
-                        return Ok(provider_failure_output(failure, trace, 0));
-                    }
-                    continue;
+                    fail_or_continue_responses_relay!(failure);
                 }
             };
             // The upstream answered: from this instant its head is real evidence,
@@ -1063,31 +1148,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 Some(selected_observability.clone()),
                             );
                             failure.provider_status = Some(provider_status);
-                            let terminal_failure = handle_error_before_resp03!(
-                                handle_v3_responses_relay_provider_failure(
-                                    &failure_context,
-                                    selected,
-                                    failure,
-                                    &mut V3ResponsesRelayProviderRetryState {
-                                        failed_candidates: &mut failed_candidates,
-                                        retry_selected: &mut retry_selected,
-                                        provider_failure_events: &mut provider_failure_events,
-                                        provider_failure_event_sink: provider_failure_event_sink
-                                            .as_ref(),
-                                        selected_observability: &selected_observability,
-                                        trace: &mut trace,
-                                        last_external_http: &mut last_external_http,
-                                        active_keys: active_keys.as_deref(),
-                                        active_episode: active_episode.as_mut(),
-                                        active_attempt_dispatched,
-                                    },
-                                )
-                                .await
-                            );
-                            if let Some(failure) = terminal_failure {
-                                return Ok(provider_failure_output(failure, trace, 0));
-                            }
-                            continue;
+                            fail_or_continue_responses_relay!(failure);
                         }
                     };
                     let hook_provider_value = if provider_wire_protocol
@@ -1109,31 +1170,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                         Some(selected_observability.clone()),
                                     )
                                 );
-                                let terminal_failure = handle_error_before_resp03!(
-                                    handle_v3_responses_relay_provider_failure(
-                                        &failure_context,
-                                        selected,
-                                        failure,
-                                        &mut V3ResponsesRelayProviderRetryState {
-                                            failed_candidates: &mut failed_candidates,
-                                            retry_selected: &mut retry_selected,
-                                            provider_failure_events: &mut provider_failure_events,
-                                            provider_failure_event_sink:
-                                                provider_failure_event_sink.as_ref(),
-                                            selected_observability: &selected_observability,
-                                            trace: &mut trace,
-                                            last_external_http: &mut last_external_http,
-                                            active_keys: active_keys.as_deref(),
-                                            active_episode: active_episode.as_mut(),
-                                            active_attempt_dispatched,
-                                        },
-                                    )
-                                    .await
-                                );
-                                if let Some(failure) = terminal_failure {
-                                    return Ok(provider_failure_output(failure, trace, 0));
-                                }
-                                continue;
+                                fail_or_continue_responses_relay!(failure);
                             }
                         }
                     } else {
@@ -1162,31 +1199,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                 &selected_target_provider_id,
                                 Some(selected_observability.clone()),
                             ));
-                        let terminal_failure = handle_error_before_resp03!(
-                            handle_v3_responses_relay_provider_failure(
-                                &failure_context,
-                                selected,
-                                failure,
-                                &mut V3ResponsesRelayProviderRetryState {
-                                    failed_candidates: &mut failed_candidates,
-                                    retry_selected: &mut retry_selected,
-                                    provider_failure_events: &mut provider_failure_events,
-                                    provider_failure_event_sink: provider_failure_event_sink
-                                        .as_ref(),
-                                    selected_observability: &selected_observability,
-                                    trace: &mut trace,
-                                    last_external_http: &mut last_external_http,
-                                    active_keys: active_keys.as_deref(),
-                                    active_episode: active_episode.as_mut(),
-                                    active_attempt_dispatched,
-                                },
-                            )
-                            .await
-                        );
-                        if let Some(failure) = terminal_failure {
-                            return Ok(provider_failure_output(failure, trace, 0));
-                        }
-                        continue;
+                        fail_or_continue_responses_relay!(failure);
                     }
                     let (mut finalized_provider_value, governed_facts) =
                         match run_json_response_hooks_with_invocation_source(
@@ -1225,31 +1238,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     &selected_target_provider_id,
                                     Some(selected_observability.clone()),
                                 );
-                                let terminal_failure = handle_error_before_resp03!(
-                                    handle_v3_responses_relay_provider_failure(
-                                        &failure_context,
-                                        selected,
-                                        failure.clone(),
-                                        &mut V3ResponsesRelayProviderRetryState {
-                                            failed_candidates: &mut failed_candidates,
-                                            retry_selected: &mut retry_selected,
-                                            provider_failure_events: &mut provider_failure_events,
-                                            provider_failure_event_sink:
-                                                provider_failure_event_sink.as_ref(),
-                                            selected_observability: &selected_observability,
-                                            trace: &mut trace,
-                                            last_external_http: &mut last_external_http,
-                                            active_keys: active_keys.as_deref(),
-                                            active_episode: active_episode.as_mut(),
-                                            active_attempt_dispatched,
-                                        },
-                                    )
-                                    .await
-                                );
-                                if let Some(failure) = terminal_failure {
-                                    return Ok(provider_failure_output(failure, trace, 0));
-                                }
-                                continue;
+                                fail_or_continue_responses_relay!(failure);
                             }
                             Err(error) => handle_error_before_resp03!(Err(error)),
                         };
@@ -1298,79 +1287,27 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     // Resp03 response-side tool projection.
                     observability.timing = runtime_timing
                         .finish_runtime_nonfatal(&input.request_id, "responses_relay_complete");
-                    let max_refills =
-                        super::resp_chat_process_03_governed::
-                            v3_chat_process_refill_max_consecutive();
-                    let disposition =
-                        super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-                            governed_facts.has_tool_calls,
-                            governed_facts.has_source_summary,
-                            response_completed,
-                            request_execution_control.refill_used(),
-                            max_refills,
-                        );
-                    chat_process_refill.set(disposition);
-                    let finalized_response = finalized_provider_value.clone();
-                    let client_body = project_v3_responses_relay_client_body(
-                        client_response_transport_intent,
+                    complete_responses_relay_success!(
                         finalized_provider_value,
-                        crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
-                            manifest,
-                            &input.server_id,
-                        ),
-                        attempt_budget.clone(),
-                    )?;
-                    if let (Some(active_keys), Some(episode)) =
-                        (active_keys.as_deref(), active_episode.as_mut())
-                    {
-                        active_keys.accepted_success(episode).map_err(|error| {
-                            V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
-                        })?;
-                    }
-                    crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                        active_keys.as_deref(),
-                        &failure_context.failure_session_scope,
-                        &selected,
-                        v3_responses_relay_now_epoch_ms()?,
+                        governed_facts,
+                        response_completed,
+                        request_execution_control,
+                        chat_process_refill,
+                        client_response_transport_intent,
+                        attempt_budget,
+                        active_keys,
+                        active_episode,
+                        failure_context,
+                        selected,
+                        failed_candidates,
+                        attempt_images,
+                        attempt_success_receipt,
+                        compact_generation,
+                        provider_health,
+                        trace,
+                        observability,
+                        None
                     );
-                    commit_route_policy_if_present!();
-                    if disposition == V3ChatProcessRefillDisposition::RequestRefill {
-                        request_execution_control
-                            .store_refill_excluded_candidates(failed_candidates.into_failures())
-                            .map_err(|error| {
-                                V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
-                            })?;
-                    }
-                    if let (Some(history), Some(images)) =
-                        (&request_execution_control.image_history, attempt_images)
-                    {
-                        history.record_success(&attempt_success_receipt, images);
-                    }
-                    if let Some(generation) = compact_generation.filter(|_| {
-                        disposition != V3ChatProcessRefillDisposition::RequestRefill
-                            && super::v3_responses_compact_summary_completed(&finalized_response)
-                    }) {
-                        provider_health.clear_turn_limits_after_compaction(
-                            &failure_context.failure_session_scope,
-                            generation,
-                            &attempt_success_receipt,
-                        );
-                    }
-                    return Ok(V3ResponsesRelayRuntimeOutput {
-                        status: 200,
-                        terminal_disposition: None,
-                        client_body,
-                        node_trace: trace,
-                        error_chain: None,
-                        observability: Some(observability),
-                        diagnostic_source: None,
-                        diagnostic_cause: None,
-                        stream_observation: None,
-                        finalized_response: Some(finalized_response),
-                        provider_snapshots: None,
-                        protocol_direct_handoff: None,
-                        request_execution_control: Some(request_execution_control.clone()),
-                    });
                 }
                 V3ProviderResponseBody::Sse(stream) => {
                     let sse_idle_timeout =
@@ -1445,35 +1382,10 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     Some(selected_observability.clone()),
                                 )
                             );
-                            let terminal_failure = handle_error_before_resp03!(
-                                handle_v3_responses_relay_provider_failure(
-                                    &failure_context,
-                                    selected,
-                                    failure,
-                                    &mut V3ResponsesRelayProviderRetryState {
-                                        failed_candidates: &mut failed_candidates,
-                                        retry_selected: &mut retry_selected,
-                                        provider_failure_events: &mut provider_failure_events,
-                                        provider_failure_event_sink: provider_failure_event_sink
-                                            .as_ref(),
-                                        selected_observability: &selected_observability,
-                                        trace: &mut trace,
-                                        last_external_http: &mut last_external_http,
-                                        active_keys: active_keys.as_deref(),
-                                        active_episode: active_episode.as_mut(),
-                                        active_attempt_dispatched,
-                                    },
-                                )
-                                .await
+                            fail_or_continue_responses_relay!(
+                                failure,
+                                observation: stream_observation
                             );
-                            if let Some(failure) = terminal_failure {
-                                return Ok(provider_failure_output_with_observation(
-                                    failure,
-                                    trace,
-                                    Some(stream_observation),
-                                ));
-                            }
-                            continue;
                         }
                     };
                     let hook_provider_protocol =
@@ -1519,31 +1431,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                                     &selected_target_provider_id,
                                     Some(selected_observability.clone()),
                                 );
-                                let terminal_failure = handle_error_before_resp03!(
-                                    handle_v3_responses_relay_provider_failure(
-                                        &failure_context,
-                                        selected,
-                                        failure.clone(),
-                                        &mut V3ResponsesRelayProviderRetryState {
-                                            failed_candidates: &mut failed_candidates,
-                                            retry_selected: &mut retry_selected,
-                                            provider_failure_events: &mut provider_failure_events,
-                                            provider_failure_event_sink:
-                                                provider_failure_event_sink.as_ref(),
-                                            selected_observability: &selected_observability,
-                                            trace: &mut trace,
-                                            last_external_http: &mut last_external_http,
-                                            active_keys: active_keys.as_deref(),
-                                            active_episode: active_episode.as_mut(),
-                                            active_attempt_dispatched,
-                                        },
-                                    )
-                                    .await
-                                );
-                                if let Some(failure) = terminal_failure {
-                                    return Ok(provider_failure_output(failure, trace, 0));
-                                }
-                                continue;
+                                fail_or_continue_responses_relay!(failure);
                             }
                             Err(error) => handle_error_before_resp03!(Err(error)),
                         };
@@ -1621,83 +1509,31 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
                     }
                     let client_response_is_sse =
                         client_response_transport_intent == V3HubTransportIntent::Sse;
-                    let max_refills =
-                        super::resp_chat_process_03_governed::
-                            v3_chat_process_refill_max_consecutive();
-                    let disposition =
-                        super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-                            governed_facts.has_tool_calls,
-                            governed_facts.has_source_summary,
-                            response_completed,
-                            request_execution_control.refill_used(),
-                            max_refills,
-                        );
-                    chat_process_refill.set(disposition);
-                    let finalized_response = finalized_provider_value.clone();
-                    let client_body = project_v3_responses_relay_client_body(
-                        client_response_transport_intent,
+                    complete_responses_relay_success!(
                         finalized_provider_value,
-                        crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
-                            manifest,
-                            &input.server_id,
-                        ),
-                        attempt_budget.clone(),
-                    )?;
-                    if let (Some(active_keys), Some(episode)) =
-                        (active_keys.as_deref(), active_episode.as_mut())
-                    {
-                        active_keys.accepted_success(episode).map_err(|error| {
-                            V3ResponsesRelayRuntimeError::ProviderHealth(error.to_string())
-                        })?;
-                    }
-                    crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                        active_keys.as_deref(),
-                        &failure_context.failure_session_scope,
-                        &selected,
-                        v3_responses_relay_now_epoch_ms()?,
-                    );
-                    commit_route_policy_if_present!();
-                    if disposition == V3ChatProcessRefillDisposition::RequestRefill {
-                        request_execution_control
-                            .store_refill_excluded_candidates(failed_candidates.into_failures())
-                            .map_err(|error| {
-                                V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
-                            })?;
-                    }
-                    if let (Some(history), Some(images)) =
-                        (&request_execution_control.image_history, attempt_images)
-                    {
-                        history.record_success(&attempt_success_receipt, images);
-                    }
-                    if let Some(generation) = compact_generation.filter(|_| {
-                        disposition != V3ChatProcessRefillDisposition::RequestRefill
-                            && super::v3_responses_compact_summary_completed(&finalized_response)
-                    }) {
-                        provider_health.clear_turn_limits_after_compaction(
-                            &failure_context.failure_session_scope,
-                            generation,
-                            &attempt_success_receipt,
-                        );
-                    }
-                    return Ok(V3ResponsesRelayRuntimeOutput {
-                        status: 200,
-                        terminal_disposition: None,
-                        client_body,
-                        node_trace: trace,
-                        error_chain: None,
-                        observability: Some(observability),
-                        diagnostic_source: None,
-                        diagnostic_cause: None,
-                        stream_observation: if client_response_is_sse {
+                        governed_facts,
+                        response_completed,
+                        request_execution_control,
+                        chat_process_refill,
+                        client_response_transport_intent,
+                        attempt_budget,
+                        active_keys,
+                        active_episode,
+                        failure_context,
+                        selected,
+                        failed_candidates,
+                        attempt_images,
+                        attempt_success_receipt,
+                        compact_generation,
+                        provider_health,
+                        trace,
+                        observability,
+                        if client_response_is_sse {
                             Some(stream_observation)
                         } else {
                             None
-                        },
-                        finalized_response: Some(finalized_response),
-                        provider_snapshots: None,
-                        protocol_direct_handoff: None,
-                        request_execution_control: Some(request_execution_control.clone()),
-                    });
+                        }
+                    );
                 }
             }
         }

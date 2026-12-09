@@ -1428,25 +1428,6 @@ where
     let mut last_external_http = None;
     let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
     let mut active_attempt_dispatched;
-    macro_rules! active_failure {
-        ($context:expr, $selected:expr, $failure:expr, $state:expr, $retry:expr, $events:expr $(,)?) => {
-            active_failure!($context, $selected, $failure, $state, $retry, $events, None)
-        };
-        ($context:expr, $selected:expr, $failure:expr, $state:expr, $retry:expr, $events:expr, $code:expr $(,)?) => {
-            super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
-                $context,
-                $selected,
-                $failure,
-                $state,
-                $retry,
-                $events,
-                $code,
-                active_keys.as_deref(),
-                active_episode.as_mut(),
-                active_attempt_dispatched,
-            )
-        };
-    }
     let attempt_budget = request_execution_control.attempt_budget();
     let failure_context = V3RelayProviderFailurePolicyContext {
         recovery_control: Some(&request_execution_control),
@@ -1456,6 +1437,61 @@ where
         provider_health: &provider_health,
         deterministic_sample,
     };
+    macro_rules! fail_or_continue_relay {
+        ($selected:expr, $failure:expr $(,)?) => {
+            fail_or_continue_relay!($selected, $failure, None, false, false)
+        };
+        ($selected:expr, $failure:expr, $code:expr $(,)?) => {
+            fail_or_continue_relay!($selected, $failure, $code, false, false)
+        };
+        (deadline: $selected:expr, $failure:expr $(,)?) => {
+            fail_or_continue_relay!($selected, $failure, None, true, false)
+        };
+        (deadline: $selected:expr, $failure:expr, $code:expr, $force_deadline:expr $(,)?) => {
+            fail_or_continue_relay!($selected, $failure, $code, true, $force_deadline)
+        };
+        ($selected:expr, $failure:expr, $code:expr, $check_deadline:expr, $force_deadline:expr $(,)?) => {{
+            let failure_val = $failure;
+            let failure_for_deadline = $check_deadline.then(|| failure_val.clone());
+            if let Some(terminal_failure) =
+                super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
+                    &failure_context,
+                    $selected,
+                    failure_val,
+                    &mut V3RelayProviderFailurePolicyState {
+                        failed_candidates: &mut failed_candidates,
+                        trace: &mut trace,
+                        last_external_http: &mut last_external_http,
+                    },
+                    &mut retry_selected,
+                    failure_events,
+                    $code,
+                    active_keys.as_deref(),
+                    active_episode.as_mut(),
+                    active_attempt_dispatched,
+                )
+                .await
+                .map_err(V3RelayCoreError::Target)?
+            {
+                return Ok(C::assemble_failure_output(
+                    terminal_failure,
+                    trace,
+                    std::mem::take(failure_events),
+                ));
+            }
+            if let Some(deadline_failure) = failure_for_deadline {
+                if $force_deadline || attempt_budget.residence_deadline() <= std::time::Instant::now()
+                {
+                    return Ok(C::assemble_failure_output(
+                        terminalize_provider_failure(deadline_failure, last_external_http.clone()),
+                        trace,
+                        std::mem::take(failure_events),
+                    ));
+                }
+            }
+            continue;
+        }};
+    }
     loop {
         let preferred_selected = retry_selected.take().map(|s| {
             crate::operation_runner::plan_execution::V3PreferredSelection::pending(
@@ -1555,32 +1591,14 @@ where
         let provider_wire_protocol = match C::wire_protocol(&selected.candidate) {
             Ok(protocol) => protocol,
             Err(error) => {
-                let terminal_failure = active_failure!(
-                    &failure_context,
+                fail_or_continue_relay!(
                     selected,
                     C::request_failure_builder(
                         "V3ProviderTarget06WireProtocol",
                         "provider_wire_protocol_unsupported",
                         error,
-                    ),
-                    &mut V3RelayProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                        last_external_http: &mut last_external_http,
-                    },
-                    &mut retry_selected,
-                    failure_events,
-                )
-                .await
-                .map_err(V3RelayCoreError::Target)?;
-                if let Some(failure) = terminal_failure {
-                    return Ok(C::assemble_failure_output(
-                        failure,
-                        trace,
-                        std::mem::take(failure_events),
-                    ));
-                }
-                continue;
+                    )
+                );
             }
         };
         let req06 = build_v3_hub_req_target_06_from_v3_hub_req_execution_05(
@@ -1591,28 +1609,7 @@ where
         trace.push("V3HubReqTarget06Resolved");
         macro_rules! handle_provider_request_failure {
             ($stage:expr, $kind:expr, $error:expr) => {{
-                let terminal_failure = active_failure!(
-                    &failure_context,
-                    selected,
-                    C::request_failure_builder($stage, $kind, $error),
-                    &mut V3RelayProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                        last_external_http: &mut last_external_http,
-                    },
-                    &mut retry_selected,
-                    failure_events,
-                )
-                .await
-                .map_err(V3RelayCoreError::Target)?;
-                if let Some(failure) = terminal_failure {
-                    return Ok(C::assemble_failure_output(
-                        failure,
-                        trace,
-                        std::mem::take(failure_events),
-                    ));
-                }
-                continue;
+                fail_or_continue_relay!(selected, C::request_failure_builder($stage, $kind, $error));
             }};
         }
         let outbound_graph = match run_v3_relay_request_outbound_graph(
@@ -1818,28 +1815,7 @@ where
                     ),
                 );
                 runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
-                if let Some(failure) = active_failure!(
-                    &failure_context,
-                    selected,
-                    failure,
-                    &mut V3RelayProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                        last_external_http: &mut last_external_http,
-                    },
-                    &mut retry_selected,
-                    failure_events,
-                )
-                .await
-                .map_err(V3RelayCoreError::Target)?
-                {
-                    return Ok(C::assemble_failure_output(
-                        failure,
-                        trace,
-                        std::mem::take(failure_events),
-                    ));
-                }
-                continue;
+                fail_or_continue_relay!(selected, failure);
             }
             Err(error) => {
                 if let Some(witness) =
@@ -1856,28 +1832,7 @@ where
                 let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
                 failure.failed_attempt_evidence = failed_attempt_evidence;
                 runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
-                if let Some(failure) = active_failure!(
-                    &failure_context,
-                    selected,
-                    failure,
-                    &mut V3RelayProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                        last_external_http: &mut last_external_http,
-                    },
-                    &mut retry_selected,
-                    failure_events,
-                )
-                .await
-                .map_err(V3RelayCoreError::Target)?
-                {
-                    return Ok(C::assemble_failure_output(
-                        failure,
-                        trace,
-                        std::mem::take(failure_events),
-                    ));
-                }
-                continue;
+                fail_or_continue_relay!(selected, failure);
             }
         };
         // The upstream answered: from this instant its head is real evidence,
@@ -1890,6 +1845,62 @@ where
         let provider_status = provider_raw.status();
         let sse_first_frame_elapsed =
             std::time::Duration::from_millis(provider_raw.sse_first_frame_elapsed_ms());
+        macro_rules! settle_relay_attempt_success {
+            ($receipt:expr, $transport_label:expr, $timing_stage:expr, $finish_reason:expr, $usage:expr, $provider_response_snapshot:expr) => {{
+                if let (Some(keys), Some(episode)) =
+                    (active_keys.as_deref(), active_episode.as_mut())
+                {
+                    keys.accepted_success(episode)
+                        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
+                }
+                let success_now_ms =
+                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
+                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                    active_keys.as_deref(),
+                    &failure_session_scope,
+                    &selected,
+                    success_now_ms,
+                );
+                failed_candidates
+                    .settle_success(
+                        &$receipt,
+                        &provider_health,
+                        &request_execution_control,
+                        &failure_session_scope,
+                        &selected,
+                        success_now_ms,
+                    )
+                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
+                let mut observability =
+                    build_v3_relay_observability(C::ENTRY_KIND, &selected, $transport_label);
+                observability.provider_status = Some(provider_status);
+                observability.response_status = Some("completed".to_string());
+                observability.finish_reason = $finish_reason;
+                observability.usage = $usage;
+                observability.timing =
+                    runtime_timing.finish_runtime_nonfatal(request_id, $timing_stage);
+                if let Some(pending) = route_policy_pending.as_ref() {
+                    if let Err(error) = pending.commit::<String>() {
+                        eprintln!(
+                            "[route-policy] non-fatal commit warning req={request_id} stage={}: {error}",
+                            $timing_stage
+                        );
+                    }
+                }
+                observability.provider_failure_events = std::mem::take(failure_events);
+                let snapshots = V3RelayProviderSnapshots {
+                    provider_request: (crate::attempt_recovery::capture_snapshot_stage(
+                        manifest,
+                        "provider-request",
+                    ) || crate::attempt_recovery::diagnostics_triggered(
+                        &request_execution_control,
+                    ))
+                    .then(|| provider_request_snapshot.value()),
+                    provider_response: $provider_response_snapshot,
+                };
+                (observability, snapshots)
+            }};
+        }
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 let provider_value: Value = match serde_json::from_slice(&bytes) {
@@ -1904,35 +1915,7 @@ where
                             &selected_target_provider_id,
                         );
                         failure.provider_status = Some(provider_status);
-                        let terminal_failure = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure.clone(),
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?;
-                        if let Some(failure) = terminal_failure {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        if attempt_budget.residence_deadline() <= std::time::Instant::now() {
-                            return Ok(C::assemble_failure_output(
-                                terminalize_provider_failure(failure, last_external_http.clone()),
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        continue;
+                        fail_or_continue_relay!(deadline: selected, failure);
                     }
                 };
                 let provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(
@@ -1997,29 +1980,7 @@ where
                             )
                         };
                         failure.provider_status = Some(provider_status);
-                        if let Some(failure) = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                            response_processing_code,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?
-                        {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        continue;
+                        fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
                 if framed_stream.is_some() {
@@ -2027,68 +1988,20 @@ where
                 }
                 let attempt_success_receipt =
                     crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                if let (Some(keys), Some(episode)) =
-                    (active_keys.as_deref(), active_episode.as_mut())
-                {
-                    keys.accepted_success(episode)
-                        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                }
-                let success_now_ms =
-                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
-                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                    active_keys.as_deref(),
-                    &failure_session_scope,
-                    &selected,
-                    success_now_ms,
-                );
-                failed_candidates
-                    .settle_success(
-                        &attempt_success_receipt,
-                        &provider_health,
-                        &request_execution_control,
-                        &failure_session_scope,
-                        &selected,
-                        success_now_ms,
-                    )
-                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                let mut observability = build_v3_relay_observability(
-                    C::ENTRY_KIND,
-                    &selected,
+                let (observability, snapshots) = settle_relay_attempt_success!(
+                    attempt_success_receipt,
                     if transport_intent == V3HubTransportIntent::Sse {
                         "sse"
                     } else {
                         "json"
                     },
+                    "relay_json_closeout",
+                    read_v3_runtime_finish_reason(&client_response),
+                    extract_v3_runtime_usage_summary(&client_response),
+                    provider_response_snapshot
                 );
-                observability.provider_status = Some(provider_status);
-                observability.response_status = Some("completed".to_string());
-                observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
-                observability.usage = extract_v3_runtime_usage_summary(&client_response);
-                observability.timing =
-                    runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
-                if let Some(pending) = route_policy_pending.as_ref() {
-                    if let Err(error) = pending.commit::<String>() {
-                        eprintln!(
-                            "[route-policy] non-fatal commit warning req={request_id} stage=relay_json_closeout: {error}"
-                        );
-                    }
-                }
-                observability.provider_failure_events = std::mem::take(failure_events);
-                let output = C::assemble_json_output(
-                    client_response,
-                    trace,
-                    observability,
-                    V3RelayProviderSnapshots {
-                        provider_request: (crate::attempt_recovery::capture_snapshot_stage(
-                            manifest,
-                            "provider-request",
-                        ) || crate::attempt_recovery::diagnostics_triggered(
-                            &request_execution_control,
-                        ))
-                        .then(|| provider_request_snapshot.value()),
-                        provider_response: provider_response_snapshot,
-                    },
-                );
+                let output =
+                    C::assemble_json_output(client_response, trace, observability, snapshots);
                 return Ok(C::finalize_buffered_output(output, framed_stream, None));
             }
             V3ProviderResponseBody::Sse(stream) if C::BUFFERED_SSE_RESPONSE => {
@@ -2138,35 +2051,7 @@ where
                 }
                 if let Some(error) = chunk_error {
                     let failure = provider_runtime_failure(error, &selected_target_provider_id);
-                    let terminal_failure = active_failure!(
-                        &failure_context,
-                        selected,
-                        failure.clone(),
-                        &mut V3RelayProviderFailurePolicyState {
-                            failed_candidates: &mut failed_candidates,
-                            trace: &mut trace,
-                            last_external_http: &mut last_external_http,
-                        },
-                        &mut retry_selected,
-                        failure_events,
-                    )
-                    .await
-                    .map_err(V3RelayCoreError::Target)?;
-                    if let Some(failure) = terminal_failure {
-                        return Ok(C::assemble_failure_output(
-                            failure,
-                            trace,
-                            std::mem::take(failure_events),
-                        ));
-                    }
-                    if attempt_budget.residence_deadline() <= std::time::Instant::now() {
-                        return Ok(C::assemble_failure_output(
-                            terminalize_provider_failure(failure, last_external_http.clone()),
-                            trace,
-                            std::mem::take(failure_events),
-                        ));
-                    }
-                    continue;
+                    fail_or_continue_relay!(deadline: selected, failure);
                 }
                 let provider_response_snapshot = (crate::attempt_recovery::capture_snapshot_stage(
                     manifest,
@@ -2219,29 +2104,7 @@ where
                             )
                             .await;
                         failure.provider_status = Some(provider_status);
-                        if let Some(failure) = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                            response_processing_code,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?
-                        {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        continue;
+                        fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
                 if framed_stream.is_some() {
@@ -2249,68 +2112,20 @@ where
                 }
                 let attempt_success_receipt =
                     crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                if let (Some(keys), Some(episode)) =
-                    (active_keys.as_deref(), active_episode.as_mut())
-                {
-                    keys.accepted_success(episode)
-                        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                }
-                let success_now_ms =
-                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
-                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                    active_keys.as_deref(),
-                    &failure_session_scope,
-                    &selected,
-                    success_now_ms,
-                );
-                failed_candidates
-                    .settle_success(
-                        &attempt_success_receipt,
-                        &provider_health,
-                        &request_execution_control,
-                        &failure_session_scope,
-                        &selected,
-                        success_now_ms,
-                    )
-                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                let mut observability = build_v3_relay_observability(
-                    C::ENTRY_KIND,
-                    &selected,
+                let (observability, snapshots) = settle_relay_attempt_success!(
+                    attempt_success_receipt,
                     if transport_intent == V3HubTransportIntent::Sse {
                         "sse"
                     } else {
                         "json"
                     },
+                    "relay_json_closeout",
+                    read_v3_runtime_finish_reason(&client_response),
+                    extract_v3_runtime_usage_summary(&client_response),
+                    provider_response_snapshot
                 );
-                observability.provider_status = Some(provider_status);
-                observability.response_status = Some("completed".to_string());
-                observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
-                observability.usage = extract_v3_runtime_usage_summary(&client_response);
-                observability.timing =
-                    runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
-                if let Some(pending) = route_policy_pending.as_ref() {
-                    if let Err(error) = pending.commit::<String>() {
-                        eprintln!(
-                            "[route-policy] non-fatal commit warning req={request_id} stage=relay_json_closeout: {error}"
-                        );
-                    }
-                }
-                observability.provider_failure_events = std::mem::take(failure_events);
-                let output = C::assemble_json_output(
-                    client_response,
-                    trace,
-                    observability,
-                    V3RelayProviderSnapshots {
-                        provider_request: (crate::attempt_recovery::capture_snapshot_stage(
-                            manifest,
-                            "provider-request",
-                        ) || crate::attempt_recovery::diagnostics_triggered(
-                            &request_execution_control,
-                        ))
-                        .then(|| provider_request_snapshot.value()),
-                        provider_response: provider_response_snapshot,
-                    },
-                );
+                let output =
+                    C::assemble_json_output(client_response, trace, observability, snapshots);
                 return Ok(C::finalize_buffered_output(
                     output,
                     framed_stream,
@@ -2375,37 +2190,7 @@ where
                         let mut failure =
                             provider_runtime_failure(error, &selected_target_provider_id);
                         failure.provider_status = Some(provider_status);
-                        let terminal_failure = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure.clone(),
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?;
-                        if let Some(failure) = terminal_failure {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        if residence_deadline_error
-                            || attempt_budget.residence_deadline() <= std::time::Instant::now()
-                        {
-                            return Ok(C::assemble_failure_output(
-                                terminalize_provider_failure(failure, last_external_http.clone()),
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        continue;
+                        fail_or_continue_relay!(deadline: selected, failure, None, residence_deadline_error);
                     }
                 };
                 // 首帧已收：后续流仍受 idle guard 约束（provider 发一帧后挂起
@@ -2505,87 +2290,24 @@ where
                         Ok(projected) => projected,
                         Err((mut failure, response_processing_code)) => {
                             failure.provider_status = Some(provider_status);
-                            if let Some(failure) = active_failure!(
-                                &failure_context,
-                                selected,
-                                failure,
-                                &mut V3RelayProviderFailurePolicyState {
-                                    failed_candidates: &mut failed_candidates,
-                                    trace: &mut trace,
-                                    last_external_http: &mut last_external_http,
-                                },
-                                &mut retry_selected,
-                                failure_events,
-                                response_processing_code,
-                            )
-                            .await
-                            .map_err(V3RelayCoreError::Target)?
-                            {
-                                return Ok(C::assemble_failure_output(
-                                    failure,
-                                    trace,
-                                    std::mem::take(failure_events),
-                                ));
-                            }
-                            continue;
+                            fail_or_continue_relay!(selected, failure, response_processing_code);
                         }
                     };
                     let receipt =
                         crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                    if let (Some(keys), Some(episode)) =
-                        (active_keys.as_deref(), active_episode.as_mut())
-                    {
-                        keys.accepted_success(episode)
-                            .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                    }
-                    let success_now_ms = v3_relay_provider_policy_now_epoch_ms()
-                        .map_err(V3RelayCoreError::Target)?;
-                    crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                        active_keys.as_deref(),
-                        &failure_session_scope,
-                        &selected,
-                        success_now_ms,
+                    let (observability, snapshots) = settle_relay_attempt_success!(
+                        receipt,
+                        "json",
+                        "relay_sse_to_json_closeout",
+                        read_v3_runtime_finish_reason(&client_response),
+                        extract_v3_runtime_usage_summary(&client_response),
+                        provider_response_snapshot
                     );
-                    failed_candidates
-                        .settle_success(
-                            &receipt,
-                            &provider_health,
-                            &request_execution_control,
-                            &failure_session_scope,
-                            &selected,
-                            success_now_ms,
-                        )
-                        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                    let mut observability =
-                        build_v3_relay_observability(C::ENTRY_KIND, &selected, "json");
-                    observability.provider_status = Some(provider_status);
-                    observability.response_status = Some("completed".to_string());
-                    observability.finish_reason = read_v3_runtime_finish_reason(&client_response);
-                    observability.usage = extract_v3_runtime_usage_summary(&client_response);
-                    observability.timing = runtime_timing
-                        .finish_runtime_nonfatal(request_id, "relay_sse_to_json_closeout");
-                    if let Some(pending) = route_policy_pending.as_ref() {
-                        if let Err(error) = pending.commit::<String>() {
-                            eprintln!(
-                                "[route-policy] non-fatal commit warning req={request_id} stage=relay_sse_to_json_closeout: {error}"
-                            );
-                        }
-                    }
-                    observability.provider_failure_events = std::mem::take(failure_events);
                     return Ok(C::assemble_json_output(
                         client_response,
                         trace,
                         observability,
-                        V3RelayProviderSnapshots {
-                            provider_request: (crate::attempt_recovery::capture_snapshot_stage(
-                                manifest,
-                                "provider-request",
-                            ) || crate::attempt_recovery::diagnostics_triggered(
-                                &request_execution_control,
-                            ))
-                            .then(|| provider_request_snapshot.value()),
-                            provider_response: provider_response_snapshot,
-                        },
+                        snapshots,
                     ));
                 }
                 let projected_sse = match C::project_sse(
@@ -2620,28 +2342,7 @@ where
                             &selected_target_provider_id,
                         );
                         failure.provider_status = Some(provider_status);
-                        if let Some(failure) = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure,
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?
-                        {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        continue;
+                        fail_or_continue_relay!(selected, failure);
                     }
                 };
                 let projected_sse = wrap_v3_relay_client_sse_usage_observation(
@@ -2862,84 +2563,22 @@ where
                             ),
                         };
                         failure.provider_status = Some(provider_status);
-                        let terminal_failure = active_failure!(
-                            &failure_context,
-                            selected,
-                            failure.clone(),
-                            &mut V3RelayProviderFailurePolicyState {
-                                failed_candidates: &mut failed_candidates,
-                                trace: &mut trace,
-                                last_external_http: &mut last_external_http,
-                            },
-                            &mut retry_selected,
-                            failure_events,
-                            response_processing_code,
-                        )
-                        .await
-                        .map_err(V3RelayCoreError::Target)?;
-                        if let Some(failure) = terminal_failure {
-                            return Ok(C::assemble_failure_output(
-                                failure,
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        let deadline_expired =
-                            attempt_budget.residence_deadline() <= std::time::Instant::now();
-                        if deadline_expired {
-                            return Ok(C::assemble_failure_output(
-                                terminalize_provider_failure(failure, last_external_http.clone()),
-                                trace,
-                                std::mem::take(failure_events),
-                            ));
-                        }
-                        continue;
+                        fail_or_continue_relay!(deadline: selected, failure, response_processing_code, false);
                     }
                 };
                 let attempt_success_receipt =
                     crate::nodes::V3AttemptSuccessReceipt::from_sealed_sse_attempt(&committed_sse);
-                if let (Some(keys), Some(episode)) =
-                    (active_keys.as_deref(), active_episode.as_mut())
-                {
-                    keys.accepted_success(episode)
-                        .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                }
-                let success_now_ms =
-                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?;
-                crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                    active_keys.as_deref(),
-                    &failure_session_scope,
-                    &selected,
-                    success_now_ms,
+                let (observability, snapshots) = settle_relay_attempt_success!(
+                    attempt_success_receipt,
+                    "sse",
+                    "relay_json_closeout",
+                    None,
+                    stream_observation
+                        .snapshot()
+                        .ok()
+                        .and_then(|snapshot| snapshot.usage),
+                    None
                 );
-                failed_candidates
-                    .settle_success(
-                        &attempt_success_receipt,
-                        &provider_health,
-                        &request_execution_control,
-                        &failure_session_scope,
-                        &selected,
-                        success_now_ms,
-                    )
-                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                let mut observability =
-                    build_v3_relay_observability(C::ENTRY_KIND, &selected, "sse");
-                observability.provider_status = Some(provider_status);
-                observability.response_status = Some("completed".to_string());
-                observability.usage = stream_observation
-                    .snapshot()
-                    .ok()
-                    .and_then(|snapshot| snapshot.usage);
-                observability.timing =
-                    runtime_timing.finish_runtime_nonfatal(request_id, "relay_json_closeout");
-                if let Some(pending) = route_policy_pending.as_ref() {
-                    if let Err(error) = pending.commit::<String>() {
-                        eprintln!(
-                            "[route-policy] non-fatal commit warning req={request_id} stage=relay_json_closeout: {error}"
-                        );
-                    }
-                }
-                observability.provider_failure_events = std::mem::take(failure_events);
                 // The response chain is recorded only once this attempt is
                 // validated and committed. A discarded attempt must not claim
                 // the client frame before the reselection trace.
@@ -2949,16 +2588,7 @@ where
                     trace,
                     observability,
                     stream_observation,
-                    V3RelayProviderSnapshots {
-                        provider_request: (crate::attempt_recovery::capture_snapshot_stage(
-                            manifest,
-                            "provider-request",
-                        ) || crate::attempt_recovery::diagnostics_triggered(
-                            &request_execution_control,
-                        ))
-                        .then(|| provider_request_snapshot.value()),
-                        provider_response: None,
-                    },
+                    snapshots,
                 ));
             }
         }
