@@ -1,4 +1,6 @@
 mod common;
+#[path = "hub_v1/relay_failure_output.rs"]
+mod relay_failure_output;
 pub mod skeleton;
 pub(crate) use common::{
     v3_feature_enabled_for_server, v3_tool_thinking_enabled_for_server, V3HubOpaquePayload,
