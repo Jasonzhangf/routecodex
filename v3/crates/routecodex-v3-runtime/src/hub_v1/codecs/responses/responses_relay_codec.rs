@@ -624,10 +624,19 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         let mut merged = prior_failures.to_vec();
         merged.append(events);
         *events = merged;
-        if let Some(attempts) = prior_attempts {
-            if let Some(observability) = output.observability.as_mut() {
-                observability.attempts = Some(attempts);
-            }
+        // 前几轮 attempts 与末轮 attempts 属于同一请求的不同执行：总数是两者
+        // 之和，覆盖会让最终交付只保留其中一侧。
+        if let Some(prior) = prior_attempts {
+            let current = output
+                .observability
+                .as_ref()
+                .and_then(|observability| observability.attempts)
+                .unwrap_or(0);
+            let total = prior.saturating_add(current);
+            let observability = output
+                .observability
+                .get_or_insert_with(V3RuntimeObservability::default);
+            observability.attempts = Some(total);
         }
     }
 

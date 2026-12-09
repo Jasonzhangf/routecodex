@@ -286,12 +286,42 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
     let live_transport = V3LiveSnapResponsesTransport::with_default_transport();
     let snapshots = live_transport.snapshots();
-    let _ = (
-        provider_failure_event_sink,
-        route_selection_event_sink,
-        initial_selected_target,
-        initial_expanded,
-    );
+    // 入口已捕获的路由（HTTP 预规划或 Direct→Relay 交接）只能经骨架的
+    // handoff 这一条通道继续生效：骨架据此走 CapturedHandoff 规划，并沿用
+    // 同一份已排除候选，不再自建第二套入口状态。
+    let initial_handoff = match (initial_selected_target, initial_expanded) {
+        (Some(target), Some(expanded)) => Some(crate::V3ResponsesProtocolRelayHandoff {
+            refill_request: None,
+            refill_prefix: initial_relay_seeds.refill_prefix.clone(),
+            active_keys: initial_relay_seeds.active_keys.clone(),
+            target,
+            expanded,
+            request_local_excluded_candidates: initial_request_local_excluded_candidates.clone(),
+            request_local_busy_candidates: initial_relay_seeds
+                .request_local_busy_candidates
+                .clone(),
+            route_policy_pending: initial_relay_seeds.route_policy_pending.clone(),
+            route_policy_scope: initial_relay_seeds.route_policy_scope.clone(),
+            node_trace: Vec::new(),
+            provider_failure_events: Vec::new(),
+            observability_accumulator: initial_relay_seeds
+                .observability_accumulator
+                .clone()
+                .unwrap_or_else(V3RuntimeObservabilityAccumulator::start),
+            request_execution_control: match initial_relay_seeds.request_execution_control.clone() {
+                Some(control) => control,
+                None => crate::nodes::V3RequestExecutionControl::from_manifest(
+                    manifest,
+                    &input.server_id,
+                )
+                .map_err(|error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string()))?
+                .with_image_history(initial_relay_seeds.image_history.clone()),
+            },
+        }),
+        _ => None,
+    };
+    // handoff 已携带同一份排除集合；重复注入会让同一失败尝试被计两次。
+    let _ = (provider_failure_event_sink, route_selection_event_sink);
     match transport_override {
         Some(transport) => {
             execute_v3_responses_relay_runtime_codec_loop(
@@ -303,7 +333,8 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 provider_health,
                 initial_relay_seeds,
                 refill_enabled,
-                initial_request_local_excluded_candidates.clone(),
+                initial_request_local_excluded_candidates,
+                initial_handoff,
             )
             .await
         }
@@ -317,7 +348,8 @@ pub(crate) async fn execute_v3_responses_relay_runtime_with_transport_health_ove
                 provider_health,
                 initial_relay_seeds,
                 refill_enabled,
-                initial_request_local_excluded_candidates.clone(),
+                initial_request_local_excluded_candidates,
+                initial_handoff,
             )
             .await
         }
@@ -373,6 +405,7 @@ async fn execute_v3_responses_relay_runtime_codec_loop<T>(
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
     refill_enabled: bool,
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
+    initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError>
 where
     T: routecodex_v3_provider_responses::ResponsesTransport,
@@ -384,6 +417,15 @@ where
         V3HubInvocationSource::Refill
     } else {
         V3HubInvocationSource::Client
+    };
+    // handoff 是本入口唯一的路由与排除集合载体；它已带走 prefix，故此处不再
+    // 另传一份，避免同一次请求出现两个续杯前缀来源。
+    let (refill_prefix, initial_failures) = match initial_handoff.as_ref() {
+        Some(_) => (Default::default(), BTreeMap::new()),
+        None => (
+            relay_seeds.refill_prefix.clone(),
+            initial_request_local_excluded_candidates,
+        ),
     };
     let (mut output, _handoff_failure_events) =
         super::relay_runtime_core::execute_v3_relay_runtime_with_chat_process_refill_and_entry::<
@@ -401,7 +443,7 @@ where
             provider_health.runtime_health(),
             Vec::new(),
             true,
-            None,
+            initial_handoff,
             relay_seeds.active_keys.clone(),
             Some(response_codec_entry(
                 &relay_seeds,
@@ -409,8 +451,8 @@ where
                 invocation_source,
             )),
             refill_enabled,
-            relay_seeds.refill_prefix.clone(),
-            initial_request_local_excluded_candidates,
+            refill_prefix,
+            initial_failures,
         )
         .await
         .map_err(map_response_codec_core_error)?;

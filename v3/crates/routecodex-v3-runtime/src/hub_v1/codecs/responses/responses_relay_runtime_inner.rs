@@ -197,27 +197,23 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     >,
 > {
     Box::pin(async move {
-        // Responses Relay 的唯一执行路径是共享骨架；本入口只做入口事实映射。
-        let _ = (
-            _retry_policy,
-            allow_exhaustion_rescue_probe,
+        // Responses Relay 的唯一执行路径是共享骨架；本入口只把入口事实原样
+        // 交给骨架，不重建任何状态：listener 交付的 active key 选择必须随
+        // health 句柄继续生效，Direct→Relay 已捕获的路由与已排除候选也继续
+        // 沿用，否则同一请求会在 Relay 侧重开一份额度并重发已失败的 provider。
+        let _ = (_retry_policy, allow_exhaustion_rescue_probe);
+        super::responses_relay_runtime::execute_v3_responses_relay_runtime_with_transport_health_override(
+            manifest,
+            input,
+            Some(transport),
+            &V3ResponsesRelayProviderHealthHandle::from_runtime_health(provider_health)
+                .with_active_keys(initial_relay_seeds.active_keys.clone()),
+            V3ResponsesRelayProviderSnapshotCapture::new(false, false),
             provider_failure_event_sink,
             route_selection_event_sink,
             initial_selected_target,
             initial_expanded,
             initial_request_local_excluded_candidates,
-        );
-        super::responses_relay_runtime::execute_v3_responses_relay_runtime_with_transport_health_override(
-            manifest,
-            input,
-            Some(transport),
-            &V3ResponsesRelayProviderHealthHandle::from_runtime_health(provider_health),
-            V3ResponsesRelayProviderSnapshotCapture::new(false, false),
-            None,
-            None,
-            None,
-            None,
-            BTreeMap::new(),
             initial_relay_seeds,
             false,
         )
