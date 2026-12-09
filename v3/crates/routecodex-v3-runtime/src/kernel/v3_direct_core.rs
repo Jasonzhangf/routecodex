@@ -489,6 +489,55 @@ where
     let preplanned = initial_selected_target_present
         || initial_expanded.is_some()
         || initial_protocol_decision.is_some();
+    let prepare_ingress_state = move |control: &C::Control,
+                                 standardized: &C::Standardized,
+                                 initial_control: Option<crate::nodes::V3RequestExecutionControl>,
+                                 manifest_ref: &V3Config05ManifestPublished,
+                                 health_ref: &V3ProviderFailureRuntimeHealth,
+                                 check_continuation: bool|
+     -> Result<
+        (
+            crate::nodes::V3RequestExecutionControl,
+            V3ProviderFailureSessionScope,
+            Option<u64>,
+            bool,
+        ),
+        Result<
+            V3Error01SourceRaised,
+            crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+        >,
+    > {
+        let request_execution_control =
+            crate::kernel::resolve_v3_direct_request_execution_control(
+                initial_control,
+                manifest_ref,
+                C::server_id(standardized),
+            )?;
+        if check_continuation {
+            if let Some(source) = C::check_retired_continuation(C::body(standardized)) {
+                return Err(source);
+            }
+        }
+        let failure_session_scope = C::failure_session_scope(control, standardized);
+        let effective_purpose = C::request_purpose(standardized, raw_request_purpose);
+        let request_is_compaction = effective_purpose.is_compaction()
+            || C::endpoint(standardized)
+                .trim_end_matches('/')
+                .ends_with("/responses/compact");
+        let compaction_turn_limit_generation = request_is_compaction
+            .then(|| {
+                request_execution_control.retain_compaction_generation(
+                    health_ref.compaction_turn_limit_generation(&failure_session_scope),
+                )
+            })
+            .flatten();
+        Ok((
+            request_execution_control,
+            failure_session_scope,
+            compaction_turn_limit_generation,
+            request_is_compaction,
+        ))
+    };
     let (
         mut standardized,
         mut control,
@@ -533,34 +582,25 @@ where
             },
         };
         trace.push(C::STANDARDIZED_STAGE);
-        let request_execution_control = match crate::kernel::resolve_v3_direct_request_execution_control(
-            initial_execution_control,
-            manifest,
-            C::server_id(&standardized),
-        ) {
-            Ok(control) => control,
-            Err(source) => {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    source,
-                    None,
-                    trace,
-                    &hook_registry,
-                )
-            }
-        };
-        let failure_session_scope = C::failure_session_scope(&control, &standardized);
-        let effective_purpose = C::request_purpose(&standardized, raw_request_purpose);
-        let request_is_compaction = effective_purpose.is_compaction()
-            || C::endpoint(&standardized)
-                .trim_end_matches('/')
-                .ends_with("/responses/compact");
-        let compaction_turn_limit_generation = request_is_compaction
-            .then(|| {
-                request_execution_control.retain_compaction_generation(
-                    provider_health.compaction_turn_limit_generation(&failure_session_scope),
-                )
-            })
-            .flatten();
+        let (request_execution_control, failure_session_scope, compaction_turn_limit_generation, _) =
+            match prepare_ingress_state(
+                &control,
+                &standardized,
+                initial_execution_control,
+                manifest,
+                &provider_health,
+                false,
+            ) {
+                Ok(state) => state,
+                Err(source) => {
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        source,
+                        None,
+                        trace,
+                        &hook_registry,
+                    )
+                }
+            };
         (
             standardized,
             control,
@@ -593,28 +633,19 @@ where
                     crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
                 >,
             > {
-                let request_execution_control =
-                    crate::kernel::resolve_v3_direct_request_execution_control(
-                        initial_execution_control,
-                        &control_manifest,
-                        C::server_id(standardized),
-                    )?;
-                if let Some(source) = C::check_retired_continuation(C::body(standardized)) {
-                    return Err(source);
-                }
-                let failure_session_scope = C::failure_session_scope(&control, standardized);
-                let effective_purpose = C::request_purpose(standardized, raw_request_purpose);
-                let request_is_compaction = effective_purpose.is_compaction()
-                    || C::endpoint(standardized)
-                        .trim_end_matches('/')
-                        .ends_with("/responses/compact");
-                let compaction_turn_limit_generation = request_is_compaction
-                    .then(|| {
-                        request_execution_control.retain_compaction_generation(
-                            ingress_health.compaction_turn_limit_generation(&failure_session_scope),
-                        )
-                    })
-                    .flatten();
+                let (
+                    request_execution_control,
+                    failure_session_scope,
+                    compaction_turn_limit_generation,
+                    request_is_compaction,
+                ) = prepare_ingress_state(
+                    &control,
+                    standardized,
+                    initial_execution_control,
+                    &control_manifest,
+                    &ingress_health,
+                    true,
+                )?;
                 Ok(DirectIngressPreparation {
                     control,
                     request_execution_control,

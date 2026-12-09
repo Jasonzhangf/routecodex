@@ -193,14 +193,6 @@ impl V3RequestExecutionControl {
         *self.flight_record.lock().expect("flight record custody") = Some(capture);
     }
 
-    /// Adopt request ingress headers without forwarding the local diagnostic
-    /// control header. Runtime attaches the capture only when this returns true.
-    pub fn take_flight_record_debug_header(
-        headers: &mut std::collections::BTreeMap<String, String>,
-    ) -> bool {
-        routecodex_v3_debug::FlightRecordCapture::take_debug_header(headers)
-    }
-
     /// The request completion owner takes at most one bundle for the existing writer.
     pub fn finish_flight_record(
         &self,
