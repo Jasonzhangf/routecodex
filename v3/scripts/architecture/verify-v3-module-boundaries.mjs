@@ -280,23 +280,22 @@ if (responsesDirectHooksSource !== null) {
     responsesDirectOwnerFile,
   );
 }
+const responsesDirectCodecFile = 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs';
 if (responsesDirectKernelSource !== null) {
   if (!responsesDirectKernelSource.includes(responsesDirectResidentKernel)) {
     fail(`${responsesDirectCallerFile}: Responses Direct resident kernel ${responsesDirectResidentKernel} must be declared`);
   }
-  assertCallerBodyInvokesCallee({
-    step_id: 'v3-module-boundary-responses-direct-owner',
-    callerSource: responsesDirectKernelSource,
-    caller_symbol: responsesDirectResidentKernel,
-    caller_file: responsesDirectCallerFile,
-    calleeSource: responsesDirectHooksSource,
-    callee_symbol: responsesDirectPrepareOwner,
-    callee_file: responsesDirectOwnerFile,
-    call_witness: responsesDirectPrepareCallWitness,
-  });
+  const residentBody = findFunctionBody(
+    responsesDirectKernelSource,
+    responsesDirectResidentKernel,
+    responsesDirectCallerFile,
+  );
+  if (residentBody !== null && !residentBody.includes('execute_v3_direct_runtime_kernel_core_with_options')) {
+    fail(`${responsesDirectCallerFile}: ${responsesDirectResidentKernel} must delegate to execute_v3_direct_runtime_kernel_core_with_options`);
+  }
 }
 const responsesDirectAlternateAssociations = [
-  /type\s+Standardized\s*=\s*V3Req04StandardizedResponses\s*;/u,
+  /type\s+Standardized\s*=\s*(?:crate::nodes::)?V3Req04StandardizedResponses\s*;/u,
   /(?:HUB_ENTRY_PROTOCOL|ENTRY_PROTOCOL)\b[\s\S]{0,120}V3HubEntryProtocol::Responses/u,
 ];
 function declaredResponsesEntryProtocol(maskedBody) {
@@ -304,8 +303,10 @@ function declaredResponsesEntryProtocol(maskedBody) {
   if (!match) return null;
   return match[1].trim();
 }
+let responsesDirectCodecCount = 0;
 for (const path of all) {
   if (!path.endsWith('.rs')) continue;
+  const relPath = relative(sourceRoot, path);
   const source = readFileSync(path, 'utf8');
   for (const impl of findImplBlocks(source, 'V3DirectProtocolCodec')) {
     const maskedBody = impl.maskedBody;
@@ -316,9 +317,19 @@ for (const path of all) {
       || /V3HubEntryProtocol\s*::\s*Responses\b/u.test(entryProtocol)
     );
     if (declaredResponsesType || declaredResponsesEntry) {
-      fail(`Responses Direct alternate codec owner must not exist: ${relative(sourceRoot, path)} declares a Responses Direct codec impl`);
+      if (relPath === responsesDirectCodecFile) {
+        responsesDirectCodecCount += 1;
+        if (!responsesDirectPrepareCallWitness.test(maskedBody)) {
+          fail(`${responsesDirectCodecFile}: Responses Direct codec impl must invoke ${responsesDirectPrepareCallWitness}`);
+        }
+      } else {
+        fail(`Responses Direct alternate codec owner must not exist: ${relPath} declares a Responses Direct codec impl`);
+      }
     }
   }
+}
+if (responsesDirectCodecCount !== 1) {
+  fail(`${responsesDirectCodecFile}: expected exactly 1 Responses Direct V3DirectProtocolCodec impl, found ${responsesDirectCodecCount}`);
 }
 
 if (failures.length) {
