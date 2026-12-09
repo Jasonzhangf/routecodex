@@ -502,18 +502,41 @@ impl V3ServerAggregateHandle {
                         format!("provider health persistence preparation failed: {error}")
                     })?;
             }
-            for observability in &self.observability_writers {
-                observability
-                    .flush_persistence_for_exec()
-                    .await
-                    .map_err(|error| {
-                        format!("observability persistence preparation failed: {error}")
-                    })?;
-            }
             Ok::<(), String>(())
         })
         .await
         .map_err(|_| "runtime persistence preparation timed out; owner retained".to_string())??;
+        // Persisted observability is advisory Debug surface, never business
+        // truth. Flush best-effort within a bounded timeout, but never allow
+        // capacity (e.g. LatestFactBytes) or writer errors to block exec restart.
+        let mut observability_persist_failures = Vec::new();
+        for observability in &self.observability_writers {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                observability.flush_persistence_for_exec(),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!(
+                        "[RouteCodexV3] observability persistence preparation warning (non-blocking): {error}"
+                    );
+                    observability_persist_failures.push(
+                        routecodex_v3_debug::V3CodexSamplePersistFailure {
+                            request_id: "runtime-exec-prepare".into(),
+                            file_name: "observability".into(),
+                            reason: error,
+                        },
+                    );
+                }
+                Err(_) => {
+                    return Err(
+                        "runtime persistence preparation timed out; owner retained".to_string()
+                    );
+                }
+            }
+        }
         let codex_sample_exec_guard = match self.codex_sample_persist_worker.as_ref() {
             Some(worker) => match tokio::time::timeout(
                 std::time::Duration::from_secs(1),
@@ -535,10 +558,11 @@ impl V3ServerAggregateHandle {
             },
             None => None,
         };
-        let codex_sample_persist_failures = codex_sample_exec_guard
+        let mut codex_sample_persist_failures = codex_sample_exec_guard
             .as_ref()
             .map(|guard| guard.persist_failures())
             .unwrap_or_default();
+        codex_sample_persist_failures.extend(observability_persist_failures);
         Ok(V3ServerExecPreparation {
             front_checkpoints: self.front_transport_broker.freeze(Instant::now()),
             codex_sample_persist_failures,

@@ -112,17 +112,10 @@ impl V3RouteAffinityStore {
             pool_id: pool_id.to_owned(),
             session_id: session_id.to_owned(),
         };
-        if let Some(entry) = self.pool_bindings.get_mut(&pool_key) {
-            if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
-                if eligible.contains(&entry.identity) {
-                    entry.used_tick = tick;
-                    return Some((entry.identity.clone(), V3RouteAffinityDecision::PoolHit));
-                }
-            } else {
-                self.pool_bindings.remove(&pool_key);
-            }
-        }
 
+        // In SessionCrossPool mode, prefer the session's most recent accepted
+        // identity FIRST so switching between thinking/coding/tools/search
+        // never ping-pongs back to a stale per-pool binding and breaks KV cache.
         if self.config.mode == V3RouteAffinityMode::SessionCrossPool {
             let session_key = SessionAffinityKey {
                 listener_id: listener_id.to_owned(),
@@ -133,14 +126,38 @@ impl V3RouteAffinityStore {
                 if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
                     if eligible.contains(&entry.identity) {
                         entry.used_tick = tick;
-                        return Some((
-                            entry.identity.clone(),
-                            V3RouteAffinityDecision::CrossPoolHit,
-                        ));
+                        let preferred = entry.identity.clone();
+                        let same_pool = self.pool_bindings.get_mut(&pool_key).is_some_and(|pool| {
+                            if !is_expired(pool.last_success_ms, now_ms, ttl_ms)
+                                && pool.identity == preferred
+                            {
+                                pool.used_tick = tick;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        let decision = if same_pool {
+                            V3RouteAffinityDecision::PoolHit
+                        } else {
+                            V3RouteAffinityDecision::CrossPoolHit
+                        };
+                        return Some((preferred, decision));
                     }
                 } else {
                     self.session_last_success.remove(&session_key);
                 }
+            }
+        }
+
+        if let Some(entry) = self.pool_bindings.get_mut(&pool_key) {
+            if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
+                if eligible.contains(&entry.identity) {
+                    entry.used_tick = tick;
+                    return Some((entry.identity.clone(), V3RouteAffinityDecision::PoolHit));
+                }
+            } else {
+                self.pool_bindings.remove(&pool_key);
             }
         }
 
@@ -312,6 +329,37 @@ mod tests {
         assert_eq!(
             store.choose_preferred("s1", "g1", "tools", "sess-1::conv-1", &tools_tier, 3_000),
             Some((a_k2.clone(), V3RouteAffinityDecision::CrossPoolHit))
+        );
+    }
+
+    #[test]
+    fn cross_pool_latest_session_success_overrides_stale_pool_binding_to_prevent_ping_pong() {
+        let mut store = V3RouteAffinityStore::new(V3RouteAffinityConfig::default());
+        let xingchi = id("xingchiapi", "xingchi38", "gpt-6.1-sol");
+        let devsail = id("devsail", "key1", "deepseek-v4.1-flash-1017");
+        let shared_tier = BTreeSet::from([xingchi.clone(), devsail.clone()]);
+
+        // Turn 1: tools lands on xingchiapi.
+        store.record_success("s1", "g1", "tools", "sess-pingpong", &xingchi, 1_000);
+        // Turn 2: thinking fails over to devsail.
+        store.record_success("s1", "g1", "thinking", "sess-pingpong", &devsail, 2_000);
+        // Turn 3: next tools request MUST stick to devsail (session latest), not ping-pong back to stale xingchiapi.
+        assert_eq!(
+            store.choose_preferred("s1", "g1", "tools", "sess-pingpong", &shared_tier, 3_000),
+            Some((devsail.clone(), V3RouteAffinityDecision::CrossPoolHit))
+        );
+        // If devsail is unavailable in tools, fall back to the still-eligible tools binding (xingchiapi).
+        let without_devsail = BTreeSet::from([xingchi.clone()]);
+        assert_eq!(
+            store.choose_preferred(
+                "s1",
+                "g1",
+                "tools",
+                "sess-pingpong",
+                &without_devsail,
+                4_000
+            ),
+            Some((xingchi, V3RouteAffinityDecision::PoolHit))
         );
     }
 

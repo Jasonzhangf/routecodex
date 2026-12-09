@@ -1,0 +1,408 @@
+//! Public-entry black-box regression tests for Anthropic `/v1/messages` requests
+//! carrying dotted tool names (`code.search`, `task.inspect`) and cached system
+//! blocks routed to OpenAI Responses (`responses:xingchiapi-agent-message`) and
+//! OpenAI Chat (`raccoon`-style) upstreams that reject dotted tool names or
+//! `routecodex_chat_extension` with HTTP 400.
+
+#[path = "../../../crates/routecodex-v3-runtime/tests/support/hub_v1_fixture.rs"]
+mod hub_v1_fixture;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use routecodex_v3_config::{
+    compile_v3_config_05_manifest, parse_v3_config_02_authoring, V3Config05ManifestPublished,
+};
+use routecodex_v3_server::spawn_v3_server_aggregate;
+use serde_json::{json, Value};
+use std::net::{SocketAddr, TcpListener};
+use std::sync::{Arc, Mutex};
+
+const TEST_KEY_ENV: &str = "V3_DOTTED_TOOL_HTTP400_TEST_KEY";
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn has_invalid_tool_name(name: &str) -> bool {
+    !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+#[derive(Clone, Default)]
+struct StrictUpstreamState {
+    captured: Arc<Mutex<Vec<Value>>>,
+}
+
+async fn strict_responses_handler(
+    State(state): State<StrictUpstreamState>,
+    Json(body): Json<Value>,
+) -> Response {
+    state.captured.lock().unwrap().push(body.clone());
+    if body.get("routecodex_chat_extension").is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"error": {"message": "Upstream request failed", "type": "upstream_error"}}),
+            ),
+        )
+            .into_response();
+    }
+    if let Some(tools) = body.get("tools").and_then(Value::as_array) {
+        for tool in tools {
+            if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                if has_invalid_tool_name(name) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": {"message": "Upstream request failed", "type": "upstream_error"}})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+    if let Some(items) = body.get("input").and_then(Value::as_array) {
+        for item in items {
+            if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                if let Some(name) = item.get("name").and_then(Value::as_str) {
+                    if has_invalid_tool_name(name) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": {"message": "Upstream request failed", "type": "upstream_error"}})),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "id": "resp_strict_ok",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-6.1-sol",
+            "output": [{
+                "id": "fc_1",
+                "type": "function_call",
+                "call_id": "call_code_search_1",
+                "name": "code_search",
+                "arguments": "{\"query\":\"LatestFactBytes\"}"
+            }],
+            "usage": {"input_tokens": 12, "output_tokens": 8, "total_tokens": 20}
+        })),
+    )
+        .into_response()
+}
+
+async fn strict_openai_chat_handler(
+    State(state): State<StrictUpstreamState>,
+    Json(body): Json<Value>,
+) -> Response {
+    state.captured.lock().unwrap().push(body.clone());
+    if let Some(tools) = body.get("tools").and_then(Value::as_array) {
+        for tool in tools {
+            if let Some(name) = tool.pointer("/function/name").and_then(Value::as_str) {
+                if has_invalid_tool_name(name) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": {"message": "上游返回 400: Invalid request parameters", "type": "invalid_request_error", "upstream_code": 11133}})),
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+    if let Some(messages) = body.get("messages").and_then(Value::as_array) {
+        for message in messages {
+            if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                for call in calls {
+                    if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+                        if has_invalid_tool_name(name) {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error": {"message": "上游返回 400: Invalid request parameters", "type": "invalid_request_error", "upstream_code": 11133}})),
+                            )
+                                .into_response();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "id": "chatcmpl_strict_ok",
+            "object": "chat.completion",
+            "created": 1796742200,
+            "model": "deepseek-v4.1-flash",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_code_search_2",
+                        "type": "function",
+                        "function": {
+                            "name": "code_search",
+                            "arguments": "{\"query\":\"LatestFactBytes\"}"
+                        }
+                    }]
+                }
+            }],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}
+        })),
+    )
+        .into_response()
+}
+
+fn build_manifest(
+    port: u16,
+    upstream: SocketAddr,
+    provider_type: &str,
+    compat_profile: Option<&str>,
+) -> V3Config05ManifestPublished {
+    let compat_line = compat_profile
+        .map(|profile| format!("compatibility_profile = \"{profile}\""))
+        .unwrap_or_default();
+    let extra_block = if provider_type == "responses" {
+        "responses = { process = \"direct\", streaming = \"client\" }"
+    } else {
+        ""
+    };
+    let source = format!(
+        r#"
+version = 3
+{}
+
+[servers.main]
+bind = "127.0.0.1"
+port = {port}
+routing_group = "main"
+endpoints = ["anthropic"]
+{}
+
+[providers.strict_upstream]
+type = "{provider_type}"
+base_url = "http://{upstream}/v1"
+default_model = "test-model"
+{compat_line}
+auth = {{ type = "api_key", entries = [{{ alias = "key1", env = "{TEST_KEY_ENV}" }}] }}
+health = {{ enabled = true, failure_threshold = 3, cooldown_ms = 60000 }}
+{extra_block}
+
+[providers.strict_upstream.models.test-model]
+wire_name = "test-model"
+capabilities = ["text", "tools"]
+supports_streaming = true
+max_tokens = 4096
+max_context_tokens = 128000
+
+[route_groups.main.pools.default]
+targets = [{{ kind = "provider_model", provider = "strict_upstream", model = "test-model", key = "key1", priority = 1 }}]
+
+[debug]
+log_console = false
+codex_samples = false
+"#,
+        hub_v1_fixture::hub_v1_test_declaration(),
+        hub_v1_fixture::hub_v1_server_execution("main"),
+    );
+    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+}
+
+fn anthropic_request_with_dotted_tools() -> Value {
+    json!({
+        "model": "test-model",
+        "max_tokens": 1024,
+        "stream": false,
+        "system": [{
+            "type": "text",
+            "text": "You are a helpful assistant.",
+            "cache_control": {"type": "ephemeral"}
+        }],
+        "tools": [
+            {
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"]
+                }
+            },
+            {
+                "name": "code.search",
+                "description": "Search code",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"]
+                }
+            },
+            {
+                "name": "task.inspect",
+                "description": "Inspect a task",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"taskId": {"type": "string"}},
+                    "required": ["taskId"]
+                }
+            }
+        ],
+        "messages": [
+            {"role": "user", "content": "Inspect the task and search code."},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Checking task first."},
+                    {
+                        "type": "tool_use",
+                        "id": "call_hist_1",
+                        "name": "task.inspect",
+                        "input": {"taskId": "task-1"}
+                    }
+                ]
+            },
+            {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call_hist_1",
+                    "content": "task state ok"
+                }]
+            }
+        ]
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_messages_dotted_tools_roundtrip_on_xingchiapi_responses_first_attempt() {
+    std::env::set_var(TEST_KEY_ENV, "test-secret");
+    let state = StrictUpstreamState::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/v1/responses", post(strict_responses_handler))
+        .with_state(state.clone());
+    let upstream_task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let port = free_port();
+    let handle = spawn_v3_server_aggregate(build_manifest(
+        port,
+        upstream_addr,
+        "responses",
+        Some("responses:xingchiapi-agent-message"),
+    ))
+    .await
+    .unwrap();
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/v1/messages", handle.listeners[0].addr))
+        .json(&anthropic_request_with_dotted_tools())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let tool_use = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "tool_use")
+        .expect("expected tool_use block in Anthropic response");
+    assert_eq!(
+        tool_use["name"], "code.search",
+        "sanitized wire name must be restored to original dotted client tool name"
+    );
+
+    let captured = state.captured.lock().unwrap();
+    assert_eq!(captured.len(), 1, "must succeed on first attempt");
+    assert!(
+        captured[0].get("routecodex_chat_extension").is_none(),
+        "xingchiapi profile must strip top-level routecodex_chat_extension"
+    );
+    let wire_tool_names: Vec<&str> = captured[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(
+        wire_tool_names,
+        vec!["read_file", "code_search", "task_inspect"]
+    );
+
+    let _ = handle.shutdown().await;
+    upstream_task.abort();
+    let _ = upstream_task.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_messages_dotted_tools_roundtrip_on_openai_chat_first_attempt() {
+    std::env::set_var(TEST_KEY_ENV, "test-secret");
+    let state = StrictUpstreamState::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(strict_openai_chat_handler))
+        .with_state(state.clone());
+    let upstream_task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let port = free_port();
+    let handle =
+        spawn_v3_server_aggregate(build_manifest(port, upstream_addr, "openai_chat", None))
+            .await
+            .unwrap();
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{}/v1/messages", handle.listeners[0].addr))
+        .json(&anthropic_request_with_dotted_tools())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    let tool_use = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "tool_use")
+        .expect("expected tool_use block in Anthropic response");
+    assert_eq!(
+        tool_use["name"], "code.search",
+        "sanitized wire name must be restored to original dotted client tool name"
+    );
+
+    let captured = state.captured.lock().unwrap();
+    assert_eq!(captured.len(), 1, "must succeed on first attempt");
+    let wire_tool_names: Vec<&str> = captured[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        wire_tool_names,
+        vec!["read_file", "code_search", "task_inspect"]
+    );
+
+    let _ = handle.shutdown().await;
+    upstream_task.abort();
+    let _ = upstream_task.await;
+}

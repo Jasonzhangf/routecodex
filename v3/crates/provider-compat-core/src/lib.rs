@@ -172,6 +172,11 @@ pub fn run_req_outbound_stage3_compat_with_drops(
             "openai-responses",
         )
     {
+        if let Some(root) = input.payload.as_object_mut() {
+            if root.remove("routecodex_chat_extension").is_some() {
+                drops.push("$.routecodex_chat_extension".to_string());
+            }
+        }
         if let Some(items) = input.payload.get_mut("input").and_then(Value::as_array_mut) {
             for (index, item) in items.iter_mut().enumerate() {
                 if item["type"] != "agent_message" {

@@ -176,10 +176,11 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
         transport_intent,
     );
     if provider_protocol == V3HubProviderWireProtocol::Responses {
-        if entry_protocol == V3HubEntryProtocol::Responses {
-            namespace_registry.bind_responses_flat_function_names(governed_payload);
-        }
+        namespace_registry.bind_responses_flat_function_names(governed_payload);
         namespace_registry.project_request(&mut provider_protocol_payload, "openai-responses")?;
+    } else if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
+        namespace_registry.bind_openai_chat_flat_function_names(governed_payload);
+        namespace_registry.project_flat_function_aliases(&mut provider_protocol_payload);
     }
     if entry_protocol == V3HubEntryProtocol::Responses {
         namespace_registry.project_responses_history_references(&mut provider_protocol_payload);
