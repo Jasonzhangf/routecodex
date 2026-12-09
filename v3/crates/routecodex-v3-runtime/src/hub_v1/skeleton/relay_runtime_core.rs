@@ -3052,6 +3052,7 @@ where
         accumulated_usage: None,
         round: None,
     };
+    let mut refill_state = crate::operation_runner::V3RefillChainState::InitialRound;
     loop {
         carrier.round = None;
         let output = Box::pin(execute_v3_relay_runtime_core::<C, T>(
@@ -3076,15 +3077,24 @@ where
             // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
             return Ok((output, failure_events));
         };
-        let disposition = super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
-            round.facts.has_tool_calls,
-            round.facts.has_source_summary,
-            round.response_completed,
-            carrier.request_execution_control.refill_used(),
-            max_refills,
+        let refill_plan = crate::operation_runner::evaluate_refill_round(
+            refill_state,
+            &crate::operation_runner::V3RefillOpContext {
+                has_tool_calls: round.facts.has_tool_calls,
+                has_source_summary: round.facts.has_source_summary,
+                response_completed: round.response_completed,
+                deliver_immediately: false,
+                refill_used: carrier.request_execution_control.refill_used(),
+                max_consecutive_refills: max_refills,
+                has_finalized_response: true,
+                deadline_active: carrier.request_execution_control.deadline_unix_ms().is_ok(),
+            },
         );
         let mut continued = false;
-        if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
+        if matches!(
+            refill_plan,
+            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
+        ) {
             if let Ok(next_payload) =
                 super::resp_chat_process_03_governed::build_v3_chat_process_refill_continuation_request(
                     C::ENTRY_PROTOCOL,
@@ -3092,13 +3102,14 @@ where
                     &round.finalized_response,
                 )
             {
-                // 请求作用域的取消见证只有驻留截止时间；已过期就交付当前真实结果，
-                // 不再发起新执行。
-                if carrier.request_execution_control.deadline_unix_ms().is_ok()
-                    && carrier
-                        .request_execution_control
-                        .try_admit_refill(max_refills)
+                if carrier
+                    .request_execution_control
+                    .try_admit_refill(max_refills)
                 {
+                    refill_state = crate::operation_runner::apply_refill_transition(
+                        refill_state,
+                        &refill_plan,
+                    );
                     carrier.request_execution_control.begin_refill_execution();
                     carrier.accumulated_items.extend(
                         super::resp_chat_process_03_governed::

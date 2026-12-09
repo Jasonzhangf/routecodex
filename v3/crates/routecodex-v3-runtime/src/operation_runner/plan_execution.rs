@@ -196,22 +196,33 @@ impl PlanExecutionOperator {
                 allowed_modes,
             } => (*entry_protocol, allowed_modes.clone()),
             V3PlanExecutionModePolicy::NativeResponsesCompact { allowed_modes } => {
-                if !allowed_modes
+                let direct_allowed = allowed_modes
                     .iter()
-                    .any(|mode| mode.eq_ignore_ascii_case("direct"))
-                {
-                    return Err(crate::shared_parts::direct_plain_error(
+                    .any(|mode| mode.eq_ignore_ascii_case("direct"));
+                let relay_allowed = allowed_modes
+                    .iter()
+                    .any(|mode| mode.eq_ignore_ascii_case("relay"));
+                let mode = super::resolve_execution_mode_plan(&super::V3ExecutionModePlanContext {
+                    entry_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
+                    selected_provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
+                    direct_allowed,
+                    relay_allowed,
+                    responses_process_requires_relay: false,
+                    native_compact: true,
+                })
+                .map_err(|rejection| {
+                    crate::shared_parts::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3Execution11ProtocolDecision",
-                        "native_compact_direct_not_allowed",
-                        "native Responses compact requires the Direct execution mode",
-                    ));
-                }
+                        rejection.code,
+                        rejection.message,
+                    )
+                })?;
                 // Native compact is a Responses endpoint with its own
                 // response object. The ordinary Responses Chat process
                 // setting cannot represent that compact object.
                 return Ok(crate::nodes::V3Execution11ProtocolDecision {
-                    mode: crate::nodes::V3Execution11ProtocolDecisionMode::SameProtocolDirect,
+                    mode,
                     entry_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
                     selected_provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
                     target: selected,
