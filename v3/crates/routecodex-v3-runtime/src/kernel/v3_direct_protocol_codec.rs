@@ -212,9 +212,9 @@ pub trait V3DirectProtocolCodec {
 
     fn request_purpose(
         _standardized: &Self::Standardized,
-        fallback: crate::nodes::V3RequestPurpose,
+        request_purpose: crate::nodes::V3RequestPurpose,
     ) -> crate::nodes::V3RequestPurpose {
-        fallback
+        request_purpose
     }
 
     fn hook_registry_override(_control: &Self::Control) -> Option<&crate::V3HookRegistry> {
