@@ -97,26 +97,26 @@ pub struct V3ProtocolTables {
 const TABLE_SOURCES: &[(&str, &str)] = &[
     (
         "finish_reason_map",
-        include_str!("../tables/finish_reason_map.json"),
+        include_str!("../../routecodex-v3-runtime/tables/finish_reason_map.json"),
     ),
-    ("role_map", include_str!("../tables/role_map.json")),
+    ("role_map", include_str!("../../routecodex-v3-runtime/tables/role_map.json")),
     (
         "part_type_map",
-        include_str!("../tables/part_type_map.json"),
+        include_str!("../../routecodex-v3-runtime/tables/part_type_map.json"),
     ),
-    ("field_map", include_str!("../tables/field_map.json")),
+    ("field_map", include_str!("../../routecodex-v3-runtime/tables/field_map.json")),
     (
         "tool_choice_map",
-        include_str!("../tables/tool_choice_map.json"),
+        include_str!("../../routecodex-v3-runtime/tables/tool_choice_map.json"),
     ),
-    ("usage_map", include_str!("../tables/usage_map.json")),
+    ("usage_map", include_str!("../../routecodex-v3-runtime/tables/usage_map.json")),
     (
         "request_field_map",
-        include_str!("../tables/request_field_map.json"),
+        include_str!("../../routecodex-v3-runtime/tables/request_field_map.json"),
     ),
     (
         "provider_response_event_map",
-        include_str!("../tables/provider_response_event_map.json"),
+        include_str!("../../routecodex-v3-runtime/tables/provider_response_event_map.json"),
     ),
 ];
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::direct_response_hooks::V3DirectResponseHookFailure;
+use crate::tool_markup::V3DirectResponseHookFailure;
 use crate::tool_markup::{ASCII_TOOL_CALLS, CLOSE, END_INVOKE, END_PARAM, OPEN};
 use serde_json::{json, Value};
 use std::collections::HashMap;

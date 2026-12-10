@@ -1,8 +1,8 @@
-use crate::hub_v1::sse_table_engine::{
+use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_value, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
     json_u64, json_usize, lookup_sse_event_row, SseEventTableRow, V3SseExtension,
 };
-use crate::hub_v1::sse_terminal_fsm::{
+use crate::sse_trees::sse_terminal_fsm::{
     apply_upstream_sse_transition, evaluate_upstream_sse_transition, V3UpstreamSseOpContext,
     V3UpstreamSseProtocol, V3UpstreamSseStreamOp, V3UpstreamSseStreamPhase,
     V3UpstreamSseTerminalKind,
@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-pub(crate) type V3AnthropicSseExtension = V3SseExtension;
+pub type V3AnthropicSseExtension = V3SseExtension;
 
 #[derive(Clone, Copy)]
 enum AnthropicSseEventAction {
@@ -77,15 +77,15 @@ const ANTHROPIC_SSE_EVENT_TABLE: &[SseEventTableRow<AnthropicSseEventAction>] = 
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseProtocolMetadata {
-    pub(crate) event_type: String,
-    pub(crate) index: Option<usize>,
-    pub(crate) message_id: Option<String>,
-    pub(crate) sequence_number: Option<u64>,
+pub struct V3AnthropicSseProtocolMetadata {
+    pub event_type: String,
+    pub index: Option<usize>,
+    pub message_id: Option<String>,
+    pub sequence_number: Option<u64>,
 }
 
 impl V3AnthropicSseProtocolMetadata {
-    pub(crate) fn from_event(event: &Value) -> Result<Self, V3AnthropicSseTreeError> {
+    pub fn from_event(event: &Value) -> Result<Self, V3AnthropicSseTreeError> {
         let object = event
             .as_object()
             .ok_or(V3AnthropicSseTreeError::EventNotObject)?;
@@ -111,27 +111,27 @@ impl V3AnthropicSseProtocolMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseUsage {
-    pub(crate) input_tokens: Option<u64>,
-    pub(crate) output_tokens: Option<u64>,
-    pub(crate) cache_read_input_tokens: Option<u64>,
-    pub(crate) cache_creation_input_tokens: Option<u64>,
-    pub(crate) extensions: Vec<V3AnthropicSseExtension>,
+pub struct V3AnthropicSseUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub extensions: Vec<V3AnthropicSseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseMessage {
-    pub(crate) id: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) role: Option<String>,
-    pub(crate) stop_reason: Option<String>,
-    pub(crate) stop_sequence: Option<String>,
-    pub(crate) usage: Option<V3AnthropicSseUsage>,
-    pub(crate) extensions: Vec<V3AnthropicSseExtension>,
+pub struct V3AnthropicSseMessage {
+    pub id: Option<String>,
+    pub model: Option<String>,
+    pub role: Option<String>,
+    pub stop_reason: Option<String>,
+    pub stop_sequence: Option<String>,
+    pub usage: Option<V3AnthropicSseUsage>,
+    pub extensions: Vec<V3AnthropicSseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum V3AnthropicSseBlockKind {
+pub enum V3AnthropicSseBlockKind {
     Text,
     ToolUse,
     Thinking,
@@ -142,39 +142,39 @@ pub(crate) enum V3AnthropicSseBlockKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseBlock {
-    pub(crate) index: usize,
-    pub(crate) kind: V3AnthropicSseBlockKind,
-    pub(crate) id: Option<String>,
-    pub(crate) name: Option<String>,
-    pub(crate) text: String,
-    pub(crate) input_json: String,
-    pub(crate) input: Option<Value>,
-    pub(crate) thinking: String,
-    pub(crate) signature: Option<String>,
-    pub(crate) redacted_data: Option<String>,
-    pub(crate) stopped: bool,
-    pub(crate) extensions: Vec<V3AnthropicSseExtension>,
+pub struct V3AnthropicSseBlock {
+    pub index: usize,
+    pub kind: V3AnthropicSseBlockKind,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub text: String,
+    pub input_json: String,
+    pub input: Option<Value>,
+    pub thinking: String,
+    pub signature: Option<String>,
+    pub redacted_data: Option<String>,
+    pub stopped: bool,
+    pub extensions: Vec<V3AnthropicSseExtension>,
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct V3AnthropicSseReducerState {
-    pub(crate) message: Option<V3AnthropicSseMessage>,
-    pub(crate) blocks: BTreeMap<usize, V3AnthropicSseBlock>,
-    pub(crate) usage: Option<V3AnthropicSseUsage>,
-    pub(crate) phase: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase,
-    pub(crate) extensions: Vec<V3AnthropicSseExtension>,
+pub struct V3AnthropicSseReducerState {
+    pub message: Option<V3AnthropicSseMessage>,
+    pub blocks: BTreeMap<usize, V3AnthropicSseBlock>,
+    pub usage: Option<V3AnthropicSseUsage>,
+    pub phase: crate::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamPhase,
+    pub extensions: Vec<V3AnthropicSseExtension>,
 }
 
 impl V3AnthropicSseReducerState {
-    pub(crate) fn is_message_stop(&self) -> bool {
+    pub fn is_message_stop(&self) -> bool {
         matches!(
             self.phase.terminal_kind(),
-            Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
+            Some(crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
         )
     }
 
-    pub(crate) fn apply_event(&mut self, event: &Value) -> Result<(), V3AnthropicSseTreeError> {
+    pub fn apply_event(&mut self, event: &Value) -> Result<(), V3AnthropicSseTreeError> {
         let protocol = V3AnthropicSseProtocolMetadata::from_event(event)?;
         let row = lookup_sse_event_row(ANTHROPIC_SSE_EVENT_TABLE, &protocol.event_type);
         let (op, observed_terminal) = match row {
@@ -395,7 +395,7 @@ impl V3AnthropicSseReducerState {
             .ok_or(V3AnthropicSseTreeError::MessageStartRequired)
     }
 
-    pub(crate) fn to_message_value(&self) -> Result<Value, V3AnthropicSseTreeError> {
+    pub fn to_message_value(&self) -> Result<Value, V3AnthropicSseTreeError> {
         let message = self
             .message
             .as_ref()
@@ -689,7 +689,7 @@ fn apply_delta(
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub(crate) enum V3AnthropicSseTreeError {
+pub enum V3AnthropicSseTreeError {
     #[error("Anthropic SSE event must be an object")]
     EventNotObject,
     #[error("Anthropic SSE event type is missing")]
@@ -820,7 +820,7 @@ mod tests {
         ));
         assert_eq!(
             state.phase.terminal_kind(),
-            Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Failed)
+            Some(crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind::Failed)
         );
     }
 

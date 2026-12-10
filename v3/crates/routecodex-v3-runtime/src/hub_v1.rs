@@ -66,18 +66,13 @@ pub(crate) use responses_openai_codec::build_v3_chat_assistant_reasoning_message
 pub(crate) use responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
 #[path = "hub_v1/codecs/codec_table_engine.rs"]
 pub(crate) mod codec_table_engine;
-#[path = "hub_v1/sse_trees/sse_terminal_fsm.rs"]
-pub mod sse_terminal_fsm;
-#[path = "hub_v1/sse_trees/sse_table_engine.rs"]
-pub(crate) mod sse_table_engine;
-#[path = "hub_v1/sse_trees/responses_sse_tree.rs"]
-mod responses_sse_tree;
-pub use responses_sse_tree::*;
-#[path = "hub_v1/sse_trees/anthropic_sse_tree.rs"]
-mod anthropic_sse_tree;
-#[path = "hub_v1/sse_trees/openai_chat_sse_tree.rs"]
-mod openai_chat_sse_tree;
+pub use routecodex_v3_protocols::sse_trees::anthropic_sse_tree;
+pub use routecodex_v3_protocols::sse_trees::openai_chat_sse_tree;
+pub use routecodex_v3_protocols::sse_trees::responses_sse_tree;
+pub use routecodex_v3_protocols::sse_trees::sse_table_engine;
+pub use routecodex_v3_protocols::sse_trees::sse_terminal_fsm;
 pub use openai_chat_sse_tree::*;
+pub use responses_sse_tree::*;
 #[path = "hub_v1/sse_trees/stream_transducer.rs"]
 mod stream_transducer;
 pub(crate) use stream_transducer::SseStreamTransducer;
