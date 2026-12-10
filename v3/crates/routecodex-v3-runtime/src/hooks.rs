@@ -742,14 +742,12 @@ fn direct_compat_failure(
     code: &'static str,
     error: crate::hub_v1::V3ProviderCompatError,
 ) -> V3DirectSourceError {
-    raise_v3_source_via_err01(
-        V3ErrorSourceKind::RuntimeFailure,
+    crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
         stage,
         code,
         error.to_string(),
-        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
+        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
     )
-    .map(|(_, source)| source)
 }
 
 fn responses_direct_compat_failure(
@@ -771,14 +769,12 @@ fn encode_responses_direct_provider_wire(
     custom_tool_function_binding: Option<provider_compat_core::CustomToolFunctionBinding>,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
+        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
             "V3Provider12ResponsesWirePayload",
             "provider_auth_handle_missing",
             reason,
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
+            V3InternalErrorCode::V3Provider12ResponsesWirePayload,
         )
-        .map(|(_, source)| source)
     })?;
     let endpoint = if native_compaction {
         if let Some(body) = body.as_object_mut() {
@@ -807,14 +803,12 @@ fn direct_provider_transport_hook(
         retain_request_cipher,
     )
     .map_err(|error| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
+        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
             "V3Transport13ResponsesHttpRequest",
             error_code,
             error,
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Transport13ResponsesHttpRequest),
+            V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
         )
-        .map(|(_, source)| source)
     })
 }
 
@@ -827,14 +821,12 @@ fn responses_direct_provider_transport_hook(
         wire.target().provider_type.as_str(),
     )
     .map_err(|error| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
+        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
             "V3Transport13ResponsesHttpRequest",
             "responses_provider_protocol_resolution_failed",
             error,
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Transport13ResponsesHttpRequest),
+            V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
         )
-        .map(|(_, source)| source)
     })?;
     direct_provider_transport_hook(
         provider_protocol,
@@ -844,37 +836,44 @@ fn responses_direct_provider_transport_hook(
     )
 }
 
-pub(crate) fn responses_direct_response_projection_hook_with_context(
+fn direct_response_projection_hook_core(
     raw: V3ProviderResp14Raw,
     context: V3DirectResponseCompatContext,
+    for_complete_hooks: bool,
+    restore_responses_namespace: bool,
 ) -> ResponseProjectionFuture {
     Box::pin(async move {
         let plan = context.compile_plan().map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
+            crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
                 "V3DirectResp14ProviderCompat",
                 "direct_response_compat_plan_compile_failed",
                 error,
-                V3Err01SourceInput::Internal(
-                    V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared,
-                ),
+                V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared,
             )
-            .map(|(_, source)| source)
         })?;
-        let mut projection = project_provider_raw_to_client_payload_for_complete_response_hooks(
-            raw,
-            &plan,
-            context.tool_thinking_enabled,
-        )
-        .await?;
+        let mut projection = if for_complete_hooks {
+            project_provider_raw_to_client_payload_for_complete_response_hooks(
+                raw,
+                &plan,
+                context.tool_thinking_enabled,
+            )
+            .await?
+        } else {
+            project_provider_raw_to_client_payload_with_plan_and_projection(
+                raw,
+                &plan,
+                context.tool_thinking_enabled,
+            )
+            .await?
+        };
         if let V3ProviderAttemptBody::Json(payload) = &mut projection.attempt_payload.body {
-            crate::hub_v1::restore_v3_responses_namespace_identities(
-                payload,
-                &context.namespace_tool_identities,
-            );
-        }
-        if context.tool_thinking_enabled {
-            if let V3ProviderAttemptBody::Json(payload) = &mut projection.attempt_payload.body {
+            if restore_responses_namespace {
+                crate::hub_v1::restore_v3_responses_namespace_identities(
+                    payload,
+                    &context.namespace_tool_identities,
+                );
+            }
+            if context.tool_thinking_enabled {
                 crate::hub_v1::strip_v3_tool_thinking_fields_at_resp03(payload, true);
                 if let Some(names) = context
                     .tool_thinking_turn_context
@@ -890,44 +889,18 @@ pub(crate) fn responses_direct_response_projection_hook_with_context(
     })
 }
 
+pub(crate) fn responses_direct_response_projection_hook_with_context(
+    raw: V3ProviderResp14Raw,
+    context: V3DirectResponseCompatContext,
+) -> ResponseProjectionFuture {
+    direct_response_projection_hook_core(raw, context, true, true)
+}
+
 pub(crate) fn chat_direct_response_projection_hook(
     raw: V3ProviderResp14Raw,
     context: V3DirectResponseCompatContext,
 ) -> ResponseProjectionFuture {
-    Box::pin(async move {
-        let plan = context.compile_plan().map_err(|error| {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3DirectResp14ProviderCompat",
-                "direct_response_compat_plan_compile_failed",
-                error,
-                V3Err01SourceInput::Internal(
-                    V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared,
-                ),
-            )
-            .map(|(_, source)| source)
-        })?;
-        let mut projection = project_provider_raw_to_client_payload_with_plan_and_projection(
-            raw,
-            &plan,
-            context.tool_thinking_enabled,
-        )
-        .await?;
-        if context.tool_thinking_enabled {
-            if let V3ProviderAttemptBody::Json(payload) = &mut projection.attempt_payload.body {
-                crate::hub_v1::strip_v3_tool_thinking_fields_at_resp03(payload, true);
-                if let Some(names) = context
-                    .tool_thinking_turn_context
-                    .original_custom_tool_names()
-                {
-                    crate::hub_v1::restore_v3_tool_thinking_custom_calls_in_payload_at_resp03(
-                        payload, names,
-                    );
-                }
-            }
-        }
-        Ok(projection)
-    })
+    direct_response_projection_hook_core(raw, context, false, false)
 }
 
 fn provider_error_source(
@@ -1060,14 +1033,12 @@ fn encode_chat_direct_provider_wire(
     body: Value,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
     let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-        raise_v3_source_via_err01(
-            V3ErrorSourceKind::RuntimeFailure,
+        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
             "V3Provider12ResponsesWirePayload",
             "provider_auth_handle_missing",
             reason,
-            V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
+            V3InternalErrorCode::V3Provider12ResponsesWirePayload,
         )
-        .map(|(_, source)| source)
     })?;
     build_v3_provider_12_responses_wire_payload(request_id, target, body)
         .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
@@ -1227,149 +1198,127 @@ fn internal_error_code_for_stage(stage: &str) -> V3InternalErrorCode {
     }
 }
 
+fn make_external_link(
+    kind: V3ExternalErrorKind,
+    status: Option<u16>,
+    code: Option<String>,
+    provider_id: Option<String>,
+    upstream_request_id: Option<String>,
+    message: String,
+) -> V3ExternalErrorLink {
+    V3ExternalErrorLink {
+        kind,
+        status,
+        code,
+        provider_id,
+        upstream_request_id,
+        message: Some(message),
+    }
+}
+
 fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorLink {
     match error {
-        V3ProviderError::HttpStatus { response } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: Some(response.status),
-            code: Some(format!("HTTP_{}", response.status)),
-            provider_id: Some(response.provider_id.clone()),
-            upstream_request_id: upstream_request_id_from_headers(&response.headers),
-            message: Some(crate::shared_parts::format_v3_provider_http_error_message(
+        V3ProviderError::HttpStatus { response } => make_external_link(
+            V3ExternalErrorKind::Provider,
+            Some(response.status),
+            Some(format!("HTTP_{}", response.status)),
+            Some(response.provider_id.clone()),
+            upstream_request_id_from_headers(&response.headers),
+            crate::shared_parts::format_v3_provider_http_error_message(
                 response.status,
                 &response.body,
-            )),
-        },
-        V3ProviderError::Transport {
-            provider_id,
-            reason,
-            ..
-        }
-        | V3ProviderError::WebSocketTransport {
-            provider_id,
-            reason,
-            ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Transport,
-            status: None,
-            code: Some("TRANSPORT_ERROR".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(reason.clone()),
-        },
+            ),
+        ),
+        V3ProviderError::Transport { provider_id, reason, .. }
+        | V3ProviderError::WebSocketTransport { provider_id, reason, .. } => make_external_link(
+            V3ExternalErrorKind::Transport,
+            None,
+            Some("TRANSPORT_ERROR".to_string()),
+            Some(provider_id.clone()),
+            None,
+            reason.clone(),
+        ),
         V3ProviderError::ResponseBodyUnreadable {
             provider_id,
             headers,
             reason,
             ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Transport,
-            status: None,
-            code: Some("TRANSPORT_ERROR".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: upstream_request_id_from_headers(headers),
-            message: Some(reason.clone()),
-        },
-        V3ProviderError::WebSocketProtocol {
-            provider_id,
-            reason,
-            ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: None,
-            code: Some("WEBSOCKET_PROTOCOL_ERROR".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(reason.clone()),
-        },
+        } => make_external_link(
+            V3ExternalErrorKind::Transport,
+            None,
+            Some("TRANSPORT_ERROR".to_string()),
+            Some(provider_id.clone()),
+            upstream_request_id_from_headers(headers),
+            reason.clone(),
+        ),
+        V3ProviderError::WebSocketProtocol { provider_id, reason, .. } => make_external_link(
+            V3ExternalErrorKind::Provider,
+            None,
+            Some("WEBSOCKET_PROTOCOL_ERROR".to_string()),
+            Some(provider_id.clone()),
+            None,
+            reason.clone(),
+        ),
         V3ProviderError::WebSocketProviderEvent {
             provider_id,
             status,
             code,
             message,
             ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::ProviderApplicationEvent,
-            status: *status,
-            code: code
-                .clone()
+        } => make_external_link(
+            V3ExternalErrorKind::ProviderApplicationEvent,
+            *status,
+            code.clone()
                 .or_else(|| status.map(|value| format!("HTTP_{value}"))),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(message.clone()),
-        },
+            Some(provider_id.clone()),
+            None,
+            message.clone(),
+        ),
         V3ProviderError::UnexpectedContentType {
             provider_id,
             expected,
             content_type,
             ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: None,
-            code: Some("UNEXPECTED_CONTENT_TYPE".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(format!(
-                "expected {expected} content-type, got {:?}",
-                content_type
-            )),
-        },
-        V3ProviderError::ResponseBody {
-            provider_id,
-            reason,
-            ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: None,
-            code: Some("PROVIDER_RESPONSE_BODY".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(reason.clone()),
-        },
-        V3ProviderError::MalformedSse {
-            provider_id,
-            reason,
-            ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: None,
-            code: Some("PROVIDER_MALFORMED_SSE".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(reason.clone()),
-        },
-        V3ProviderError::OAuthCredential {
-            provider_id,
-            reason,
-            ..
-        } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: None,
-            code: Some("PROVIDER_OAUTH_CREDENTIAL".to_string()),
-            provider_id: Some(provider_id.clone()),
-            upstream_request_id: None,
-            message: Some(reason.to_string()),
-        },
-        V3ProviderError::InvalidWireBody { .. }
-        | V3ProviderError::NotSent { .. }
-        | V3ProviderError::ProviderModelBindingMismatch { .. }
-        | V3ProviderError::InvalidStreamIntent { .. }
-        | V3ProviderError::InvalidDataImage { .. }
-        | V3ProviderError::InternalTransport { .. }
-        | V3ProviderError::InvalidBaseUrl { .. }
-        | V3ProviderError::MissingAuthSecret { .. }
-        | V3ProviderError::AuthSecretRead { .. }
-        | V3ProviderError::NamespaceToolFlattenFailed { .. }
-        | V3ProviderError::FunctionToolShapeFailed { .. }
-        | V3ProviderError::ConcurrencyBusy { .. }
-        | V3ProviderError::ClientDisconnect { .. } => V3ExternalErrorLink {
-            kind: V3ExternalErrorKind::Provider,
-            status: None,
-            code: Some("PROVIDER_RESPONSES_ERROR".to_string()),
-            provider_id: None,
-            upstream_request_id: None,
-            message: Some(error.to_string()),
-        },
+        } => make_external_link(
+            V3ExternalErrorKind::Provider,
+            None,
+            Some("UNEXPECTED_CONTENT_TYPE".to_string()),
+            Some(provider_id.clone()),
+            None,
+            format!("expected {expected} content-type, got {:?}", content_type),
+        ),
+        V3ProviderError::ResponseBody { provider_id, reason, .. } => make_external_link(
+            V3ExternalErrorKind::Provider,
+            None,
+            Some("PROVIDER_RESPONSE_BODY".to_string()),
+            Some(provider_id.clone()),
+            None,
+            reason.clone(),
+        ),
+        V3ProviderError::MalformedSse { provider_id, reason, .. } => make_external_link(
+            V3ExternalErrorKind::Provider,
+            None,
+            Some("PROVIDER_MALFORMED_SSE".to_string()),
+            Some(provider_id.clone()),
+            None,
+            reason.clone(),
+        ),
+        V3ProviderError::OAuthCredential { provider_id, reason, .. } => make_external_link(
+            V3ExternalErrorKind::Provider,
+            None,
+            Some("PROVIDER_OAUTH_CREDENTIAL".to_string()),
+            Some(provider_id.clone()),
+            None,
+            reason.to_string(),
+        ),
+        _ => make_external_link(
+            V3ExternalErrorKind::Provider,
+            None,
+            Some("PROVIDER_RESPONSES_ERROR".to_string()),
+            None,
+            None,
+            error.to_string(),
+        ),
     }
 }
 
