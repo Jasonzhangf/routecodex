@@ -1005,20 +1005,28 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol;
     const ENTRY_KIND: &'static str;
-    /// 选中候选的 wire protocol（gemini 固定 Gemini；openai_chat 动态——
-    /// 取决于选中 provider 的协议）。
+    /// 选中候选的 wire protocol（默认按候选声明解析）。
     fn wire_protocol(
         selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError>;
-    /// provider_target 的 provider_type 校验（gemini = Some("Gemini")，其余 None）。
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str>;
+    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
+        super::provider_compat_shared::provider_wire_protocol_for_selected_candidate(selected)
+            .map_err(V3RelayCoreError::Target)
+    }
+    /// provider_target 的 provider_type 校验（默认 None）。
+    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
 
-    /// 请求侧 hook profile.
+    /// 请求侧 hook profile（默认按 server 配置的 tool_thinking 开关决定）。
     fn request_hook_profile(
         manifest: &V3Config05ManifestPublished,
         server_id: &str,
-        payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError>;
+        _payload: &Value,
+    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
+        Ok(if v3_tool_thinking_enabled_for_server(manifest, server_id) {
+            V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
+        } else {
+            V3HubRequestHookProfile::disabled()
+        })
+    }
 
     /// ReqInbound02 归一化（anthropic 特化：responses 语义轴断言 + anthropic 请求
     /// 结构归一化；其余协议用默认共享 builder）。
@@ -1029,15 +1037,23 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
             .map_err(V3RelayCoreError::Target)
     }
 
-    /// HTTP status 失败构造（错误 body 形状是协议 wire 差异：gemini/openai 原样 +
-    /// 各自提取 fn；anthropic 需先转换 responses 错误形状）。
-    fn provider_http_failure(status: u16, body: &[u8], provider_id: &str)
-        -> V3RelayProviderFailure;
+    /// HTTP status 失败构造（默认共享 code-style；协议按 wire 覆载）。
+    fn provider_http_failure(
+        status: u16,
+        body: &[u8],
+        provider_id: &str,
+    ) -> V3RelayProviderFailure {
+        super::relay_runtime_shared::provider_http_failure(status, body, provider_id)
+    }
 
-    /// 从 endpoint path 提取 model。
-    fn model_from_endpoint_path(endpoint_path: &str) -> Result<String, V3RelayCoreError>;
-    /// 校验客户端输入 payload。
-    fn validate_client_payload(payload: &Value) -> Result<(), V3RelayCoreError>;
+    /// 从 endpoint path 提取 model（默认不提取）。
+    fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
+        Ok(String::new())
+    }
+    /// 校验客户端输入 payload（默认直通）。
+    fn validate_client_payload(_payload: &Value) -> Result<(), V3RelayCoreError> {
+        Ok(())
+    }
     /// JSON 响应投影（resp01 -> 02 -> 03 -> 04 -> 05 -> 06）。
     /// `retain_response_cipher`：请求侧 VR 路由决策算好的"保留响应密文"标记（仅 gpt
     /// 单 provider 候选时为 true），响应侧 Resp03 只消费该结果。

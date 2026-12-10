@@ -130,12 +130,14 @@ pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport_provide
     provider_health: V3ProviderFailureRuntimeHealth,
     execution_mode: V3HubExecutionMode,
 ) -> Result<V3OpenAiChatRelayRuntimeOutput, V3OpenAiChatRelayRuntimeError> {
-    execute_v3_openai_chat_relay_runtime_with_provider_health_and_execution_mode(
+    execute_v3_openai_chat_relay_runtime_inner(
         manifest,
         input,
         crate::default_responses_transport(),
         provider_health,
         execution_mode,
+        None,
+        None,
     )
     .await
 }
@@ -178,31 +180,12 @@ pub async fn execute_v3_openai_chat_relay_runtime_with_provider_health<T: Respon
     transport: &T,
     provider_health: V3ProviderFailureRuntimeHealth,
 ) -> Result<V3OpenAiChatRelayRuntimeOutput, V3OpenAiChatRelayRuntimeError> {
-    execute_v3_openai_chat_relay_runtime_with_provider_health_and_execution_mode(
-        manifest,
-        input,
-        transport,
-        provider_health,
-        V3HubExecutionMode::Relay,
-    )
-    .await
-}
-
-pub async fn execute_v3_openai_chat_relay_runtime_with_provider_health_and_execution_mode<
-    T: ResponsesTransport,
->(
-    manifest: &V3Config05ManifestPublished,
-    input: V3OpenAiChatRelayRuntimeInput,
-    transport: &T,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    execution_mode: V3HubExecutionMode,
-) -> Result<V3OpenAiChatRelayRuntimeOutput, V3OpenAiChatRelayRuntimeError> {
     execute_v3_openai_chat_relay_runtime_inner(
         manifest,
         input,
         transport,
         provider_health,
-        execution_mode,
+        V3HubExecutionMode::Relay,
         None,
         None,
     )
@@ -683,288 +666,191 @@ fn enqueue_sse_client_chunks(
 /// 传输层被误 abort。修复：completed 后容忍非语义结算尾帧（ping/usage/无
 /// type 帧，见 `is_v3_responses_settlement_tail_frame`），语义帧仍 fail-fast。
 /// 字节级证据见 ~/.rcc/sse-dumps（--sse-dump 开启）。
+struct ResponsesChatSseUnfoldState {
+    provider: routecodex_v3_provider_responses::V3ProviderSseStream,
+    decoder: routecodex_v3_sse::SseIncrementalDecoder,
+    transducer: V3OpenAiChatResponsesSseTransducer,
+    pending: VecDeque<Vec<u8>>,
+    done_seen: bool,
+    finished: bool,
+    stream_observation: V3RuntimeStreamObservation,
+    compatibility_profile: Option<String>,
+    retain_response_cipher: bool,
+    provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
+}
+
 fn project_responses_sse_as_openai_chat_stream(
     request_id: String,
     session_id: String,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
     retain_response_cipher: bool,
-    tool_thinking_enabled: bool,
+    _tool_thinking_enabled: bool,
     stream_observation: V3RuntimeStreamObservation,
     client_include_usage: bool,
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     use futures_util::StreamExt;
-    let decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
-        routecodex_v3_sse::SseTransportLimits::default(),
-    );
-    let transducer =
-        V3OpenAiChatResponsesSseTransducer::new_with_usage_option(client_include_usage);
-    Box::pin(futures_util::stream::unfold(
-        (
-            stream,
-            decoder,
-            transducer,
-            VecDeque::<Vec<u8>>::new(),
-            false,
-            false,
-            stream_observation,
-            compatibility_profile,
-            retain_response_cipher,
-            tool_thinking_enabled,
-            provider_outcome,
+    let state = ResponsesChatSseUnfoldState {
+        provider: stream,
+        decoder: routecodex_v3_sse::SseIncrementalDecoder::new(
+            routecodex_v3_sse::SseTransportLimits::default(),
         ),
-        move |(
-            mut provider,
-            mut decoder,
-            mut transducer,
-            mut pending,
-            mut done_seen,
-            mut finished,
-            stream_observation,
-            compatibility_profile,
-            retain_response_cipher,
-            tool_thinking_enabled,
-            mut provider_outcome,
-        )| {
-            let request_id = request_id.clone();
-            let session_id = session_id.clone();
-            async move {
-                loop {
-                    if let Some(frame) = pending.pop_front() {
-                        return Some((
-                            Ok(frame),
-                            (
-                                provider,
-                                decoder,
-                                transducer,
-                                pending,
-                                done_seen,
-                                finished,
-                                stream_observation,
-                                compatibility_profile,
-                                retain_response_cipher,
-                                tool_thinking_enabled,
-                                provider_outcome,
-                            ),
-                        ));
+        transducer: V3OpenAiChatResponsesSseTransducer::new_with_usage_option(client_include_usage),
+        pending: VecDeque::new(),
+        done_seen: false,
+        finished: false,
+        stream_observation,
+        compatibility_profile,
+        retain_response_cipher,
+        provider_outcome,
+    };
+    Box::pin(futures_util::stream::unfold(state, move |mut s| {
+        let request_id = request_id.clone();
+        let session_id = session_id.clone();
+        async move {
+            loop {
+                if let Some(frame) = s.pending.pop_front() {
+                    return Some((Ok(frame), s));
+                }
+                if s.finished {
+                    return None;
+                }
+                let Some(chunk) = s.provider.next().await else {
+                    s.finished = true;
+                    let decoder_to_finish = std::mem::replace(
+                        &mut s.decoder,
+                        routecodex_v3_sse::SseIncrementalDecoder::new(
+                            routecodex_v3_sse::SseTransportLimits::default(),
+                        ),
+                    );
+                    let result = decoder_to_finish
+                        .finish()
+                        .map_err(|error| error.to_string())
+                        .and_then(|_| s.transducer.finish());
+                    if let Err(error) = result {
+                        return Some((Err(error), s));
                     }
-                    if finished {
-                        return None;
-                    }
-                    let Some(chunk) = provider.next().await else {
-                        finished = true;
-                        let decoder_to_finish = std::mem::replace(
-                            &mut decoder,
-                            routecodex_v3_sse::SseIncrementalDecoder::new(
-                                routecodex_v3_sse::SseTransportLimits::default(),
-                            ),
-                        );
-                        let decoder_result = decoder_to_finish
-                            .finish()
-                            .map_err(|error| error.to_string());
-                        let result = decoder_result.and_then(|_| transducer.finish());
-                        if let Err(error) = result {
-                            return Some((
-                                Err(error),
-                                (
-                                    provider,
-                                    decoder,
-                                    transducer,
-                                    pending,
-                                    done_seen,
-                                    finished,
-                                    stream_observation,
-                                    compatibility_profile,
-                                    retain_response_cipher,
-                                    tool_thinking_enabled,
-                                    provider_outcome,
-                                ),
-                            ));
+                    return None;
+                };
+                let result = (|| -> Result<(), String> {
+                    let raw = match &chunk {
+                        Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
+                            s.finished = true;
+                            return Err(error.to_string());
                         }
-                        // Provider success is committed by Runtime only after
-                        // complete governance and sealing.
-                        return None;
+                        Err(error) => return Err(error.to_string()),
+                        Ok(chunk) => {
+                            routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(chunk)
+                        }
                     };
-                    let result = (|| -> Result<(), String> {
-                        let raw = match &chunk {
-                            Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
-                                finished = true;
-                                return Err(error.to_string());
-                            }
-                            Err(error) => return Err(error.to_string()),
-                            Ok(chunk) => {
-                                routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(chunk)
-                            }
-                        };
-                        for frame in decoder.push(raw).map_err(|error| error.to_string())? {
-                            let mut data = None;
-                            for field in frame.frame().fields() {
-                                if let routecodex_v3_sse::SseField::Named { name, value } = field {
-                                    if name == "data" {
-                                        data = Some(value.clone());
-                                    }
+                    for frame in s.decoder.push(raw).map_err(|error| error.to_string())? {
+                        let mut data = None;
+                        for field in frame.frame().fields() {
+                            if let routecodex_v3_sse::SseField::Named { name, value } = field {
+                                if name == "data" {
+                                    data = Some(value.clone());
                                 }
                             }
-                            let Some(data) = data else {
-                                if done_seen
-                                    && frame.frame().fields().iter().any(|field| {
-                                        matches!(
-                                            field,
-                                            routecodex_v3_sse::SseField::Named { name, .. }
-                                                if name == "event"
-                                        )
-                                    })
-                                {
-                                    return Err(
-                                        "Responses SSE emitted an event without data after response.completed"
-                                            .to_string(),
-                                    );
-                                }
-                                continue;
-                            };
-                            if data == "[DONE]"
-                                || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(&data)
+                        }
+                        let Some(data) = data else {
+                            if s.done_seen
+                                && frame.frame().fields().iter().any(|field| {
+                                    matches!(
+                                        field,
+                                        routecodex_v3_sse::SseField::Named { name, .. }
+                                            if name == "event"
+                                    )
+                                })
                             {
-                                continue;
-                            }
-                            if done_seen {
-                                // 结算尾部帧（opencode.ai/zen/go 在 response.completed 后
-                                // 发送 `{"type":"ping","cost":"0"}` keepalive）是良性协议尾，
-                                // 不是流错误；误判会 abort 客户端连接（客户端已收到 [DONE]）。
-                                if is_v3_responses_settlement_tail_frame(&data) {
-                                    continue;
-                                }
-                                let preview: String = data.chars().take(300).collect();
-                                return Err(format!(
-                                "Responses SSE emitted data after response.completed: {preview}"
-                            ));
-                            }
-                            let event: Value =
-                                serde_json::from_str(&data).map_err(|error| error.to_string())?;
-                            // Keep the relay boundary aligned with the shared
-                            // Responses provider-event codec: JSON values that
-                            // are not objects are transport/control data, not
-                            // semantic Responses events.  Do not send them to
-                            // the Responses tree or turn them into a client
-                            // stream error.
-                            if !event.is_object() {
-                                continue;
-                            }
-                            let mut normalized = event;
-                            crate::hub_v1::normalize_v3_responses_function_call_arguments(
-                                &mut normalized,
-                            )?;
-                            let event = classify_v3_responses_sse_event(&normalized)
-                                .map(|semantic| project_v3_responses_sse_event_json(&semantic))
-                                .map_err(|error| error.to_string())?;
-                            let event_type = event
-                                .get("type")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string();
-                            // 统一 usage 观测入口：Responses SSE 事件也必须写入
-                            // stream_observation，避免转译为 Chat SSE 后丢失 usage。
-                            stream_observation
-                                .record_provider_event_json(&event)
-                                .map_err(|error| error.to_string())?;
-                            for payload in transducer.push_event(event)? {
-                                let governed = project_sse_event_payload(
-                                    request_id.as_str(),
-                                    Some(session_id.as_str()),
-                                    payload,
-                                    compatibility_profile.as_deref(),
-                                    retain_response_cipher,
-                                    provider_outcome.model_id.as_str(),
-                                    &provider_outcome.response_control,
-                                )
-                                .map_err(|error| error.to_string())?;
-                                pending.push_back(
-                                    FrameCommittedClientResponseJsonOperator::encode_sse_data(
-                                        &governed,
-                                    ),
+                                return Err(
+                                    "Responses SSE emitted an event without data after response.completed"
+                                        .to_string(),
                                 );
                             }
-                            if event_type == "response.completed"
-                                || event_type == "response.incomplete"
-                            {
-                                pending.push_back(crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel());
-                                done_seen = true;
-                            }
-                        }
-                        Ok(())
-                    })();
-                    match result {
-                        Ok(()) if !pending.is_empty() => {
+                            continue;
+                        };
+                        if data == "[DONE]"
+                            || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(&data)
+                        {
                             continue;
                         }
-                        Ok(_) => continue,
-                        Err(error) => {
-                            finished = true;
-                            if matches!(&chunk, Err(V3ProviderError::ClientDisconnect { .. })) {
-                                // client disconnect 是健康中性事件（客户端断开导致
-                                // provider 流中止）：禁止写 provider 失败/冷却，与
-                                // project_sse_stream / gemini / direct 路径一致。
-                                if let Err(observation_error) =
-                                    stream_observation.record_client_disconnect()
-                                {
-                                    return Some((
-                                        Err(observation_error),
-                                        (
-                                            provider,
-                                            decoder,
-                                            transducer,
-                                            pending,
-                                            done_seen,
-                                            finished,
-                                            stream_observation,
-                                            compatibility_profile,
-                                            retain_response_cipher,
-                                            tool_thinking_enabled,
-                                            provider_outcome,
-                                        ),
-                                    ));
-                                }
-                                return Some((
-                                    Err(error),
-                                    (
-                                        provider,
-                                        decoder,
-                                        transducer,
-                                        pending,
-                                        done_seen,
-                                        finished,
-                                        stream_observation,
-                                        compatibility_profile,
-                                        retain_response_cipher,
-                                        tool_thinking_enabled,
-                                        provider_outcome,
-                                    ),
-                                ));
+                        if s.done_seen {
+                            if is_v3_responses_settlement_tail_frame(&data) {
+                                continue;
                             }
-                            let recorded = provider_outcome.record_failure(&error).await;
-                            return Some((
-                                Err(recorded.map(|_| error).unwrap_or_else(|record| record)),
-                                (
-                                    provider,
-                                    decoder,
-                                    transducer,
-                                    pending,
-                                    done_seen,
-                                    finished,
-                                    stream_observation,
-                                    compatibility_profile,
-                                    retain_response_cipher,
-                                    tool_thinking_enabled,
-                                    provider_outcome,
-                                ),
+                            let preview: String = data.chars().take(300).collect();
+                            return Err(format!(
+                                "Responses SSE emitted data after response.completed: {preview}"
                             ));
                         }
+                        let event: Value =
+                            serde_json::from_str(&data).map_err(|error| error.to_string())?;
+                        if !event.is_object() {
+                            continue;
+                        }
+                        let mut normalized = event;
+                        crate::hub_v1::normalize_v3_responses_function_call_arguments(
+                            &mut normalized,
+                        )?;
+                        let event = classify_v3_responses_sse_event(&normalized)
+                            .map(|semantic| project_v3_responses_sse_event_json(&semantic))
+                            .map_err(|error| error.to_string())?;
+                        let event_type = event
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        s.stream_observation
+                            .record_provider_event_json(&event)
+                            .map_err(|error| error.to_string())?;
+                        for payload in s.transducer.push_event(event)? {
+                            let governed = project_sse_event_payload(
+                                request_id.as_str(),
+                                Some(session_id.as_str()),
+                                payload,
+                                s.compatibility_profile.as_deref(),
+                                s.retain_response_cipher,
+                                s.provider_outcome.model_id.as_str(),
+                                &s.provider_outcome.response_control,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            s.pending.push_back(
+                                FrameCommittedClientResponseJsonOperator::encode_sse_data(
+                                    &governed,
+                                ),
+                            );
+                        }
+                        if event_type == "response.completed"
+                            || event_type == "response.incomplete"
+                        {
+                            s.pending.push_back(
+                                crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+                            );
+                            s.done_seen = true;
+                        }
                     }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    s.finished = true;
+                    if matches!(&chunk, Err(V3ProviderError::ClientDisconnect { .. })) {
+                        if let Err(observation_error) =
+                            s.stream_observation.record_client_disconnect()
+                        {
+                            return Some((Err(observation_error), s));
+                        }
+                        return Some((Err(error), s));
+                    }
+                    let recorded = s.provider_outcome.record_failure(&error).await;
+                    return Some((
+                        Err(recorded.map(|_| error).unwrap_or_else(|record| record)),
+                        s,
+                    ));
                 }
             }
-        },
-    ))
+        }
+    }))
 }
 
 include!("openai_chat_relay_runtime_sse.rs");
@@ -1007,20 +893,7 @@ fn openai_chat_provider_http_failure(
             }
         }),
     };
-    V3RelayProviderFailure {
-        status,
-        provider_status: Some(status),
-        provider_body_read_failure: None,
-        client_response: body,
-        source_stage: "V3ProviderReqOutbound09TransportRequest",
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        error_type_fn: extract_error_type_style,
-        error_message_fn: extract_message_type_style,
-    }
+    super::relay_runtime_shared::provider_http_failure_type_style(status, body)
 }
 
 #[path = "openai_chat_relay_failure_output.rs"]
@@ -1037,36 +910,12 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::OpenAiChat;
     const ENTRY_KIND: &'static str = "openai_chat";
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
-
-    fn wire_protocol(
-        selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
-        provider_wire_protocol_for_selected_candidate(selected)
-            .map_err(|error| V3RelayCoreError::Target(error.to_string()))
-    }
-
-    fn request_hook_profile(
-        manifest: &V3Config05ManifestPublished,
-        server_id: &str,
-        payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        let _ = (manifest, payload);
-        let tool_thinking_enabled = v3_tool_thinking_enabled_for_server(manifest, server_id);
-        if tool_thinking_enabled {
-            Ok(V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true))
-        } else {
-            Ok(V3HubRequestHookProfile::disabled())
-        }
-    }
 
     fn provider_http_failure(
         status: u16,
         body: &[u8],
         provider_id: &str,
     ) -> V3RelayProviderFailure {
-        // openai_chat 本地构造：body 原样 + type-style 提取（provider 错误 body
-        // 为 `{"error":{"type":...,"message":...}}` 形状）。
         openai_chat_provider_http_failure(status, body, provider_id)
     }
 
@@ -1075,28 +924,12 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         error_type: &'static str,
         error: impl std::fmt::Display,
     ) -> V3RelayProviderFailure {
-        // openai_chat wire 用 error.type（与 provider_http_failure 的 type-style 一致；
-        // 默认共享版是 gemini/responses 的 error.code 风格）。
-        V3RelayProviderFailure {
-            status: 502,
-            // Request-construction failure: no upstream HTTP response exists.
-            provider_status: None,
-            provider_body_read_failure: None,
-            client_response: json!({"error":{"type":error_type,"message":error.to_string()}}),
+        super::relay_runtime_shared::provider_request_failure_with_body(
             source_stage,
-            attempt_source: None,
-            terminal_projection: None,
-            terminal_disposition: None,
-            error_operator_fault: None,
-            failed_attempt_evidence: None,
-            error_type_fn: extract_error_type_style,
-            error_message_fn: extract_message_type_style,
-        }
-    }
-
-    fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
-        // openai_chat 不从 endpoint 提取 model（固定 /v1/chat/completions；model 在 payload）。
-        Ok(String::new())
+            json!({"error":{"type":error_type,"message":error.to_string()}}),
+            extract_error_type_style,
+            extract_message_type_style,
+        )
     }
 
     fn validate_client_payload(payload: &Value) -> Result<(), V3RelayCoreError> {

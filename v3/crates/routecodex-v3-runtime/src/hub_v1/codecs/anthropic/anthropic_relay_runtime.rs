@@ -402,29 +402,8 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Anthropic;
     const ENTRY_KIND: &'static str = "anthropic";
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
     const SSE_MODE: super::relay_runtime_core::V3RelaySseMode =
         super::relay_runtime_core::V3RelaySseMode::BufferedChunks;
-
-    fn wire_protocol(
-        selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
-        super::provider_wire_protocol_for_selected_candidate(selected)
-            .map_err(V3RelayCoreError::Target)
-    }
-
-    fn request_hook_profile(
-        manifest: &V3Config05ManifestPublished,
-        server_id: &str,
-        _payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        let tool_thinking_enabled = v3_tool_thinking_enabled_for_server(manifest, server_id);
-        Ok(if tool_thinking_enabled {
-            V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
-        } else {
-            V3HubRequestHookProfile::disabled()
-        })
-    }
 
     fn req_inbound_02(
         req01: V3HubReqInbound01ClientRaw,
@@ -447,14 +426,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         error: impl std::fmt::Display,
     ) -> V3RelayProviderFailure {
         provider_request_failure(source_stage, error_type, error)
-    }
-
-    fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
-        Ok(String::new())
-    }
-
-    fn validate_client_payload(_payload: &Value) -> Result<(), V3RelayCoreError> {
-        Ok(())
     }
 
     fn project_json_response(
