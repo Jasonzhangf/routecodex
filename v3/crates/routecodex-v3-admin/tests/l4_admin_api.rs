@@ -457,6 +457,62 @@ async fn routes_validate_rejects_invalid_target() {
 }
 
 #[tokio::test]
+async fn routes_put_post_replace_revision_failure_is_500_not_400() {
+    let (base, _state, home) = bind_test_server().await;
+    let token = admin_token(&home);
+    let config_path = home.join("config.toml");
+    let before = std::fs::read_to_string(&config_path).expect("config before");
+
+    // 预置坏 revision JSON：append 失败发生在配置原子替换之后。
+    let revisions = home.join("state").join("config-revisions.json");
+    std::fs::create_dir_all(revisions.parent().unwrap()).expect("state dir");
+    std::fs::write(&revisions, "NOT_VALID_JSON{{{").expect("corrupt revisions");
+
+    let body = serde_json::json!({
+        "servers": [{
+            "server_id": "routecodex_v3_4444", "port": 4444,
+            "pools": [{
+                "name": "default",
+                "tiers": [{ "members": [{"use": "p1/m1", "weight": 99}] }]
+            }]
+        }],
+        "reason": "post replace revision failure"
+    });
+    let response = http_client()
+        .put(format!("{base}/api/routes"))
+        .header("x-routecodex-admin-token", &token)
+        .json(&body)
+        .send()
+        .await
+        .expect("put routes response");
+
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        "partial commit is a server-side failure, not a client error"
+    );
+    let text = response.text().await.expect("error body");
+    assert!(
+        text.contains("was replaced but the revision entry failed"),
+        "explicit partial-commit diagnostic: {text}"
+    );
+    assert!(
+        text.contains("revision store"),
+        "original append cause retained: {text}"
+    );
+    assert_ne!(
+        std::fs::read_to_string(&config_path).expect("config after"),
+        before,
+        "config was replaced before the revision failed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&revisions).expect("revisions untouched"),
+        "NOT_VALID_JSON{{{",
+        "revision ledger still unrecorded"
+    );
+}
+
+#[tokio::test]
 async fn providers_list_includes_one() {
     let (base, _state, home) = bind_test_server().await;
     // write one provider file under the temp config_dir/provider/p1/config.v2.toml

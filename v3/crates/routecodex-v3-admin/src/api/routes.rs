@@ -8,6 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config_mgmt::{
     apply_user_route_group_view, user_route_groups_from_selection, UserRouteGroupView,
+    V3ConfigMgmtError,
 };
 use serde::Serialize;
 
@@ -37,6 +38,57 @@ struct ReleaseRequest {
 }
 
 type ControlResult = Result<Response, (axum::http::StatusCode, String)>;
+
+/// 提交错误的离散协议键：只从类型穷尽解构，不含任何状态码知识。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum RoutesCommitErrorKey {
+    Config = 0,
+    Revision = 1,
+    Io = 2,
+    RevisionAfterReplace = 3,
+}
+
+fn routes_commit_error_key(error: &V3ConfigMgmtError) -> RoutesCommitErrorKey {
+    match error {
+        V3ConfigMgmtError::Config(_) => RoutesCommitErrorKey::Config,
+        V3ConfigMgmtError::Revision(_) => RoutesCommitErrorKey::Revision,
+        V3ConfigMgmtError::Io(_) => RoutesCommitErrorKey::Io,
+        V3ConfigMgmtError::RevisionAfterReplace { .. } => {
+            RoutesCommitErrorKey::RevisionAfterReplace
+        }
+    }
+}
+
+type RoutesCommitErrorHttp = (RoutesCommitErrorKey, axum::http::StatusCode);
+
+// @table:protocols direction=error_map protocol=http module=admin-routes
+// 提交错误键到 HTTP 状态的唯一真源：Config/Revision/Io 属请求或输入问题 → 400；
+// RevisionAfterReplace 是配置已落盘后的服务端部分提交 → 500。
+const ROUTES_COMMIT_ERROR_HTTP: [RoutesCommitErrorHttp; 4] = [
+    (
+        RoutesCommitErrorKey::Config,
+        axum::http::StatusCode::BAD_REQUEST,
+    ),
+    (
+        RoutesCommitErrorKey::Revision,
+        axum::http::StatusCode::BAD_REQUEST,
+    ),
+    (
+        RoutesCommitErrorKey::Io,
+        axum::http::StatusCode::BAD_REQUEST,
+    ),
+    (
+        RoutesCommitErrorKey::RevisionAfterReplace,
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+    ),
+];
+
+fn project_routes_commit_error(error: V3ConfigMgmtError) -> (axum::http::StatusCode, String) {
+    let key = routes_commit_error_key(&error);
+    let status = ROUTES_COMMIT_ERROR_HTTP[key as usize].1;
+    (status, error.to_string())
+}
 
 struct SelectionControlRawResponse {
     status: axum::http::StatusCode,
@@ -1206,7 +1258,7 @@ async fn put_routes(
             "route.update",
             request.reason.as_deref().unwrap_or("webui routes update"),
         )
-        .map_err(|error| (axum::http::StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(project_routes_commit_error)?;
     let servers = user_route_groups_from_selection(&selection);
     Ok(Json(RoutesUpdateResult {
         ok: true,
@@ -1260,5 +1312,54 @@ async fn validate_routes(
             error: Some(error.to_string()),
             servers: Vec::new(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod routes_commit_error_projection_tests {
+    use super::*;
+
+    #[test]
+    fn commit_error_table_projects_each_declared_row() {
+        for (key, expected) in [
+            (
+                RoutesCommitErrorKey::Config,
+                axum::http::StatusCode::BAD_REQUEST,
+            ),
+            (
+                RoutesCommitErrorKey::Revision,
+                axum::http::StatusCode::BAD_REQUEST,
+            ),
+            (
+                RoutesCommitErrorKey::Io,
+                axum::http::StatusCode::BAD_REQUEST,
+            ),
+            (
+                RoutesCommitErrorKey::RevisionAfterReplace,
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            let row = ROUTES_COMMIT_ERROR_HTTP[key as usize];
+            assert_eq!(row, (key, expected), "indexed table row for {key:?}");
+        }
+    }
+
+    #[test]
+    fn commit_errors_map_to_table_status_and_keep_cause_text() {
+        let config = V3ConfigMgmtError::Config("bad candidate".into());
+        assert_eq!(
+            project_routes_commit_error(config.clone()),
+            (axum::http::StatusCode::BAD_REQUEST, config.to_string())
+        );
+
+        let replaced = V3ConfigMgmtError::RevisionAfterReplace {
+            path: "config.toml".into(),
+            cause: "revision store: expected value at line 1 column 1".into(),
+        };
+        let (status, body) = project_routes_commit_error(replaced.clone());
+        assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, replaced.to_string());
+        assert!(body.contains("was replaced but the revision entry failed"));
+        assert!(body.contains("expected value at line 1 column 1"));
     }
 }
