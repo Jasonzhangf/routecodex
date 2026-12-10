@@ -198,6 +198,11 @@ pub trait V3ProviderSchedulingReader {
         let _ = (key_ref, interface_id);
         None
     }
+
+    fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
+        let key = format!("{provider_id}:{auth_alias}");
+        crate::in_flight_tracker::V3InFlightTracker::process_shared().in_flight(&key)
+    }
 }
 
 impl V3ProviderSchedulingProjection {

@@ -23,6 +23,7 @@ mod scheduler_fsm;
 pub use scheduler_fsm::{
     apply_target_scheduler_transition, enabled_target_scheduler_operations,
     evaluate_target_scheduler_transition, resolve_bucket_selection_action,
+    resolve_candidate_eligibility, V3CandidateEligibilityContext, V3CandidateEligibilityVerdict,
     V3TargetSchedulerEnabledOp, V3TargetSchedulerOp, V3TargetSchedulerOpContext,
     V3TargetSchedulerState, V3TargetSchedulerTransitionPlan, V3TargetSelectionStrategy,
 };
@@ -417,47 +418,22 @@ impl V3TargetInterpreter {
                 continue;
             };
             let attempt_count = attempt_counts.get(&identity).copied().unwrap_or(0);
-            if attempt_count >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                || active.is_some_and(|context| context.excluded.contains(&identity))
-            {
-                record_unavailable(format!(
-                    "{}:{}:{}:{}:active_key_excluded",
-                    candidate.provider_id,
-                    candidate.interface_id,
-                    candidate.auth_alias,
-                    candidate.model_id
-                ));
-                continue;
-            }
-            if let Some(context) =
-                active.filter(|_| expanded.active_pools.contains_key(&occurrence.pool_id))
-            {
-                let scope = V3ActiveKeyScope {
-                    listener_id: context.listener_id.to_string(),
-                    routing_group_id: expanded.route.routing_group_id.clone(),
-                    pool_id: occurrence.pool_id.clone(),
-                };
-                if !context.state.selectable(&scope, &identity) {
-                    record_unavailable(format!(
-                        "{}:{}:{}:{}:active_key_excluded",
-                        candidate.provider_id,
-                        candidate.interface_id,
-                        candidate.auth_alias,
-                        candidate.model_id
-                    ));
-                    continue;
-                }
-            }
-            if !Self::candidate_admitted(candidate, now_ms) {
-                record_unavailable(format!(
-                    "{}:{}:{}:{}:availability_inactive",
-                    candidate.provider_id,
-                    candidate.interface_id,
-                    candidate.auth_alias,
-                    candidate.model_id
-                ));
-                continue;
-            }
+            let attempt_exhausted_or_excluded = attempt_count
+                >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
+                || active.is_some_and(|context| context.excluded.contains(&identity));
+            let active_pool_unselectable = active
+                .filter(|_| expanded.active_pools.contains_key(&occurrence.pool_id))
+                .is_some_and(|context| {
+                    let scope = V3ActiveKeyScope {
+                        listener_id: context.listener_id.to_string(),
+                        routing_group_id: expanded.route.routing_group_id.clone(),
+                        pool_id: occurrence.pool_id.clone(),
+                    };
+                    !context.state.selectable(&scope, &identity)
+                });
+            let candidate_admitted = Self::candidate_admitted(candidate, now_ms);
+            let in_flight =
+                scheduling.in_flight_count(&candidate.provider_id, &candidate.auth_alias);
             let mut projection = scheduling.scheduling_projection_for_interface(
                 routecodex_v3_provider_responses::V3ProviderKeyRef::new(
                     &candidate.provider_id,
@@ -478,12 +454,54 @@ impl V3TargetInterpreter {
                 projection.available = true;
                 projection.blocked_scopes.clear();
             }
-            if !projection.available {
-                record_unavailable(format_candidate_scheduling_unavailable(
-                    candidate,
-                    &projection,
-                ));
-                continue;
+            let eligibility = resolve_candidate_eligibility(&V3CandidateEligibilityContext {
+                attempt_exhausted_or_excluded,
+                active_pool_unselectable,
+                candidate_admitted,
+                in_flight,
+                max_in_flight: candidate.initial_concurrency_budget,
+                health_available: projection.available,
+            });
+            match eligibility {
+                V3CandidateEligibilityVerdict::ExcludedAttemptOrKey
+                | V3CandidateEligibilityVerdict::ActivePoolUnselectable => {
+                    record_unavailable(format!(
+                        "{}:{}:{}:{}:active_key_excluded",
+                        candidate.provider_id,
+                        candidate.interface_id,
+                        candidate.auth_alias,
+                        candidate.model_id
+                    ));
+                    continue;
+                }
+                V3CandidateEligibilityVerdict::AvailabilityInactive => {
+                    record_unavailable(format!(
+                        "{}:{}:{}:{}:availability_inactive",
+                        candidate.provider_id,
+                        candidate.interface_id,
+                        candidate.auth_alias,
+                        candidate.model_id
+                    ));
+                    continue;
+                }
+                V3CandidateEligibilityVerdict::ConcurrencySaturated => {
+                    record_unavailable(format!(
+                        "{}:{}:{}:{}:provider_concurrency_saturated",
+                        candidate.provider_id,
+                        candidate.interface_id,
+                        candidate.auth_alias,
+                        candidate.model_id
+                    ));
+                    continue;
+                }
+                V3CandidateEligibilityVerdict::HealthBlocked => {
+                    record_unavailable(format_candidate_scheduling_unavailable(
+                        candidate,
+                        &projection,
+                    ));
+                    continue;
+                }
+                V3CandidateEligibilityVerdict::Eligible => {}
             }
             eligible.push(self.build_eligible_occurrence(
                 expanded,
@@ -510,9 +528,13 @@ impl V3TargetInterpreter {
                     continue;
                 };
                 let attempt_count = attempt_counts.get(&identity).copied().unwrap_or(0);
+                let in_flight =
+                    scheduling.in_flight_count(&candidate.provider_id, &candidate.auth_alias);
                 if attempt_count >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
                     || active.is_some_and(|context| context.excluded.contains(&identity))
                     || !Self::candidate_admitted(candidate, now_ms)
+                    || (candidate.initial_concurrency_budget > 0
+                        && in_flight >= candidate.initial_concurrency_budget as usize)
                 {
                     continue;
                 }
