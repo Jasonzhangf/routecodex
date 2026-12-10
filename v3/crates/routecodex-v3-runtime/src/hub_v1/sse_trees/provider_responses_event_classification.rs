@@ -3,7 +3,98 @@ use super::{
     response_message_part_has_client_output, response_output_item_has_client_output,
     response_terminal_has_client_output, V3ProviderResponsesJsonFrameOutcome,
 };
+use crate::hub_v1::sse_table_engine::lookup_str_table;
 use serde_json::Value;
+
+#[derive(Clone, Copy)]
+enum ResponsesProviderEventRule {
+    ErrorEvent,
+    TerminalFailed,
+    TerminalCompleted,
+    OutputItem,
+    ContentPart,
+    TextPayloadDelta,
+    RequiresAction,
+    ContinueBuffering,
+}
+
+const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
+    ("error", ResponsesProviderEventRule::ErrorEvent),
+    ("response.error", ResponsesProviderEventRule::ErrorEvent),
+    ("response.failed", ResponsesProviderEventRule::TerminalFailed),
+    ("response.cancelled", ResponsesProviderEventRule::TerminalFailed),
+    ("response.canceled", ResponsesProviderEventRule::TerminalFailed),
+    ("response.completed", ResponsesProviderEventRule::TerminalCompleted),
+    ("response.incomplete", ResponsesProviderEventRule::TerminalCompleted),
+    ("response.created", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.output_item.added", ResponsesProviderEventRule::OutputItem),
+    ("response.output_item.done", ResponsesProviderEventRule::OutputItem),
+    ("response.content_part.added", ResponsesProviderEventRule::ContentPart),
+    ("response.content_part.done", ResponsesProviderEventRule::ContentPart),
+    ("response.output_text.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.output_text.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.refusal.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.refusal.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.reasoning_text.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.reasoning_text.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.reasoning_summary_text.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.reasoning_summary_text.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.function_call_arguments.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.function_call_arguments.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.custom_tool_call_input.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.custom_tool_call_input.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.mcp_call.arguments.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.mcp_call.arguments.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.code_interpreter_call_code.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.code_interpreter_call_code.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.audio.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.audio_transcript.delta", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.audio_transcript.done", ResponsesProviderEventRule::TextPayloadDelta),
+    ("response.requires_action", ResponsesProviderEventRule::RequiresAction),
+    ("response.reasoning_signature.delta", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.reasoning_image.delta", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.reasoning_summary_part.added", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.reasoning_summary_part.done", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.output_text.annotation.added", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.web_search_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.web_search_call.searching", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.web_search_call.completed", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.file_search_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.file_search_call.searching", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.file_search_call.completed", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.mcp_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.mcp_call.completed", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.computer_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.computer_call_output.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.computer_call_output.completed", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.code_interpreter_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.code_interpreter_call.completed", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.image_generation_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.image_generation_call.partial_image", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.image_generation_call.completed", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.audio.done", ResponsesProviderEventRule::ContinueBuffering),
+    ("response.done", ResponsesProviderEventRule::ContinueBuffering),
+];
+
+const TEXT_PAYLOAD_FIELDS: &[&str] = &[
+    "delta",
+    "text",
+    "refusal",
+    "arguments",
+    "input",
+    "code",
+    "transcript",
+];
+
+const ANTHROPIC_CROSS_PROTOCOL_EVENTS: &[&str] = &[
+    "message_start",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+    "message_delta",
+    "message_stop",
+];
 
 pub(crate) fn classify_v3_provider_responses_json_event(
     event: &Value,
@@ -15,177 +106,108 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "provider Responses JSON event requires a non-empty type".to_string())?;
 
-    // Provider keepalive frames are transport-only. They are consumed here
-    // before the protocol event registry so an upstream `event: keepalive`
-    // frame cannot be misclassified as an unknown business event.
     if is_v3_provider_sse_transport_keepalive_event_type(event_type) {
         return Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering);
     }
 
-    if matches!(event_type, "error" | "response.error") {
-        let error = event
-            .get("error")
-            .and_then(Value::as_object)
-            .unwrap_or_else(|| event.as_object().expect("JSON event is an object"));
-        let code = error
-            .get("code")
-            .or_else(|| error.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or(event_type);
-        let message = error
-            .get("message")
-            .or_else(|| error.get("detail"))
-            .and_then(Value::as_str)
-            .unwrap_or("provider emitted a JSON error event");
-        return Ok(V3ProviderResponsesJsonFrameOutcome::Failure {
-            code: code.to_string(),
-            message: message.to_string(),
-        });
+    if let Some(rule) = lookup_str_table(RESPONSES_PROVIDER_EVENT_TABLE, event_type) {
+        return match rule {
+            ResponsesProviderEventRule::ErrorEvent => {
+                let error = event
+                    .get("error")
+                    .and_then(Value::as_object)
+                    .unwrap_or_else(|| event.as_object().expect("JSON event is an object"));
+                let code = error
+                    .get("code")
+                    .or_else(|| error.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(event_type);
+                let message = error
+                    .get("message")
+                    .or_else(|| error.get("detail"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("provider emitted a JSON error event");
+                Ok(V3ProviderResponsesJsonFrameOutcome::Failure {
+                    code: code.to_string(),
+                    message: message.to_string(),
+                })
+            }
+            ResponsesProviderEventRule::TerminalFailed => {
+                let error = event
+                    .pointer("/response/error")
+                    .or_else(|| event.get("error"))
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| format!("{event_type} requires a response error object"))?;
+                let code = error
+                    .get("code")
+                    .or_else(|| error.get("type"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{event_type} requires a non-empty error code"))?;
+                let message = error
+                    .get("message")
+                    .or_else(|| error.get("detail"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{event_type} requires a non-empty error message"))?;
+                Ok(V3ProviderResponsesJsonFrameOutcome::Failure {
+                    code: code.to_string(),
+                    message: message.to_string(),
+                })
+            }
+            ResponsesProviderEventRule::TerminalCompleted => {
+                Ok(if response_terminal_has_client_output(event)? {
+                    V3ProviderResponsesJsonFrameOutcome::Terminal
+                } else {
+                    V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput
+                })
+            }
+            ResponsesProviderEventRule::OutputItem => {
+                let item = event
+                    .get("item")
+                    .ok_or_else(|| format!("{event_type} requires an item object"))?;
+                Ok(if response_output_item_has_client_output(item)? {
+                    V3ProviderResponsesJsonFrameOutcome::StartClientStream
+                } else {
+                    V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
+                })
+            }
+            ResponsesProviderEventRule::ContentPart => {
+                let part = event
+                    .get("part")
+                    .ok_or_else(|| format!("{event_type} requires a part object"))?;
+                Ok(if response_message_part_has_client_output(part)? {
+                    V3ProviderResponsesJsonFrameOutcome::StartClientStream
+                } else {
+                    V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
+                })
+            }
+            ResponsesProviderEventRule::TextPayloadDelta => {
+                let has_output = TEXT_PAYLOAD_FIELDS
+                    .iter()
+                    .any(|field| has_non_empty_string(event.get(*field)));
+                Ok(if has_output {
+                    V3ProviderResponsesJsonFrameOutcome::StartClientStream
+                } else {
+                    V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
+                })
+            }
+            ResponsesProviderEventRule::RequiresAction => {
+                if event.get("required_action").is_none()
+                    && event.pointer("/response/required_action").is_none()
+                {
+                    return Err("response.requires_action requires required_action".to_string());
+                }
+                Ok(V3ProviderResponsesJsonFrameOutcome::StartClientStream)
+            }
+            ResponsesProviderEventRule::ContinueBuffering => {
+                Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering)
+            }
+        };
     }
 
-    if matches!(
-        event_type,
-        "response.failed" | "response.cancelled" | "response.canceled"
-    ) {
-        let error = event
-            .pointer("/response/error")
-            .or_else(|| event.get("error"))
-            .and_then(Value::as_object)
-            .ok_or_else(|| format!("{event_type} requires a response error object"))?;
-        let code = error
-            .get("code")
-            .or_else(|| error.get("type"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("{event_type} requires a non-empty error code"))?;
-        let message = error
-            .get("message")
-            .or_else(|| error.get("detail"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| format!("{event_type} requires a non-empty error message"))?;
-        return Ok(V3ProviderResponsesJsonFrameOutcome::Failure {
-            code: code.to_string(),
-            message: message.to_string(),
-        });
-    }
-
-    if matches!(event_type, "response.completed" | "response.incomplete") {
-        return Ok(if response_terminal_has_client_output(event)? {
-            V3ProviderResponsesJsonFrameOutcome::Terminal
-        } else {
-            V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput
-        });
-    }
-    if matches!(event_type, "response.created" | "response.in_progress") {
-        return Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering);
-    }
-    if matches!(
-        event_type,
-        "response.output_item.added" | "response.output_item.done"
-    ) {
-        let item = event
-            .get("item")
-            .ok_or_else(|| format!("{event_type} requires an item object"))?;
-        return Ok(if response_output_item_has_client_output(item)? {
-            V3ProviderResponsesJsonFrameOutcome::StartClientStream
-        } else {
-            V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
-        });
-    }
-    if matches!(
-        event_type,
-        "response.content_part.added" | "response.content_part.done"
-    ) {
-        let part = event
-            .get("part")
-            .ok_or_else(|| format!("{event_type} requires a part object"))?;
-        return Ok(if response_message_part_has_client_output(part)? {
-            V3ProviderResponsesJsonFrameOutcome::StartClientStream
-        } else {
-            V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
-        });
-    }
-    if matches!(
-        event_type,
-        "response.output_text.delta"
-            | "response.output_text.done"
-            | "response.refusal.delta"
-            | "response.refusal.done"
-            | "response.reasoning_text.delta"
-            | "response.reasoning_text.done"
-            | "response.reasoning_summary_text.delta"
-            | "response.reasoning_summary_text.done"
-            | "response.function_call_arguments.delta"
-            | "response.function_call_arguments.done"
-            | "response.custom_tool_call_input.delta"
-            | "response.custom_tool_call_input.done"
-            | "response.mcp_call.arguments.delta"
-            | "response.mcp_call.arguments.done"
-            | "response.code_interpreter_call_code.delta"
-            | "response.code_interpreter_call_code.done"
-            | "response.audio.delta"
-            | "response.audio_transcript.delta"
-            | "response.audio_transcript.done"
-    ) {
-        let has_output = [
-            "delta",
-            "text",
-            "refusal",
-            "arguments",
-            "input",
-            "code",
-            "transcript",
-        ]
-        .iter()
-        .any(|field| has_non_empty_string(event.get(*field)));
-        return Ok(if has_output {
-            V3ProviderResponsesJsonFrameOutcome::StartClientStream
-        } else {
-            V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
-        });
-    }
-    if event_type == "response.requires_action" {
-        if event.get("required_action").is_none()
-            && event.pointer("/response/required_action").is_none()
-        {
-            return Err("response.requires_action requires required_action".to_string());
-        }
-        return Ok(V3ProviderResponsesJsonFrameOutcome::StartClientStream);
-    }
-    if matches!(
-        event_type,
-        "response.reasoning_signature.delta"
-            | "response.reasoning_image.delta"
-            | "response.reasoning_summary_part.added"
-            | "response.reasoning_summary_part.done"
-            | "response.output_text.annotation.added"
-            | "response.web_search_call.in_progress"
-            | "response.web_search_call.searching"
-            | "response.web_search_call.completed"
-            | "response.file_search_call.in_progress"
-            | "response.file_search_call.searching"
-            | "response.file_search_call.completed"
-            | "response.mcp_call.in_progress"
-            | "response.mcp_call.completed"
-            | "response.computer_call.in_progress"
-            | "response.computer_call_output.in_progress"
-            | "response.computer_call_output.completed"
-            | "response.code_interpreter_call.in_progress"
-            | "response.code_interpreter_call.completed"
-            | "response.image_generation_call.in_progress"
-            | "response.image_generation_call.partial_image"
-            | "response.image_generation_call.completed"
-            | "response.audio.done"
-            | "response.done"
-    ) {
-        return Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering);
-    }
-    // Provider-owned events are valid only when registered in the protocol
-    // conversion tables. Keep the complete frame available for normalization
-    // and observation, but do not abort before its registered terminal event.
     let registered_event = crate::protocol_tables::map_value(
         crate::protocol_tables::V3TableKind::ProviderResponseEvent,
         "responses",
@@ -207,15 +229,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
 }
 
 pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) -> bool {
-    matches!(
-        event_type,
-        "message_start"
-            | "content_block_start"
-            | "content_block_delta"
-            | "content_block_stop"
-            | "message_delta"
-            | "message_stop"
-    )
+    ANTHROPIC_CROSS_PROTOCOL_EVENTS.contains(&event_type)
 }
 
 #[cfg(test)]

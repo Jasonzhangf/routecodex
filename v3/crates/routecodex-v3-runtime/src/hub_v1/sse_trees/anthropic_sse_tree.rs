@@ -1,6 +1,80 @@
+use crate::hub_v1::sse_table_engine::{
+    collect_extensions_from_value, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
+    json_u64, json_usize, lookup_sse_event_row, SseEventTableRow, V3SseExtension,
+};
+use crate::hub_v1::sse_terminal_fsm::{
+    apply_upstream_sse_transition, evaluate_upstream_sse_transition, V3UpstreamSseOpContext,
+    V3UpstreamSseProtocol, V3UpstreamSseStreamOp, V3UpstreamSseStreamPhase,
+    V3UpstreamSseTerminalKind,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use thiserror::Error;
+
+pub(crate) type V3AnthropicSseExtension = V3SseExtension;
+
+#[derive(Clone, Copy)]
+enum AnthropicSseEventAction {
+    Ping,
+    MessageStart,
+    BlockStart,
+    BlockDelta,
+    BlockStop,
+    MessageDelta,
+    MessageStop,
+    Error,
+}
+
+const ANTHROPIC_SSE_EVENT_TABLE: &[SseEventTableRow<AnthropicSseEventAction>] = &[
+    SseEventTableRow {
+        event_type: "ping",
+        fsm_op: V3UpstreamSseStreamOp::ReceivePing,
+        terminal_kind: None,
+        action: AnthropicSseEventAction::Ping,
+    },
+    SseEventTableRow {
+        event_type: "message_start",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveStart,
+        terminal_kind: None,
+        action: AnthropicSseEventAction::MessageStart,
+    },
+    SseEventTableRow {
+        event_type: "content_block_start",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: AnthropicSseEventAction::BlockStart,
+    },
+    SseEventTableRow {
+        event_type: "content_block_delta",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: AnthropicSseEventAction::BlockDelta,
+    },
+    SseEventTableRow {
+        event_type: "content_block_stop",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: AnthropicSseEventAction::BlockStop,
+    },
+    SseEventTableRow {
+        event_type: "message_delta",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: AnthropicSseEventAction::MessageDelta,
+    },
+    SseEventTableRow {
+        event_type: "message_stop",
+        fsm_op: V3UpstreamSseStreamOp::ObserveTerminal,
+        terminal_kind: Some(V3UpstreamSseTerminalKind::Completed),
+        action: AnthropicSseEventAction::MessageStop,
+    },
+    SseEventTableRow {
+        event_type: "error",
+        fsm_op: V3UpstreamSseStreamOp::ObserveTerminal,
+        terminal_kind: Some(V3UpstreamSseTerminalKind::Failed),
+        action: AnthropicSseEventAction::Error,
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct V3AnthropicSseProtocolMetadata {
@@ -23,30 +97,17 @@ impl V3AnthropicSseProtocolMetadata {
             .to_owned();
         Ok(Self {
             event_type,
-            index: object
-                .get("index")
-                .and_then(Value::as_u64)
-                .map(|value| value as usize),
-            message_id: object
-                .get("message_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| {
-                    object
-                        .get("message")
-                        .and_then(|message| message.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                }),
-            sequence_number: object.get("sequence_number").and_then(Value::as_u64),
+            index: json_usize(object, "index"),
+            message_id: json_str(object, "message_id").or_else(|| {
+                object
+                    .get("message")
+                    .and_then(|message| message.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            }),
+            sequence_number: json_u64(object, "sequence_number"),
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AnthropicSseExtension {
-    pub(crate) name: String,
-    pub(crate) value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,29 +175,12 @@ impl V3AnthropicSseReducerState {
     }
 
     pub(crate) fn apply_event(&mut self, event: &Value) -> Result<(), V3AnthropicSseTreeError> {
-        use crate::hub_v1::sse_terminal_fsm::{
-            apply_upstream_sse_transition, evaluate_upstream_sse_transition,
-            V3UpstreamSseOpContext, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
-            V3UpstreamSseTerminalKind,
-        };
         let protocol = V3AnthropicSseProtocolMetadata::from_event(event)?;
-        let (op, observed_terminal) = match protocol.event_type.as_str() {
-            "ping" => (V3UpstreamSseStreamOp::ReceivePing, None),
-            "message_start" => (V3UpstreamSseStreamOp::ReceiveStart, None),
-            "message_stop" => (
-                V3UpstreamSseStreamOp::ObserveTerminal,
-                Some(V3UpstreamSseTerminalKind::Completed),
-            ),
-            "error" => (
-                V3UpstreamSseStreamOp::ObserveTerminal,
-                Some(V3UpstreamSseTerminalKind::Failed),
-            ),
-            "content_block_start"
-            | "content_block_delta"
-            | "content_block_stop"
-            | "message_delta" => (V3UpstreamSseStreamOp::ReceiveDelta, None),
-            _ if self.phase.is_terminal() => (V3UpstreamSseStreamOp::ReceiveDelta, None),
-            _ => (V3UpstreamSseStreamOp::ReceivePing, None),
+        let row = lookup_sse_event_row(ANTHROPIC_SSE_EVENT_TABLE, &protocol.event_type);
+        let (op, observed_terminal) = match row {
+            Some(row) => (row.fsm_op, row.terminal_kind),
+            None if self.phase.is_terminal() => (V3UpstreamSseStreamOp::ReceiveDelta, None),
+            None => (V3UpstreamSseStreamOp::ReceivePing, None),
         };
         let fsm_ctx = V3UpstreamSseOpContext {
             protocol: V3UpstreamSseProtocol::Anthropic,
@@ -149,47 +193,24 @@ impl V3AnthropicSseReducerState {
                 V3AnthropicSseTreeError::MessageStartRequired
             }
         })?;
-        match protocol.event_type.as_str() {
-            "ping" => {
+        match row.map(|r| r.action) {
+            Some(AnthropicSseEventAction::Ping) => {}
+            Some(AnthropicSseEventAction::Error) => {
                 self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
-            }
-            "error" => {
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Err(V3AnthropicSseTreeError::ProviderError(
+                return Err(V3AnthropicSseTreeError::ProviderError(
                     event
                         .pointer("/error/message")
                         .and_then(Value::as_str)
                         .unwrap_or("Anthropic stream error")
                         .to_owned(),
-                ))
+                ));
             }
-            "message_start" => {
-                self.apply_message_start(event)?;
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
-            }
-            "content_block_start" => {
-                self.apply_block_start(&protocol, event)?;
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
-            }
-            "content_block_delta" => {
-                self.apply_block_delta(&protocol, event)?;
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
-            }
-            "content_block_stop" => {
-                self.apply_block_stop(&protocol)?;
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
-            }
-            "message_delta" => {
-                self.apply_message_delta(event)?;
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
-            }
-            "message_stop" => {
+            Some(AnthropicSseEventAction::MessageStart) => self.apply_message_start(event)?,
+            Some(AnthropicSseEventAction::BlockStart) => self.apply_block_start(&protocol, event)?,
+            Some(AnthropicSseEventAction::BlockDelta) => self.apply_block_delta(&protocol, event)?,
+            Some(AnthropicSseEventAction::BlockStop) => self.apply_block_stop(&protocol)?,
+            Some(AnthropicSseEventAction::MessageDelta) => self.apply_message_delta(event)?,
+            Some(AnthropicSseEventAction::MessageStop) => {
                 for block in self.blocks.values_mut() {
                     if matches!(
                         block.kind,
@@ -200,21 +221,21 @@ impl V3AnthropicSseReducerState {
                         block.stopped = true;
                     }
                 }
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
             }
-            _ if protocol.event_type.starts_with("response.") => Err(
-                V3AnthropicSseTreeError::CrossProtocolEvent(protocol.event_type),
-            ),
-            _ => {
-                self.extensions.extend(object_extensions(
+            None if protocol.event_type.starts_with("response.") => {
+                return Err(V3AnthropicSseTreeError::CrossProtocolEvent(
+                    protocol.event_type,
+                ));
+            }
+            None => {
+                self.extensions.extend(collect_extensions_from_value(
                     event,
                     &["type", "index", "message_id", "sequence_number"],
                 ));
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                Ok(())
             }
         }
+        self.phase = apply_upstream_sse_transition(self.phase, &plan);
+        Ok(())
     }
 
     fn apply_message_start(&mut self, event: &Value) -> Result<(), V3AnthropicSseTreeError> {
@@ -369,12 +390,9 @@ impl V3AnthropicSseReducerState {
     }
 
     fn require_started(&self) -> Result<(), V3AnthropicSseTreeError> {
-        (!matches!(
-            self.phase,
-            crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart
-        ))
-        .then_some(())
-        .ok_or(V3AnthropicSseTreeError::MessageStartRequired)
+        (!matches!(self.phase, V3UpstreamSseStreamPhase::AwaitingStart))
+            .then_some(())
+            .ok_or(V3AnthropicSseTreeError::MessageStartRequired)
     }
 
     pub(crate) fn to_message_value(&self) -> Result<Value, V3AnthropicSseTreeError> {
@@ -383,22 +401,12 @@ impl V3AnthropicSseReducerState {
             .as_ref()
             .ok_or(V3AnthropicSseTreeError::MessageStartRequired)?;
         let mut value = Map::new();
-        if let Some(id) = &message.id {
-            value.insert("id".to_owned(), Value::String(id.clone()));
-        }
+        insert_opt_str(&mut value, "id", &message.id);
         value.insert("type".to_owned(), Value::String("message".to_owned()));
-        if let Some(role) = &message.role {
-            value.insert("role".to_owned(), Value::String(role.clone()));
-        }
-        if let Some(model) = &message.model {
-            value.insert("model".to_owned(), Value::String(model.clone()));
-        }
-        if let Some(reason) = &message.stop_reason {
-            value.insert("stop_reason".to_owned(), Value::String(reason.clone()));
-        }
-        if let Some(sequence) = &message.stop_sequence {
-            value.insert("stop_sequence".to_owned(), Value::String(sequence.clone()));
-        }
+        insert_opt_str(&mut value, "role", &message.role);
+        insert_opt_str(&mut value, "model", &message.model);
+        insert_opt_str(&mut value, "stop_reason", &message.stop_reason);
+        insert_opt_str(&mut value, "stop_sequence", &message.stop_sequence);
         let mut content = Vec::new();
         for block in self.blocks.values() {
             if !block.stopped {
@@ -494,24 +502,19 @@ fn block_kind_name(kind: &V3AnthropicSseBlockKind) -> String {
 impl V3AnthropicSseUsage {
     fn to_value(&self) -> Value {
         let mut value = Map::new();
-        if let Some(tokens) = self.input_tokens {
-            value.insert("input_tokens".to_owned(), Value::from(tokens));
-        }
-        if let Some(tokens) = self.output_tokens {
-            value.insert("output_tokens".to_owned(), Value::from(tokens));
-        }
-        if let Some(tokens) = self.cache_read_input_tokens {
-            value.insert("cache_read_input_tokens".to_owned(), Value::from(tokens));
-        }
-        if let Some(tokens) = self.cache_creation_input_tokens {
-            value.insert(
-                "cache_creation_input_tokens".to_owned(),
-                Value::from(tokens),
-            );
-        }
-        for extension in &self.extensions {
-            value.insert(extension.name.clone(), extension.value.clone());
-        }
+        insert_opt_u64(&mut value, "input_tokens", self.input_tokens);
+        insert_opt_u64(&mut value, "output_tokens", self.output_tokens);
+        insert_opt_u64(
+            &mut value,
+            "cache_read_input_tokens",
+            self.cache_read_input_tokens,
+        );
+        insert_opt_u64(
+            &mut value,
+            "cache_creation_input_tokens",
+            self.cache_creation_input_tokens,
+        );
+        insert_extensions(&mut value, &self.extensions);
         Value::Object(value)
     }
 }
@@ -544,13 +547,13 @@ fn parse_message(value: &Value) -> Result<V3AnthropicSseMessage, V3AnthropicSseT
         .as_object()
         .ok_or(V3AnthropicSseTreeError::MessageNotObject)?;
     Ok(V3AnthropicSseMessage {
-        id: string(object, "id"),
-        model: string(object, "model"),
-        role: string(object, "role"),
-        stop_reason: string(object, "stop_reason"),
-        stop_sequence: string(object, "stop_sequence"),
+        id: json_str(object, "id"),
+        model: json_str(object, "model"),
+        role: json_str(object, "role"),
+        stop_reason: json_str(object, "stop_reason"),
+        stop_sequence: json_str(object, "stop_sequence"),
         usage: object.get("usage").map(parse_usage).transpose()?,
-        extensions: object_extensions(
+        extensions: collect_extensions_from_value(
             value,
             &[
                 "id",
@@ -571,11 +574,11 @@ fn parse_usage(value: &Value) -> Result<V3AnthropicSseUsage, V3AnthropicSseTreeE
         .as_object()
         .ok_or(V3AnthropicSseTreeError::UsageNotObject)?;
     Ok(V3AnthropicSseUsage {
-        input_tokens: u64_field(object, "input_tokens"),
-        output_tokens: u64_field(object, "output_tokens"),
-        cache_read_input_tokens: u64_field(object, "cache_read_input_tokens"),
-        cache_creation_input_tokens: u64_field(object, "cache_creation_input_tokens"),
-        extensions: object_extensions(
+        input_tokens: json_u64(object, "input_tokens"),
+        output_tokens: json_u64(object, "output_tokens"),
+        cache_read_input_tokens: json_u64(object, "cache_read_input_tokens"),
+        cache_creation_input_tokens: json_u64(object, "cache_creation_input_tokens"),
+        extensions: collect_extensions_from_value(
             value,
             &[
                 "input_tokens",
@@ -628,16 +631,16 @@ fn parse_block(
     Ok(V3AnthropicSseBlock {
         index,
         kind,
-        id: string(object, "id"),
-        name: string(object, "name"),
-        text: string(object, "text").unwrap_or_default(),
+        id: json_str(object, "id"),
+        name: json_str(object, "name"),
+        text: json_str(object, "text").unwrap_or_default(),
         input_json: String::new(),
         input: object.get("input").cloned(),
-        thinking: string(object, "thinking").unwrap_or_default(),
-        signature: string(object, "signature"),
-        redacted_data: string(object, "data"),
+        thinking: json_str(object, "thinking").unwrap_or_default(),
+        signature: json_str(object, "signature"),
+        redacted_data: json_str(object, "data"),
         stopped: false,
-        extensions: object_extensions(value, native_fields),
+        extensions: collect_extensions_from_value(value, native_fields),
     })
 }
 
@@ -678,28 +681,11 @@ fn apply_delta(
                 .ok_or(V3AnthropicSseTreeError::SignatureDeltaRequired)?;
             block.signature = Some(signature.to_owned());
         }
-        _delta_type => block.extensions.extend(object_extensions(delta, &["type"])),
+        _delta_type => block
+            .extensions
+            .extend(collect_extensions_from_value(delta, &["type"])),
     }
     Ok(())
-}
-
-fn string(object: &Map<String, Value>, field: &str) -> Option<String> {
-    object.get(field).and_then(Value::as_str).map(str::to_owned)
-}
-fn u64_field(object: &Map<String, Value>, field: &str) -> Option<u64> {
-    object.get(field).and_then(Value::as_u64)
-}
-fn object_extensions(value: &Value, known: &[&str]) -> Vec<V3AnthropicSseExtension> {
-    value
-        .as_object()
-        .into_iter()
-        .flat_map(|object| object.iter())
-        .filter(|(key, _)| !known.contains(&key.as_str()))
-        .map(|(name, value)| V3AnthropicSseExtension {
-            name: name.clone(),
-            value: value.clone(),
-        })
-        .collect()
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
