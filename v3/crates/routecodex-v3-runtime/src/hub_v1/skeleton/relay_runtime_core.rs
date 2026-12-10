@@ -974,7 +974,7 @@ pub(crate) enum V3RelaySseMode {
     MaterializedCanonical,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct V3RelayExecutionOptions {
     pub(crate) initial_selected_target:
         Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
@@ -991,7 +991,6 @@ pub(crate) struct V3RelayExecutionOptions {
     pub(crate) route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
     pub(crate) allow_direct_handoff: bool,
     pub(crate) invocation_source: Option<V3HubInvocationSource>,
-    pub(crate) chat_process_refill: Option<super::responses_relay_runtime::V3ResponsesRelayRefillSignal>,
 }
 
 pub(crate) struct V3RelayMaterializedResponseInput<'a> {
@@ -1636,9 +1635,6 @@ where
 {
     compile_v3_hub_v1_static_registry()
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
-    if let Some(refill_signal) = options.chat_process_refill.as_ref() {
-        refill_signal.clear();
-    }
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
     let (
@@ -2486,8 +2482,12 @@ where
                         request_execution_control.refill_used(),
                         max_refills,
                     );
-                if let Some(refill_signal) = options.chat_process_refill.as_ref() {
-                    refill_signal.set(disposition);
+                if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
+                    refill.round = Some(V3RelayChatProcessRound {
+                        finalized_response: projected.finalized_response.clone(),
+                        facts: projected.governed_facts.clone(),
+                        response_completed: projected.response_completed,
+                    });
                 }
                 let timing_stage = if $is_json_body {
                     "responses_relay_complete"
@@ -3383,13 +3383,7 @@ where
         initial_handoff.as_ref(),
     )
     .map_err(|error| (error, Vec::new()))?;
-    let max_refills =
-        super::resp_chat_process_03_governed::v3_chat_process_refill_max_consecutive();
-    let mut payload = initial_payload;
     let mut initial_handoff = initial_handoff;
-    // Direct 阶段交给 Relay 的 handoff 已经记录了同一次请求的前序失败尝试证据。
-    // 它必须作为 Relay 首次执行的起点，否则客户端失败证据只保留 Relay 阶段，
-    // 丢掉同协议 Direct 的真实失败。
     let mut failure_events: Vec<V3RuntimeProviderFailureObservation> = initial_handoff
         .as_mut()
         .map(|handoff| std::mem::take(&mut handoff.provider_failure_events))
@@ -3406,10 +3400,65 @@ where
         accumulated_usage: None,
         round: None,
     };
+    let (output, _) = execute_v3_relay_runtime_with_refill_carrier::<C, T>(
+        manifest,
+        server_id,
+        failure_session_scope,
+        request_id,
+        endpoint_path,
+        execution_mode,
+        initial_payload,
+        transport,
+        provider_health,
+        provider_header_overrides,
+        allow_exhaustion_rescue_probe,
+        initial_handoff,
+        &mut failure_events,
+        &mut carrier,
+        V3RelayExecutionOptions::default(),
+        |_, _| {},
+    )
+    .await?;
+    Ok((output, failure_events))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_v3_relay_runtime_with_refill_carrier<C, T>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    failure_session_scope: V3ProviderFailureSessionScope,
+    request_id: &str,
+    endpoint_path: &str,
+    execution_mode: V3HubExecutionMode,
+    initial_payload: Value,
+    transport: &T,
+    provider_health: V3ProviderFailureRuntimeHealth,
+    provider_header_overrides: Vec<V3ProviderRequestHeader>,
+    allow_exhaustion_rescue_probe: bool,
+    mut initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,
+    failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
+    carrier: &mut V3RelayRefillCarrier,
+    base_options: V3RelayExecutionOptions,
+    mut on_continue: impl FnMut(&mut C::Output, usize),
+) -> Result<(C::Output, usize), (V3RelayCoreError, Vec<V3RuntimeProviderFailureObservation>)>
+where
+    C: V3RelayProtocolCodec,
+    T: ResponsesTransport,
+{
+    let max_refills =
+        super::resp_chat_process_03_governed::v3_chat_process_refill_max_consecutive();
+    let mut payload = initial_payload;
     let mut refill_state = crate::operation_runner::V3RefillChainState::InitialRound;
+    let mut rounds = 0usize;
     loop {
         carrier.round = None;
-        let output = Box::pin(execute_v3_relay_runtime_core::<C, T>(
+        let mut round_options = base_options.clone();
+        if rounds > 0 {
+            round_options.route_policy_pending = None;
+            round_options.observability_accumulator = None;
+            round_options.invocation_source = Some(V3HubInvocationSource::Refill);
+        }
+        let mut output = Box::pin(execute_v3_relay_runtime_core_with_options::<C, T>(
             manifest,
             server_id,
             failure_session_scope.clone(),
@@ -3422,14 +3471,14 @@ where
             provider_header_overrides.clone(),
             allow_exhaustion_rescue_probe,
             initial_handoff.take(),
-            &mut failure_events,
-            &mut carrier,
+            failure_events,
+            carrier,
+            round_options,
         ))
         .await
         .map_err(|error| (error, failure_events.clone()))?;
         let Some(round) = carrier.round.take() else {
-            // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
-            return Ok((output, failure_events));
+            return Ok((output, rounds));
         };
         let continued = try_advance_chat_process_refill_round(
             C::ENTRY_PROTOCOL,
@@ -3448,8 +3497,10 @@ where
         )
         .map_err(|error| (V3RelayCoreError::StaticRegistry(error), failure_events.clone()))?;
         if !continued {
-            return Ok((output, failure_events));
+            return Ok((output, rounds));
         }
+        on_continue(&mut output, rounds);
+        rounds += 1;
     }
 }
 
