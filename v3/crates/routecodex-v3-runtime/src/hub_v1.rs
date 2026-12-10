@@ -47,7 +47,7 @@ pub(crate) use relay_runtime_shared::{
     build_v3_runtime_provider_failed_attempt_evidence_from_response, error_output,
     external_http_witness_from_provider_error, external_http_witness_head,
     extract_error_type_style, extract_message_type_style, provider_pool_exhausted_source,
-    provider_request_failure, provider_runtime_failure, provider_target,
+    provider_request_failure, provider_runtime_failure, provider_target, relay_external_kind_label,
     push_sse_response_chain_trace, server_routing_group, terminalize_provider_failure,
     wrap_v3_relay_client_sse_usage_observation, V3RelayCommittedSseStream,
     V3RelayProjectedSseStream, V3RelayProviderFailure,

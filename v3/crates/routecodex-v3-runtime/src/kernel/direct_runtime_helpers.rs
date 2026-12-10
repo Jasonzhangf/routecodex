@@ -6,7 +6,7 @@ use super::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
     direct_runtime_helpers_stream, BTreeMap, V3ActiveKeyEpisode,
     V3Config05ManifestPublished, V3Error01SourceRaised, V3Error05ExecutionAction,
-    V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind,
     V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
     V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
     V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation, Value,
@@ -14,7 +14,7 @@ use super::{
 };
 #[cfg(test)]
 use super::{
-    json, V3ExternalErrorLink, V3ProviderError, V3ProviderResponseHeader,
+    json, V3ExternalErrorKind, V3ExternalErrorLink, V3ProviderError, V3ProviderResponseHeader,
     V3ProviderTerminalDisposition,
 };
 
@@ -1469,7 +1469,9 @@ fn build_v3_direct_provider_failure_observation(
         external_error_kind: source
             .external_error
             .as_ref()
-            .map(|external| external_kind_label(&external.kind).to_string()),
+            .map(|external| {
+                crate::hub_v1::relay_external_kind_label(&external.kind).to_string()
+            }),
         external_error_code: source
             .external_error
             .as_ref()
@@ -1523,15 +1525,6 @@ pub(crate) fn publish_v3_direct_provider_failure_event(
         );
         observability.attempts = Some(attempts);
         sink(&observability, event);
-    }
-}
-
-fn external_kind_label(kind: &V3ExternalErrorKind) -> &'static str {
-    match kind {
-        V3ExternalErrorKind::Provider | V3ExternalErrorKind::ProviderApplicationEvent => "provider",
-        V3ExternalErrorKind::Upstream => "upstream",
-        V3ExternalErrorKind::Client => "client",
-        V3ExternalErrorKind::Transport => "transport",
     }
 }
 
