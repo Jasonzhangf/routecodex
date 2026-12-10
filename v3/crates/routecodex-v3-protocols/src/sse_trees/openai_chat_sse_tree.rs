@@ -1,4 +1,4 @@
-use crate::hub_v1::sse_table_engine::{
+use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
     json_u64, step_upstream_sse_phase, V3SseExtension, V3SseTransportObject,
 };
@@ -70,7 +70,7 @@ pub struct V3OpenAiChatSseReducerState {
     pub system_fingerprint: Option<String>,
     pub choices: Vec<V3OpenAiChatSseChoice>,
     pub usage: Option<V3OpenAiChatSseUsage>,
-    pub phase: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase,
+    pub phase: crate::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     pub extensions: Vec<V3OpenAiChatSseExtension>,
 }
 
@@ -316,7 +316,7 @@ impl V3OpenAiChatSseReducerState {
         for extension in &semantic.extensions {
             self.extensions.push(extension.clone());
         }
-        use crate::hub_v1::sse_terminal_fsm::{
+        use crate::sse_trees::sse_terminal_fsm::{
             normalize_openai_chat_finish_reason, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
         };
         for mut choice in semantic.choices {
@@ -443,12 +443,12 @@ pub fn apply_v3_openai_chat_sse_semantic_hook(
     )
 }
 
-pub(crate) fn apply_v3_openai_chat_sse_semantic_hook_with_observation(
+pub fn apply_v3_openai_chat_sse_semantic_hook_with_observation(
     semantic: &mut V3OpenAiChatSseSemanticObject,
     transport: &V3OpenAiChatSseTransportObject,
     protocol: &V3OpenAiChatSseProtocolMetadata,
     hook: &mut impl V3OpenAiChatSseSemanticHook,
-    observation: Option<&crate::hub_v1::V3RuntimeStreamObservation>,
+    observation: Option<&dyn crate::SseObservationErrorSink>,
 ) -> Result<(), V3OpenAiChatSseTreeError> {
     let input = V3OpenAiChatSseHookInput {
         transport,

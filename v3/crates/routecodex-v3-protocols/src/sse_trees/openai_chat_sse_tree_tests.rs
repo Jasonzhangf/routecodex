@@ -347,7 +347,7 @@ fn chat_reasoning_usage_and_terminal_are_typed_reducer_fields() {
     );
     assert_eq!(
         reducer.phase.terminal_kind(),
-        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
+        Some(crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
     );
 }
 
@@ -692,7 +692,7 @@ fn chat_reducer_preserves_unknown_finish_reason() {
         .unwrap();
     assert_eq!(
         reducer.phase.terminal_kind(),
-        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Opaque)
+        Some(crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind::Opaque)
     );
     assert_eq!(
         reducer.materialize_completion().unwrap()["choices"][0]["finish_reason"],
@@ -719,7 +719,7 @@ fn chat_reducer_materializes_length_and_max_token_aliases_as_length() {
 
         assert!(matches!(
             reducer.phase.terminal_kind(),
-            Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Length)
+            Some(crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind::Length)
         ));
         assert_eq!(
             reducer.materialize_completion().unwrap()["choices"][0]["finish_reason"],

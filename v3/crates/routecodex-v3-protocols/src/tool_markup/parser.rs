@@ -8,28 +8,28 @@
 use serde::de::IgnoredAny;
 use std::collections::HashMap;
 
-pub(crate) const OPEN: &str = "<｜｜DSML｜｜ calls>";
-pub(crate) const CLOSE: &str = "</｜｜DSML｜｜ calls>";
-pub(crate) const INVOKE: &str = "<｜｜DSML｜｜ invoke";
-pub(crate) const END_INVOKE: &str = "</｜｜DSML｜｜ invoke>";
-pub(crate) const PARAM: &str = "<｜｜DSML｜｜ parameter";
-pub(crate) const END_PARAM: &str = "</｜｜DSML｜｜ parameter>";
-pub(crate) const BARE_DSML: &str = "<｜｜DSML｜｜>";
-pub(crate) const ASCII_TOOL_CALLS: &str = "<|DSML|tool_calls>";
+pub const OPEN: &str = "<｜｜DSML｜｜ calls>";
+pub const CLOSE: &str = "</｜｜DSML｜｜ calls>";
+pub const INVOKE: &str = "<｜｜DSML｜｜ invoke";
+pub const END_INVOKE: &str = "</｜｜DSML｜｜ invoke>";
+pub const PARAM: &str = "<｜｜DSML｜｜ parameter";
+pub const END_PARAM: &str = "</｜｜DSML｜｜ parameter>";
+pub const BARE_DSML: &str = "<｜｜DSML｜｜>";
+pub const ASCII_TOOL_CALLS: &str = "<|DSML|tool_calls>";
 const ORPHAN_TOOL_CLOSE: &str = "</｜DSML｜tool_calls>";
-pub(crate) const ANALYSIS_CLOSINGS: &[&str] = &[
+pub const ANALYSIS_CLOSINGS: &[&str] = &[
     "<|end_of_analysis|>",
     "<|end▁of▁analysis|>",
     // Exact observed 2026-10-19 fullwidth-bar variant.
     "<｜end▁of▁analysis｜>",
 ];
-pub(crate) const CLOSING_FRAGMENTS: &[&str] = &[" calls>", "｜｜DSML｜｜ calls>"];
-pub(crate) const TOOL_CALL_OPEN: &str = "<tool_call>";
-pub(crate) const TOOL_CALL_CLOSE: &str = "</tool_call>";
-pub(crate) const ARG_KEY_OPEN: &str = "<arg_key>";
-pub(crate) const ARG_KEY_CLOSE: &str = "</arg_key>";
-pub(crate) const ARG_VALUE_OPEN: &str = "<arg_value>";
-pub(crate) const ARG_VALUE_CLOSE: &str = "</arg_value>";
+pub const CLOSING_FRAGMENTS: &[&str] = &[" calls>", "｜｜DSML｜｜ calls>"];
+pub const TOOL_CALL_OPEN: &str = "<tool_call>";
+pub const TOOL_CALL_CLOSE: &str = "</tool_call>";
+pub const ARG_KEY_OPEN: &str = "<arg_key>";
+pub const ARG_KEY_CLOSE: &str = "</arg_key>";
+pub const ARG_VALUE_OPEN: &str = "<arg_value>";
+pub const ARG_VALUE_CLOSE: &str = "</arg_value>";
 const MINIMAX_PREFIX: &str = "]<]minimax[>[";
 const MINIMAX_OPEN: &str = "]<]minimax[>[<tool_call>";
 const MINIMAX_CLOSE: &str = "]<]minimax[>[</tool_call>";
@@ -132,13 +132,13 @@ fn invoke_envelope<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolMarkupKind {
+pub enum ToolMarkupKind {
     Function,
     Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolMarkupParamKind {
+pub enum ToolMarkupParamKind {
     String,
     Number,
     Boolean,
@@ -148,7 +148,7 @@ pub(crate) enum ToolMarkupParamKind {
 }
 
 impl ToolMarkupParamKind {
-    pub(crate) fn declared(value: &str) -> Self {
+    pub fn declared(value: &str) -> Self {
         match value {
             "string" => Self::String,
             "integer" | "number" => Self::Number,
@@ -161,24 +161,24 @@ impl ToolMarkupParamKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolMarkupIdentity {
-    pub(crate) kind: ToolMarkupKind,
-    pub(crate) parameter_kinds: HashMap<String, ToolMarkupParamKind>,
+pub struct ToolMarkupIdentity {
+    pub kind: ToolMarkupKind,
+    pub parameter_kinds: HashMap<String, ToolMarkupParamKind>,
 }
 
 /// Declaration view required by the shared grammar. It carries no request,
 /// routing or provider state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ToolMarkupDeclarations {
+pub struct ToolMarkupDeclarations {
     tools: HashMap<String, ToolMarkupIdentity>,
 }
 
 impl ToolMarkupDeclarations {
-    pub(crate) fn insert(&mut self, wire_name: String, identity: ToolMarkupIdentity) {
+    pub fn insert(&mut self, wire_name: String, identity: ToolMarkupIdentity) {
         self.tools.insert(wire_name, identity);
     }
 
-    pub(crate) fn remove(&mut self, wire_name: &str) {
+    pub fn remove(&mut self, wire_name: &str) {
         self.tools.remove(wire_name);
     }
 
@@ -188,31 +188,31 @@ impl ToolMarkupDeclarations {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ParsedToolCall<'a> {
-    pub(crate) wire_name: &'a str,
-    pub(crate) call_id: Option<&'a str>,
-    pub(crate) arguments: String,
+pub struct ParsedToolCall<'a> {
+    pub wire_name: &'a str,
+    pub call_id: Option<&'a str>,
+    pub arguments: String,
     /// Original consumed envelope, used by callers that must not partially
     /// rewrite a serialized invocation they do not harvest yet.
-    pub(crate) envelope: &'a str,
+    pub envelope: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ToolMarkupSegment<'a> {
+pub enum ToolMarkupSegment<'a> {
     Text(&'a str),
     Calls(Vec<ParsedToolCall<'a>>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolMarkupScan<'a> {
-    pub(crate) segments: Vec<ToolMarkupSegment<'a>>,
-    pub(crate) removed_label: bool,
-    pub(crate) opener_label: bool,
+pub struct ToolMarkupScan<'a> {
+    pub segments: Vec<ToolMarkupSegment<'a>>,
+    pub removed_label: bool,
+    pub opener_label: bool,
     /// True for an unfinished declared invocation or the observed orphan tool
     /// envelope close. Unknown, literal and complete-but-unrepresentable text
     /// stays opaque.
-    pub(crate) incomplete_tool_invocation: bool,
-    pub(crate) opaque_invocation: bool,
+    pub incomplete_tool_invocation: bool,
+    pub opaque_invocation: bool,
 }
 
 fn line_content(line: &str) -> &str {
@@ -584,7 +584,7 @@ fn declared_function_tool_call_start(
         .is_some_and(|identity| identity.kind == ToolMarkupKind::Function)
 }
 
-pub(crate) fn scan_tool_markup<'a>(
+pub fn scan_tool_markup<'a>(
     text: &'a str,
     declarations: &ToolMarkupDeclarations,
 ) -> ToolMarkupScan<'a> {

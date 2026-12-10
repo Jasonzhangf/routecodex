@@ -1339,6 +1339,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "routecodex-v3-protocols"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "provider-compat-core",
+ "routecodex-v3-config",
+ "routecodex-v3-sse",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "routecodex-v3-provider-responses"
 version = "0.1.0"
 dependencies = [
@@ -1387,6 +1400,7 @@ dependencies = [
  "routecodex-v3-error",
  "routecodex-v3-hooks",
  "routecodex-v3-oauth",
+ "routecodex-v3-protocols",
  "routecodex-v3-provider-responses",
  "routecodex-v3-route-classifier",
  "routecodex-v3-sse",

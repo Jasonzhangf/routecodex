@@ -13,10 +13,7 @@ pub(crate) use crate::tool_markup::{
     normalize_v3_direct_dsml_response, rewrite_v3_direct_dsml_attempt, V3DirectDsmlContext,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V3DirectResponseHookFailure {
-    UnharvestableToolMarkup,
-}
+pub(crate) use crate::tool_markup::V3DirectResponseHookFailure;
 
 pub(crate) fn normalize_v3_direct_complete_json_response(
     payload: &mut serde_json::Value,

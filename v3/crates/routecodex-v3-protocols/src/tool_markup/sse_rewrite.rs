@@ -1,11 +1,11 @@
 //! Complete Responses Direct tool-envelope projection. No routing or error policy.
-use crate::direct_response_hooks::V3DirectResponseHookFailure;
+use crate::tool_markup::V3DirectResponseHookFailure;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 use super::harvest::*;
 
-pub(crate) fn event_has_unrepresentable_extension(event: &Value) -> bool {
+pub fn event_has_unrepresentable_extension(event: &Value) -> bool {
     event.as_object().is_some_and(|object| {
         object
             .keys()
@@ -206,7 +206,7 @@ fn rewrite_snapshot(
 
 type V3DirectDsmlRewriteResult = Result<Option<(Vec<Vec<u8>>, usize)>, V3DirectResponseHookFailure>;
 
-pub(crate) fn rewrite_v3_direct_dsml_attempt(
+pub fn rewrite_v3_direct_dsml_attempt(
     frames: &[impl AsRef<[u8]>],
     flushed: usize,
     context: &V3DirectDsmlContext,
@@ -459,7 +459,7 @@ pub(crate) fn rewrite_v3_direct_dsml_attempt(
 
 /// Preserve untouched JSON values as raw text, including numbers outside f64
 /// precision and duplicate opaque fields. Only declared protocol fields change.
-pub(crate) struct RawObject(Vec<(String, Box<serde_json::value::RawValue>)>);
+pub struct RawObject(Vec<(String, Box<serde_json::value::RawValue>)>);
 
 impl<'de> serde::Deserialize<'de> for RawObject {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -485,12 +485,12 @@ impl<'de> serde::Deserialize<'de> for RawObject {
 }
 
 impl RawObject {
-    pub(crate) fn get(&self, name: &str) -> Option<&serde_json::value::RawValue> {
+    pub fn get(&self, name: &str) -> Option<&serde_json::value::RawValue> {
         let mut matches = self.0.iter().filter(|(key, _)| key == name);
         let (_, value) = matches.next()?;
         matches.next().is_none().then_some(value.as_ref())
     }
-    pub(crate) fn set(&mut self, name: &str, json: String) -> Option<()> {
+    pub fn set(&mut self, name: &str, json: String) -> Option<()> {
         let value = serde_json::value::RawValue::from_string(json).ok()?;
         let mut slots = self.0.iter_mut().filter(|(key, _)| key == name);
         if let Some((_, slot)) = slots.next() {
@@ -503,7 +503,7 @@ impl RawObject {
         }
         Some(())
     }
-    pub(crate) fn render(&self) -> String {
+    pub fn render(&self) -> String {
         format!(
             "{{{}}}",
             self.0
