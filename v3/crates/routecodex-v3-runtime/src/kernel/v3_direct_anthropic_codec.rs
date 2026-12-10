@@ -140,7 +140,14 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
                     crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
                     None,
                 )
-                .map_err(anthropic_direct_compat_failure)?;
+                .map_err(|error| {
+                    crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+                        "V3AnthropicDirect11Policy",
+                        "anthropic_direct_provider_compat_failed",
+                        error.to_string(),
+                        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+                    )
+                })?;
                 Ok((body, ()))
             },
             encode: |body, (), policy| {
@@ -157,7 +164,14 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
                     wire,
                     retain_request_cipher,
                 )
-                .map_err(anthropic_direct_transport_failure)
+                .map_err(|error| {
+                    crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+                        "V3Transport13ResponsesHttpRequest",
+                        "anthropic_provider_transport_error",
+                        error,
+                        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+                    )
+                })
             },
         }
     }
@@ -165,29 +179,11 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,
     ) -> Result<routecodex_v3_provider_responses::V3ProviderTransportHandoffScope, String> {
-        Ok(
-            routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
-                pipeline_id: standardized.pipeline_id.clone().ok_or_else(|| {
-                    "provider transport handoff pipeline_id is missing".to_string()
-                })?,
-                server_id: standardized.server_id.clone(),
-                port: standardized
-                    .port
-                    .ok_or_else(|| "provider transport handoff port is missing".to_string())?,
-                session_scope: format!(
-                    "{}:{}:{}",
-                    standardized.failure_session_scope.server_id(),
-                    standardized.failure_session_scope.routing_group(),
-                    standardized.failure_session_scope.session_id()
-                ),
-                runtime_generation: standardized
-                    .failure_session_scope
-                    .transport_handoff_scope()
-                    .map(|(_, _, generation)| generation)
-                    .ok_or_else(|| {
-                        "provider transport handoff runtime_generation is missing".to_string()
-                    })?,
-            },
+        crate::kernel::v3_direct_protocol_codec::build_direct_transport_handoff_scope(
+            standardized.pipeline_id.clone(),
+            &standardized.server_id,
+            standardized.port,
+            &standardized.failure_session_scope,
         )
     }
 
@@ -308,30 +304,6 @@ fn project_anthropic_direct_standard_request(
             )
             .map(|(_, source)| source)
         })
-}
-
-fn anthropic_direct_compat_failure(
-    error: crate::hub_v1::V3ProviderCompatError,
-) -> crate::shared_parts::V3DirectSourceError {
-    raise_v3_source_via_err01(
-        V3ErrorSourceKind::RuntimeFailure,
-        "V3AnthropicDirect11Policy",
-        "anthropic_direct_provider_compat_failed",
-        error.to_string(),
-        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-    )
-    .map(|(_, source)| source)
-}
-
-fn anthropic_direct_transport_failure(error: String) -> crate::shared_parts::V3DirectSourceError {
-    raise_v3_source_via_err01(
-        V3ErrorSourceKind::RuntimeFailure,
-        "V3Transport13ResponsesHttpRequest",
-        "anthropic_provider_transport_error",
-        error,
-        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Provider12ResponsesWirePayload),
-    )
-    .map(|(_, source)| source)
 }
 
 fn encode_anthropic_direct_provider_wire(
