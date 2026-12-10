@@ -631,41 +631,6 @@ fn parse_v3_secret_file_entries(content: &str) -> Result<Vec<(String, String)>, 
     Ok(entries)
 }
 
-/// List non-empty secret handles from a centralized secret file without exposing values.
-/// Caller supplies the provider namespace, e.g. `opencode-go`; returned names retain the
-/// full file key so runtime auth handles can resolve the same source of truth.
-pub fn list_v3_secret_file_keys(content: &str, provider_id: &str) -> Result<Vec<String>, String> {
-    let prefix = format!("{provider_id}.");
-    let mut keys = Vec::new();
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((name, value)) = line.split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        if !name.starts_with(&prefix) {
-            continue;
-        }
-        let value = value.trim();
-        if value.is_empty() || (value.starts_with('"') && value.ends_with("\"")) && value.len() == 2
-        {
-            return Err(format!("secret file key {name} has an empty value"));
-        }
-        if !keys.iter().any(|key| key == name) {
-            keys.push(name.to_string());
-        }
-    }
-    if keys.is_empty() {
-        return Err(format!(
-            "secret file has no keys for provider {provider_id}"
-        ));
-    }
-    Ok(keys)
-}
-
 /// 读取集中 secret 文件并解析指定 key 的值（编译期校验辅助）。
 pub fn read_v3_secret_file_key(path: &str, key: &str) -> Result<String, V3ConfigError> {
     let content = std::fs::read_to_string(path)

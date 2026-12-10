@@ -166,37 +166,6 @@ pub struct V3FrontRequestLease {
 }
 
 impl V3FrontRequestLease {
-    pub fn from_execution_mode(
-        execution_mode: V3FrontExecutionMode,
-        request_id: impl Into<String>,
-        pipeline_id: impl Into<String>,
-        server_id: impl Into<String>,
-        port: u16,
-        session_scope: impl Into<String>,
-        generation: u64,
-        absolute: Duration,
-        idle: Duration,
-        now: Instant,
-    ) -> Self {
-        Self {
-            key: V3FrontRequestLeaseKey {
-                request_id: request_id.into(),
-                pipeline_id: pipeline_id.into(),
-                server_id: server_id.into(),
-                port,
-                session_scope: session_scope.into(),
-                generation,
-            },
-            execution_mode,
-            runtime_generation: generation,
-            state: V3FrontLeaseState::Running,
-            semantic_commit: false,
-            closeout_state: V3FrontCloseoutState::Open,
-            frame_sequence: V3FrontFrameSequence::default(),
-            deadline: V3FrontDeadlineBudget::new(now, absolute, idle.min(absolute)),
-        }
-    }
-
     pub fn checkpoint(&self, now: Instant) -> V3RuntimeHandoffCheckpoint {
         let (absolute, idle) = self.deadline.remaining(now);
         V3RuntimeHandoffCheckpoint {
@@ -697,16 +666,6 @@ impl V3FrontTransportBroker {
             .expect("front broker client connection lock")
             .get(key)
             .cloned()
-    }
-
-    pub fn remove_client_connection(
-        &self,
-        key: &V3FrontRequestLeaseKey,
-    ) -> Option<V3StableFrontConnection> {
-        self.client_connections
-            .lock()
-            .expect("front broker client connection lock")
-            .remove(key)
     }
 
     pub fn client_socket(&self, key: &V3FrontRequestLeaseKey) -> Option<V3StableFrontSocket> {

@@ -43,10 +43,6 @@ impl V3OAuthCredential {
     pub fn expires_at(&self) -> Option<i64> {
         self.expires_at
     }
-
-    pub fn has_access_token(&self) -> bool {
-        !self.access_token.is_empty()
-    }
 }
 
 impl fmt::Debug for V3OAuthCredential {

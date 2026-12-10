@@ -701,14 +701,6 @@ impl V3ServerAggregateHandle {
         report
     }
 
-    pub fn restore_front_checkpoints(
-        &self,
-        checkpoints: &[V3RuntimeHandoffCheckpoint],
-    ) -> Result<usize, String> {
-        self.front_transport_broker
-            .restore_checkpoints(checkpoints, Instant::now())
-    }
-
     pub async fn shutdown_listener_ports(
         &mut self,
         ports: &BTreeSet<u16>,
@@ -1336,19 +1328,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
 fn report_active_key_control_startup_failure(handle: &mut V3ServerAggregateHandle, detail: String) {
     eprintln!("{detail}; business listeners remain active");
     handle.active_key_control_startup_details.push(detail);
-}
-
-pub async fn serve_v3_server_aggregate_until_shutdown(
-    manifest: V3Config05ManifestPublished,
-) -> Result<(), std::io::Error> {
-    let handle = spawn_v3_server_aggregate(manifest).await?;
-    tokio::signal::ctrl_c().await?;
-    let failures = handle.shutdown().await;
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(failures.to_string()))
-    }
 }
 
 fn v3_sse_dump_env_flag() -> bool {

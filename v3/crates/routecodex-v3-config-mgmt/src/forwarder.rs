@@ -62,11 +62,3 @@ pub fn new_forwarder_with_target(
         features: BTreeMap::new(),
     }
 }
-
-pub fn forwarder_target_providers(forwarder: &V3ForwarderAuthoringConfig) -> Vec<String> {
-    forwarder
-        .targets
-        .iter()
-        .filter_map(|target| target.provider.clone())
-        .collect()
-}

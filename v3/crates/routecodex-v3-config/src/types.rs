@@ -893,10 +893,6 @@ pub struct V3SelectionPolicy {
 }
 
 impl V3SelectionPolicy {
-    pub fn is_sticky(&self) -> bool {
-        matches!(self.strategy, V3SelectionStrategy::Sticky)
-    }
-
     pub fn is_default(&self) -> bool {
         self.strategy == V3SelectionStrategy::Priority
     }
@@ -1148,31 +1144,6 @@ impl V3Config05ManifestPublished {
         }
     }
 
-    /// Builds an opaque capability → model-candidate index from enabled
-    /// provider model declarations. The Virtual Router consumes this index to
-    /// construct implicit capability pools without interpreting provider
-    /// internals itself.
-    pub fn capability_model_candidates(&self) -> BTreeMap<String, Vec<V3CapabilityModelCandidate>> {
-        let mut index: BTreeMap<String, Vec<V3CapabilityModelCandidate>> = BTreeMap::new();
-        for provider in self.providers.values() {
-            if !provider.enabled {
-                continue;
-            }
-            for (model_id, model) in &provider.models {
-                for capability in &model.capabilities {
-                    index
-                        .entry(capability.clone())
-                        .or_default()
-                        .push(V3CapabilityModelCandidate {
-                            provider: provider.id.clone(),
-                            model: model_id.clone(),
-                            aliases: model.aliases.clone(),
-                        });
-                }
-            }
-        }
-        index
-    }
 }
 
 fn entry_protocol_endpoint_pattern_matches(pattern: &str, endpoint_path: &str) -> bool {
