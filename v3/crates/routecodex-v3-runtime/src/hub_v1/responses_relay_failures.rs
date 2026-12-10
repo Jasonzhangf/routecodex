@@ -9,25 +9,23 @@ use serde_json::Value;
 pub(crate) const V3_RELAY_TRANSPORT_HANG_REASON: &str =
     "provider transport did not return response headers within timeout";
 
-pub(crate) fn provider_http_failure(
+fn make_responses_relay_failure(
     status: u16,
-    body: &[u8],
+    source_stage: &'static str,
+    policy_error_type: String,
+    policy_error_message: String,
     provider_id: &str,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesRelayProviderFailure {
-    let body =
-        crate::provider_error_policy_matching::decode_provider_http_error(status, body, false);
-    let policy_error_type = v3_provider_failure_error_type_from_body(&body);
-    let policy_error_message = v3_provider_failure_message_from_body(&body);
     V3ResponsesRelayProviderFailure {
         status,
-        provider_status: Some(status),
+        provider_status: None,
         attempt_source: None,
         provider_body_read_failure: None,
         policy_error_type,
         policy_error_message,
         provider_id: provider_id.to_string(),
-        source_stage: "V3ProviderReqOutbound09TransportRequest",
+        source_stage,
         observability,
         terminal_projection: None,
         terminal_disposition: None,
@@ -38,123 +36,82 @@ pub(crate) fn provider_http_failure(
     }
 }
 
+pub(crate) fn provider_http_failure(
+    status: u16,
+    body: &[u8],
+    provider_id: &str,
+    observability: Option<V3RuntimeObservability>,
+) -> V3ResponsesRelayProviderFailure {
+    let body =
+        crate::provider_error_policy_matching::decode_provider_http_error(status, body, false);
+    let mut failure = make_responses_relay_failure(
+        status,
+        "V3ProviderReqOutbound09TransportRequest",
+        v3_provider_failure_error_type_from_body(&body),
+        v3_provider_failure_message_from_body(&body),
+        provider_id,
+        observability,
+    );
+    failure.provider_status = Some(status);
+    failure
+}
+
 pub(crate) fn provider_runtime_failure(
     error: V3ProviderError,
     provider_id: &str,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesRelayProviderFailure {
-    if let V3ProviderError::InternalTransport { lane, .. } = &error {
-        let source_stage = match lane {
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Request => {
-                "V3ProviderReqOutbound09TransportRequest"
-            }
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response => {
-                "V3ProviderRespInbound01Raw"
-            }
-        };
-        let status = match lane {
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Request => 598,
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response => 599,
-        };
-        let provider_status = match lane {
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response => {
-                observability
-                    .as_ref()
-                    .and_then(|observation| observation.provider_status)
-            }
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Request => None,
-        };
-        let fallback_message = error.to_string();
-        let source = crate::hooks::build_v3_provider_error_source(source_stage, error);
-        let (policy_error_message, attempt_source, error_operator_fault) = match source {
-            Ok(source) => (source.message.clone(), Some(source), None),
-            Err(fault) => (fallback_message, None, Some(fault)),
-        };
-        return V3ResponsesRelayProviderFailure {
-            status,
-            // A response-lane handoff failure may follow a real upstream response.
-            provider_status,
-            provider_body_read_failure: None,
-            policy_error_type: "provider_internal_transport_error".to_string(),
-            policy_error_message,
-            provider_id: provider_id.to_string(),
-            source_stage,
-            observability,
-            terminal_projection: None,
-            terminal_disposition: None,
-            attempt_source,
-            error_operator_fault,
-            failed_attempt_evidence: None,
-            matched_policy: None,
-            response_processing_code: None,
-        };
-    }
-    let (terminal_projection, error_operator_fault) =
-        if matches!(&error, V3ProviderError::ClientDisconnect { .. }) {
-            match project_v3_client_disconnect(
-                provider_id,
-                provider_runtime_failure_stage(&error),
-                error.to_string(),
-            ) {
-                Ok(projected) => (Some(projected), None),
-                Err(fault) => (None, Some(fault)),
-            }
-        } else {
-            (None, None)
-        };
-    let policy_error_message = error.to_string();
-    // transport 响应头挂起由错误处理中心按「transport 阶段 + 专属类别码」判定为
-    // 瞬态（health-neutral 同 provider 重试 3 次）；其余 transport 错误保持原策略。
-    let policy_error_type = if matches!(
+    let is_internal_transport = matches!(&error, V3ProviderError::InternalTransport { .. });
+    let internal_response_lane = matches!(
         &error,
-        V3ProviderError::Transport { reason, .. }
-            if reason == V3_RELAY_TRANSPORT_HANG_REASON
-                || routecodex_v3_error::is_v3_provider_response_header_timeout_reason(reason)
-    ) {
-        V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string()
-    } else {
-        // Category comes from the typed provider error so a transport failure and
-        // a provider response-body failure stay distinct instead of collapsing
-        // into one catch-all code that no lane can interpret.
-        crate::hooks::source_code_for_external_provider_error(&error)
-    };
-    let status = if terminal_projection.is_some() {
-        499
-    } else {
-        match &error {
-            V3ProviderError::HttpStatus { response } => response.status,
-            _ => 502,
+        V3ProviderError::InternalTransport {
+            lane: routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response,
+            ..
         }
-    };
-    // `status` above is the internal typed marker (502 for a network failure); a
-    // provider terminal never projects it onto the client, so it is evidence only.
-    // `provider_status` carries only a real upstream HTTP status: a transport or
-    // other response-less failure must stay `None` so it cannot be mistaken for a
-    // genuine upstream HTTP 502.
-    let provider_status = match &error {
+    );
+    let external_code = (!is_internal_transport).then(|| {
+        if matches!(
+            &error,
+            V3ProviderError::Transport { reason, .. }
+                if reason == V3_RELAY_TRANSPORT_HANG_REASON
+                    || routecodex_v3_error::is_v3_provider_response_header_timeout_reason(reason)
+        ) {
+            V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string()
+        } else {
+            crate::hooks::source_code_for_external_provider_error(&error)
+        }
+    });
+    let http_status = match &error {
         V3ProviderError::HttpStatus { response } => Some(response.status),
         _ => None,
     };
-    V3ResponsesRelayProviderFailure {
-        status,
-        provider_status,
-        attempt_source: None,
-        provider_body_read_failure: match &error {
-            V3ProviderError::ResponseBodyUnreadable { reason, .. } => Some(reason.clone()),
-            _ => None,
-        },
-        policy_error_type,
-        policy_error_message: policy_error_message.clone(),
-        provider_id: provider_id.to_string(),
-        source_stage: provider_runtime_failure_stage(&error),
+    let relay_failure =
+        crate::hub_v1::relay_runtime_shared::provider_runtime_failure(error, provider_id);
+    let mut failure = super::responses_relay_runtime_inner::relay_failure_to_responses_failure(
+        relay_failure,
         observability,
-        terminal_projection,
-        terminal_disposition: None,
-        error_operator_fault,
-        failed_attempt_evidence: None,
-        matched_policy: None,
-        response_processing_code: None,
+        Vec::new(),
+    );
+    failure.provider_id = provider_id.to_string();
+    if is_internal_transport {
+        if internal_response_lane {
+            failure.provider_status = failure
+                .observability
+                .as_ref()
+                .and_then(|observation| observation.provider_status);
+        }
+        return failure;
     }
+    if let Some(code) = external_code {
+        failure.policy_error_type = code;
+    }
+    if failure.terminal_projection.is_none() {
+        if let Some(status) = http_status {
+            failure.status = status;
+        }
+    }
+    failure.attempt_source = None;
+    failure
 }
 
 pub(crate) fn provider_response_stream_relay_failure(
@@ -168,32 +125,44 @@ pub(crate) fn provider_response_stream_relay_failure(
             status,
             code,
             message,
-        } => V3ResponsesRelayProviderFailure {
+        } => make_responses_relay_failure(
             status,
-            // Synthesized stream-semantic status (see `provider_semantic_failure`).
-            attempt_source: None,
-            provider_status: None,
-            provider_body_read_failure: None,
-            policy_error_type: code.clone(),
-            policy_error_message: message.clone(),
-            provider_id: provider_id.to_string(),
-            source_stage: "V3ProviderRespInbound01Raw",
+            "V3ProviderRespInbound01Raw",
+            code,
+            message,
+            provider_id,
             observability,
-            terminal_projection: None,
-            terminal_disposition: None,
-            error_operator_fault: None,
-            failed_attempt_evidence: None,
-            matched_policy: None,
-            response_processing_code: None,
-        },
+        ),
         V3ResponsesRelayRuntimeError::ProviderJson(reason) => {
-            provider_response_codec_relay_failure(reason.to_string(), provider_id, observability)
+            provider_response_codec_or_projection_failure(
+                reason.to_string(),
+                provider_id,
+                observability,
+                None,
+                "V3ProviderRespInbound01Raw",
+                None,
+            )
         }
         V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(reason) => {
-            provider_response_codec_relay_failure(reason, provider_id, observability)
+            provider_response_codec_or_projection_failure(
+                reason,
+                provider_id,
+                observability,
+                None,
+                "V3ProviderRespInbound01Raw",
+                None,
+            )
         }
         V3ResponsesRelayRuntimeError::ProviderResponseProjection(reason) => {
-            provider_response_projection_relay_failure(reason, provider_id, observability)
+            let provider_status = observability.as_ref().and_then(|v| v.provider_status);
+            provider_response_codec_or_projection_failure(
+                reason,
+                provider_id,
+                observability,
+                provider_status,
+                "V3ProviderResp14Raw",
+                Some(routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw),
+            )
         }
         other => provider_runtime_failure(
             provider_response_stream_failure(other, request_id, provider_id)?,
@@ -201,41 +170,6 @@ pub(crate) fn provider_response_stream_relay_failure(
             observability,
         ),
     })
-}
-
-fn provider_response_codec_relay_failure(
-    reason: String,
-    provider_id: &str,
-    observability: Option<V3RuntimeObservability>,
-) -> V3ResponsesRelayProviderFailure {
-    // Internal response codec failure: the 502 is the client projection, not
-    // an upstream HTTP status.
-    provider_response_codec_or_projection_failure(
-        reason,
-        provider_id,
-        observability,
-        None,
-        "V3ProviderRespInbound01Raw",
-        None,
-    )
-}
-
-fn provider_response_projection_relay_failure(
-    reason: String,
-    provider_id: &str,
-    observability: Option<V3RuntimeObservability>,
-) -> V3ResponsesRelayProviderFailure {
-    let provider_status = observability
-        .as_ref()
-        .and_then(|value| value.provider_status);
-    provider_response_codec_or_projection_failure(
-        reason,
-        provider_id,
-        observability,
-        provider_status,
-        "V3ProviderResp14Raw",
-        Some(routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw),
-    )
 }
 
 fn provider_response_codec_or_projection_failure(
@@ -246,23 +180,17 @@ fn provider_response_codec_or_projection_failure(
     source_stage: &'static str,
     response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
 ) -> V3ResponsesRelayProviderFailure {
-    V3ResponsesRelayProviderFailure {
-        attempt_source: None,
-        status: 502,
-        provider_status,
-        provider_body_read_failure: None,
-        policy_error_type: "provider_response_event_codec_failure".to_string(),
-        policy_error_message: format!("provider response event codec failed: {reason}"),
-        provider_id: provider_id.to_string(),
+    let mut failure = make_responses_relay_failure(
+        502,
         source_stage,
+        "provider_response_event_codec_failure".to_string(),
+        format!("provider response event codec failed: {reason}"),
+        provider_id,
         observability,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        matched_policy: None,
-        response_processing_code,
-    }
+    );
+    failure.provider_status = provider_status;
+    failure.response_processing_code = response_processing_code;
+    failure
 }
 
 pub(crate) fn provider_request_relay_failure(
@@ -321,120 +249,39 @@ pub(crate) fn provider_request_relay_failure(
         ),
         other => return Err(other),
     };
-    Ok(V3ResponsesRelayProviderFailure {
-        status: if attempt_source.is_some() { 598 } else { 502 },
-        // Request-stage compat/wire failures happen before any upstream response.
-        provider_status: None,
-        provider_body_read_failure: None,
-        policy_error_type: error_type.to_string(),
-        policy_error_message: message.clone(),
-        provider_id: provider_id.to_string(),
+    let mut failure = make_responses_relay_failure(
+        if attempt_source.is_some() { 598 } else { 502 },
         source_stage,
+        error_type,
+        message,
+        provider_id,
         observability,
-        terminal_projection: None,
-        attempt_source,
-        terminal_disposition: None,
-        error_operator_fault,
-        failed_attempt_evidence: None,
-        matched_policy: None,
-        response_processing_code: None,
-    })
-}
-
-/// Settle the terminal disposition of a failure that already carries a typed
-/// operator fault.
-///
-/// Every terminalizer arm that records a typed Error06 operator fault performs
-/// this one step: keep the real upstream HTTP witness when one really arrived,
-/// otherwise report `NoResponse`. A fault never fabricates a client projection,
-/// so the disposition is the only terminal evidence left to settle.
-fn settle_fault_terminal(
-    failure: &mut V3ResponsesRelayProviderFailure,
-    last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
-) {
-    failure.terminal_disposition = Some(
-        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-            failure.terminal_disposition.take(),
-            last_external_http,
-        ),
     );
+    failure.attempt_source = attempt_source;
+    failure.error_operator_fault = error_operator_fault;
+    Ok(failure)
 }
 
 pub(crate) fn terminalize_v3_responses_relay_provider_failure(
-    mut failure: V3ResponsesRelayProviderFailure,
+    failure: V3ResponsesRelayProviderFailure,
     last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
 ) -> V3ResponsesRelayProviderFailure {
-    if failure.terminal_projection.is_some() {
-        return failure;
-    }
-    if failure.error_operator_fault.is_some() {
-        settle_fault_terminal(&mut failure, last_external_http);
-        return failure;
-    }
-    // A real upstream HTTP status owns the external classification. The typed
-    // policy error type stays body-derived so policy matching and provider
-    // health keep the same cooldown classification.
-    let external_code = failure
-        .provider_status
-        .map(|status| format!("provider_http_{status}"))
-        .or_else(|| Some(failure.policy_error_type.clone()));
-    let external_link_code = failure
-        .provider_status
-        .map(|status| format!("HTTP_{status}"))
-        .or_else(|| Some(failure.policy_error_type.clone()));
-    let source = crate::shared_parts::direct_source_error(
-        routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
-        failure.source_stage,
-        external_code.as_deref().unwrap_or("provider_error"),
-        &failure.policy_error_message,
-        match failure.provider_status {
-            Some(status) => crate::operation_runner::V3Err01SourceInput::External(
-                routecodex_v3_error::V3ExternalErrorLink {
-                    kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
-                    status: Some(status),
-                    code: external_link_code,
-                    provider_id: None,
-                    upstream_request_id: None,
-                    message: Some(failure.policy_error_message.clone()),
-                },
-            ),
-            None => crate::operation_runner::V3Err01SourceInput::Plain,
-        },
+    let observability = failure.observability.clone();
+    let matched_policy = failure.matched_policy.clone();
+    let (relay_failure, response_processing_code) =
+        super::responses_relay_runtime_inner::responses_failure_to_relay_failure(failure);
+    let terminal = crate::hub_v1::relay_runtime_shared::terminalize_provider_failure(
+        relay_failure,
+        last_external_http,
     );
-    let source = match source {
-        Ok(source) => source,
-        Err(fault) => {
-            failure.error_operator_fault = Some(fault);
-            settle_fault_terminal(&mut failure, last_external_http);
-            return failure;
-        }
-    };
-    match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source,
-        V3ErrorActionScope::ProviderInstance {
-            provider_id: failure.provider_id.clone(),
-        },
-        0,
-        None,
-    ) {
-        Ok(projected) => {
-            if failure.terminal_disposition.is_none() {
-                failure.terminal_disposition = Some(
-                    V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                        &projected.diagnostic_source,
-                        failure.provider_status.is_some(),
-                        last_external_http,
-                    ),
-                );
-            }
-            failure.terminal_projection = Some(projected);
-        }
-        Err(fault) => {
-            failure.error_operator_fault = Some(fault);
-            settle_fault_terminal(&mut failure, last_external_http);
-        }
-    }
-    failure
+    let mut out = super::responses_relay_runtime_inner::relay_failure_to_responses_failure(
+        terminal,
+        observability,
+        Vec::new(),
+    );
+    out.matched_policy = matched_policy;
+    out.response_processing_code = response_processing_code;
+    out
 }
 
 pub(crate) fn provider_response_stream_failure(
@@ -517,26 +364,20 @@ pub(crate) fn provider_response_hook_failure(
         V3ResponsesRelayRuntimeError::Response(
             V3HubRelayResponseError::UnharvestableToolMarkup,
         ) => {
-            let provider_status = observability
-                .as_ref()
-                .and_then(|value| value.provider_status);
-            V3ResponsesRelayProviderFailure {
-                status: 502,
-                provider_status,
-                attempt_source: None,
-                provider_body_read_failure: None,
-                policy_error_type: "relay_unharvestable_tool_markup".into(),
-                policy_error_message: "recognized incomplete tool invocation cannot be delivered".into(),
-                provider_id: provider_id.into(),
-                source_stage: "V3HubRespChatProcess03Governed",
+            let provider_status = observability.as_ref().and_then(|v| v.provider_status);
+            let mut failure = make_responses_relay_failure(
+                502,
+                "V3HubRespChatProcess03Governed",
+                "relay_unharvestable_tool_markup".into(),
+                "recognized incomplete tool invocation cannot be delivered".into(),
+                provider_id,
                 observability,
-                terminal_projection: None,
-                terminal_disposition: None,
-                error_operator_fault: None,
-                failed_attempt_evidence: None,
-                matched_policy: None,
-                response_processing_code: Some(routecodex_v3_error::V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup),
-            }
+            );
+            failure.provider_status = provider_status;
+            failure.response_processing_code = Some(
+                routecodex_v3_error::V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup,
+            );
+            failure
         }
         V3ResponsesRelayRuntimeError::Provider(error) => {
             provider_runtime_failure(error, provider_id, observability)
@@ -545,46 +386,22 @@ pub(crate) fn provider_response_hook_failure(
             status,
             code,
             message,
-        } => V3ResponsesRelayProviderFailure {
+        } => make_responses_relay_failure(
             status,
-            // The status is the internal response-processing result, not an
-            attempt_source: None,
-            // upstream HTTP status.
-            provider_status: None,
-            provider_body_read_failure: None,
-            policy_error_type: code,
-            policy_error_message: message,
-            provider_id: provider_id.to_string(),
-            source_stage: "V3HubRespChatProcess03Governed",
+            "V3HubRespChatProcess03Governed",
+            code,
+            message,
+            provider_id,
             observability,
-            terminal_projection: None,
-            terminal_disposition: None,
-            error_operator_fault: None,
-            failed_attempt_evidence: None,
-            matched_policy: None,
-            response_processing_code: None,
-        },
-        other => {
-            let message = format!("provider response event codec failed: {other}");
-            V3ResponsesRelayProviderFailure {
-                status: 502,
-                // Internal response-hook codec failure: no upstream HTTP status.
-                attempt_source: None,
-                provider_status: None,
-                provider_body_read_failure: None,
-                policy_error_type: "provider_response_event_codec_failure".to_string(),
-                policy_error_message: message,
-                provider_id: provider_id.to_string(),
-                source_stage: "V3HubRespChatProcess03Governed",
-                observability,
-                terminal_projection: None,
-                terminal_disposition: None,
-                error_operator_fault: None,
-                failed_attempt_evidence: None,
-                matched_policy: None,
-                response_processing_code: None,
-            }
-        }
+        ),
+        other => make_responses_relay_failure(
+            502,
+            "V3HubRespChatProcess03Governed",
+            "provider_response_event_codec_failure".to_string(),
+            format!("provider response event codec failed: {other}"),
+            provider_id,
+            observability,
+        ),
     }
 }
 

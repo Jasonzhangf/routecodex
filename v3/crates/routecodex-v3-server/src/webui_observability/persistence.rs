@@ -782,14 +782,6 @@ impl V3WebuiObservability {
         }
     }
 
-    #[allow(dead_code)] // Synchronous lifecycle helper for consumers outside async shutdown.
-    pub(crate) fn close_persistence(&self) -> Result<(), String> {
-        match self.persistence_writer.as_ref() {
-            Some(writer) => writer.close(),
-            None => Ok(()),
-        }
-    }
-
     pub(crate) async fn close_persistence_async(&self) -> Result<(), String> {
         match self.persistence_writer.as_ref() {
             Some(writer) => writer.close_async().await,
