@@ -192,6 +192,28 @@ pub enum V3ProviderTransportSendPhase {
     SendStarted,
 }
 
+const TRANSPORT_SEND_PHASE_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    V3ProviderTransportSendPhase,
+    V3ProviderTransportSendPhase,
+    (),
+    V3ProviderTransportSendPhase,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |p| p == V3ProviderTransportSendPhase::SendStarted,
+    terminal_reason: "provider transport attempt send already started",
+    rules: &[routecodex_v3_config::table_fsm::TableFsmOpRule {
+        op: V3ProviderTransportSendPhase::SendStarted,
+        guard: |p, _| {
+            if p == V3ProviderTransportSendPhase::NotSent {
+                Ok(())
+            } else {
+                Err("provider transport attempt send already started".into())
+            }
+        },
+        plan: |_, _| V3ProviderTransportSendPhase::SendStarted,
+    }],
+    apply: |_, &next| next,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct V3ProviderTransportAttemptKey {
     pub request_id: String,
@@ -353,7 +375,13 @@ impl V3ProviderTransportAttemptBroker {
             .lock()
             .expect("provider transport attempt lock");
         if let Some(attempt) = attempts.get_mut(key) {
-            attempt.send_phase = V3ProviderTransportSendPhase::SendStarted;
+            if let Ok(next) = TRANSPORT_SEND_PHASE_FSM.evaluate(
+                attempt.send_phase,
+                V3ProviderTransportSendPhase::SendStarted,
+                &(),
+            ) {
+                attempt.send_phase = TRANSPORT_SEND_PHASE_FSM.apply(attempt.send_phase, &next);
+            }
         }
     }
 
