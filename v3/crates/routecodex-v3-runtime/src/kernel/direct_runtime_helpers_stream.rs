@@ -1588,18 +1588,15 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
                 provider_request_snapshot,
                 provider_response_snapshot,
             );
-            output.terminal_disposition = Some(provider_terminal_disposition_for_sdk_fault(
-                last_external_http,
-            ));
+            output.terminal_disposition = Some(
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    None,
+                    last_external_http,
+                ),
+            );
             output
         }
     }
-}
-
-fn provider_terminal_disposition_for_sdk_fault(
-    witness: Option<V3ExternalHttpWitness>,
-) -> V3ProviderTerminalDisposition {
-    crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness)
 }
 
 pub(crate) fn error_output(
@@ -1607,16 +1604,7 @@ pub(crate) fn error_output(
     node_trace: Vec<&'static str>,
     hook_registry: &V3HookRegistry,
 ) -> V3ResponsesDirectRuntimeOutput {
-    error_output_with_observability(source, node_trace, hook_registry, None)
-}
-
-pub(crate) fn operator_fault_output(
-    fault: crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
-    node_trace: Vec<&'static str>,
-    hook_registry: &V3HookRegistry,
-) -> V3ResponsesDirectRuntimeOutput {
-    let _ = hook_registry;
-    operator_fault_output_with_observability_and_snapshots(fault, node_trace, None, None, None)
+    error_output_with_observability_and_snapshots(source, node_trace, hook_registry, None, None, None)
 }
 
 pub(crate) fn operator_fault_output_with_observability_and_snapshots(
@@ -1634,22 +1622,6 @@ pub(crate) fn operator_fault_output_with_observability_and_snapshots(
         observability,
         provider_request_snapshot,
         provider_response_snapshot,
-    )
-}
-
-pub(crate) fn error_output_with_observability(
-    source: V3Error01SourceRaised,
-    node_trace: Vec<&'static str>,
-    hook_registry: &V3HookRegistry,
-    observability: Option<V3RuntimeObservability>,
-) -> V3ResponsesDirectRuntimeOutput {
-    error_output_with_observability_and_snapshots(
-        source,
-        node_trace,
-        hook_registry,
-        observability,
-        None,
-        None,
     )
 }
 
@@ -1716,9 +1688,14 @@ pub(crate) fn target_exhausted_output_with_observability(
 ) -> V3ResponsesDirectRuntimeOutput {
     let source_operator_failed = source.is_err();
     let mut output = match source {
-        Ok(source) => {
-            error_output_with_observability(source, node_trace, hook_registry, observability)
-        }
+        Ok(source) => error_output_with_observability_and_snapshots(
+            source,
+            node_trace,
+            hook_registry,
+            observability,
+            None,
+            None,
+        ),
         Err(fault) => operator_fault_output_with_observability_and_snapshots(
             fault,
             node_trace,
@@ -1729,7 +1706,7 @@ pub(crate) fn target_exhausted_output_with_observability(
     };
     output.terminal_disposition = Some(
         if source_operator_failed || output.diagnostic_cause.is_some() {
-            provider_terminal_disposition_for_sdk_fault(witness)
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness)
         } else {
             V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
                 output
@@ -1744,36 +1721,6 @@ pub(crate) fn target_exhausted_output_with_observability(
     output
 }
 
-pub(crate) fn projected_error_output_with_observability_and_snapshots(
-    projected: routecodex_v3_error::V3Error06ClientProjected,
-    mut node_trace: Vec<&'static str>,
-    observability: Option<V3RuntimeObservability>,
-    provider_request_snapshot: Option<serde_json::Value>,
-    provider_response_snapshot: Option<serde_json::Value>,
-) -> V3ResponsesDirectRuntimeOutput {
-    if projected.pool_exhausted {
-        node_trace.push("V3Error04TargetPoolExhaustion");
-    }
-    V3ResponsesDirectRuntimeOutput {
-        observability,
-        terminal_disposition: None,
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
-        stream_observation: None,
-        provider_request_snapshot,
-        provider_response_snapshot,
-        client_payload: V3Resp15ClientPayload {
-            status: projected.status,
-            headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
-            body: V3ClientBody::Json(projected.body),
-        },
-        node_trace,
-        error_chain: Some(projected.chain.to_vec()),
-        protocol_relay_handoff: None,
-        request_execution_control: None,
-    }
-}
-
 pub(crate) fn provider_terminal_output(
     decision: V3Error05ExecutionDecision,
     witness: Option<V3ExternalHttpWitness>,
@@ -1784,7 +1731,7 @@ pub(crate) fn provider_terminal_output(
 ) -> V3ResponsesDirectRuntimeOutput {
     let disposition = match decision.clone().try_into_terminal() {
         Ok(terminal) => V3ErrorHandlingCenter::provider_terminal_disposition(terminal, witness),
-        Err(_) => provider_terminal_disposition_for_sdk_fault(witness),
+        Err(_) => crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness),
     };
     project_serialized_direct_decision_terminal_output(
         decision,
@@ -1863,7 +1810,7 @@ fn project_direct_decision_terminal_output(
     decision_projection: serde_json::Value,
     disposition: Option<V3ProviderTerminalDisposition>,
     non_terminal_message: &str,
-    node_trace: Vec<&'static str>,
+    mut node_trace: Vec<&'static str>,
     observability: Option<V3RuntimeObservability>,
     provider_request_snapshot: Option<serde_json::Value>,
     provider_response_snapshot: Option<serde_json::Value>,
@@ -1873,18 +1820,28 @@ fn project_direct_decision_terminal_output(
         decision_projection,
         decision,
     ) {
-        Ok(Some((_, projected))) => {
-            let mut output = projected_error_output_with_observability_and_snapshots(
-                projected,
-                node_trace,
+        Ok(Some((_, mut projected))) => {
+            if projected.pool_exhausted {
+                node_trace.push("V3Error04TargetPoolExhaustion");
+            }
+            V3ResponsesDirectRuntimeOutput {
                 observability,
+                terminal_disposition: disposition,
+                diagnostic_source: Some(projected.diagnostic_source),
+                diagnostic_cause: None,
+                stream_observation: None,
                 provider_request_snapshot,
                 provider_response_snapshot,
-            );
-            if let Some(disposition) = disposition {
-                output.terminal_disposition = Some(disposition);
+                client_payload: V3Resp15ClientPayload {
+                    status: projected.status,
+                    headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
+                    body: V3ClientBody::Json(std::mem::take(&mut projected.body)),
+                },
+                node_trace,
+                error_chain: Some(projected.chain.to_vec()),
+                protocol_relay_handoff: None,
+                request_execution_control: None,
             }
-            output
         }
         Ok(None) => sdk_runtime_fault_output_with_observability_and_snapshots(
             original_source,
@@ -1919,7 +1876,7 @@ fn sdk_runtime_fault_output_with_observability_and_snapshots(
     build_direct_fault_output(
         sdk_fault,
         Some(original_source),
-        provider_terminal_disposition_for_sdk_fault(witness),
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness),
         node_trace,
         observability,
         provider_request_snapshot,
@@ -2485,7 +2442,9 @@ pub(crate) fn debug_error_output(
         error.to_string(),
     ) {
         Ok(source) => error_output(source, vec![stage], hook_registry),
-        Err(fault) => operator_fault_output(fault, vec![stage], hook_registry),
+        Err(fault) => {
+            operator_fault_output_with_observability_and_snapshots(fault, vec![stage], None, None, None)
+        }
     }
 }
 
