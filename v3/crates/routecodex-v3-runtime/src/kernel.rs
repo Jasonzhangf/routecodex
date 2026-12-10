@@ -208,7 +208,7 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         .unwrap_or_else(|| V3ProviderFailureRuntimeHealth::from_manifest(manifest));
     let request_key_catalog =
         crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog();
-    v3_direct_core::execute_v3_direct_runtime_kernel_core_with_options::<V3ResponsesDirectCodec, T>(
+    v3_direct_core::execute_v3_direct_runtime_kernel_core_resident::<V3ResponsesDirectCodec, T>(
         V3ResponsesDirectControl { hook_registry },
         manifest,
         raw,
@@ -248,7 +248,7 @@ use direct_runtime_helpers::{
     V3DirectProviderFailurePolicyState,
 };
 use direct_runtime_helpers::{
-    build_v3_direct_source_raised_external, v3_direct_admit_pinned_target,
+    build_v3_direct_source_raised_external,
     v3_direct_retired_continuation_error, v3_direct_selected_available_for_send,
 };
 #[cfg(test)]

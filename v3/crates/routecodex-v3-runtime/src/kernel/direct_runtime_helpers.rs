@@ -34,17 +34,6 @@ pub(crate) fn v3_direct_retired_continuation_error(
         })
 }
 
-pub(crate) fn v3_direct_admit_pinned_target(
-    selected: routecodex_v3_target::V3Target10ConcreteProviderSelected,
-) -> Result<
-    routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    Box<V3ResponsesDirectRuntimeOutput>,
-> {
-    // A pinned route is selected once by Router/Target. Sending the request is
-    // not a second admission boundary.
-    Ok(selected)
-}
-
 pub(crate) fn v3_direct_selected_available_for_send(
     selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
     expanded: Option<&routecodex_v3_target::V3Target09CandidateSetExpanded>,
@@ -1662,6 +1651,20 @@ pub(crate) enum V3DirectPolicyStepOutcome {
     Return(V3ResponsesDirectRuntimeOutput),
 }
 
+pub(crate) struct V3DirectPolicyApplyOptions<'a> {
+    pub(crate) failed_attempt_evidence:
+        Option<std::sync::Arc<crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence>>,
+    pub(crate) observability_status: Option<u16>,
+    pub(crate) strict_non_provider: bool,
+    pub(crate) terminal_timing: Option<(
+        &'a crate::runtime_timing::V3RuntimeTimingState,
+        &'a str,
+        &'static str,
+    )>,
+    pub(crate) release_after_error:
+        Option<&'a dyn Fn(&mut Vec<&'static str>) -> Result<(), V3Error01SourceRaised>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_v3_direct_policy_result(
     policy_result: V3DirectProviderFailurePolicyResult,
@@ -1672,7 +1675,7 @@ pub(crate) fn apply_v3_direct_policy_result(
     provider_failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
     attempts: usize,
     last_external_http: Option<V3ExternalHttpWitness>,
-    trace: &[&'static str],
+    trace: &mut Vec<&'static str>,
     provider_request_snapshot: Option<serde_json::Value>,
     provider_response_snapshot: Option<serde_json::Value>,
     non_provider_source: Result<
@@ -1680,13 +1683,16 @@ pub(crate) fn apply_v3_direct_policy_result(
         crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
     >,
     hook_registry: &V3HookRegistry,
-    runtime_timing: Option<&crate::runtime_timing::V3RuntimeTimingState>,
+    options: V3DirectPolicyApplyOptions<'_>,
     fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
 ) -> V3DirectPolicyStepOutcome {
     if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
         provider_failure_events.push(diagnostic);
     }
-    if let Some(event) = policy_result.event.clone() {
+    if let Some(mut event) = policy_result.event.clone() {
+        if let Some(evidence) = options.failed_attempt_evidence {
+            event.failed_attempt_evidence = Some(evidence);
+        }
         provider_failure_events.push(event.clone());
         publish_v3_direct_provider_failure_event(
             provider_failure_event_sink,
@@ -1704,12 +1710,19 @@ pub(crate) fn apply_v3_direct_policy_result(
         &policy_result.decision.action,
         last_external_http.is_some(),
     )
-    .unwrap_or(
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-            cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-            finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-        },
-    );
+    .unwrap_or_else(|_| {
+        if options.strict_non_provider {
+            crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+                cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+            }
+        } else {
+            crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+                cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+            }
+        }
+    });
     match directive {
         crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
             preserve_retry_selection,
@@ -1723,48 +1736,64 @@ pub(crate) fn apply_v3_direct_policy_result(
                 V3DirectPolicyStepOutcome::Retry(None)
             }
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. } => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+            if options.strict_non_provider =>
+        {
+            V3DirectPolicyStepOutcome::Return(
+                direct_runtime_helpers_stream::client_disconnect_terminal_output(
+                    policy_result.decision,
+                    trace.clone(),
+                    None,
+                ),
+            )
+        }
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider { .. }
+            if options.strict_non_provider =>
+        {
+            V3DirectPolicyStepOutcome::Return(direct_runtime_helpers_stream::source_failure_output(
+                non_provider_source,
+                last_external_http,
+                trace.clone(),
+                hook_registry,
+            ))
+        }
+        _ => {
+            if let Some(release) = options.release_after_error {
+                if let Err(release_error) = release(trace) {
+                    return V3DirectPolicyStepOutcome::Return(
+                        direct_runtime_helpers_stream::error_output(
+                            release_error,
+                            trace.clone(),
+                            hook_registry,
+                        ),
+                    );
+                }
+            }
+            let settled_status = options
+                .observability_status
+                .or_else(|| policy_result.event.as_ref().map(|event| event.status));
             let mut observability = build_v3_direct_runtime_observability(
                 selected,
                 entry_protocol,
                 transport_label,
-                policy_result.event.as_ref().map(|event| event.status),
+                settled_status,
                 "failed",
                 provider_failure_events.clone(),
             );
             observability.attempts = Some(attempts);
-            if let Some(timing) = runtime_timing {
-                if let Ok(summary) = timing.finish_runtime() {
-                    observability.timing = Some(summary);
-                }
+            if let Some((timing, req_id, stage)) = options.terminal_timing {
+                observability.timing = timing.finish_runtime_nonfatal(req_id, stage);
             }
             V3DirectPolicyStepOutcome::Return(
                 direct_runtime_helpers_stream::provider_terminal_output(
                     policy_result.decision,
                     last_external_http,
-                    trace.to_vec(),
+                    trace.clone(),
                     Some(observability),
                     provider_request_snapshot,
                     provider_response_snapshot,
                 ),
             )
-        }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. } => {
-            V3DirectPolicyStepOutcome::Return(
-                direct_runtime_helpers_stream::client_disconnect_terminal_output(
-                    policy_result.decision,
-                    trace.to_vec(),
-                    None,
-                ),
-            )
-        }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider { .. } => {
-            V3DirectPolicyStepOutcome::Return(direct_runtime_helpers_stream::source_failure_output(
-                non_provider_source,
-                last_external_http,
-                trace.to_vec(),
-                hook_registry,
-            ))
         }
     }
 }
