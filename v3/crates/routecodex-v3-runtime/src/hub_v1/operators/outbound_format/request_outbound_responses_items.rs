@@ -1,5 +1,6 @@
 use crate::protocol_tables::{
-    map_value as table_map_value, responses_item_extension_field_pairs, V3TableDirection, V3TableKind,
+    map_value as table_map_value, responses_item_extension_field_pairs, V3TableDirection,
+    V3TableKind,
 };
 use serde_json::{json, Map, Value};
 

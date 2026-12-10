@@ -849,11 +849,15 @@ mod tests {
         }
         for direction in [V3TableDirection::Inbound, V3TableDirection::Outbound] {
             assert_eq!(
-                tables.map_field("openai_chat", "unknown_field", direction).unwrap(),
+                tables
+                    .map_field("openai_chat", "unknown_field", direction)
+                    .unwrap(),
                 None,
             );
             assert_eq!(
-                tables.map_field("unknown_protocol", "id", direction).unwrap(),
+                tables
+                    .map_field("unknown_protocol", "id", direction)
+                    .unwrap(),
                 None,
             );
         }
@@ -891,10 +895,7 @@ mod tests {
         )
         .unwrap();
         let tables = V3ProtocolTables {
-            tables: BTreeMap::from([(
-                "field_map".to_string(),
-                V3TableData::Field { entries },
-            )]),
+            tables: BTreeMap::from([("field_map".to_string(), V3TableData::Field { entries })]),
         };
         let mut relations = FIELD_FAMILY_RELATIONS.to_vec();
         relations.push(V3FieldFamilyRelation {
@@ -922,13 +923,21 @@ mod tests {
         for entry in tables.field_entries().unwrap() {
             assert_eq!(
                 tables
-                    .map_field(&entry.protocol, &entry.protocol_field, V3TableDirection::Inbound)
+                    .map_field(
+                        &entry.protocol,
+                        &entry.protocol_field,
+                        V3TableDirection::Inbound
+                    )
                     .unwrap(),
                 Some(entry.hub_field.as_str()),
             );
             assert_eq!(
                 tables
-                    .map_field(&entry.protocol, &entry.hub_field, V3TableDirection::Outbound)
+                    .map_field(
+                        &entry.protocol,
+                        &entry.hub_field,
+                        V3TableDirection::Outbound
+                    )
                     .unwrap(),
                 Some(entry.protocol_field.as_str()),
             );
@@ -951,7 +960,9 @@ mod tests {
 
     #[test]
     fn field_queries_preserve_missing_and_wrong_kind_errors() {
-        let missing = V3ProtocolTables { tables: BTreeMap::new() };
+        let missing = V3ProtocolTables {
+            tables: BTreeMap::new(),
+        };
         let wrong_kind = V3ProtocolTables {
             tables: BTreeMap::from([(
                 "field_map".to_string(),
@@ -965,7 +976,9 @@ mod tests {
             assert_eq!(tables.field_entries().unwrap_err(), expected);
             for direction in [V3TableDirection::Inbound, V3TableDirection::Outbound] {
                 assert_eq!(
-                    tables.map_field("openai_chat", "id", direction).unwrap_err(),
+                    tables
+                        .map_field("openai_chat", "id", direction)
+                        .unwrap_err(),
                     expected,
                 );
             }
