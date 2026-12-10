@@ -1,5 +1,6 @@
 use crate::protocol_tables::{
-    map_field as table_map_field, map_value as table_map_value, V3TableDirection, V3TableKind,
+    map_value as table_map_value, responses_item_extension_field_pairs, V3TableDirection,
+    V3TableKind,
 };
 use serde_json::{json, Map, Value};
 
@@ -192,7 +193,7 @@ pub(super) fn chat_tool_call_to_responses_input_item(
             };
             item.insert("arguments".to_string(), arguments);
         }
-        project_responses_item_extension_fields(row, &mut item);
+        project_responses_item_extension_fields(row, &mut item)?;
         return Ok(Some(Value::Object(item)));
     }
 
@@ -298,7 +299,7 @@ pub(super) fn chat_tool_result_to_responses_input_item(
             ("call_id".to_string(), Value::String(call_id.to_string())),
             ("tools".to_string(), tools),
         ]);
-        project_responses_item_extension_fields(row, &mut item);
+        project_responses_item_extension_fields(row, &mut item)?;
         return Ok(Some(Value::Object(item)));
     }
 
@@ -379,26 +380,18 @@ pub(super) fn chat_tool_result_to_responses_input_item(
 fn project_responses_item_extension_fields(
     chat_item: &Map<String, Value>,
     responses_item: &mut Map<String, Value>,
-) {
+) -> Result<(), String> {
     let Some(extension) = chat_item
         .get("routecodex_chat_extension")
         .and_then(Value::as_object)
     else {
-        return;
+        return Ok(());
     };
-    // hub 字段 -> openai_chat 字段（互逆字段对查表；与原手写数组一致）
-    for source in [
-        "responses_item_id",
-        "responses_status",
-        "responses_execution",
-    ] {
-        if let Some(value) = extension.get(source) {
-            if let Some(target) = table_map_field("openai_chat", source, V3TableDirection::Outbound)
-                .ok()
-                .flatten()
-            {
-                responses_item.insert(target.to_string(), value.clone());
-            }
+    // Outbound：与 Inbound 共用阶段窄查询；缺失输入跳过，原值完整复制。
+    for (hub_field, protocol_field) in responses_item_extension_field_pairs()? {
+        if let Some(value) = extension.get(hub_field) {
+            responses_item.insert(protocol_field.to_string(), value.clone());
         }
     }
+    Ok(())
 }

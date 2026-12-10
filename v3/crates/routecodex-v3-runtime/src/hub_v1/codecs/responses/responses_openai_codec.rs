@@ -1,5 +1,5 @@
 use super::V3HubEntryProtocol;
-use crate::protocol_tables::{map_field as table_map_field, V3TableDirection};
+use crate::protocol_tables::responses_item_extension_field_pairs;
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -1304,7 +1304,7 @@ fn build_v3_openai_chat_tool_search_call_message(
             Value::Bool(serialized),
         );
     }
-    copy_v3_responses_item_extension_fields(item, &mut extension);
+    copy_v3_responses_item_extension_fields(item, &mut extension)?;
     Ok(json!({
         "role": "assistant",
         "content": "",
@@ -1337,7 +1337,7 @@ fn build_v3_openai_chat_tool_search_output_message(
         "responses_output_field".to_string(),
         Value::String("tools".to_string()),
     );
-    copy_v3_responses_item_extension_fields(item, &mut extension);
+    copy_v3_responses_item_extension_fields(item, &mut extension)?;
     Ok(json!({
         "role": "tool",
         "tool_call_id": call_id,
@@ -1349,17 +1349,14 @@ fn build_v3_openai_chat_tool_search_output_message(
 fn copy_v3_responses_item_extension_fields(
     item: &Map<String, Value>,
     extension: &mut Map<String, Value>,
-) {
-    for source in ["id", "status", "execution"] {
-        if let Some(value) = item.get(source) {
-            if let Some(target) = table_map_field("openai_chat", source, V3TableDirection::Inbound)
-                .ok()
-                .flatten()
-            {
-                extension.insert(target.to_string(), value.clone());
-            }
+) -> Result<(), String> {
+    // Inbound：阶段窄查询给出原表字段对；缺失输入跳过，原值完整复制。
+    for (hub_field, protocol_field) in responses_item_extension_field_pairs()? {
+        if let Some(value) = item.get(protocol_field) {
+            extension.insert(hub_field.to_string(), value.clone());
         }
     }
+    Ok(())
 }
 
 fn build_v3_openai_chat_content_from_responses_content(
