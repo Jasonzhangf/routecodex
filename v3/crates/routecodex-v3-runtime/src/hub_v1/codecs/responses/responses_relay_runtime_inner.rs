@@ -615,17 +615,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         })
     }
 
-    fn build_sse_outcome(
-        _provider_health: &V3ProviderFailureRuntimeHealth,
-        _failure_session_scope: &V3ProviderFailureSessionScope,
-        _provider_id: String,
-        _interface_id: String,
-        _auth_alias: String,
-        _model_id: String,
-        _recorded: bool,
-    ) -> Self::SseOutcome {
-    }
-
     fn assemble_failure_output(
         failure: V3RelayProviderFailure,
         trace: Vec<&'static str>,

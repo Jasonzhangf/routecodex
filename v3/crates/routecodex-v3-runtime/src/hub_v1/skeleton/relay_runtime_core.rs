@@ -1053,7 +1053,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     /// 协议 runtime 输出类型（如 `V3GeminiRelayRuntimeOutput`）。
     type Output;
     /// SSE provider outcome（记录 success/failure）。
-    type SseOutcome;
+    type SseOutcome: super::relay_runtime_shared::V3RelaySseOutcome;
     /// 请求级协议状态（Responses 保存 projection context 等；其余协议为 `()`）。
     type RequestState: Send + Default;
 
@@ -1134,16 +1134,6 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
             "project_json_response is not enabled for this codec".to_string(),
         ))
     }
-    /// 构建 SSE provider outcome。
-    fn build_sse_outcome(
-        provider_health: &V3ProviderFailureRuntimeHealth,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: String,
-        interface_id: String,
-        auth_alias: String,
-        model_id: String,
-        recorded: bool,
-    ) -> Self::SseOutcome;
     /// SSE 流投影（协议特定 unfold 状态机；wire protocol 由骨架传入）。
     /// `retain_response_cipher`：同上，请求侧路由决策产物，响应侧 Resp03 消费。
     fn project_sse(
@@ -3031,7 +3021,7 @@ where
                     request_tool_thinking_enabled,
                     stream_observation.clone(),
                     client_include_usage,
-                    C::build_sse_outcome(
+                    <C::SseOutcome as super::relay_runtime_shared::V3RelaySseOutcome>::from_parts(
                         &provider_health,
                         &failure_session_scope,
                         selected_target_provider_id.clone(),
