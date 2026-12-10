@@ -260,35 +260,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Gemini;
     const ENTRY_KIND: &'static str = "gemini";
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
-
-    fn wire_protocol(
-        selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
-        super::provider_compat_shared::provider_wire_protocol_for_selected_candidate(selected)
-            .map_err(V3RelayCoreError::Target)
-    }
-
-    fn request_hook_profile(
-        manifest: &V3Config05ManifestPublished,
-        server_id: &str,
-        _payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        let enabled = v3_tool_thinking_enabled_for_server(manifest, server_id);
-        if enabled {
-            Ok(V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true))
-        } else {
-            Ok(V3HubRequestHookProfile::disabled())
-        }
-    }
-
-    fn provider_http_failure(
-        status: u16,
-        body: &[u8],
-        provider_id: &str,
-    ) -> V3RelayProviderFailure {
-        crate::hub_v1::relay_runtime_shared::provider_http_failure(status, body, provider_id)
-    }
 
     fn model_from_endpoint_path(endpoint_path: &str) -> Result<String, V3RelayCoreError> {
         gemini_model_from_endpoint_path(endpoint_path)
