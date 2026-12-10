@@ -1349,15 +1349,11 @@ where
             crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
         let attempt_images = (C::ENTRY_PROTOCOL == "responses")
             .then(|| {
-                request_execution_control
-                    .image_history
-                    .as_ref()
-                    .map(|history| {
-                        history.capture_attempt(
-                            transport_request.body(),
-                            crate::hub_v1::V3HubProviderWireProtocol::Responses,
-                        )
-                    })
+                crate::hub_v1::skeleton::unified_attempt::capture_attempt_images(
+                    &request_execution_control,
+                    transport_request.body(),
+                    crate::hub_v1::V3HubProviderWireProtocol::Responses,
+                )
             })
             .flatten();
         let attempt_timeout =
@@ -1406,8 +1402,13 @@ where
             }
         };
         if dispatched {
-            last_external_http = None;
-            send_attempts = match attempt_budget.admit_transport_attempt() {
+            send_attempts = match crate::hub_v1::skeleton::unified_attempt::admit_dispatched_attempt(
+                true,
+                &mut last_external_http,
+                &attempt_budget,
+                fsm_driver.as_deref_mut(),
+                "direct-generic",
+            ) {
                 Ok(attempts) => attempts,
                 Err(error) => {
                     if let Err(release_error) = C::release_after_error(
@@ -1432,9 +1433,6 @@ where
                     );
                 }
             };
-            if let Some(driver) = fsm_driver.as_deref_mut() {
-                let _ = driver.enter_attempt_cycle(format!("direct-generic-{send_attempts}"));
-            }
         }
         let provider_raw = match transport_result {
             Ok(raw) => raw,
@@ -2134,11 +2132,11 @@ where
                 );
             }
             if !live_client_sse {
-                if let (Some(history), Some(images)) =
-                    (&request_execution_control.image_history, attempt_images)
-                {
-                    history.record_success(&attempt_success_receipt, images);
-                }
+                crate::hub_v1::skeleton::unified_attempt::record_attempt_images_success(
+                    &request_execution_control,
+                    &attempt_success_receipt,
+                    attempt_images,
+                );
             }
         }
         if json_has_source_summary {
