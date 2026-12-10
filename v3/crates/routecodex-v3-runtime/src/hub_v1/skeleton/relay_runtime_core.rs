@@ -2346,12 +2346,21 @@ where
                 }
             })?;
         provider_send_attempts = transport_attempt;
-        let provider_raw = match transport_result {
+        let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
+            transport_result,
+            transport_attempt,
+            provider_request_snapshot.value(),
+            &mut last_external_http,
+            &runtime_timing,
+            request_id,
+            Some("relay_transport_response"),
+            Some("relay_transport_error"),
+        ) {
             Ok(raw) => raw,
-            Err(V3ProviderError::HttpStatus { response }) => {
-                last_external_http = Some(
-                    crate::hub_v1::relay_runtime_shared::external_http_witness(&response),
-                );
+            Err(super::skeleton::unified_attempt::V3SettledTransportError::HttpStatus {
+                response,
+                evidence,
+            }) => {
                 let mut failure = if response.body_read_failure.is_some() {
                     crate::hub_v1::relay_runtime_shared::provider_http_body_read_failure(
                         &response,
@@ -2364,44 +2373,18 @@ where
                         &selected_target_provider_id,
                     )
                 };
-                failure.failed_attempt_evidence = Some(
-                    build_v3_runtime_provider_failed_attempt_evidence_from_response(
-                        transport_attempt,
-                        Some(provider_request_snapshot.value()),
-                        response.status,
-                        &response.headers,
-                        &response.body,
-                        response.body_read_failure.as_deref(),
-                    ),
-                );
-                runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
+                failure.failed_attempt_evidence = Some(evidence);
                 fail_or_continue_relay!(selected, failure);
             }
-            Err(error) => {
-                if let Some(witness) =
-                    crate::hub_v1::external_http_witness_from_provider_error(&error)
-                {
-                    last_external_http = Some(witness);
-                }
-                let failed_attempt_evidence =
-                    build_v3_runtime_provider_failed_attempt_evidence_from_error(
-                        transport_attempt,
-                        Some(provider_request_snapshot.value()),
-                        &error,
-                    );
+            Err(super::skeleton::unified_attempt::V3SettledTransportError::Other {
+                error,
+                evidence,
+            }) => {
                 let mut failure = provider_runtime_failure(error, &selected_target_provider_id);
-                failure.failed_attempt_evidence = failed_attempt_evidence;
-                runtime_timing.finish_external_nonfatal(request_id, "relay_transport_error");
+                failure.failed_attempt_evidence = evidence;
                 fail_or_continue_relay!(selected, failure);
             }
         };
-        // The upstream answered: from this instant its head is real evidence,
-        // whatever the body turns out to be. Recorded before the body is
-        // interpreted so a stream whose payload never decodes is never reported
-        // as if no response had arrived. A branch that can read a body replaces
-        // this with the fuller witness.
-        last_external_http = Some(crate::hub_v1::external_http_witness_head(&provider_raw));
-        runtime_timing.finish_external_nonfatal(request_id, "relay_transport_response");
         let provider_status = provider_raw.status();
         let provider_id_from_raw = provider_raw.provider_id().to_string();
         let sse_first_frame_elapsed =

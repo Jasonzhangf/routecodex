@@ -3,7 +3,7 @@ use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::V3Config05ManifestPublished;
-use routecodex_v3_error::{V3ErrorSourceKind, V3ProviderFailureSessionScope};
+use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_provider_responses::{ResponsesTransport, V3ProviderError, V3ProviderSseStream};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -285,42 +285,26 @@ pub fn project_v3_openai_chat_relay_runtime_failure(
         }
         error => (error, Vec::new()),
     };
-    let request_payload_invalid = matches!(
-        &error,
-        V3OpenAiChatRelayRuntimeError::ProviderCompat(error)
-            if error.classification() == V3ProviderCompatErrorClassification::RequestPayloadInvalid
-    );
-    let provider_pool_exhausted = matches!(
-        &error,
-        V3OpenAiChatRelayRuntimeError::ProviderPoolExhausted { .. }
-    );
-    let source = match error {
+    let classification = match &error {
         V3OpenAiChatRelayRuntimeError::ProviderPoolExhausted {
             attempted_candidates,
-        } => provider_pool_exhausted_source(
-            "V3Target10ConcreteProviderSelected",
-            &attempted_candidates,
+        } => super::relay_runtime_shared::V3RelayFailureClassification::ProviderPoolExhausted(
+            attempted_candidates,
         ),
-        V3OpenAiChatRelayRuntimeError::ProviderCompat(error) => {
-            super::relay_runtime_shared::classify_v3_relay_provider_compat_error(
-                &error,
-                "openai_chat_relay_runtime_error",
-            )
+        V3OpenAiChatRelayRuntimeError::ProviderCompat(err) => {
+            super::relay_runtime_shared::V3RelayFailureClassification::ProviderCompat(err)
         }
-        error => crate::shared_parts::direct_plain_error(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3HubRuntime",
-            "openai_chat_relay_runtime_error",
-            error.to_string(),
-        ),
+        other => {
+            super::relay_runtime_shared::V3RelayFailureClassification::Other(other.to_string())
+        }
     };
-    let mut output = match source {
-        Ok(source) => error_output(
-            source,
-            if request_payload_invalid { 400 } else { 500 },
-            "none",
-            Vec::new(),
-        ),
+    let (projected, provider_pool_exhausted) =
+        super::relay_runtime_shared::project_v3_relay_failure_source(
+            classification,
+            "openai_chat_relay_runtime_error",
+        );
+    let mut output = match projected {
+        Ok((source, status)) => error_output(source, status, "none", Vec::new()),
         Err(fault) => {
             openai_chat_relay_failure_output::error_output_from_projection(Err(fault), Vec::new())
         }

@@ -1610,6 +1610,50 @@ pub(crate) fn classify_v3_relay_provider_compat_error(
     }
 }
 
+pub(crate) enum V3RelayFailureClassification<'a> {
+    ProviderPoolExhausted(&'a [String]),
+    ProviderCompat(&'a super::V3ProviderCompatError),
+    Other(String),
+}
+
+pub(crate) fn project_v3_relay_failure_source(
+    classification: V3RelayFailureClassification<'_>,
+    error_code: &'static str,
+) -> (
+    Result<
+        (routecodex_v3_error::V3Error01SourceRaised, u16),
+        crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+    >,
+    bool,
+) {
+    let request_payload_invalid = matches!(
+        classification,
+        V3RelayFailureClassification::ProviderCompat(error)
+            if error.classification()
+                == super::V3ProviderCompatErrorClassification::RequestPayloadInvalid
+    );
+    let provider_pool_exhausted = matches!(
+        classification,
+        V3RelayFailureClassification::ProviderPoolExhausted(_)
+    );
+    let source = match classification {
+        V3RelayFailureClassification::ProviderPoolExhausted(attempted_candidates) => {
+            provider_pool_exhausted_source("V3Target10ConcreteProviderSelected", attempted_candidates)
+        }
+        V3RelayFailureClassification::ProviderCompat(error) => {
+            classify_v3_relay_provider_compat_error(error, error_code)
+        }
+        V3RelayFailureClassification::Other(message) => crate::shared_parts::direct_plain_error(
+            V3ErrorSourceKind::RuntimeFailure,
+            "V3HubRuntime",
+            error_code,
+            message,
+        ),
+    };
+    let status = if request_payload_invalid { 400 } else { 500 };
+    (source.map(|s| (s, status)), provider_pool_exhausted)
+}
+
 /// Unified Relay JSON response projection pipeline (`RespInbound01 -> RespInbound02
 /// -> RespChatProcess03Governed -> refill round -> client protocol projection`).
 #[allow(clippy::too_many_arguments)]

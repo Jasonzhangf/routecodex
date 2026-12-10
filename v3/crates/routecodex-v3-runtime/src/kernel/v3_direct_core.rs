@@ -1430,25 +1430,20 @@ where
                 }
             };
         }
-        let provider_raw = match transport_result {
+        let provider_raw = match crate::hub_v1::skeleton::unified_attempt::settle_transport_result_witness(
+            transport_result,
+            total_attempts(&accumulator, send_attempts),
+            provider_request_snapshot.value(),
+            &mut last_external_http,
+            &runtime_timing,
+            C::request_id(&standardized),
+            None,
+            Some("direct_transport_error"),
+        ) {
             Ok(raw) => raw,
-            Err(error) => {
-                let failed_attempt_evidence = {
-                    crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_error(
-                        total_attempts(&accumulator, send_attempts),
-                        Some(provider_request_snapshot.value()),
-                        &error,
-                    )
-                };
-                if let Some(witness) =
-                    crate::hub_v1::external_http_witness_from_provider_error(&error)
-                {
-                    last_external_http = Some(witness);
-                }
-                runtime_timing.finish_external_nonfatal(
-                    C::request_id(&standardized),
-                    "direct_transport_error",
-                );
+            Err(settled_err) => {
+                let (error, failed_attempt_evidence) =
+                    settled_err.into_provider_error_and_evidence();
                 let hang = C::ENTRY_PROTOCOL == "responses"
                     && matches!(
                         &error,
@@ -1522,22 +1517,17 @@ where
         };
         let provider_response_is_stream = provider_raw.body_kind()
             == routecodex_v3_provider_responses::V3ProviderResponseBodyKind::Sse;
-        trace.push("V3ProviderResp14Raw");
-        if let Some(driver) = fsm_driver.as_deref_mut() {
-            let _ = driver.mark_buffering();
-        }
-        // The upstream answered: from this instant its head is real evidence,
-        // whatever the body turns out to be. Recorded before the body is
-        // interpreted so a stream whose payload never decodes is never reported
-        // as if no response had arrived. A branch below that can read a body
-        // replaces this with the fuller witness.
-        last_external_http = Some(crate::hub_v1::external_http_witness_head(&provider_raw));
         if C::ENTRY_PROTOCOL == "responses" && !provider_response_is_stream {
             runtime_timing.finish_external_nonfatal(
                 C::request_id(&standardized),
                 "direct_nonstream_response",
             );
         }
+        trace.push("V3ProviderResp14Raw");
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            let _ = driver.mark_buffering();
+        }
+        // The upstream answered: from this instant its head is real evidence,
         let mut json_has_source_summary = false;
         if let Some(body) = provider_raw.json_body() {
             let capture_snapshot =
