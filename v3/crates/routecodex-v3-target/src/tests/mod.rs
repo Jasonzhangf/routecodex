@@ -4288,3 +4288,94 @@ fn non_sticky_pool_keeps_weighted_sampling() {
         "a non-sticky pool must keep weighted sampling over all members"
     );
 }
+
+#[test]
+fn concurrency_saturation_switches_provider_and_restores_after_release() {
+    struct ConcurrencyReader {
+        in_flight_a: std::sync::atomic::AtomicUsize,
+    }
+    impl V3ProviderSchedulingReader for ConcurrencyReader {
+        fn scheduling_projection(
+            &self,
+            provider_id: &str,
+            auth_alias: &str,
+            model_id: &str,
+            priority: i32,
+            base_weight: u32,
+            _now_ms: u64,
+        ) -> V3ProviderSchedulingProjection {
+            V3ProviderSchedulingProjection::new(
+                provider_id,
+                "default",
+                auth_alias,
+                model_id,
+                priority,
+                100,
+                base_weight,
+            )
+        }
+
+        fn in_flight_count(&self, provider_id: &str, _auth_alias: &str) -> usize {
+            if provider_id == "a" {
+                self.in_flight_a.load(std::sync::atomic::Ordering::Relaxed)
+            } else {
+                0
+            }
+        }
+    }
+
+    let mut manifest = sticky_pool_manifest();
+    manifest
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap()
+        .selection
+        .strategy = V3SelectionStrategy::Priority;
+    let pool_targets = &mut manifest
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap()
+        .targets;
+    pool_targets[0].priority = Some(2);
+    pool_targets[1].priority = Some(1);
+    for provider_id in ["a", "b"] {
+        manifest.providers.get_mut(provider_id).unwrap().concurrency = Some(
+            routecodex_v3_config::V3ProviderConcurrencyAuthoringConfig {
+                max_in_flight: 3,
+                acquire_timeout_ms: 60_000,
+                stale_lease_ms: 300_000,
+            },
+        );
+    }
+
+    let target = V3TargetInterpreter::default();
+    let reader = ConcurrencyReader {
+        in_flight_a: std::sync::atomic::AtomicUsize::new(2),
+    };
+    let selected_below = target
+        .select_available_with_health(expanded_with(&manifest, &target, 0), &reader, 0, 0)
+        .expect("a below max_in_flight=3");
+    assert_eq!(selected_below.candidate.provider_id, "a");
+
+    reader
+        .in_flight_a
+        .store(3, std::sync::atomic::Ordering::Relaxed);
+    let selected_saturated = target
+        .select_available_with_health(expanded_with(&manifest, &target, 0), &reader, 0, 0)
+        .expect("b when a is at max_in_flight=3");
+    assert_eq!(selected_saturated.candidate.provider_id, "b");
+
+    reader
+        .in_flight_a
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let selected_released = target
+        .select_available_with_health(expanded_with(&manifest, &target, 0), &reader, 0, 0)
+        .expect("a again after release");
+    assert_eq!(selected_released.candidate.provider_id, "a");
+}
