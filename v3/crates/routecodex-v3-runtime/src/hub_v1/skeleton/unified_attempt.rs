@@ -413,6 +413,59 @@ pub(crate) fn admit_dispatched_attempt(
     Ok(admitted)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
+    attempt_budget: &crate::nodes::V3AttemptBudget,
+    request_body: serde_json::Value,
+    manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+    source: &crate::operation_runner::plan_execution::V3PlanExecutionTargetSource,
+    scope: &V3ProviderFailureSessionScope,
+    health: &V3ProviderFailureRuntimeHealth,
+    active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    failed_candidates: &mut V3UnifiedAttemptSkeleton<D>,
+    now_ms: u64,
+    deterministic_sample: u64,
+    allow_exhaustion_rescue_probe: bool,
+    preferred: Option<V3Target10ConcreteProviderSelected>,
+    active_episode: Option<&routecodex_v3_target::V3ActiveKeyEpisode>,
+    mode_policy: crate::operation_runner::plan_execution::V3PlanExecutionModePolicy,
+    offline: bool,
+) -> Result<
+    (
+        serde_json::Value,
+        crate::operation_runner::plan_execution::V3PlanExecutionCompleted,
+    ),
+    crate::operation_runner::plan_execution::V3PlanExecutionStop,
+> {
+    let preferred_selection = preferred.map(|s| {
+        crate::operation_runner::plan_execution::V3PreferredSelection::pending(s, active_episode)
+    });
+    let (planned_request, plan) =
+        crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
+            attempt_budget.residence_deadline(),
+            crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
+                attempt_budget.clone(),
+                request_body,
+                manifest,
+                source.clone(),
+                scope,
+                health,
+                active_keys,
+                failed_candidates,
+                &failed_candidates.busy_candidates,
+                now_ms,
+                deterministic_sample,
+                allow_exhaustion_rescue_probe,
+                preferred_selection,
+                mode_policy,
+                offline,
+            ),
+        )
+        .await?;
+    failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates.clone());
+    Ok((planned_request, plan))
+}
+
 // Existing typed Error/Target APIs borrow the canonical failure map directly.
 // No second map or policy translation is introduced at that boundary.
 impl<D: V3WireDialect> Deref for V3UnifiedAttemptSkeleton<D> {

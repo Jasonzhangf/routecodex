@@ -1998,43 +1998,33 @@ where
         }};
     }
     loop {
-        let preferred_selected = retry_selected.take().map(|s| {
-            crate::operation_runner::plan_execution::V3PreferredSelection::pending(
-                s,
-                active_episode.as_ref(),
-            )
-        });
+        let preferred_selected = retry_selected.take();
         let (selected, protocol_decision) = if let Some(pair) = initial_admitted.take() {
             pair
         } else {
-            let target_resolution =
-                crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
-                    attempt_budget.residence_deadline(),
-                    crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
-                        attempt_budget.clone(),
-                        Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
-                        manifest,
-                        V3PlanExecutionTargetSource::Expanded(retained_expanded.clone()),
-                        &failure_session_scope,
-                        &provider_health,
-                        active_keys.clone(),
-                        &failed_candidates,
-                        &failed_candidates.busy_candidates,
-                        v3_relay_provider_policy_now_epoch_ms()
-                            .map_err(V3RelayCoreError::Target)?,
-                        deterministic_sample,
-                        allow_exhaustion_rescue_probe,
-                        preferred_selected,
-                        mode_policy.clone(),
-                        transport.is_offline(),
-                    ),
-                )
-                .await;
+            let expanded_source = V3PlanExecutionTargetSource::Expanded(retained_expanded.clone());
+            let target_resolution = super::skeleton::unified_attempt::plan_next_candidate_attempt(
+                &attempt_budget,
+                Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
+                manifest,
+                &expanded_source,
+                &failure_session_scope,
+                &provider_health,
+                active_keys.clone(),
+                &mut failed_candidates,
+                v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
+                deterministic_sample,
+                allow_exhaustion_rescue_probe,
+                preferred_selected,
+                active_episode.as_ref(),
+                mode_policy.clone(),
+                transport.is_offline(),
+            )
+            .await;
             match target_resolution {
                 Ok((execution_planned_request, plan)) => {
                     req05.previous.previous.previous.payload.0 =
                         std::sync::Arc::new(execution_planned_request);
-                    failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates);
                     (plan.selected, plan.protocol_decision)
                 }
                 Err(stop) => {
