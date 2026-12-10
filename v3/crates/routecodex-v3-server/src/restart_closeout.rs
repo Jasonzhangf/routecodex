@@ -184,10 +184,6 @@ impl V3FrontTransportCloseoutState {
         }
     }
 
-    pub(crate) fn transport_wrote(&self) -> bool {
-        self.transport_wrote.load(Ordering::Acquire)
-    }
-
     pub(crate) fn abort_without_response(&self) {
         let _ = self.step(V3FrontCloseoutCycleOp::AbortWithoutResponse);
     }
@@ -202,6 +198,11 @@ impl V3FrontTransportCloseoutState {
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transport_wrote(&self) -> bool {
+        self.transport_wrote.load(Ordering::Acquire)
     }
 
     pub(crate) fn is_peer_disconnected(&self) -> bool {
