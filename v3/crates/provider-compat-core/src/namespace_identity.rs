@@ -915,6 +915,17 @@ impl NamespaceToolIdentityRegistry {
         name: &str,
         kind: ToolKind,
     ) -> Option<&str> {
+        // A Responses alias binds the explicitly flat declaration. A
+        // namespace leaf with the same dotted path has its own wire address.
+        if namespace.is_none() && !self.responses_flat_function_aliases.is_empty() {
+            let key = (Vec::new(), name.to_owned(), kind);
+            if let Some(flat) = self.by_identity.get(&key).filter(|identity| {
+                self.responses_flat_function_aliases
+                    .contains(&identity.actual_wire_name)
+            }) {
+                return Some(flat.actual_wire_name.as_str());
+            }
+        }
         let mut found = self.identities().filter(|identity| {
             identity.kind == kind
                 && match namespace {
