@@ -176,29 +176,11 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,
     ) -> Result<routecodex_v3_provider_responses::V3ProviderTransportHandoffScope, String> {
-        Ok(
-            routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
-                pipeline_id: standardized.pipeline_id.clone().ok_or_else(|| {
-                    "provider transport handoff pipeline_id is missing".to_string()
-                })?,
-                server_id: standardized.server_id.clone(),
-                port: standardized
-                    .port
-                    .ok_or_else(|| "provider transport handoff port is missing".to_string())?,
-                session_scope: format!(
-                    "{}:{}:{}",
-                    standardized.failure_session_scope.server_id(),
-                    standardized.failure_session_scope.routing_group(),
-                    standardized.failure_session_scope.session_id()
-                ),
-                runtime_generation: standardized
-                    .failure_session_scope
-                    .transport_handoff_scope()
-                    .map(|(_, _, generation)| generation)
-                    .ok_or_else(|| {
-                        "provider transport handoff runtime_generation is missing".to_string()
-                    })?,
-            },
+        crate::kernel::v3_direct_protocol_codec::build_direct_transport_handoff_scope(
+            standardized.pipeline_id.clone(),
+            &standardized.server_id,
+            standardized.port,
+            &standardized.failure_session_scope,
         )
     }
 
@@ -218,33 +200,15 @@ impl V3DirectProtocolCodec for V3GeminiDirectCodec {
         _now_epoch_ms: u64,
         _trace: &mut Vec<&'static str>,
     ) -> crate::shared_parts::V3DirectSourceResult<bool> {
-        let enabled = crate::hub_v1::v3_tool_thinking_enabled_for_server(manifest, server_id);
-        if standardized.tool_thinking_turn_context.enabled_flag() {
-            return Ok(true);
-        }
-        standardized.tool_thinking_turn_context =
-            crate::operation_runner::provider_request::govern_v3_direct_request(
-                &mut standardized.body,
-                move |mut body| {
-                    let context = crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
-                        &mut body, 0, enabled,
-                    )
-                    .map_err(|error| {
-                        raise_v3_source_via_err01(
-                            V3ErrorSourceKind::RuntimeFailure,
-                            "V3Req04StandardizedGemini",
-                            "direct_tool_thinking_req04_injection_failed",
-                            error.to_string(),
-                            V3Err01SourceInput::Internal(
-                                V3InternalErrorCode::V3Req04StandardizedResponses,
-                            ),
-                        )
-                        .map(|(_, source)| source)
-                    })?;
-                    Ok((body, context))
-                },
-            )?;
-        Ok(standardized.tool_thinking_turn_context.enabled_flag())
+        crate::kernel::v3_direct_protocol_codec::prepare_direct_tool_thinking_at_req04(
+            manifest,
+            server_id,
+            &mut standardized.body,
+            &mut standardized.tool_thinking_turn_context,
+            "V3Req04StandardizedGemini",
+            V3InternalErrorCode::V3Req04StandardizedResponses,
+            false,
+        )
     }
 
     fn failure_session_scope(
@@ -269,14 +233,12 @@ fn gemini_direct_request_failure(
     code: &'static str,
     error: String,
 ) -> crate::shared_parts::V3DirectSourceError {
-    raise_v3_source_via_err01(
-        V3ErrorSourceKind::RuntimeFailure,
+    crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
         "V3Req04StandardizedGemini",
         code,
         error,
-        V3Err01SourceInput::Internal(V3InternalErrorCode::V3Req04StandardizedResponses),
+        V3InternalErrorCode::V3Req04StandardizedResponses,
     )
-    .map(|(_, source)| source)
 }
 
 fn encode_gemini_direct_provider_wire(
