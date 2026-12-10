@@ -157,15 +157,19 @@ impl FieldProfile {
             })
     }
 
-    /// Source inventory is supplied separately; profile rows never authorize paths.
-    pub(crate) fn from_yaml(
-        source: &str,
+    /// Parses the shared profile document exactly once. Callers project every protocol and
+    /// direction from the returned value instead of re-parsing the same manifest per protocol.
+    pub(crate) fn parse_document(source: &str) -> Result<Value, ProfileError> {
+        serde_yaml::from_str(source).map_err(|e| ProfileError(e.to_string()))
+    }
+
+    /// Projects one protocol/direction out of an already parsed profile document.
+    pub(crate) fn from_document(
+        manifest: &Value,
         inventory: BTreeSet<String>,
         protocol: &str,
         direction: FieldDirection,
     ) -> Result<Self, ProfileError> {
-        let manifest: Value =
-            serde_yaml::from_str(source).map_err(|e| ProfileError(e.to_string()))?;
         let direction_key = serde_json::to_value(direction)
             .unwrap()
             .as_str()
@@ -275,6 +279,22 @@ impl FieldProfile {
             field_moves,
             opaque_paths,
         })
+    }
+
+    /// Parses `source` and projects a single protocol/direction out of it.
+    #[cfg(test)]
+    pub(crate) fn from_yaml(
+        source: &str,
+        inventory: BTreeSet<String>,
+        protocol: &str,
+        direction: FieldDirection,
+    ) -> Result<Self, ProfileError> {
+        Self::from_document(
+            &Self::parse_document(source)?,
+            inventory,
+            protocol,
+            direction,
+        )
     }
 
     pub(super) fn validate(&self, registry: &FieldOperatorRegistry) -> Result<(), ProfileError> {
