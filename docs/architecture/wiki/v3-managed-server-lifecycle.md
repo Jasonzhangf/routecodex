@@ -31,6 +31,27 @@ flowchart LR
   F --> G[V3Lifecycle07GracefullyStopped]
 ```
 
+## Resource ownership and closeout index
+
+This index points to the existing owners and tables; it does not define new transitions.
+Runtime still owns the business request/response lifecycle and outcome. Server owns admission
+and client transport mechanics; lifecycle owns managed process control, and CLI invokes it.
+
+| Resource | Existing owner / source | Closeout or handoff boundary |
+| --- | --- | --- |
+| TCP listener | Server's [`run_v3_listener_accept_loop`](../../../v3/crates/routecodex-v3-server/src/listener_accept.rs) | The loop exits on its shutdown signal. A failed accept is recorded and retried (immediately for `EINTR`, otherwise after a bounded pause). The lifecycle [Unix control accept](../../../v3/crates/routecodex-v3-lifecycle/src/control_plane.rs) is separate: it backs off for classified transient failures and treats other failures as fatal. |
+| HTTP socket | Server's [`serve_v3_front_http_connection` and `V3StableFrontSocket`](../../../v3/crates/routecodex-v3-server/src/restart_handoff.rs); [`FRONT_CLOSEOUT_CYCLE_FSM`](../../../v3/crates/routecodex-v3-server/src/restart_closeout.rs) | The connection and its writer own byte-level closeout and release. On an explicit close signal, the writer attempts a bounded drain of queued bytes before write shutdown; the table covers deferred close for exec replacement, not request-frame ordering. |
+| WebSocket session | Server's [`responses_websocket_session`](../../../v3/crates/routecodex-v3-server/src/websocket.rs) and [provider error event projection](../../../v3/crates/routecodex-v3-server/src/frames/ws_frames.rs) | The session owns the upgraded transport and its message loop; `websocket.rs` sends Runtime outcomes and ends the session on transport failure; `responses_websocket_provider_error_event` supplies the qualified provider error event. Exec does not promise preservation of the upgraded session. |
+| Request admission | Server's [`V3ServerRequestActivityGate`](../../../v3/crates/routecodex-v3-server/src/session_admission.rs) | Dropping the maintenance guard reopens dispatch; dropping a permit releases activity. Where the response body hands the permit to the Front writer, the normal write path holds the permit through the flush attempt; transport teardown also releases it. |
+| Request lease and checkpoint | Server's [`V3FrontTransportBroker`, `V3StableFrontConnection`, and `FRONT_CLOSEOUT_FSM`](../../../v3/crates/routecodex-v3-server/src/restart_handoff.rs) | The broker owns the registry and supplies checkpoints. `FRONT_CLOSEOUT_FSM` gates frame/terminal operations and lease close; `V3FrontFrameSequence` validates client sequence numbers in `V3StableFrontConnection`, independently of the HTTP socket closeout table. Runtime does not own the socket or reconstruct a lease from payload or logs. |
+| Exec handoff and managed generation | Config defines [`LIFECYCLE_FSM`](../../../v3/crates/routecodex-v3-config/src/lifecycle_fsm.rs) for lifecycle operation availability; the lifecycle crate re-exports its helpers. The [control plane](../../../v3/crates/routecodex-v3-lifecycle/src/control_plane.rs), [exec adoption](../../../v3/crates/routecodex-v3-lifecycle/src/exec_restart.rs), and [restart-plan cleanup](../../../v3/crates/routecodex-v3-lifecycle/src/restart_plan.rs) own the handoff. | The control path coordinates preparation and verified adoption; restart-plan cleanup is generation-bound. In-place exec retains the process PID, not necessarily the prior control socket path or declaration identity. Use applicable control/PID nonce and generation evidence rather than assuming the in-memory supervisor survives exec. |
+| CLI lifecycle commands | [`rccv3` command dispatch](../../../v3/crates/routecodex-v3-cli/src/main.rs) delegates to [`V3ManagedLifecycle`](../../../v3/crates/routecodex-v3-lifecycle/src/lib.rs). | CLI resolves arguments, dispatches, and reports observations. Managed lifecycle owns process/control resources and cleanup, including the [foreground exec](../../../v3/crates/routecodex-v3-lifecycle/src/foreground.rs) path. |
+
+The listener comparisons are also distinct: lifecycle's [`same_managed_listener_set`](../../../v3/crates/routecodex-v3-lifecycle/src/lib.rs)
+compares sorted declarations and preserves duplicate counts; exec handoff's
+[`listener_sets_exactly_match`](../../../v3/crates/routecodex-v3-lifecycle/src/exec_restart.rs)
+compares sets of listener tuples and collapses duplicates.
+
 ## Hooks sidecar DAG (single source, single sink)
 
 The V3 managed lifecycle and the optional hooks sidecar share one entry and one exit
