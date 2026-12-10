@@ -74,6 +74,41 @@ struct V3FieldEntry {
     protocol_field: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3FieldFamily {
+    ResponsesItemExtension,
+    #[cfg(test)]
+    OtherFamily,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct V3FieldFamilyRelation {
+    /// Source protocol of the canonical field-map row key.
+    from: &'static str,
+    relation: V3FieldFamily,
+    /// Canonical hub_field; the mapped value and order remain in field_map.json.
+    to: &'static str,
+}
+
+// @table:relations object=V3FieldEntry module=protocol-field-families
+const FIELD_FAMILY_RELATIONS: &[V3FieldFamilyRelation] = &[
+    V3FieldFamilyRelation {
+        from: "openai_chat",
+        relation: V3FieldFamily::ResponsesItemExtension,
+        to: "responses_item_id",
+    },
+    V3FieldFamilyRelation {
+        from: "openai_chat",
+        relation: V3FieldFamily::ResponsesItemExtension,
+        to: "responses_status",
+    },
+    V3FieldFamilyRelation {
+        from: "openai_chat",
+        relation: V3FieldFamily::ResponsesItemExtension,
+        to: "responses_execution",
+    },
+];
+
 #[derive(Debug)]
 enum V3TableData {
     Value {
@@ -409,13 +444,7 @@ impl V3ProtocolTables {
         field: &str,
         direction: V3TableDirection,
     ) -> Result<Option<&str>, String> {
-        let table = self
-            .tables
-            .get(V3TableKind::Field.table_id())
-            .ok_or_else(|| format!("table '{}' not loaded", V3TableKind::Field.table_id()))?;
-        let V3TableData::Field { entries, .. } = table else {
-            return Err("table 'field_map' is not a field map".to_string());
-        };
+        let entries = self.field_entries()?;
         match direction {
             V3TableDirection::Inbound => {
                 for entry in entries {
@@ -434,6 +463,37 @@ impl V3ProtocolTables {
                 Ok(None)
             }
         }
+    }
+
+    fn field_entries(&self) -> Result<&[V3FieldEntry], String> {
+        let table = self
+            .tables
+            .get(V3TableKind::Field.table_id())
+            .ok_or_else(|| format!("table '{}' not loaded", V3TableKind::Field.table_id()))?;
+        let V3TableData::Field { entries, .. } = table else {
+            return Err("table 'field_map' is not a field map".to_string());
+        };
+        Ok(entries)
+    }
+
+    fn field_pairs_for_family<'a>(
+        &'a self,
+        protocol: &'a str,
+        family: V3FieldFamily,
+        relations: &'a [V3FieldFamilyRelation],
+    ) -> Result<impl Iterator<Item = (&'a str, &'a str)> + 'a, String> {
+        Ok(self
+            .field_entries()?
+            .iter()
+            .filter(move |entry| {
+                entry.protocol == protocol
+                    && relations.iter().any(|relation| {
+                        relation.from == protocol
+                            && relation.relation == family
+                            && relation.to == entry.hub_field
+                    })
+            })
+            .map(|entry| (entry.hub_field.as_str(), entry.protocol_field.as_str())))
     }
 
     /// 顶层字段白名单查询（field_whitelist_map）：字段是否允许向该协议透传。
@@ -496,35 +556,16 @@ pub fn map_field(
     protocol_tables()?.map_field(protocol, field, direction)
 }
 
-/// 便捷查询：按声明顺序返回某协议在 `field_map`（bidi_field_map）中登记的全部
-/// 互逆字段对 `(hub_field, protocol_field)`。
-///
-/// stage-scoped 只读迭代器：membership 完全来自表声明（本函数不新增任何字段名）。
-/// `protocol` 参数即 stage 选择器——对 `openai_chat` 只返回表中登记为
-/// `openai_chat` 的行，不扫其他协议行。调用方对同一组行分别按 Inbound（协议字段
-/// -> hub 字段）或 Outbound（hub 字段 -> 协议字段）消费，从而避免在 codec 中各
-/// 持一份平行源列表；缺失/未登记字段仍由调用方按现有 miss 语义处理，本迭代器不改
-/// 变准入边界。
-pub fn bidi_field_pairs(
-    protocol: &str,
+/// 按 field_map 原始行序返回 Responses item 扩展的互逆字段对。
+/// 阶段归属由 protocol + family 关系声明；映射值只读取原 JSON 行。
+/// 缺失输入由消费端跳过，真实查表错误沿 Result 返回。
+pub fn responses_item_extension_field_pairs(
 ) -> Result<impl Iterator<Item = (&'static str, &'static str)>, String> {
-    let tables = protocol_tables()?;
-    let table = tables
-        .tables
-        .get(V3TableKind::Field.table_id())
-        .ok_or_else(|| format!("table '{}' not loaded", V3TableKind::Field.table_id()))?;
-    let V3TableData::Field { entries, .. } = table else {
-        return Err("table 'field_map' is not a field map".to_string());
-    };
-    // 表数据驻留进程（OnceLock），entries 永不销毁；filter+map 的返回引用与
-    // entries 同生命周期，在 'static 表上等价于 'static，因此这里用 `impl Trait`
-    // 不携带表借用即可（调用方拿到的是进程级 'static 字符串对）。
-    let pairs: Vec<(&'static str, &'static str)> = entries
-        .iter()
-        .filter(|entry| entry.protocol == protocol)
-        .map(|entry| (entry.hub_field.as_str(), entry.protocol_field.as_str()))
-        .collect();
-    Ok(pairs.into_iter())
+    protocol_tables()?.field_pairs_for_family(
+        "openai_chat",
+        V3FieldFamily::ResponsesItemExtension,
+        FIELD_FAMILY_RELATIONS,
+    )
 }
 
 /// 便捷查询：顶层字段是否允许向协议透传（见 [`V3ProtocolTables::is_whitelisted`]）。
@@ -782,10 +823,7 @@ mod tests {
 
     #[test]
     fn responses_item_extension_stage_membership_is_exact_and_bidirectional() {
-        // stage-scoped 迭代器：openai_chat 在 field_map 中登记的互逆字段行
-        // 恰为 Responses item 扩展三对；membership 唯一来自表声明。
-        let pairs: Vec<(&str, &str)> =
-            bidi_field_pairs("openai_chat").unwrap().collect();
+        let pairs: Vec<_> = responses_item_extension_field_pairs().unwrap().collect();
         assert_eq!(
             pairs,
             vec![
@@ -793,10 +831,7 @@ mod tests {
                 ("responses_status", "status"),
                 ("responses_execution", "execution"),
             ],
-            "openai_chat field_map membership drifted; item-extension codec relies on exactly these rows"
         );
-        // 两个消费方向的 miss 语义不变：协议侧 id/status/execution 各自 inbound 命中
-        // 对应 hub 字段；hub 侧 responses_* 各自 outbound 命中对应协议字段。
         let tables = load_or_panic();
         for (hub_field, protocol_field) in pairs {
             assert_eq!(
@@ -804,28 +839,148 @@ mod tests {
                     .map_field("openai_chat", protocol_field, V3TableDirection::Inbound)
                     .unwrap(),
                 Some(hub_field),
-                "inbound miss for {protocol_field}"
             );
             assert_eq!(
                 tables
                     .map_field("openai_chat", hub_field, V3TableDirection::Outbound)
                     .unwrap(),
                 Some(protocol_field),
-                "outbound miss for {hub_field}"
             );
         }
-        // 未登记协议返回空迭代器（不 panic、不越界）。
-        let unknown: Vec<_> = bidi_field_pairs("unknown_protocol").unwrap().collect();
-        assert!(unknown.is_empty());
-        // 其他协议（gemini）行不被 openai_chat stage 吸入，互不串味。
-        let gemini_pairs: Vec<_> = bidi_field_pairs("gemini").unwrap().collect();
-        assert!(
-            !gemini_pairs.is_empty()
-                && gemini_pairs
-                    .iter()
-                    .all(|(hub, _)| !hub.starts_with("responses_")),
-            "gemini stage must not leak responses item-extension rows"
+        for direction in [V3TableDirection::Inbound, V3TableDirection::Outbound] {
+            assert_eq!(
+                tables.map_field("openai_chat", "unknown_field", direction).unwrap(),
+                None,
+            );
+            assert_eq!(
+                tables.map_field("unknown_protocol", "id", direction).unwrap(),
+                None,
+            );
+        }
+        for protocol in ["unknown_protocol", "gemini"] {
+            assert!(tables
+                .field_pairs_for_family(
+                    protocol,
+                    V3FieldFamily::ResponsesItemExtension,
+                    FIELD_FAMILY_RELATIONS,
+                )
+                .unwrap()
+                .next()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn responses_item_extension_excludes_other_family_unassigned_and_other_protocol_rows() {
+        // Interleave fixture-only rows and vary values/order to prove the production
+        // filter selects JSON rows rather than reconstructing pairs from relations.
+        let parsed = serde_json::json!({
+            "entries": [
+                {"hub_field": "responses_execution", "protocol": "openai_chat", "protocol_field": "fixture_execution"},
+                {"hub_field": "responses_other_stage", "protocol": "openai_chat", "protocol_field": "other_stage_value"},
+                {"hub_field": "responses_item_id", "protocol": "gemini", "protocol_field": "gemini_same_key"},
+                {"hub_field": "responses_item_id", "protocol": "openai_chat", "protocol_field": "fixture_id"},
+                {"hub_field": "responses_unassigned", "protocol": "openai_chat", "protocol_field": "unassigned_value"},
+                {"hub_field": "responses_status", "protocol": "openai_chat", "protocol_field": "fixture_status"}
+            ]
+        });
+        let entries = validate_field_table(
+            "field_map",
+            &["openai_chat".to_string(), "gemini".to_string()],
+            &parsed,
+        )
+        .unwrap();
+        let tables = V3ProtocolTables {
+            tables: BTreeMap::from([(
+                "field_map".to_string(),
+                V3TableData::Field { entries },
+            )]),
+        };
+        let mut relations = FIELD_FAMILY_RELATIONS.to_vec();
+        relations.push(V3FieldFamilyRelation {
+            from: "openai_chat",
+            relation: V3FieldFamily::OtherFamily,
+            to: "responses_other_stage",
+        });
+        let pairs: Vec<_> = tables
+            .field_pairs_for_family(
+                "openai_chat",
+                V3FieldFamily::ResponsesItemExtension,
+                &relations,
+            )
+            .unwrap()
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("responses_execution", "fixture_execution"),
+                ("responses_item_id", "fixture_id"),
+                ("responses_status", "fixture_status"),
+            ],
         );
+        // Even excluded rows remain visible to the unchanged generic lookup.
+        for entry in tables.field_entries().unwrap() {
+            assert_eq!(
+                tables
+                    .map_field(&entry.protocol, &entry.protocol_field, V3TableDirection::Inbound)
+                    .unwrap(),
+                Some(entry.hub_field.as_str()),
+            );
+            assert_eq!(
+                tables
+                    .map_field(&entry.protocol, &entry.hub_field, V3TableDirection::Outbound)
+                    .unwrap(),
+                Some(entry.protocol_field.as_str()),
+            );
+        }
+        assert_eq!(
+            tables
+                .field_pairs_for_family("openai_chat", V3FieldFamily::OtherFamily, &relations)
+                .unwrap()
+                .collect::<Vec<_>>(),
+            vec![("responses_other_stage", "other_stage_value")],
+        );
+        for protocol in ["gemini", "unknown_protocol"] {
+            assert!(tables
+                .field_pairs_for_family(protocol, V3FieldFamily::ResponsesItemExtension, &relations)
+                .unwrap()
+                .next()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn field_queries_preserve_missing_and_wrong_kind_errors() {
+        let missing = V3ProtocolTables { tables: BTreeMap::new() };
+        let wrong_kind = V3ProtocolTables {
+            tables: BTreeMap::from([(
+                "field_map".to_string(),
+                V3TableData::Value { rows: Vec::new() },
+            )]),
+        };
+        for (tables, expected) in [
+            (&missing, "table 'field_map' not loaded"),
+            (&wrong_kind, "table 'field_map' is not a field map"),
+        ] {
+            assert_eq!(tables.field_entries().unwrap_err(), expected);
+            for direction in [V3TableDirection::Inbound, V3TableDirection::Outbound] {
+                assert_eq!(
+                    tables.map_field("openai_chat", "id", direction).unwrap_err(),
+                    expected,
+                );
+            }
+            assert_eq!(
+                tables
+                    .field_pairs_for_family(
+                        "openai_chat",
+                        V3FieldFamily::ResponsesItemExtension,
+                        FIELD_FAMILY_RELATIONS,
+                    )
+                    .err()
+                    .expect("family query must preserve the field-map error"),
+                expected,
+            );
+        }
     }
 
     #[test]

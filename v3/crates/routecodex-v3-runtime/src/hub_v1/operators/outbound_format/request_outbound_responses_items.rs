@@ -1,4 +1,6 @@
-use crate::protocol_tables::{bidi_field_pairs, map_value as table_map_value, V3TableDirection, V3TableKind};
+use crate::protocol_tables::{
+    map_value as table_map_value, responses_item_extension_field_pairs, V3TableDirection, V3TableKind,
+};
 use serde_json::{json, Map, Value};
 
 use super::super::request_outbound_mcp_names::provider_function_name;
@@ -190,7 +192,7 @@ pub(super) fn chat_tool_call_to_responses_input_item(
             };
             item.insert("arguments".to_string(), arguments);
         }
-        project_responses_item_extension_fields(row, &mut item);
+        project_responses_item_extension_fields(row, &mut item)?;
         return Ok(Some(Value::Object(item)));
     }
 
@@ -296,7 +298,7 @@ pub(super) fn chat_tool_result_to_responses_input_item(
             ("call_id".to_string(), Value::String(call_id.to_string())),
             ("tools".to_string(), tools),
         ]);
-        project_responses_item_extension_fields(row, &mut item);
+        project_responses_item_extension_fields(row, &mut item)?;
         return Ok(Some(Value::Object(item)));
     }
 
@@ -377,23 +379,18 @@ pub(super) fn chat_tool_result_to_responses_input_item(
 fn project_responses_item_extension_fields(
     chat_item: &Map<String, Value>,
     responses_item: &mut Map<String, Value>,
-) {
+) -> Result<(), String> {
     let Some(extension) = chat_item
         .get("routecodex_chat_extension")
         .and_then(Value::as_object)
     else {
-        return;
+        return Ok(());
     };
-    // 互逆字段对查表（Outbound：hub 字段 -> 协议字段）。成员列表唯一来自 field_map
-    // 中登记为 openai_chat 的行，不在 operator 中另持一份源列表；extension 缺源
-    // 字段或表未登记均跳过（miss 语义与原手写数组一致）。表加载失败时迭代器为空、
-    // 零投影。
-    let Ok(pairs) = bidi_field_pairs("openai_chat") else {
-        return;
-    };
-    for (hub_field, protocol_field) in pairs {
+    // Outbound：与 Inbound 共用阶段窄查询；缺失输入跳过，原值完整复制。
+    for (hub_field, protocol_field) in responses_item_extension_field_pairs()? {
         if let Some(value) = extension.get(hub_field) {
             responses_item.insert(protocol_field.to_string(), value.clone());
         }
     }
+    Ok(())
 }

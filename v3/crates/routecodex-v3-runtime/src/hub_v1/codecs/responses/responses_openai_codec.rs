@@ -1,5 +1,5 @@
 use super::V3HubEntryProtocol;
-use crate::protocol_tables::bidi_field_pairs;
+use crate::protocol_tables::responses_item_extension_field_pairs;
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -1304,7 +1304,7 @@ fn build_v3_openai_chat_tool_search_call_message(
             Value::Bool(serialized),
         );
     }
-    copy_v3_responses_item_extension_fields(item, &mut extension);
+    copy_v3_responses_item_extension_fields(item, &mut extension)?;
     Ok(json!({
         "role": "assistant",
         "content": "",
@@ -1337,7 +1337,7 @@ fn build_v3_openai_chat_tool_search_output_message(
         "responses_output_field".to_string(),
         Value::String("tools".to_string()),
     );
-    copy_v3_responses_item_extension_fields(item, &mut extension);
+    copy_v3_responses_item_extension_fields(item, &mut extension)?;
     Ok(json!({
         "role": "tool",
         "tool_call_id": call_id,
@@ -1349,18 +1349,14 @@ fn build_v3_openai_chat_tool_search_output_message(
 fn copy_v3_responses_item_extension_fields(
     item: &Map<String, Value>,
     extension: &mut Map<String, Value>,
-) {
-    // 互逆字段对查表（Inbound：协议字段 -> hub 字段）。成员列表唯一来自 field_map
-    // 中登记为 openai_chat 的行，不在 codec 中另持一份源列表；item 缺源字段或表未
-    // 登记均跳过（miss 语义与原手写数组一致）。表加载失败时迭代器为空、零投影。
-    let Ok(pairs) = bidi_field_pairs("openai_chat") else {
-        return;
-    };
-    for (hub_field, protocol_field) in pairs {
+) -> Result<(), String> {
+    // Inbound：阶段窄查询给出原表字段对；缺失输入跳过，原值完整复制。
+    for (hub_field, protocol_field) in responses_item_extension_field_pairs()? {
         if let Some(value) = item.get(protocol_field) {
             extension.insert(hub_field.to_string(), value.clone());
         }
     }
+    Ok(())
 }
 
 fn build_v3_openai_chat_content_from_responses_content(
