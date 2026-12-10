@@ -270,6 +270,61 @@ fn jsonl_line_count(path: &Path) -> usize {
 }
 
 #[test]
+fn provider_usage_default_budget_keeps_and_extends_history_over_legacy_limits() {
+    const PREEXISTING_FACTS: usize = 100_001;
+    let dir = temp_dir("usage-default-budget");
+    let path = dir.join("records.jsonl");
+    let run = (|| -> Result<_, Box<dyn std::error::Error>> {
+        let facts_path = v3_provider_usage_facts_path(&path);
+        let mut fixture = BufWriter::new(fs::File::create(&facts_path)?);
+        let key_suffix = "x".repeat(560);
+        for ordinal in 0..PREEXISTING_FACTS {
+            let fact = usage_fact(
+                &format!("4444:{ordinal:06}:{key_suffix}"),
+                1,
+                V3ProviderUsageFactResult::Success,
+                Some("p-existing"),
+                Vec::new(),
+            );
+            fixture.write_all(&provider_usage_fact_line(&fact)?)?;
+            fixture.write_all(b"\n")?;
+        }
+        fixture.flush()?;
+        drop(fixture);
+        let seeded_bytes = fs::metadata(&facts_path)?.len();
+        let mut store = V3ProviderUsagePersistenceStore::open(&path)?;
+        let new_fact = usage_fact(
+            "4444:new-after-legacy-capacity",
+            2,
+            V3ProviderUsageFactResult::Success,
+            Some("p-new"),
+            Vec::new(),
+        );
+        store.append_fact(new_fact.clone())?;
+        store.close_generation()?;
+        drop(store);
+        let read = v3_webui_observability_read_provider_usage(&path)?;
+        Ok((seeded_bytes, new_fact, read))
+    })();
+    fs::remove_dir_all(dir).unwrap();
+    let (seeded_bytes, new_fact, read) = run.unwrap();
+    assert!(seeded_bytes > 64 * 1024 * 1024);
+    assert_eq!(read.facts.len(), PREEXISTING_FACTS + 1);
+    assert_eq!(
+        read.facts
+            .iter()
+            .filter(|fact| fact.provider_id.as_deref() == Some("p-existing"))
+            .count(),
+        PREEXISTING_FACTS
+    );
+    assert!(read.facts.contains(&new_fact));
+    assert_eq!(
+        V3ProviderUsagePersistenceLimits::default().latest_encoded_fact_bytes,
+        640 * 1024 * 1024
+    );
+}
+
+#[test]
 fn gap_only_update_preserves_the_terminal_fact() {
     let dir = temp_dir("usage-gap-only");
     let path = dir.join("records.jsonl");
