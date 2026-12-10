@@ -272,10 +272,6 @@ impl V3ProviderAvailabilityRegistry {
             store: V3ProviderHealthStore::from_manifest(manifest),
         }
     }
-
-    pub fn from_store(store: V3ProviderHealthStore) -> Self {
-        Self { store }
-    }
 }
 
 impl V3ProviderAvailabilityReader for V3ProviderAvailabilityRegistry {

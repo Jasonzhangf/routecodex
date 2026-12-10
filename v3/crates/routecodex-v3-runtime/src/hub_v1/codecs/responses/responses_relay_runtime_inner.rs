@@ -631,26 +631,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         })
     }
 
-    fn project_json_response(
-        _request_id: &str,
-        _session_id: &str,
-        _provider_value: Value,
-        _provider_wire_protocol: V3HubProviderWireProtocol,
-        _chat_request: &Value,
-        _transport_intent: V3HubTransportIntent,
-        _trace: &mut Vec<&'static str>,
-        _compatibility_profile: Option<&str>,
-        _retain_response_cipher: bool,
-        _tool_thinking_enabled: bool,
-        _expected_model_id: &str,
-        _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
-        _refill: &mut V3RelayRefillCarrier,
-    ) -> Result<Value, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "Responses relay uses MaterializedCanonical projection".to_string(),
-        ))
-    }
-
     fn build_sse_outcome(
         _provider_health: &V3ProviderFailureRuntimeHealth,
         _failure_session_scope: &V3ProviderFailureSessionScope,
@@ -660,41 +640,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         _model_id: String,
         _recorded: bool,
     ) -> Self::SseOutcome {
-    }
-
-    fn project_sse(
-        _request_id: &str,
-        _provider: routecodex_v3_provider_responses::V3ProviderSseStream,
-        _provider_wire_protocol: V3HubProviderWireProtocol,
-        _compatibility_profile: Option<String>,
-        _retain_response_cipher: bool,
-        _tool_thinking_enabled: bool,
-        _stream_observation: V3RuntimeStreamObservation,
-        _client_include_usage: bool,
-        _outcome: Self::SseOutcome,
-    ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "Responses relay uses MaterializedCanonical SSE".to_string(),
-        ))
-    }
-
-    fn assemble_json_output(
-        _client_response: Value,
-        _trace: Vec<&'static str>,
-        _observability: V3RuntimeObservability,
-        _provider_snapshots: V3RelayProviderSnapshots,
-    ) -> Self::Output {
-        unreachable!("Responses relay uses assemble_materialized_output")
-    }
-
-    fn assemble_sse_output(
-        _sse: V3RelayCommittedSseStream,
-        _trace: Vec<&'static str>,
-        _observability: V3RuntimeObservability,
-        _stream_observation: V3RuntimeStreamObservation,
-        _provider_snapshots: V3RelayProviderSnapshots,
-    ) -> Self::Output {
-        unreachable!("Responses relay uses assemble_materialized_output")
     }
 
     fn assemble_failure_output(
