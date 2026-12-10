@@ -707,25 +707,22 @@ where
                     allowed_modes: allowed_modes.clone(),
                 }
             };
-            let (planned_request, plan) = match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
-                attempt_budget.residence_deadline(),
-                crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
-                    attempt_budget.clone(),
-                    std::mem::take(C::body_mut(&mut standardized)),
-                    manifest,
-                    source.clone(),
-                    &direct_failure_session_scope,
-                    &provider_health,
-                    active_keys.clone(),
-                    &failed_candidates,
-                    &failed_candidates.busy_candidates,
-                    now_epoch_ms,
-                    0,
-                    allow_exhaustion_rescue_probe,
-                    preferred.map(|s| crate::operation_runner::plan_execution::V3PreferredSelection::pending(s, active_episode.as_ref())),
-                    mode_policy,
-                    transport.is_offline(),
-                ),
+            let (planned_request, plan) = match crate::hub_v1::skeleton::unified_attempt::plan_next_candidate_attempt(
+                &attempt_budget,
+                std::mem::take(C::body_mut(&mut standardized)),
+                manifest,
+                source,
+                &direct_failure_session_scope,
+                &provider_health,
+                active_keys.clone(),
+                &mut failed_candidates,
+                now_epoch_ms,
+                0,
+                allow_exhaustion_rescue_probe,
+                preferred,
+                active_episode.as_ref(),
+                mode_policy,
+                transport.is_offline(),
             )
             .await
             {
@@ -787,7 +784,6 @@ where
                 }
             };
             *C::body_mut(&mut standardized) = planned_request;
-            failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates);
             expanded = Some(plan.expanded.clone());
             target_source = Some(
                 crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::Expanded(
