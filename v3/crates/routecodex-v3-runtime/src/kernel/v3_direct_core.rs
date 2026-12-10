@@ -1152,6 +1152,15 @@ where
             }};
         }
         macro_rules! recover_post_selection_build_error {
+            (@transport $expr:expr) => {
+                match $expr {
+                    Ok(value) => value,
+                    Err(error) => recover_post_selection_build_error!(
+                        runtime_source("V3Transport13ResponsesHttpRequest", error),
+                        "V3Transport13ResponsesHttpRequest"
+                    ),
+                }
+            };
             ($source_res:expr, $stage:expr) => {{
                 let source = match $source_res {
                     Ok(source) => source,
@@ -1293,51 +1302,24 @@ where
         let transport_request = if C::ENTRY_PROTOCOL == "responses" {
             transport_request
         } else {
-            let provider_protocol =
-                match crate::hub_v1::provider_wire_protocol_for_selected_candidate(
+            let provider_protocol = recover_post_selection_build_error!(@transport
+                crate::hub_v1::provider_wire_protocol_for_selected_candidate(&selected.candidate)
+            );
+            recover_post_selection_build_error!(@transport
+                crate::hub_v1::bind_v3_selected_business_auth_kind(
+                    manifest,
                     &selected.candidate,
-                ) {
-                    Ok(protocol) => protocol,
-                    Err(error) => {
-                        recover_post_selection_build_error!(
-                            runtime_source("V3Transport13ResponsesHttpRequest", error),
-                            "V3Transport13ResponsesHttpRequest"
-                        )
-                    }
-                };
-            match crate::hub_v1::bind_v3_selected_business_auth_kind(
-                manifest,
-                &selected.candidate,
-                provider_protocol,
-                transport_request,
-            ) {
-                Ok(request) => request,
-                Err(error) => {
-                    recover_post_selection_build_error!(
-                        runtime_source("V3Transport13ResponsesHttpRequest", error),
-                        "V3Transport13ResponsesHttpRequest"
-                    )
-                }
-            }
-        };
-        let handoff_scope = match C::provider_transport_handoff_scope(&standardized) {
-            Ok(scope) => scope,
-            Err(error) => {
-                recover_post_selection_build_error!(
-                    runtime_source("V3Transport13ResponsesHttpRequest", error),
-                    "V3Transport13ResponsesHttpRequest"
+                    provider_protocol,
+                    transport_request,
                 )
-            }
+            )
         };
-        let transport_request = match transport_request.with_handoff_scope(handoff_scope) {
-            Ok(request) => request,
-            Err(error) => {
-                recover_post_selection_build_error!(
-                    runtime_source("V3Transport13ResponsesHttpRequest", error),
-                    "V3Transport13ResponsesHttpRequest"
-                )
-            }
-        };
+        let handoff_scope = recover_post_selection_build_error!(@transport
+            C::provider_transport_handoff_scope(&standardized)
+        );
+        let transport_request = recover_post_selection_build_error!(@transport
+            transport_request.with_handoff_scope(handoff_scope)
+        );
         trace.push("V3Transport13ResponsesHttpRequest");
         provider_request_snapshot =
             crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
