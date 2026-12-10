@@ -1042,6 +1042,78 @@ where
                 }
             };
             (
+                @source_or_settle
+                result: $result:expr,
+                status: $status:expr,
+                transport: $transport:expr,
+                check_residence: $check_residence:expr,
+                finish_timing_if_active: $finish_active:expr,
+                finish_projection_timing: $finish_proj:expr,
+                req_snapshot: $req_snapshot:expr,
+                resp_snapshot: $resp_snapshot:expr $(,)?
+            ) => {
+                match $result {
+                    Ok(val) => val,
+                    Err(Err(fault)) => {
+                        if $finish_active {
+                            runtime_timing.finish_external_if_active_nonfatal(
+                                C::request_id(&standardized),
+                                "direct_stream_fault",
+                            );
+                        }
+                        return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                            Err(fault),
+                            last_external_http.clone(),
+                            trace,
+                            &hook_registry,
+                            None,
+                            Some($req_snapshot.value()),
+                            $resp_snapshot,
+                        );
+                    }
+                    Err(Ok(source)) => {
+                        if $finish_active {
+                            runtime_timing.finish_external_if_active_nonfatal(
+                                C::request_id(&standardized),
+                                "direct_stream_error",
+                            );
+                        } else if $finish_proj {
+                            runtime_timing.finish_external_nonfatal(
+                                C::request_id(&standardized),
+                                "direct_projection_error",
+                            );
+                        }
+                        if source.source_kind != V3ErrorSourceKind::ProviderFailure
+                            && !routecodex_v3_error::is_v3_recoverable_response_processing_source(&source)
+                        {
+                            return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                                Ok(source),
+                                last_external_http.clone(),
+                                trace,
+                                &hook_registry,
+                                None,
+                                Some($req_snapshot.value()),
+                                $resp_snapshot,
+                            );
+                        }
+                        run_direct_core_failure_policy!(
+                            settle:
+                            source: source,
+                            status: $status,
+                            transport: $transport,
+                            witness: last_external_http.as_ref(),
+                            dispatched: true,
+                            evidence: None,
+                            check_residence: $check_residence,
+                            req_snapshot: $req_snapshot,
+                            resp_snapshot: $resp_snapshot,
+                            observability_status: None::<u16>,
+                            record_timing: false,
+                        );
+                    }
+                }
+            };
+            (
                 settle:
                 source: $source:expr,
                 status: $status:expr,
@@ -1669,73 +1741,32 @@ where
                 C::body(&standardized),
                 &direct_namespace_tool_identities,
             );
-        let mut response_projection = match C::run_response_projection_with_control(
-            &control,
-            provider_raw,
-            response_projection_context,
-        )
-        .await
-        {
-            Ok(projection) => projection,
-            Err(Err(fault)) => {
-                return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
-                    Err(fault),
-                    last_external_http.clone(),
-                    trace,
-                    &hook_registry,
-                    None,
-                    Some(provider_request_snapshot.value()),
-                    provider_response_snapshot,
-                );
-            }
-            Err(Ok(source)) => {
-                if C::ENTRY_PROTOCOL != "responses" || provider_response_is_stream {
-                    runtime_timing.finish_external_nonfatal(
-                        C::request_id(&standardized),
-                        "direct_projection_error",
-                    );
-                }
-                if !matches!(
-                    source.source_kind,
-                    routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
-                ) && !routecodex_v3_error::is_v3_recoverable_response_processing_source(&source)
-                {
-                    return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
-                        Ok(source),
-                        last_external_http.clone(),
-                        trace,
-                        &hook_registry,
-                        None,
-                        Some(provider_request_snapshot.value()),
-                        provider_response_snapshot,
-                    );
-                }
-                let projection_status = if C::ENTRY_PROTOCOL == "responses" {
-                    provider_status
-                } else {
-                    502
-                };
-                let projection_transport = if C::ENTRY_PROTOCOL == "responses" && provider_response_is_stream {
-                    "sse"
-                } else {
-                    "json"
-                };
-                run_direct_core_failure_policy!(
-                    settle:
-                    source: source,
-                    status: projection_status,
-                    transport: projection_transport,
-                    witness: last_external_http.as_ref(),
-                    dispatched: true,
-                    evidence: None,
-                    check_residence: false,
-                    req_snapshot: provider_request_snapshot,
-                    resp_snapshot: provider_response_snapshot,
-                    observability_status: None::<u16>,
-                    record_timing: false,
-                );
-            }
+        let projection_status = if C::ENTRY_PROTOCOL == "responses" {
+            provider_status
+        } else {
+            502
         };
+        let projection_transport = if C::ENTRY_PROTOCOL == "responses" && provider_response_is_stream {
+            "sse"
+        } else {
+            "json"
+        };
+        let mut response_projection = run_direct_core_failure_policy!(
+            @source_or_settle
+            result: C::run_response_projection_with_control(
+                &control,
+                provider_raw,
+                response_projection_context,
+            )
+            .await,
+            status: projection_status,
+            transport: projection_transport,
+            check_residence: false,
+            finish_timing_if_active: false,
+            finish_projection_timing: C::ENTRY_PROTOCOL != "responses" || provider_response_is_stream,
+            req_snapshot: provider_request_snapshot,
+            resp_snapshot: provider_response_snapshot,
+        );
         if C::ENTRY_PROTOCOL == "responses" {
             trace.push("V3DirectResp14ProviderProjectionPrepared");
         }
@@ -1848,56 +1879,17 @@ where
                         }
                     })
                 };
-                let client_body = match prepared {
-                    Ok(body) => body,
-                    Err(Err(fault)) => {
-                        runtime_timing.finish_external_if_active_nonfatal(
-                            C::request_id(&standardized),
-                            "direct_stream_fault",
-                        );
-                        return direct_runtime_helpers_stream::source_failure_output(
-                            Err(fault),
-                            last_external_http.clone(),
-                            trace,
-                            &hook_registry,
-                        );
-                    }
-                    Err(Ok(source))
-                        if source.source_kind != V3ErrorSourceKind::ProviderFailure
-                            && !routecodex_v3_error::is_v3_recoverable_response_processing_source(&source) =>
-                    {
-                        runtime_timing.finish_external_if_active_nonfatal(
-                            C::request_id(&standardized),
-                            "direct_stream_unrecoverable",
-                        );
-                        return direct_runtime_helpers_stream::source_failure_output(
-                            Ok(source),
-                            last_external_http.clone(),
-                            trace,
-                            &hook_registry,
-                        );
-                    }
-                    Err(Ok(source)) => {
-                        runtime_timing.finish_external_if_active_nonfatal(
-                            C::request_id(&standardized),
-                            "direct_stream_recoverable",
-                        );
-                        run_direct_core_failure_policy!(
-                            settle:
-                            source: source,
-                            status: provider_status,
-                            transport: client_transport,
-                            witness: last_external_http.as_ref(),
-                            dispatched: true,
-                            evidence: None,
-                            check_residence: true,
-                            req_snapshot: provider_request_snapshot,
-                            resp_snapshot: provider_response_snapshot,
-                            observability_status: None::<u16>,
-                            record_timing: false,
-                        );
-                    }
-                };
+                let client_body = run_direct_core_failure_policy!(
+                    @source_or_settle
+                    result: prepared,
+                    status: provider_status,
+                    transport: client_transport,
+                    check_residence: true,
+                    finish_timing_if_active: true,
+                    finish_projection_timing: false,
+                    req_snapshot: provider_request_snapshot,
+                    resp_snapshot: provider_response_snapshot,
+                );
                 let receipt = match &client_body {
                     V3ClientBody::CommittedSse(committed) => {
                         V3AttemptSuccessReceipt::from_sealed_sse_attempt(committed)
