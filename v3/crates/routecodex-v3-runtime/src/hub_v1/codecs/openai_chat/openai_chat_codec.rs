@@ -1,47 +1,18 @@
+use super::codec_table_engine::{
+    ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
+    V3ProtocolCodecStage, V3ProtocolCodecTrace,
+};
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3OpenAiChatCodecStage {
-    ClientInputToHubSemantic,
-    HubSemanticToProviderWire,
-    ProviderRawToHubResponseSemantic,
-    HubResponseSemanticToClientProjection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3OpenAiChatCodecTrace {
-    pub stage: V3OpenAiChatCodecStage,
-    pub entry_protocol: V3HubEntryProtocol,
-    pub provider_protocol: V3HubProviderWireProtocol,
-    pub transport_intent: V3HubTransportIntent,
-}
-
-macro_rules! payload_wrapper {
-    ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq)]
-        pub struct $name {
-            payload: Value,
-            trace: V3OpenAiChatCodecTrace,
-        }
-
-        impl $name {
-            pub fn payload(&self) -> &Value {
-                &self.payload
-            }
-            pub fn trace(&self) -> &V3OpenAiChatCodecTrace {
-                &self.trace
-            }
-        }
-    };
-}
-
-payload_wrapper!(V3OpenAiChatHubRequestSemantic);
-payload_wrapper!(V3OpenAiChatProviderWirePayload);
-payload_wrapper!(V3OpenAiChatHubResponseSemantic);
-payload_wrapper!(V3OpenAiChatClientProjection);
+pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
+pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
+pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
+pub type V3OpenAiChatProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
+pub type V3OpenAiChatHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
+pub type V3OpenAiChatClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3OpenAiChatCodecError {
@@ -88,26 +59,26 @@ pub fn characterize_v3_openai_chat_client_input_to_hub_semantic(
     transport_intent: V3HubTransportIntent,
 ) -> Result<V3OpenAiChatHubRequestSemantic, V3OpenAiChatCodecError> {
     validate_v3_openai_chat_client_input_payload(&payload, entry_protocol)?;
-    Ok(V3OpenAiChatHubRequestSemantic {
+    Ok(V3OpenAiChatHubRequestSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3OpenAiChatCodecStage::ClientInputToHubSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_openai_chat_hub_semantic_to_provider_wire(
     semantic: V3OpenAiChatHubRequestSemantic,
 ) -> Result<V3OpenAiChatProviderWirePayload, V3OpenAiChatCodecError> {
     validate_request(&semantic.payload)?;
-    Ok(V3OpenAiChatProviderWirePayload {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3OpenAiChatProviderWirePayload::new(
+        semantic.payload,
+        trace(
             V3OpenAiChatCodecStage::HubSemanticToProviderWire,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_openai_chat_provider_raw_to_hub_response_semantic(
@@ -120,26 +91,26 @@ pub fn characterize_v3_openai_chat_provider_raw_to_hub_response_semantic(
         provider_protocol,
         transport_intent,
     )?;
-    Ok(V3OpenAiChatHubResponseSemantic {
+    Ok(V3OpenAiChatHubResponseSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3OpenAiChatCodecStage::ProviderRawToHubResponseSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_openai_chat_hub_response_semantic_to_client_projection(
     semantic: V3OpenAiChatHubResponseSemantic,
 ) -> Result<V3OpenAiChatClientProjection, V3OpenAiChatCodecError> {
     validate_response(&semantic.payload, semantic.trace.transport_intent)?;
-    Ok(V3OpenAiChatClientProjection {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3OpenAiChatClientProjection::new(
+        semantic.payload,
+        trace(
             V3OpenAiChatCodecStage::HubResponseSemanticToClientProjection,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 /// Read the canonical Responses tool-item identity used for OpenAI Chat
