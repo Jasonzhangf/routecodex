@@ -573,37 +573,23 @@ fn gemini_error_output_from_projection(
     trace: Vec<&'static str>,
     provider_pool_exhausted: bool,
 ) -> V3GeminiRelayRuntimeOutput {
-    let projected = match projected {
-        Ok(projected) => projected,
-        Err(fault) => {
-            return V3GeminiRelayRuntimeOutput {
-                status: 599,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                client_body: V3GeminiRelayClientBody::Json(Value::Null),
-                node_trace: trace,
-                error_chain: None,
-                observability: None,
-                provider_failure_attempts: Vec::new(),
-                diagnostic_source: Some(*fault.policy_failure),
-                diagnostic_cause: fault.original_source.map(|s| *s),
-                stream_observation: None,
-                provider_snapshots: None,
-            }
-        }
-    };
-    V3GeminiRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: provider_pool_exhausted
+    let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
+        projected,
+        trace,
+        false,
+        provider_pool_exhausted
             .then_some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
-        client_body: V3GeminiRelayClientBody::Json(projected.body),
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+    );
+    V3GeminiRelayRuntimeOutput {
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_body: V3GeminiRelayClientBody::Json(out.body),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability: None,
         provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation: None,
         provider_snapshots: None,
     }

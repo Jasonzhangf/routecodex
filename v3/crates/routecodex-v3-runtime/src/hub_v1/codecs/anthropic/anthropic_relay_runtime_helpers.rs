@@ -433,38 +433,20 @@ fn error_output_from_projection(
     >,
     trace: Vec<&'static str>,
 ) -> V3AnthropicRelayRuntimeOutput {
-    let projected = match projected {
-        Ok(projected) => projected,
-        Err(fault) => {
-            return V3AnthropicRelayRuntimeOutput {
-                status: 599,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                client_response: Value::Null,
-                client_body: V3AnthropicRelayClientBody::Json,
-                node_trace: trace,
-                error_chain: None,
-                observability: None,
-                provider_failure_attempts: Vec::new(),
-                diagnostic_source: Some(*fault.policy_failure),
-                diagnostic_cause: fault.original_source.map(|s| *s),
-                stream_observation: None,
-                provider_snapshots: None,
-            }
-        }
-    };
+    let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
+        projected, trace, false, None,
+    );
     V3AnthropicRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: None,
-        client_response: projected.body,
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_response: out.body,
         client_body: V3AnthropicRelayClientBody::Json,
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability: None,
         provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation: None,
         provider_snapshots: None,
     }

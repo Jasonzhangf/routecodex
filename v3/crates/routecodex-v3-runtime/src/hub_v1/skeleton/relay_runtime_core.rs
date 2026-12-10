@@ -3443,69 +3443,96 @@ where
             // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
             return Ok((output, failure_events));
         };
-        let refill_plan = crate::operation_runner::evaluate_refill_round(
-            refill_state,
-            &crate::operation_runner::V3RefillOpContext {
-                has_tool_calls: round.facts.has_tool_calls,
-                has_source_summary: round.facts.has_source_summary,
-                response_completed: round.response_completed,
-                deliver_immediately: false,
-                refill_used: carrier.request_execution_control.refill_used(),
-                max_consecutive_refills: max_refills,
-                has_finalized_response: true,
-                deadline_active: carrier.request_execution_control.deadline_unix_ms().is_ok(),
-            },
-        );
-        let mut continued = false;
-        if matches!(
-            refill_plan,
-            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
-        ) {
-            if let Ok(next_payload) =
-                super::resp_chat_process_03_governed::build_v3_chat_process_refill_continuation_request(
-                    C::ENTRY_PROTOCOL,
-                    &payload,
-                    &round.finalized_response,
-                )
-            {
-                if carrier
-                    .request_execution_control
-                    .try_admit_refill(max_refills)
-                {
-                    refill_state = crate::operation_runner::apply_refill_transition(
-                        refill_state,
-                        &refill_plan,
-                    );
-                    carrier.request_execution_control.begin_refill_execution();
-                    carrier.accumulated_items.extend(
-                        super::resp_chat_process_03_governed::
-                            collect_v3_chat_process_business_output_items(
-                                &round.finalized_response,
-                            ),
-                    );
-                    super::resp_chat_process_03_governed::
-                        accumulate_v3_chat_process_refill_usage(
-                            &mut carrier.accumulated_usage,
-                            super::responses_relay_runtime::extract_v3_runtime_usage_summary(
-                                &round.finalized_response,
-                            ),
-                        );
-                    (payload, carrier.request_origin_kind) = crate::operation_runner::capture_refill_client_json(
-                        next_payload,
-                        request_id,
-                        carrier.request_execution_control.refill_used(),
-                    )
-                    .map_err(|error| {
-                        (V3RelayCoreError::StaticRegistry(error.to_string()), failure_events.clone())
-                    })?;
-                    continued = true;
-                }
-            }
-        }
+        let continued = try_advance_chat_process_refill_round(
+            C::ENTRY_PROTOCOL,
+            request_id,
+            &mut refill_state,
+            round.facts.has_tool_calls,
+            round.facts.has_source_summary,
+            round.response_completed,
+            max_refills,
+            &carrier.request_execution_control,
+            &mut payload,
+            Some(&round.finalized_response),
+            &mut carrier.accumulated_items,
+            &mut carrier.accumulated_usage,
+            &mut carrier.request_origin_kind,
+        )
+        .map_err(|error| (V3RelayCoreError::StaticRegistry(error), failure_events.clone()))?;
         if !continued {
             return Ok((output, failure_events));
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_advance_chat_process_refill_round(
+    entry_protocol: V3HubEntryProtocol,
+    request_id: &str,
+    refill_state: &mut crate::operation_runner::V3RefillChainState,
+    has_tool_calls: bool,
+    has_source_summary: bool,
+    response_completed: bool,
+    max_refills: u32,
+    control: &crate::nodes::V3RequestExecutionControl,
+    payload: &mut Value,
+    finalized_response: Option<&Value>,
+    accumulated_items: &mut Vec<Value>,
+    accumulated_usage: &mut Option<V3RuntimeUsageSummary>,
+    request_origin_kind: &mut crate::operation_runner::V3RequestOriginKind,
+) -> Result<bool, String> {
+    let refill_plan = crate::operation_runner::evaluate_refill_round(
+        *refill_state,
+        &crate::operation_runner::V3RefillOpContext {
+            has_tool_calls,
+            has_source_summary,
+            response_completed,
+            deliver_immediately: false,
+            refill_used: control.refill_used(),
+            max_consecutive_refills: max_refills,
+            has_finalized_response: finalized_response.is_some(),
+            deadline_active: control.deadline_unix_ms().is_ok(),
+        },
+    );
+    if !matches!(
+        refill_plan,
+        crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
+    ) {
+        return Ok(false);
+    }
+    let Some(finalized) = finalized_response else {
+        return Ok(false);
+    };
+    let Ok(next_payload) =
+        super::resp_chat_process_03_governed::build_v3_chat_process_refill_continuation_request(
+            entry_protocol,
+            payload,
+            finalized,
+        )
+    else {
+        return Ok(false);
+    };
+    if !control.try_admit_refill(max_refills) {
+        return Ok(false);
+    }
+    *refill_state = crate::operation_runner::apply_refill_transition(*refill_state, &refill_plan);
+    control.begin_refill_execution();
+    accumulated_items.extend(
+        super::resp_chat_process_03_governed::collect_v3_chat_process_business_output_items(
+            finalized,
+        ),
+    );
+    super::resp_chat_process_03_governed::accumulate_v3_chat_process_refill_usage(
+        accumulated_usage,
+        super::responses_relay_runtime::extract_v3_runtime_usage_summary(finalized),
+    );
+    (*payload, *request_origin_kind) = crate::operation_runner::capture_refill_client_json(
+        next_payload,
+        request_id,
+        control.refill_used(),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]
