@@ -13,11 +13,9 @@ use futures_util::StreamExt;
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
 #[cfg(test)]
 use routecodex_v3_debug::V3DebugError;
+use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
 #[cfg(test)]
 use routecodex_v3_error::{V3ErrorHandlingCenter, V3_ERROR_CHAIN_NODE_IDS};
-use routecodex_v3_error::{
-    V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope,
-};
 #[cfg(test)]
 use routecodex_v3_provider_responses::V3ProviderAuthHandle;
 use routecodex_v3_provider_responses::{
@@ -288,39 +286,41 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     let mut accumulated_attempts: Option<usize> = None;
     let mut accumulated_trace = Vec::new();
     let mut accumulated_failures = Vec::new();
-    let (mut output, rounds) = super::relay_runtime_core::execute_v3_relay_runtime_with_refill_carrier::<
-        V3ResponsesRelayCodec,
-        _,
-    >(
-        manifest,
-        &input.server_id,
-        input.failure_session_scope.clone(),
-        &input.request_id,
-        "/v1/responses",
-        V3HubExecutionMode::Relay,
-        input.payload.clone(),
-        &transport,
-        provider_health.runtime_health(),
-        Vec::new(),
-        true,
-        None,
-        &mut failure_events,
-        &mut carrier,
-        options,
-        |round_output, _| {
-            if let Some(attempts) = round_output.observability.as_ref().and_then(|o| o.attempts) {
-                accumulated_attempts =
-                    Some(accumulated_attempts.unwrap_or(0).saturating_add(attempts));
-            }
-            accumulated_trace.append(&mut round_output.node_trace);
-            if let Some(obs) = round_output.observability.as_mut() {
-                accumulated_failures.append(&mut obs.provider_failure_events);
-            }
-            accumulated_trace.push("capture_client_json");
-        },
-    )
-    .await
-    .map_err(|(err, _)| map_responses_relay_core_error(err))?;
+    let (mut output, rounds) =
+        super::relay_runtime_core::execute_v3_relay_runtime_with_refill_carrier::<
+            V3ResponsesRelayCodec,
+            _,
+        >(
+            manifest,
+            &input.server_id,
+            input.failure_session_scope.clone(),
+            &input.request_id,
+            "/v1/responses",
+            V3HubExecutionMode::Relay,
+            input.payload.clone(),
+            &transport,
+            provider_health.runtime_health(),
+            Vec::new(),
+            true,
+            None,
+            &mut failure_events,
+            &mut carrier,
+            options,
+            |round_output, _| {
+                if let Some(attempts) = round_output.observability.as_ref().and_then(|o| o.attempts)
+                {
+                    accumulated_attempts =
+                        Some(accumulated_attempts.unwrap_or(0).saturating_add(attempts));
+                }
+                accumulated_trace.append(&mut round_output.node_trace);
+                if let Some(obs) = round_output.observability.as_mut() {
+                    accumulated_failures.append(&mut obs.provider_failure_events);
+                }
+                accumulated_trace.push("capture_client_json");
+            },
+        )
+        .await
+        .map_err(|(err, _)| map_responses_relay_core_error(err))?;
 
     if let Some(attempts) = output.observability.as_ref().and_then(|o| o.attempts) {
         accumulated_attempts = Some(accumulated_attempts.unwrap_or(0).saturating_add(attempts));

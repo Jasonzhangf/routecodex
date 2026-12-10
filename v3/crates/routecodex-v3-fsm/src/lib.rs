@@ -38,7 +38,10 @@ impl<O> TableFsmEnabledOp<O> {
 }
 
 /// Evaluate a declarative ordered list of `(disallow_predicate, reason)` guards.
-pub fn eval_deny_guards<C>(ctx: &C, guards: &[(fn(&C) -> bool, &'static str)]) -> Result<(), String> {
+pub fn eval_deny_guards<C>(
+    ctx: &C,
+    guards: &[(fn(&C) -> bool, &'static str)],
+) -> Result<(), String> {
     for &(deny_if, reason) in guards {
         if deny_if(ctx) {
             return Err(reason.to_string());
@@ -104,8 +107,12 @@ pub struct TableFsmDriver<S: 'static, O: 'static, C: 'static, P: 'static> {
     trace_label: Option<fn(O) -> Option<&'static str>>,
 }
 
-impl<S: Copy + Debug + 'static, O: Copy + PartialEq + Debug + 'static, C: Clone + Debug + 'static, P: 'static>
-    Debug for TableFsmDriver<S, O, C, P>
+impl<
+        S: Copy + Debug + 'static,
+        O: Copy + PartialEq + Debug + 'static,
+        C: Clone + Debug + 'static,
+        P: 'static,
+    > Debug for TableFsmDriver<S, O, C, P>
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TableFsmDriver")

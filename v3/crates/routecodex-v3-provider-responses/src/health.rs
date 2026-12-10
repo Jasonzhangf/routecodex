@@ -2225,8 +2225,9 @@ impl V3ProviderHealthStore {
             has_model_id: model_id.is_some(),
             duration_ms: None,
         };
-        let Ok(V3CooldownTransitionPlan::ReleaseCooldown { kind: target_kind, .. }) =
-            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
+        let Ok(V3CooldownTransitionPlan::ReleaseCooldown {
+            kind: target_kind, ..
+        }) = evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
         else {
             return Ok(false);
         };

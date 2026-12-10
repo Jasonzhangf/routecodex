@@ -624,11 +624,9 @@ impl V3ActiveKeySelectionState {
             on_failure: selection.on_failure,
             failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
         };
-        let Ok(plan) = evaluate_active_key_transition(
-            state,
-            V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            &ctx,
-        ) else {
+        let Ok(plan) =
+            evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordDeliveryFailure, &ctx)
+        else {
             return Ok(feedback);
         };
         episode.completed_send = episode.sends;
@@ -719,29 +717,29 @@ impl V3ActiveKeySelectionState {
             on_failure: pool.policy.on_failure,
             ..V3ActiveKeyOpContext::default()
         };
-        let changed = match evaluate_active_key_transition(state, V3ActiveKeyMemberOp::Release, &ctx)
-        {
-            Ok(V3ActiveKeyTransitionPlan::ReleaseToTail {
-                increment_generation,
-                reset_failures,
-            }) => {
-                let removed = pool.held.remove(identity);
-                if removed {
-                    if increment_generation {
-                        *pool
-                            .transitions
-                            .get_mut(identity)
-                            .expect("known transition") += 1;
+        let changed =
+            match evaluate_active_key_transition(state, V3ActiveKeyMemberOp::Release, &ctx) {
+                Ok(V3ActiveKeyTransitionPlan::ReleaseToTail {
+                    increment_generation,
+                    reset_failures,
+                }) => {
+                    let removed = pool.held.remove(identity);
+                    if removed {
+                        if increment_generation {
+                            *pool
+                                .transitions
+                                .get_mut(identity)
+                                .expect("known transition") += 1;
+                        }
+                        if reset_failures {
+                            pool.failures.insert(identity.clone(), 0);
+                        }
+                        move_to_tail(pool, identity);
                     }
-                    if reset_failures {
-                        pool.failures.insert(identity.clone(), 0);
-                    }
-                    move_to_tail(pool, identity);
+                    removed
                 }
-                removed
-            }
-            _ => false,
-        };
+                _ => false,
+            };
         drop(store);
         // Retry persistence even for an idempotent release after a prior I/O error.
         self.persist()?;

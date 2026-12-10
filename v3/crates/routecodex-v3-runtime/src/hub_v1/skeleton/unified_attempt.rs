@@ -299,11 +299,13 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
         )
         .await
         .unwrap_or_else(|_elapsed| {
-            Err(routecodex_v3_provider_responses::V3ProviderError::Transport {
-                request_id: request_id.to_string(),
-                provider_id: selected.candidate.provider_id.clone(),
-                reason: timeout_reason.to_string(),
-            })
+            Err(
+                routecodex_v3_provider_responses::V3ProviderError::Transport {
+                    request_id: request_id.to_string(),
+                    provider_id: selected.candidate.provider_id.clone(),
+                    reason: timeout_reason.to_string(),
+                },
+            )
         });
         if !account_rotation::observe_dispatch_result(
             &mut transport_result,
@@ -542,7 +544,8 @@ pub(crate) fn settle_transport_result_witness(
             })
         }
         Err(error) => {
-            if let Some(witness) = crate::hub_v1::external_http_witness_from_provider_error(&error) {
+            if let Some(witness) = crate::hub_v1::external_http_witness_from_provider_error(&error)
+            {
                 *last_external_http = Some(witness);
             }
             let evidence =

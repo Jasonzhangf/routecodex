@@ -76,7 +76,8 @@ pub fn build_v3_provider_failure_action_from_v3_error_02(
         .and_then(|error| error.provider_http_status())
         == Some(403);
     let is_irrecoverable_code = is_irrecoverable_provider_failure_code(&classified.source.code);
-    let is_irrecoverable = !is_http_403 && (matches!(status, Some(401..=403)) || is_irrecoverable_code);
+    let is_irrecoverable =
+        !is_http_403 && (matches!(status, Some(401..=403)) || is_irrecoverable_code);
 
     // Pure 2-level lookup table: (source_kind, is_irrecoverable, global_status_policy).
     match (

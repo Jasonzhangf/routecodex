@@ -134,7 +134,9 @@ const COOLDOWN_FSM: TableFsmSpec<
                 (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(ms))
                     if ms == 0 || ms > V3_COOLDOWN_MANUAL_MAX_MS =>
                 {
-                    Err(format!("duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"))
+                    Err(format!(
+                        "duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"
+                    ))
                 }
                 (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), _) => Ok(()),
             },
@@ -299,17 +301,15 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
                 updates_history: true,
             }
         }
-        (super::V3ProviderRecoveryKind::RecoverableCounted, Some(rule), _) => {
-            V3HealthFailureRule {
-                is_http_403: false,
-                is_http_429: false,
-                failure_threshold: rule.failure_threshold,
-                cooldown_duration_ms: rule.cooldown_ms.max(1),
-                score_delta_milli: action_score_delta_milli,
-                streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
-                updates_history: true,
-            }
-        }
+        (super::V3ProviderRecoveryKind::RecoverableCounted, Some(rule), _) => V3HealthFailureRule {
+            is_http_403: false,
+            is_http_429: false,
+            failure_threshold: rule.failure_threshold,
+            cooldown_duration_ms: rule.cooldown_ms.max(1),
+            score_delta_milli: action_score_delta_milli,
+            streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
+            updates_history: true,
+        },
         (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(429)) => {
             V3HealthFailureRule {
                 is_http_403: false,
@@ -370,12 +370,8 @@ mod tests {
             duration_ms: None,
         };
         let state = V3CooldownLifecycleState::SessionCooldown;
-        assert!(
-            evaluate_cooldown_transition(state, V3CooldownOp::EnableNextTrial, &ctx).is_err()
-        );
-        assert!(
-            evaluate_cooldown_transition(state, V3CooldownOp::PaidDiagnostic, &ctx).is_err()
-        );
+        assert!(evaluate_cooldown_transition(state, V3CooldownOp::EnableNextTrial, &ctx).is_err());
+        assert!(evaluate_cooldown_transition(state, V3CooldownOp::PaidDiagnostic, &ctx).is_err());
         let release = evaluate_cooldown_transition(state, V3CooldownOp::Release, &ctx)
             .expect("session cooldown must allow release");
         assert_eq!(

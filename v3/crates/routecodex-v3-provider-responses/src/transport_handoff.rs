@@ -129,57 +129,67 @@ const TRANSPORT_ATTEMPT_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
     rules: &[
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3ProviderTransportAttemptState::Connecting,
-            guard: |c, _| require_transport_edge(c, V3ProviderTransportAttemptState::Connecting, &[]),
+            guard: |c, _| {
+                require_transport_edge(c, V3ProviderTransportAttemptState::Connecting, &[])
+            },
             plan: |_, _| V3ProviderTransportAttemptState::Connecting,
         },
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3ProviderTransportAttemptState::Streaming,
-            guard: |c, _| require_transport_edge(
-                c,
-                V3ProviderTransportAttemptState::Streaming,
-                &[
-                    V3ProviderTransportAttemptState::Connecting,
-                    V3ProviderTransportAttemptState::Detached,
-                ],
-            ),
+            guard: |c, _| {
+                require_transport_edge(
+                    c,
+                    V3ProviderTransportAttemptState::Streaming,
+                    &[
+                        V3ProviderTransportAttemptState::Connecting,
+                        V3ProviderTransportAttemptState::Detached,
+                    ],
+                )
+            },
             plan: |_, _| V3ProviderTransportAttemptState::Streaming,
         },
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3ProviderTransportAttemptState::Detached,
-            guard: |c, _| require_transport_edge(
-                c,
-                V3ProviderTransportAttemptState::Detached,
-                &[
-                    V3ProviderTransportAttemptState::Connecting,
-                    V3ProviderTransportAttemptState::Streaming,
-                ],
-            ),
+            guard: |c, _| {
+                require_transport_edge(
+                    c,
+                    V3ProviderTransportAttemptState::Detached,
+                    &[
+                        V3ProviderTransportAttemptState::Connecting,
+                        V3ProviderTransportAttemptState::Streaming,
+                    ],
+                )
+            },
             plan: |_, _| V3ProviderTransportAttemptState::Detached,
         },
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3ProviderTransportAttemptState::Terminal,
-            guard: |c, _| require_transport_edge(
-                c,
-                V3ProviderTransportAttemptState::Terminal,
-                &[
-                    V3ProviderTransportAttemptState::Connecting,
-                    V3ProviderTransportAttemptState::Streaming,
-                    V3ProviderTransportAttemptState::Detached,
-                ],
-            ),
+            guard: |c, _| {
+                require_transport_edge(
+                    c,
+                    V3ProviderTransportAttemptState::Terminal,
+                    &[
+                        V3ProviderTransportAttemptState::Connecting,
+                        V3ProviderTransportAttemptState::Streaming,
+                        V3ProviderTransportAttemptState::Detached,
+                    ],
+                )
+            },
             plan: |_, _| V3ProviderTransportAttemptState::Terminal,
         },
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3ProviderTransportAttemptState::Failed,
-            guard: |c, _| require_transport_edge(
-                c,
-                V3ProviderTransportAttemptState::Failed,
-                &[
-                    V3ProviderTransportAttemptState::Connecting,
-                    V3ProviderTransportAttemptState::Streaming,
-                    V3ProviderTransportAttemptState::Detached,
-                ],
-            ),
+            guard: |c, _| {
+                require_transport_edge(
+                    c,
+                    V3ProviderTransportAttemptState::Failed,
+                    &[
+                        V3ProviderTransportAttemptState::Connecting,
+                        V3ProviderTransportAttemptState::Streaming,
+                        V3ProviderTransportAttemptState::Detached,
+                    ],
+                )
+            },
             plan: |_, _| V3ProviderTransportAttemptState::Failed,
         },
     ],

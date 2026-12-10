@@ -38,7 +38,9 @@ pub enum V3UpstreamSseStreamPhase {
     #[default]
     AwaitingStart,
     Streaming,
-    Terminal { kind: V3UpstreamSseTerminalKind },
+    Terminal {
+        kind: V3UpstreamSseTerminalKind,
+    },
 }
 
 impl V3UpstreamSseStreamPhase {
@@ -74,12 +76,8 @@ pub struct V3UpstreamSseOpContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3UpstreamSseTransitionPlan {
     EnterStreaming,
-    StayInPhase {
-        phase: V3UpstreamSseStreamPhase,
-    },
-    ReachTerminal {
-        kind: V3UpstreamSseTerminalKind,
-    },
+    StayInPhase { phase: V3UpstreamSseStreamPhase },
+    ReachTerminal { kind: V3UpstreamSseTerminalKind },
 }
 
 /// Canonical OpenAI Chat `finish_reason` normalization and terminal mapping.
@@ -145,7 +143,10 @@ const UPSTREAM_SSE_FSM: TableFsmSpec<
                 reject_anthropic_post_terminal(p, c)?;
                 if matches!(
                     (c.protocol, p),
-                    (V3UpstreamSseProtocol::Anthropic, V3UpstreamSseStreamPhase::AwaitingStart)
+                    (
+                        V3UpstreamSseProtocol::Anthropic,
+                        V3UpstreamSseStreamPhase::AwaitingStart
+                    )
                 ) {
                     Err("Anthropic stream requires message_start before deltas".into())
                 } else {
@@ -153,7 +154,9 @@ const UPSTREAM_SSE_FSM: TableFsmSpec<
                 }
             },
             plan: |p, _| match p {
-                V3UpstreamSseStreamPhase::AwaitingStart => V3UpstreamSseTransitionPlan::EnterStreaming,
+                V3UpstreamSseStreamPhase::AwaitingStart => {
+                    V3UpstreamSseTransitionPlan::EnterStreaming
+                }
                 other => V3UpstreamSseTransitionPlan::StayInPhase { phase: other },
             },
         },
