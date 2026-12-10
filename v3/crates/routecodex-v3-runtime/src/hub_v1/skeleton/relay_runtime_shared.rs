@@ -455,35 +455,33 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
     result.event.failed_attempt_evidence = failure.failed_attempt_evidence.clone();
     provider_failure_events
         .push(build_v3_runtime_provider_failure_observation_from_policy_event(&result.event));
-    if let (Some(active_keys), Some(episode)) = (active_keys, episode) {
-        use routecodex_v3_error::{classify_v3_active_key_failure, V3ActiveKeyFailureClass};
-        let class = classify_v3_active_key_failure(
-            terminal_source
-                .as_ref()
-                .unwrap_or(&result.event.diagnostic_source),
+    if active_keys.is_some() && episode.is_some() {
+        let source = terminal_source
+            .as_ref()
+            .unwrap_or(&result.event.diagnostic_source);
+        match crate::provider_failure_runtime_policy::settle_v3_active_key_failure_delivery(
+            &selected,
+            source,
             dispatched,
-        );
-        if class == V3ActiveKeyFailureClass::Neutral {
-            episode.cancel();
-            if failure.terminal_projection.is_some() {
-                return Ok(Some(failure));
+            active_keys,
+            episode,
+        )
+        .map_err(|(_stage, error)| error)?
+        {
+            crate::provider_failure_runtime_policy::V3ActiveKeyDeliverySettlement::NeutralCancelled => {
+                if failure.terminal_projection.is_some() {
+                    return Ok(Some(failure));
+                }
             }
-        } else {
-            let feedback = active_keys
-                .record_delivery_failure(episode)
-                .map_err(|error| error.to_string())?;
-            if let Some(diagnostic) =
-                crate::provider_failure_runtime_policy::active_key_durability_diagnostic(
-                    &selected,
-                    feedback.durability_error.clone(),
-                )
-            {
-                provider_failure_events.push(diagnostic);
+            crate::provider_failure_runtime_policy::V3ActiveKeyDeliverySettlement::Recorded {
+                durability_diagnostic,
+            } => {
+                if let Some(diagnostic) = durability_diagnostic {
+                    provider_failure_events.push(diagnostic);
+                }
+                result.retry_selected = None;
             }
-            active_keys
-                .close_failure(episode)
-                .map_err(|error| error.to_string())?;
-            result.retry_selected = None;
+            crate::provider_failure_runtime_policy::V3ActiveKeyDeliverySettlement::NoEpisode => {}
         }
     }
     let directive = crate::operation_runner::resolve_request_error_step(
