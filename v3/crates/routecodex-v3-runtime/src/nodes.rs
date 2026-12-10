@@ -100,31 +100,6 @@ pub fn build_v3_server_03_http_request_raw_with_purpose(
     )
 }
 
-pub fn build_v3_server_03_http_request_raw_with_purpose_and_port(
-    server_id: String,
-    failure_session_scope: V3ProviderFailureSessionScope,
-    request_id: String,
-    execution_id: String,
-    method: String,
-    path: String,
-    request_purpose: V3RequestPurpose,
-    port: Option<u16>,
-    body: Value,
-) -> V3Server03HttpRequestRaw {
-    build_v3_server_03_http_request_raw_with_purpose_and_scope(
-        server_id,
-        failure_session_scope,
-        request_id,
-        execution_id,
-        method,
-        path,
-        request_purpose,
-        port,
-        None,
-        body,
-    )
-}
-
 pub fn build_v3_server_03_http_request_raw_with_purpose_and_scope(
     server_id: String,
     failure_session_scope: V3ProviderFailureSessionScope,

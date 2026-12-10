@@ -1057,20 +1057,24 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     /// 响应；并把本次执行的 Chat Process 事实与治理后 canonical payload 写入
     /// `refill.round`，供共享续杯策略使用。
     fn project_json_response(
-        request_id: &str,
-        session_id: &str,
-        provider_value: Value,
-        provider_wire_protocol: V3HubProviderWireProtocol,
-        chat_request: &Value,
-        transport_intent: V3HubTransportIntent,
-        trace: &mut Vec<&'static str>,
-        compatibility_profile: Option<&str>,
-        retain_response_cipher: bool,
-        tool_thinking_enabled: bool,
-        expected_model_id: &str,
-        namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
-        refill: &mut V3RelayRefillCarrier,
-    ) -> Result<Value, V3RelayCoreError>;
+        _request_id: &str,
+        _session_id: &str,
+        _provider_value: Value,
+        _provider_wire_protocol: V3HubProviderWireProtocol,
+        _chat_request: &Value,
+        _transport_intent: V3HubTransportIntent,
+        _trace: &mut Vec<&'static str>,
+        _compatibility_profile: Option<&str>,
+        _retain_response_cipher: bool,
+        _tool_thinking_enabled: bool,
+        _expected_model_id: &str,
+        _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
+        _refill: &mut V3RelayRefillCarrier,
+    ) -> Result<Value, V3RelayCoreError> {
+        Err(V3RelayCoreError::Target(
+            "project_json_response is not enabled for this codec".to_string(),
+        ))
+    }
     /// 构建 SSE provider outcome。
     fn build_sse_outcome(
         provider_health: &V3ProviderFailureRuntimeHealth,
@@ -1084,33 +1088,41 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     /// SSE 流投影（协议特定 unfold 状态机；wire protocol 由骨架传入）。
     /// `retain_response_cipher`：同上，请求侧路由决策产物，响应侧 Resp03 消费。
     fn project_sse(
-        request_id: &str,
-        provider: V3ProviderSseStream,
-        provider_wire_protocol: V3HubProviderWireProtocol,
-        compatibility_profile: Option<String>,
-        retain_response_cipher: bool,
-        tool_thinking_enabled: bool,
-        stream_observation: V3RuntimeStreamObservation,
-        client_include_usage: bool,
-        outcome: Self::SseOutcome,
-    ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError>;
+        _request_id: &str,
+        _provider: V3ProviderSseStream,
+        _provider_wire_protocol: V3HubProviderWireProtocol,
+        _compatibility_profile: Option<String>,
+        _retain_response_cipher: bool,
+        _tool_thinking_enabled: bool,
+        _stream_observation: V3RuntimeStreamObservation,
+        _client_include_usage: bool,
+        _outcome: Self::SseOutcome,
+    ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError> {
+        Err(V3RelayCoreError::Target(
+            "project_sse is not enabled for this codec".to_string(),
+        ))
+    }
     /// 组装 JSON 成功输出（observability 由骨架统一构建，codec 只负责写入
     /// 自身 Output 结构；控制语义只走 typed observability，不进 payload）。
     fn assemble_json_output(
-        client_response: Value,
-        trace: Vec<&'static str>,
-        observability: V3RuntimeObservability,
-        provider_snapshots: V3RelayProviderSnapshots,
-    ) -> Self::Output;
+        _client_response: Value,
+        _trace: Vec<&'static str>,
+        _observability: V3RuntimeObservability,
+        _provider_snapshots: V3RelayProviderSnapshots,
+    ) -> Self::Output {
+        unreachable!("assemble_json_output is not enabled for this codec")
+    }
     /// 组装 SSE 成功输出（stream_observation 供 server 在流收口后打印
     /// usage/终态；观测只读，不改写业务字节）。
     fn assemble_sse_output(
-        sse: V3RelayCommittedSseStream,
-        trace: Vec<&'static str>,
-        observability: V3RuntimeObservability,
-        stream_observation: V3RuntimeStreamObservation,
-        provider_snapshots: V3RelayProviderSnapshots,
-    ) -> Self::Output;
+        _sse: V3RelayCommittedSseStream,
+        _trace: Vec<&'static str>,
+        _observability: V3RuntimeObservability,
+        _stream_observation: V3RuntimeStreamObservation,
+        _provider_snapshots: V3RelayProviderSnapshots,
+    ) -> Self::Output {
+        unreachable!("assemble_sse_output is not enabled for this codec")
+    }
     /// 组装 provider failure 输出（terminal Error06）。
     fn assemble_failure_output(
         failure: V3RelayProviderFailure,

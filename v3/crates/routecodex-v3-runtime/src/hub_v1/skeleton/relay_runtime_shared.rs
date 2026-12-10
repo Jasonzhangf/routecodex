@@ -408,10 +408,8 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         terminal_source
             .clone()
             .or_else(|| failure.attempt_source.clone())
-    } else if response_processing_code.is_some() {
-        failure.attempt_source.clone()
     } else {
-        None
+        failure.attempt_source.clone()
     };
     let mut result = match crate::provider_failure_runtime_policy::run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
         context,
@@ -984,65 +982,44 @@ pub fn provider_runtime_failure(
     provider_id: &str,
 ) -> V3RelayProviderFailure {
     if let V3ProviderError::InternalTransport { lane, .. } = &error {
-        let source_stage = match lane {
+        let (source_stage, status) = match lane {
             routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Request => {
-                "V3ProviderReqOutbound09TransportRequest"
+                ("V3ProviderReqOutbound09TransportRequest", 598)
             }
             routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response => {
-                "V3ProviderRespInbound01Raw"
+                ("V3ProviderRespInbound01Raw", 599)
             }
         };
         let fallback_message = error.to_string();
         let source = crate::hooks::build_v3_provider_error_source(source_stage, error);
-        return match source.and_then(|source| {
-            crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-                source,
-                V3ErrorActionScope::None,
-                0,
+        let (message, attempt_source, error_operator_fault, terminal_disposition) = match source {
+            Ok(source) => (source.message.clone(), Some(source), None, None),
+            Err(fault) => (
+                fallback_message,
                 None,
-            )
-        }) {
-            Ok(projected) => V3RelayProviderFailure {
-                status: projected.status,
-                // Internal transport handoff failure: no upstream HTTP response exists.
-                provider_status: None,
-                provider_body_read_failure: None,
-                client_response: json!({
-                    "error": {
-                        "code": "provider_internal_transport_error",
-                        "message": projected.error_detail
-                    }
-                }),
-                source_stage,
-                attempt_source: None,
-                terminal_projection: Some(projected),
-                terminal_disposition: None,
-                error_operator_fault: None,
-                failed_attempt_evidence: None,
-                error_type_fn: extract_error_code_style,
-                error_message_fn: extract_message_code_style,
-            },
-            Err(fault) => V3RelayProviderFailure {
-                status: 599,
-                provider_status: None,
-                provider_body_read_failure: None,
-                client_response: json!({
-                    "error": {
-                        "code": "provider_internal_transport_error",
-                        "message": fallback_message
-                    }
-                }),
-                source_stage,
-                attempt_source: None,
-                terminal_projection: None,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                error_operator_fault: Some(fault),
-                failed_attempt_evidence: None,
-                error_type_fn: extract_error_code_style,
-                error_message_fn: extract_message_code_style,
-            },
+                Some(fault),
+                Some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
+            ),
+        };
+        return V3RelayProviderFailure {
+            status,
+            provider_status: None,
+            provider_body_read_failure: None,
+            client_response: json!({
+                "error": {
+                    "code": "provider_internal_transport_error",
+                    "message": message,
+                    "provider_id": provider_id,
+                }
+            }),
+            source_stage,
+            attempt_source,
+            terminal_projection: None,
+            terminal_disposition,
+            error_operator_fault,
+            failed_attempt_evidence: None,
+            error_type_fn: extract_error_code_style,
+            error_message_fn: extract_message_code_style,
         };
     }
     let error_code = match &error {

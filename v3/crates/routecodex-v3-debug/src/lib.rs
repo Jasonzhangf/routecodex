@@ -332,14 +332,6 @@ impl V3DebugRuntime {
         })
     }
 
-    pub fn next_request_id(&self, server_id: &str) -> String {
-        format!(
-            "{}-req-{}",
-            server_id,
-            self.sequence.fetch_add(1, Ordering::SeqCst)
-        )
-    }
-
     pub fn next_execution_id(&self, server_id: &str) -> String {
         format!(
             "{}-exec-{}",

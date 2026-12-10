@@ -1022,15 +1022,6 @@ pub fn build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy
 /// 不再据此 retry_same，SSE/transport failure 统一计入 provider health 并切换候选。
 ///
 /// - SSE 流内阶段：ProviderFailure 一律视为瞬态（HTTP 2xx 后响应体/流内失败，
-///   含裸 error 事件、response.failed/incomplete、空包、首事件超时、
-///   malformed SSE、body 读取错误等）。
-/// - transport 阶段：仅挂起（响应头等待超时，code=`provider_response_header_timeout`）
-///   视为瞬态；其余 transport 错误（连接失败等）保持计 health 的原策略。
-pub fn is_v3_retryable_transient_source(source: &V3Error01SourceRaised) -> bool {
-    let _ = source;
-    false
-}
-
 /// Returns whether provider request/response processing carries an exact
 /// registered internal code that may recover by excluding the failed attempt
 /// and reselecting a later eligible candidate. The diagnostic reason string is
@@ -1519,52 +1510,6 @@ pub const fn v3_http_boundary_error_spec(
     (source_kind, "V3Server03HttpRequestRaw", code)
 }
 
-fn project_v3_server_boundary_error(
-    source_kind: V3ErrorSourceKind,
-    source_stage: &'static str,
-    code: impl Into<String>,
-    detail: impl Into<String>,
-    status: u16,
-) -> V3Error06ClientProjected {
-    let source = build_v3_error_01_source_raised(source_kind, source_stage, code, detail);
-    V3ErrorHandlingCenter::handle(V3ErrorHandlingCenterInput {
-        source,
-        action_scope: V3ErrorActionScope::None,
-        candidates_remaining: 0,
-        source_status: Some(status),
-    })
-}
-
-pub fn project_v3_server_invalid_request(
-    source_stage: &'static str,
-    code: impl Into<String>,
-    detail: impl Into<String>,
-    status: u16,
-) -> V3Error06ClientProjected {
-    project_v3_server_boundary_error(
-        V3ErrorSourceKind::InvalidRequest,
-        source_stage,
-        code,
-        detail,
-        status,
-    )
-}
-
-pub fn project_v3_server_runtime_failure(
-    source_stage: &'static str,
-    code: impl Into<String>,
-    detail: impl Into<String>,
-    status: u16,
-) -> V3Error06ClientProjected {
-    project_v3_server_boundary_error(
-        V3ErrorSourceKind::RuntimeFailure,
-        source_stage,
-        code,
-        detail,
-        status,
-    )
-}
-
 pub fn v3_server_websocket_error_spec(
     code: &'static str,
 ) -> (V3ErrorSourceKind, &'static str, u16) {
@@ -1614,10 +1559,6 @@ pub fn raise_v3_sse_client_disconnect() -> V3Error01SourceRaised {
         "client_disconnect",
         "client disconnected before provider SSE stream completed",
     )
-}
-
-pub fn is_v3_client_disconnect_source(source: &V3Error01SourceRaised) -> bool {
-    matches!(source.source_kind, V3ErrorSourceKind::ClientDisconnect)
 }
 
 /// A provider becoming unavailable after the client SSE response has been
