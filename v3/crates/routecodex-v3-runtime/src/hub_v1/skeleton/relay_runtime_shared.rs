@@ -1542,6 +1542,53 @@ pub(crate) fn relay_request_execution_control(
     }
 }
 
+pub(crate) trait V3RelaySseOutcome {
+    fn from_parts(
+        provider_health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        failure_session_scope: &routecodex_v3_error::V3ProviderFailureSessionScope,
+        provider_id: String,
+        interface_id: String,
+        auth_alias: String,
+        model_id: String,
+        recorded: bool,
+    ) -> Self;
+}
+
+impl V3RelaySseOutcome for () {
+    fn from_parts(
+        _: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        _: &routecodex_v3_error::V3ProviderFailureSessionScope,
+        _: String,
+        _: String,
+        _: String,
+        _: String,
+        _: bool,
+    ) -> Self {
+    }
+}
+
+impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
+    fn from_parts(
+        provider_health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        failure_session_scope: &routecodex_v3_error::V3ProviderFailureSessionScope,
+        provider_id: String,
+        interface_id: String,
+        auth_alias: String,
+        model_id: String,
+        recorded: bool,
+    ) -> Self {
+        Self::from_parts(
+            provider_health,
+            failure_session_scope,
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            recorded,
+        )
+    }
+}
+
 pub(crate) struct V3RelaySseProviderOutcome {
     pub(crate) response_control: V3RuntimeStreamObservation,
     pub(crate) provider_health: crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,

@@ -948,26 +948,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         })
     }
 
-    fn build_sse_outcome(
-        provider_health: &V3ProviderFailureRuntimeHealth,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: String,
-        interface_id: String,
-        auth_alias: String,
-        model_id: String,
-        recorded: bool,
-    ) -> super::relay_runtime_shared::V3RelaySseProviderOutcome {
-        super::relay_runtime_shared::V3RelaySseProviderOutcome::from_parts(
-            provider_health,
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            recorded,
-        )
-    }
-
     fn project_sse(
         request_id: &str,
         provider: V3ProviderSseStream,
