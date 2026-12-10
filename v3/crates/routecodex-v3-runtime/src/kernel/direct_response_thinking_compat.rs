@@ -7,6 +7,48 @@ use super::{
 };
 
 use futures_util::StreamExt;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThinkingTagConsumerPhase {
+    Buffering,
+    Emitted,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThinkingTagConsumerOp {
+    EmitBuffered,
+    Finish,
+}
+
+const THINKING_TAG_CONSUMER_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    ThinkingTagConsumerPhase,
+    ThinkingTagConsumerOp,
+    (),
+    ThinkingTagConsumerPhase,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |p| p == ThinkingTagConsumerPhase::Done,
+    terminal_reason: "thinking-tag consumer already finished",
+    rules: &[
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: ThinkingTagConsumerOp::EmitBuffered,
+            guard: |p, _| {
+                if p == ThinkingTagConsumerPhase::Buffering {
+                    Ok(())
+                } else {
+                    Err("buffered frames already emitted".into())
+                }
+            },
+            plan: |_, _| ThinkingTagConsumerPhase::Emitted,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: ThinkingTagConsumerOp::Finish,
+            guard: |_, _| Ok(()),
+            plan: |_, _| ThinkingTagConsumerPhase::Done,
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
     source: V3ProviderAttemptSseStream,
 ) -> V3ProviderAttemptSseStream {
@@ -14,8 +56,15 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
         source: V3ProviderAttemptSseStream,
         detector: SseIncrementalDecoder,
         buffered_frames: Vec<SseTransportIn03ValidatedFrameStream>,
-        emitted: bool,
-        done: bool,
+        phase: ThinkingTagConsumerPhase,
+    }
+
+    impl V3DirectResponsesThinkingTagConsumerState {
+        fn advance(&mut self, op: ThinkingTagConsumerOp) {
+            if let Ok(next) = THINKING_TAG_CONSUMER_FSM.evaluate(self.phase, op, &()) {
+                self.phase = THINKING_TAG_CONSUMER_FSM.apply(self.phase, &next);
+            }
+        }
     }
 
     V3ProviderAttemptSseStream::new(Box::pin(stream::unfold(
@@ -23,16 +72,17 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
             source,
             detector: SseIncrementalDecoder::new(SseTransportLimits::default()),
             buffered_frames: Vec::new(),
-            emitted: false,
-            done: false,
+            phase: ThinkingTagConsumerPhase::Buffering,
         },
         |mut state| async move {
             loop {
-                if state.done {
+                if state.phase == ThinkingTagConsumerPhase::Done {
                     return None;
                 }
                 match state.source.next().await {
-                    Some(Ok(chunk)) if state.emitted => return Some((Ok(chunk), state)),
+                    Some(Ok(chunk)) if state.phase == ThinkingTagConsumerPhase::Emitted => {
+                        return Some((Ok(chunk), state))
+                    }
                     Some(Ok(chunk)) => {
                         let frames = match state
                             .detector
@@ -40,7 +90,7 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                         {
                             Ok(frames) => frames,
                             Err(error) => {
-                                state.done = true;
+                                state.advance(ThinkingTagConsumerOp::Finish);
                                 return Some((
                                     Err(runtime_source(
                                         "V3DirectResp14ProviderProjectionPrepared",
@@ -64,7 +114,7 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                                 })
                         });
                         if terminal {
-                            state.emitted = true;
+                            state.advance(ThinkingTagConsumerOp::EmitBuffered);
                             let buffered_frames = std::mem::take(&mut state.buffered_frames);
                             let result =
                                 rewrite_v3_direct_thinking_tag_sse_frames(&buffered_frames)
@@ -78,11 +128,11 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                         }
                     }
                     Some(Err(error)) => {
-                        state.done = true;
+                        state.advance(ThinkingTagConsumerOp::Finish);
                         return Some((Err(error), state));
                     }
                     None => {
-                        state.done = true;
+                        state.advance(ThinkingTagConsumerOp::Finish);
                         let decoder = std::mem::replace(
                             &mut state.detector,
                             SseIncrementalDecoder::new(SseTransportLimits::default()),
