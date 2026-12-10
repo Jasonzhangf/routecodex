@@ -1,9 +1,8 @@
-use super::common::V3ChatProcessRefillDisposition;
 use super::*;
 use crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault;
 use routecodex_v3_error::V3Error01SourceRaised;
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub type V3ResponsesRelayClientStream = crate::nodes::V3CommittedClientSseStream;
@@ -42,40 +41,6 @@ pub struct V3ResponsesRelayRuntimeOutput {
     pub protocol_direct_handoff: Option<V3ResponsesProtocolDirectHandoff>,
     /// Request-local execution custody retained for Server flight-record closeout.
     pub request_execution_control: Option<crate::nodes::V3RequestExecutionControl>,
-}
-
-/// Internal per-execution signal used by the bounded refill loop. It carries
-/// only the Chat Process disposition; it is never projected into a business
-/// payload or copied into a client response.
-#[derive(Clone, Default)]
-pub(crate) struct V3ResponsesRelayRefillSignal {
-    value: Arc<AtomicU8>,
-}
-
-impl V3ResponsesRelayRefillSignal {
-    const NONE: u8 = 0;
-    const DELIVER: u8 = 1;
-    const REQUEST_REFILL: u8 = 2;
-
-    pub(crate) fn clear(&self) {
-        self.value.store(Self::NONE, Ordering::Release);
-    }
-
-    pub(crate) fn set(&self, disposition: V3ChatProcessRefillDisposition) {
-        let value = match disposition {
-            V3ChatProcessRefillDisposition::Deliver => Self::DELIVER,
-            V3ChatProcessRefillDisposition::RequestRefill => Self::REQUEST_REFILL,
-        };
-        self.value.store(value, Ordering::Release);
-    }
-
-    pub(crate) fn take(&self) -> Option<V3ChatProcessRefillDisposition> {
-        match self.value.swap(Self::NONE, Ordering::AcqRel) {
-            Self::DELIVER => Some(V3ChatProcessRefillDisposition::Deliver),
-            Self::REQUEST_REFILL => Some(V3ChatProcessRefillDisposition::RequestRefill),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug)]
