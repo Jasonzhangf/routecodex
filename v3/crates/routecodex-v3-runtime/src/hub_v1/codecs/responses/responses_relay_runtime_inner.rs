@@ -61,7 +61,7 @@ pub(super) fn responses_failure_to_relay_failure(
     (relay, code)
 }
 
-fn relay_failure_to_responses_failure(
+pub(super) fn relay_failure_to_responses_failure(
     failure: V3RelayProviderFailure,
     observability: Option<V3RuntimeObservability>,
     provider_failure_events: Vec<V3RuntimeProviderFailureObservation>,

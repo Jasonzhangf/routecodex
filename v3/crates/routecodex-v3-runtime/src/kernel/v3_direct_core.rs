@@ -1168,18 +1168,8 @@ where
             client_original_body.clone(),
         );
         macro_rules! run_direct_core_failure_policy {
-            (
-                apply:
-                source: $source:expr,
-                status: $status:expr,
-                witness: $witness:expr,
-                dispatched: $dispatched:expr,
-                req_snapshot: $req_snapshot:expr,
-                resp_snapshot: $resp_snapshot:expr,
-                error_stage: $error_stage:expr,
-                error_msg: $error_msg:expr $(,)?
-            ) => {{
-                let policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
+            (@eval $source:expr, $status:expr, $witness:expr, $dispatched:expr) => {
+                match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
                         failure_session_scope: &direct_failure_session_scope,
@@ -1211,7 +1201,21 @@ where
                             None,
                         );
                     }
-                };
+                }
+            };
+            (
+                apply:
+                source: $source:expr,
+                status: $status:expr,
+                witness: $witness:expr,
+                dispatched: $dispatched:expr,
+                req_snapshot: $req_snapshot:expr,
+                resp_snapshot: $resp_snapshot:expr,
+                error_stage: $error_stage:expr,
+                error_msg: $error_msg:expr $(,)?
+            ) => {{
+                let policy_result =
+                    run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
                 match apply_v3_direct_policy_result(
                     policy_result,
                     C::policy_target(&policy),
@@ -1250,39 +1254,8 @@ where
                 observability_status: $obs_status:expr,
                 record_timing: $record_timing:expr $(,)?
             ) => {{
-                let mut policy_result = match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
-                    &V3DirectProviderFailurePolicyContext {
-                        manifest: Some(manifest),
-                        failure_session_scope: &direct_failure_session_scope,
-                        provider_health: &provider_health,
-                        recovery_control: Some(&request_execution_control),
-                        availability: &availability,
-                        expanded: expanded.as_ref(),
-                    },
-                    C::policy_target(&policy),
-                    $source,
-                    $status,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
-                    active_keys.as_deref(),
-                    active_episode.as_mut(),
-                    $witness,
-                    $dispatched,
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(failure) => {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        );
-                    }
-                };
+                let mut policy_result =
+                    run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
                 if $check_residence {
                     if let Err(failure) =
                         policy_result.exhaust_if_residence_expired(&attempt_budget)

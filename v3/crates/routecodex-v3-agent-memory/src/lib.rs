@@ -17,7 +17,6 @@ use serde_json::Value;
 pub const ROUTE_CODEX_MEMORY_RAW_ENTRY_V1: &str = "routecodex.memory.raw-entry.v1";
 pub const PROJECT_MEMORY_MARKER: &str = "project-memory:v1";
 pub const PROJECT_MEMORY_END_MARKER: &str = "project-memory:end";
-pub const MEMORY_RAW_CAPTURE_GUIDANCE_MARKER: &str = "routecodex.memory.raw-entry.v1";
 pub const MAX_ENTRIES_PER_RESPONSE: usize = 16;
 pub const MAX_BYTES_PER_ENTRY: usize = 8 * 1024;
 pub const MAX_BYTES_PER_RESPONSE: usize = 64 * 1024;
