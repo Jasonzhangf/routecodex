@@ -1562,41 +1562,30 @@ pub(crate) fn source_failure_output_with_observability_and_snapshots(
     provider_request_snapshot: Option<serde_json::Value>,
     provider_response_snapshot: Option<serde_json::Value>,
 ) -> V3ResponsesDirectRuntimeOutput {
-    match source {
-        Ok(source) => {
-            let mut output = error_output_with_observability_and_snapshots(
-                source,
-                node_trace,
-                hook_registry,
-                observability,
-                provider_request_snapshot,
-                provider_response_snapshot,
-            );
-            output.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    None,
-                    last_external_http,
-                ),
-            );
-            output
-        }
-        Err(fault) => {
-            let mut output = operator_fault_output_with_observability_and_snapshots(
-                fault,
-                node_trace,
-                observability,
-                provider_request_snapshot,
-                provider_response_snapshot,
-            );
-            output.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    None,
-                    last_external_http,
-                ),
-            );
-            output
-        }
-    }
+    let mut output = match source {
+        Ok(source) => error_output_with_observability_and_snapshots(
+            source,
+            node_trace,
+            hook_registry,
+            observability,
+            provider_request_snapshot,
+            provider_response_snapshot,
+        ),
+        Err(fault) => operator_fault_output_with_observability_and_snapshots(
+            fault,
+            node_trace,
+            observability,
+            provider_request_snapshot,
+            provider_response_snapshot,
+        ),
+    };
+    output.terminal_disposition = Some(
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+            None,
+            last_external_http,
+        ),
+    );
+    output
 }
 
 pub(crate) fn error_output(
@@ -1639,10 +1628,10 @@ pub(crate) fn error_output_with_observability_and_snapshots(
         match hook_registry.run_error(source, V3ErrorActionScope::None, 0, false, false, None) {
             Ok(result) => result,
             Err(error) => {
-                return sdk_runtime_fault_output_with_observability_and_snapshots(
-                    original_source,
+                return build_direct_fault_output(
                     sdk_fault_leaf_source("V3Error05ExecutionDecision", error),
-                    None,
+                    Some(original_source),
+                    crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, None),
                     node_trace,
                     observability,
                     provider_request_snapshot,
@@ -1652,7 +1641,7 @@ pub(crate) fn error_output_with_observability_and_snapshots(
         };
     project_direct_decision_terminal_output(
         decision,
-        decision_projection,
+        Some(decision_projection),
         target_exhausted.then_some(V3ProviderTerminalDisposition::NoResponse),
         "normal local terminal decision was not terminal",
         node_trace,
@@ -1668,10 +1657,13 @@ pub(crate) fn policy_failure_output_with_observability(
     node_trace: Vec<&'static str>,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesDirectRuntimeOutput {
-    sdk_runtime_fault_output_with_observability_and_snapshots(
-        *failure.original_source,
+    build_direct_fault_output(
         *failure.policy_failure,
-        last_external_http,
+        Some(*failure.original_source),
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+            None,
+            last_external_http,
+        ),
         node_trace,
         observability,
         None,
@@ -1733,8 +1725,9 @@ pub(crate) fn provider_terminal_output(
         Ok(terminal) => V3ErrorHandlingCenter::provider_terminal_disposition(terminal, witness),
         Err(_) => crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness),
     };
-    project_serialized_direct_decision_terminal_output(
+    project_direct_decision_terminal_output(
         decision,
+        None,
         Some(disposition),
         "provider terminal decision was not terminal",
         node_trace,
@@ -1749,8 +1742,9 @@ pub(crate) fn client_disconnect_terminal_output(
     node_trace: Vec<&'static str>,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesDirectRuntimeOutput {
-    project_serialized_direct_decision_terminal_output(
+    project_direct_decision_terminal_output(
         decision,
+        None,
         None,
         "client disconnect decision was not terminal",
         node_trace,
@@ -1769,45 +1763,9 @@ fn disposition_witness(disposition: Option<&V3ProviderTerminalDisposition>) -> O
 }
 
 #[allow(clippy::too_many_arguments)]
-fn project_serialized_direct_decision_terminal_output(
-    decision: V3Error05ExecutionDecision,
-    disposition: Option<V3ProviderTerminalDisposition>,
-    non_terminal_message: &str,
-    node_trace: Vec<&'static str>,
-    observability: Option<V3RuntimeObservability>,
-    provider_request_snapshot: Option<serde_json::Value>,
-    provider_response_snapshot: Option<serde_json::Value>,
-) -> V3ResponsesDirectRuntimeOutput {
-    let decision_projection = match serde_json::to_value(&decision) {
-        Ok(projection) => projection,
-        Err(error) => {
-            return sdk_runtime_fault_output_with_observability_and_snapshots(
-                decision.exhaustion.local_action.classified.source,
-                sdk_fault_leaf_source("V3Error06ClientProjected", error),
-                disposition_witness(disposition.as_ref()),
-                node_trace,
-                observability,
-                provider_request_snapshot,
-                provider_response_snapshot,
-            )
-        }
-    };
-    project_direct_decision_terminal_output(
-        decision,
-        decision_projection,
-        disposition,
-        non_terminal_message,
-        node_trace,
-        observability,
-        provider_request_snapshot,
-        provider_response_snapshot,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 fn project_direct_decision_terminal_output(
     decision: V3Error05ExecutionDecision,
-    decision_projection: serde_json::Value,
+    decision_projection: Option<serde_json::Value>,
     disposition: Option<V3ProviderTerminalDisposition>,
     non_terminal_message: &str,
     mut node_trace: Vec<&'static str>,
@@ -1816,10 +1774,28 @@ fn project_direct_decision_terminal_output(
     provider_response_snapshot: Option<serde_json::Value>,
 ) -> V3ResponsesDirectRuntimeOutput {
     let original_source = decision.exhaustion.local_action.classified.source.clone();
-    match crate::operation_runner::run_v3_error_06_terminal_projection_operator(
-        decision_projection,
-        decision,
-    ) {
+    let projection = match decision_projection {
+        Some(value) => value,
+        None => match serde_json::to_value(&decision) {
+            Ok(value) => value,
+            Err(error) => {
+                return build_direct_fault_output(
+                    sdk_fault_leaf_source("V3Error06ClientProjected", error),
+                    Some(original_source),
+                    crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                        None,
+                        disposition_witness(disposition.as_ref()),
+                    ),
+                    node_trace,
+                    observability,
+                    provider_request_snapshot,
+                    provider_response_snapshot,
+                );
+            }
+        },
+    };
+    match crate::operation_runner::run_v3_error_06_terminal_projection_operator(projection, decision)
+    {
         Ok(Some((_, mut projected))) => {
             if projected.pool_exhausted {
                 node_trace.push("V3Error04TargetPoolExhaustion");
@@ -1843,45 +1819,31 @@ fn project_direct_decision_terminal_output(
                 request_execution_control: None,
             }
         }
-        Ok(None) => sdk_runtime_fault_output_with_observability_and_snapshots(
-            original_source,
+        Ok(None) => build_direct_fault_output(
             sdk_fault_leaf_source("V3Error06ClientProjected", non_terminal_message),
-            disposition_witness(disposition.as_ref()),
+            Some(original_source),
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                None,
+                disposition_witness(disposition.as_ref()),
+            ),
             node_trace,
             observability,
             provider_request_snapshot,
             provider_response_snapshot,
         ),
-        Err(error) => sdk_runtime_fault_output_with_observability_and_snapshots(
-            original_source,
+        Err(error) => build_direct_fault_output(
             sdk_fault_leaf_source("V3Error06ClientProjected", error),
-            disposition_witness(disposition.as_ref()),
+            Some(original_source),
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                None,
+                disposition_witness(disposition.as_ref()),
+            ),
             node_trace,
             observability,
             provider_request_snapshot,
             provider_response_snapshot,
         ),
     }
-}
-
-fn sdk_runtime_fault_output_with_observability_and_snapshots(
-    original_source: V3Error01SourceRaised,
-    sdk_fault: V3Error01SourceRaised,
-    witness: Option<V3ExternalHttpWitness>,
-    node_trace: Vec<&'static str>,
-    observability: Option<V3RuntimeObservability>,
-    provider_request_snapshot: Option<serde_json::Value>,
-    provider_response_snapshot: Option<serde_json::Value>,
-) -> V3ResponsesDirectRuntimeOutput {
-    build_direct_fault_output(
-        sdk_fault,
-        Some(original_source),
-        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness),
-        node_trace,
-        observability,
-        provider_request_snapshot,
-        provider_response_snapshot,
-    )
 }
 
 fn build_direct_fault_output(
@@ -2217,7 +2179,7 @@ mod target_exhaustion_disposition_tests {
 
         let output = project_direct_decision_terminal_output(
             decision,
-            serde_json::Value::Null,
+            Some(serde_json::Value::Null),
             Some(V3ProviderTerminalDisposition::ExternalHttp(witness.clone())),
             "provider terminal decision was not terminal",
             vec!["V3ProviderResp14Raw"],
@@ -2274,7 +2236,7 @@ mod target_exhaustion_disposition_tests {
         };
         let no_response = project_direct_decision_terminal_output(
             no_response_decision,
-            serde_json::Value::Null,
+            Some(serde_json::Value::Null),
             Some(V3ProviderTerminalDisposition::NoResponse),
             "provider terminal decision was not terminal",
             vec!["V3ProviderResp14Raw"],
@@ -2356,7 +2318,7 @@ mod target_exhaustion_disposition_tests {
         let (source, decision) = client_disconnect_decision();
         let output = project_direct_decision_terminal_output(
             decision,
-            serde_json::Value::Null,
+            Some(serde_json::Value::Null),
             None,
             "client disconnect decision was not terminal",
             vec!["V3Transport13ResponsesHttpRequest"],

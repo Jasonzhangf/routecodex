@@ -1042,23 +1042,42 @@ where
                 }
             };
             (
-                apply:
+                settle:
                 source: $source:expr,
                 status: $status:expr,
+                transport: $transport:expr,
                 witness: $witness:expr,
                 dispatched: $dispatched:expr,
+                evidence: $evidence:expr,
+                check_residence: $check_residence:expr,
                 req_snapshot: $req_snapshot:expr,
                 resp_snapshot: $resp_snapshot:expr,
+                observability_status: $obs_status:expr,
+                strict_non_provider: $strict_non_provider:expr,
+                terminal_timing: $terminal_timing:expr,
+                release_after_error: $release_after_error:expr,
                 error_stage: $error_stage:expr,
                 error_msg: $error_msg:expr $(,)?
             ) => {{
-                let policy_result =
+                let mut policy_result =
                     run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
+                if $check_residence {
+                    if let Err(failure) =
+                        policy_result.exhaust_if_residence_expired(&attempt_budget)
+                    {
+                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
+                            failure,
+                            last_external_http,
+                            trace,
+                            None,
+                        );
+                    }
+                }
                 match apply_v3_direct_policy_result(
                     policy_result,
                     C::policy_target(&policy),
                     C::ENTRY_PROTOCOL,
-                    "json",
+                    $transport,
                     provider_failure_event_sink,
                     &mut provider_failure_events,
                     total_attempts(&accumulator, send_attempts),
@@ -1069,11 +1088,11 @@ where
                     runtime_source($error_stage, $error_msg),
                     &hook_registry,
                     V3DirectPolicyApplyOptions {
-                        failed_attempt_evidence: None,
-                        observability_status: None,
-                        strict_non_provider: true,
-                        terminal_timing: None,
-                        release_after_error: None,
+                        failed_attempt_evidence: $evidence,
+                        observability_status: $obs_status,
+                        strict_non_provider: $strict_non_provider,
+                        terminal_timing: $terminal_timing,
+                        release_after_error: $release_after_error,
                     },
                     fsm_driver.as_deref_mut(),
                 ) {
@@ -1098,20 +1117,6 @@ where
                 observability_status: $obs_status:expr,
                 record_timing: $record_timing:expr $(,)?
             ) => {{
-                let mut policy_result =
-                    run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
-                if $check_residence {
-                    if let Err(failure) =
-                        policy_result.exhaust_if_residence_expired(&attempt_budget)
-                    {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        );
-                    }
-                }
                 let release_fn = |trace: &mut Vec<&'static str>| {
                     C::release_after_error(
                         &control,
@@ -1122,42 +1127,28 @@ where
                         trace,
                     )
                 };
-                match apply_v3_direct_policy_result(
-                    policy_result,
-                    C::policy_target(&policy),
-                    C::ENTRY_PROTOCOL,
-                    $transport,
-                    provider_failure_event_sink,
-                    &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
-                    last_external_http.clone(),
-                    &mut trace,
-                    Some($req_snapshot.value()),
-                    $resp_snapshot.clone(),
-                    runtime_source(
-                        "V3Error05ExecutionDecision",
-                        "provider failure entered a non-provider Error05 lane",
-                    ),
-                    &hook_registry,
-                    V3DirectPolicyApplyOptions {
-                        failed_attempt_evidence: $evidence,
-                        observability_status: $obs_status,
-                        strict_non_provider: $record_timing,
-                        terminal_timing: $record_timing.then_some((
-                            &runtime_timing,
-                            C::request_id(&standardized),
-                            "direct_provider_terminal",
-                        )),
-                        release_after_error: Some(&release_fn),
-                    },
-                    fsm_driver.as_deref_mut(),
-                ) {
-                    V3DirectPolicyStepOutcome::Retry(next) => {
-                        retry_selected = next;
-                        continue;
-                    }
-                    V3DirectPolicyStepOutcome::Return(output) => return output,
-                }
+                run_direct_core_failure_policy!(
+                    settle:
+                    source: $source,
+                    status: $status,
+                    transport: $transport,
+                    witness: $witness,
+                    dispatched: $dispatched,
+                    evidence: $evidence,
+                    check_residence: $check_residence,
+                    req_snapshot: Some($req_snapshot.value()),
+                    resp_snapshot: $resp_snapshot.clone(),
+                    observability_status: $obs_status,
+                    strict_non_provider: $record_timing,
+                    terminal_timing: $record_timing.then_some((
+                        &runtime_timing,
+                        C::request_id(&standardized),
+                        "direct_provider_terminal",
+                    )),
+                    release_after_error: Some(&release_fn),
+                    error_stage: "V3Error05ExecutionDecision",
+                    error_msg: "provider failure entered a non-provider Error05 lane",
+                );
             }};
         }
         macro_rules! recover_post_selection_build_error {
@@ -1229,13 +1220,20 @@ where
                     );
                 }
                 run_direct_core_failure_policy!(
-                    apply:
+                    settle:
                     source: source,
                     status: 502,
+                    transport: "json",
                     witness: last_external_http.as_ref(),
                     dispatched: false,
+                    evidence: None,
+                    check_residence: false,
                     req_snapshot: None,
                     resp_snapshot: None,
+                    observability_status: None,
+                    strict_non_provider: true,
+                    terminal_timing: None,
+                    release_after_error: None,
                     error_stage: $stage,
                     error_msg: "post-selection request build failure entered non-provider Error05 lane",
                 );
@@ -1977,13 +1975,20 @@ where
                         let frame_failure_status =
                             direct_json_frame_failure_status(&source, provider_status);
                         run_direct_core_failure_policy!(
-                            apply:
+                            settle:
                             source: source,
                             status: frame_failure_status,
+                            transport: "json",
                             witness: last_external_http.as_ref(),
                             dispatched: true,
+                            evidence: None,
+                            check_residence: false,
                             req_snapshot: Some(provider_request_snapshot.value()),
                             resp_snapshot: provider_response_snapshot.clone(),
+                            observability_status: None,
+                            strict_non_provider: true,
+                            terminal_timing: None,
+                            release_after_error: None,
                             error_stage: "V3Error05ExecutionDecision",
                             error_msg: "post-hook admission entered a non-provider Error05 lane",
                         );
