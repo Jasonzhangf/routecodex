@@ -181,6 +181,47 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
         Ok(())
     }
 
+    /// Shared Direct + Relay full attempt success settlement:
+    /// health recovery (when enabled), active-key episode success,
+    /// route affinity recording, and non-fatal route-policy commit.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn settle_attempt_success_full(
+        &mut self,
+        receipt: &V3AttemptSuccessReceipt,
+        health: &V3ProviderFailureRuntimeHealth,
+        control: &V3RequestExecutionControl,
+        scope: &V3ProviderFailureSessionScope,
+        selected: &V3Target10ConcreteProviderSelected,
+        active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+        active_episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+        route_policy_pending: Option<&crate::route_policy::V3RoutePolicyPendingGuard>,
+        request_id: &str,
+        timing_stage: &str,
+        now_ms: u64,
+        record_health: bool,
+        record_affinity: bool,
+    ) -> Result<(), (&'static str, String)> {
+        if record_health {
+            self.settle_success(receipt, health, control, scope, selected, now_ms)
+                .map_err(|error| ("V3ProviderHealthStateMutated", error))?;
+        }
+        if let (Some(state), Some(episode)) = (active_keys, active_episode) {
+            state
+                .accepted_success(episode)
+                .map_err(|error| ("V3ActiveKeyAcceptedSuccess", error.to_string()))?;
+        }
+        if record_affinity {
+            crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
+                active_keys,
+                scope,
+                selected,
+                now_ms,
+            );
+        }
+        commit_route_policy_pending_nonfatal(route_policy_pending, request_id, timing_stage);
+        Ok(())
+    }
+
     /// Shared Direct + Relay pre-send & transport dispatch stage.
     ///
     /// Owns compact-block skip, `prepare_selected_dispatch`, external timing,
@@ -322,6 +363,15 @@ pub(crate) fn commit_route_policy_pending_nonfatal(
             );
         }
     }
+}
+
+pub(crate) fn should_capture_provider_snapshot(
+    manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+    control: &V3RequestExecutionControl,
+    stage: &str,
+) -> bool {
+    crate::attempt_recovery::capture_snapshot_stage(manifest, stage)
+        || crate::attempt_recovery::diagnostics_triggered(control)
 }
 
 // Existing typed Error/Target APIs borrow the canonical failure map directly.
