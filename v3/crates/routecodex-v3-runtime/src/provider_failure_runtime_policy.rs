@@ -156,6 +156,15 @@ pub(crate) fn provider_runtime_failure_stage(error: &V3ProviderError) -> &'stati
     }
 }
 
+const HEALTH_NEUTRAL_REQUEST_COMPAT_ERROR_TYPES: &[&str] = &[
+    "provider_request_compat_error",
+    "invalid_request_error",
+    "provider_response_header_timeout",
+    "provider_request_budget_exhausted",
+    "provider_timeout",
+    "provider_transport_error",
+];
+
 /// Request/provider compatibility failures are health-neutral. Exclusion is
 /// exact-identity for every failure class; this classifier only decides whether
 /// the exact failed identity is recorded in provider health.
@@ -164,22 +173,7 @@ pub(crate) fn is_health_neutral_request_compat_failure(
     error_type: Option<&str>,
 ) -> bool {
     source_stage == "ProviderReqCompat06ProviderCompat"
-        || error_type == Some("provider_request_compat_error")
-        // Provider semantic invalid-request responses describe this request,
-        // not provider health. Relay may surface them as a runtime 502 after
-        // decoding an HTTP-200 SSE error event, so status alone is insufficient.
-        || error_type == Some("invalid_request_error")
-        // Transport / response-header timeouts switch provider directly without
-        // locking the provider out in a 1-hour health cooldown.
-        || matches!(
-            error_type,
-            Some(
-                "provider_response_header_timeout"
-                    | "provider_request_budget_exhausted"
-                    | "provider_timeout"
-                    | "provider_transport_error"
-            )
-        )
+        || error_type.is_some_and(|kind| HEALTH_NEUTRAL_REQUEST_COMPAT_ERROR_TYPES.contains(&kind))
 }
 
 /// A Relay Error-operator contract failure. This is a typed control resource:
@@ -1149,40 +1143,17 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
         base_weight: u32,
         now_ms: u64,
     ) -> V3ProviderSchedulingProjection {
-        let mut projection = self.global.scheduling_projection(
-            provider_id,
-            auth_alias,
-            model_id,
+        self.scheduling_projection_for_interface(
+            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                provider_id,
+                auth_alias,
+                model_id,
+            ),
+            "default",
             priority,
             base_weight,
             now_ms,
-        );
-        let session =
-            self.session
-                .availability(provider_id, Some(auth_alias), Some(model_id), now_ms);
-        // Request-local exclusions are already expanded by the failure policy
-        // to the correct candidate or provider-family scope. Keep this reader
-        // exact-key so candidate-scoped compatibility failures do not poison
-        // sibling models through a second prefix rule.
-        let excluded_candidate = self
-            .excluded
-            .get(&v3_relay_provider_candidate_key_parts(
-                provider_id,
-                None,
-                Some(auth_alias),
-                Some(model_id),
-            ))
-            .copied()
-            .unwrap_or(0)
-            >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
-        projection.blocked_scopes.extend(session.blocked_scopes);
-        if excluded_candidate {
-            projection
-                .blocked_scopes
-                .push("request_local_provider_failure".to_string());
-        }
-        projection.available = projection.available && session.available && !excluded_candidate;
-        projection
+        )
     }
 }
 
@@ -1357,30 +1328,17 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
         base_weight: u32,
         now_ms: u64,
     ) -> V3ProviderSchedulingProjection {
-        let now_ms = self.observation_now_ms(now_ms);
-        let mut projection = V3ProviderSchedulingReader::scheduling_projection(
-            &self.store,
-            provider_id,
-            auth_alias,
-            model_id,
+        self.scheduling_projection_for_interface(
+            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                provider_id,
+                auth_alias,
+                model_id,
+            ),
+            "default",
             priority,
             base_weight,
             now_ms,
-        );
-        let availability = V3ProviderAvailabilityReader::availability(
-            self,
-            provider_id,
-            Some(auth_alias),
-            Some(model_id),
-            now_ms,
-        );
-        if !availability.available {
-            projection.available = false;
-        }
-        projection
-            .blocked_scopes
-            .extend(availability.blocked_scopes);
-        projection
+        )
     }
 }
 

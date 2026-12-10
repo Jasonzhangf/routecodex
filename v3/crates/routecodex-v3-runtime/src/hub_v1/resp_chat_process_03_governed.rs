@@ -2572,6 +2572,45 @@ fn strip_v3_openai_chat_tool_thinking_delta_at_resp03(payload: &mut Value) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ResponsesToolThinkingStreamAction {
+    StripRequestArtifacts,
+    BufferArgumentsDelta,
+    RedactArgumentsDone,
+    StripOutputItemDone,
+}
+
+const RESPONSES_TOOL_THINKING_EVENT_TABLE: &[(&str, ResponsesToolThinkingStreamAction)] = &[
+    (
+        "response.created",
+        ResponsesToolThinkingStreamAction::StripRequestArtifacts,
+    ),
+    (
+        "response.function_call_arguments.delta",
+        ResponsesToolThinkingStreamAction::BufferArgumentsDelta,
+    ),
+    (
+        "response.function_call_arguments.done",
+        ResponsesToolThinkingStreamAction::RedactArgumentsDone,
+    ),
+    (
+        "response.output_item.done",
+        ResponsesToolThinkingStreamAction::StripOutputItemDone,
+    ),
+];
+
+fn push_buffered_tool_arg_fragment<'a>(
+    buffers: &'a mut Vec<String>,
+    index: usize,
+    fragment: &str,
+) -> &'a str {
+    if buffers.len() <= index {
+        buffers.resize(index + 1, String::new());
+    }
+    buffers[index].push_str(fragment);
+    buffers[index].as_str()
+}
+
 /// Redact tool-thinking fields on a native Anthropic SSE stream.
 /// Anthropic emits tool use as `content_block_*`, so it cannot be routed
 /// through the Responses `response.*` event classifier. The same Resp03
@@ -2603,10 +2642,9 @@ pub(crate) fn map_v3_anthropic_tool_thinking_stream_event_at_resp03(
                 return;
             }
             if let Some(input) = block.get_mut("input") {
-                if !input.is_object() {
-                    return;
-                }
-                if v3_tool_thinking_fields_from_parameter_value_at_resp03(input).is_some() {
+                if input.is_object()
+                    && v3_tool_thinking_fields_from_parameter_value_at_resp03(input).is_some()
+                {
                     strip_v3_tool_thinking_fields_from_parameter_value_at_resp03(input);
                 }
             }
@@ -2625,15 +2663,7 @@ pub(crate) fn map_v3_anthropic_tool_thinking_stream_event_at_resp03(
             else {
                 return;
             };
-            if argument_buffers.len() <= index {
-                argument_buffers.resize(index + 1, String::new());
-            }
-            let buffer = &mut argument_buffers[index];
-            buffer.push_str(&partial_json);
-            // Do not forward an incomplete fragment: the auxiliary fields may
-            // be present before the native JSON object closes. Once complete,
-            // emit the redacted native parameter object as one equivalent
-            // fragment, preserving every non-auxiliary argument.
+            let buffer = push_buffered_tool_arg_fragment(argument_buffers, index, &partial_json);
             delta.insert("partial_json".to_string(), Value::String(String::new()));
             if let Ok(mut object) = serde_json::from_str::<Value>(buffer) {
                 if object.as_object().is_some() {
@@ -2648,15 +2678,7 @@ pub(crate) fn map_v3_anthropic_tool_thinking_stream_event_at_resp03(
     }
 }
 
-/// Map a complete Responses SSE semantic event after the stream collector has
-/// already observed the corresponding function-call name.  Responses emits
-/// the assistant text and the function-call item as separate events, so the
-/// normal whole-payload mapper cannot associate them one frame at a time.
-/// Stream-level ToolThinking redaction for Responses SSE events.  Arguments
-/// are buffered only while a complete JSON object is being assembled; the
-/// auxiliary fields are removed once the object is complete and the native
-/// arguments are projected verbatim. No observation or synthetic visible
-/// reasoning is produced at this stage.
+/// Stream-level ToolThinking redaction for Responses SSE events.
 pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
     payload: &mut Value,
     enabled: bool,
@@ -2666,9 +2688,6 @@ pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
         return;
     }
     if payload.get("object").and_then(Value::as_str) == Some("chat.completion.chunk") {
-        // OpenAI Chat streams native arguments in fragments. The buffered
-        // handler withholds a fragment until the whole parameter object is
-        // complete, then emits it with the registered auxiliary fields removed.
         if let Some(buffers) = argument_buffers {
             strip_v3_openai_chat_tool_thinking_chunk_at_resp03(payload, buffers);
         } else {
@@ -2680,76 +2699,64 @@ pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if event_type == "response.created" {
-        // The provider may echo the request-local tool-list projection in the
-        // opening frame. Resp03 owns its removal here so the injected guidance
-        // text and auxiliary schema fields never reach the client.
-        strip_v3_tool_thinking_request_artifacts_at_resp03(payload);
+    let Some(action) =
+        super::sse_table_engine::lookup_str_table(RESPONSES_TOOL_THINKING_EVENT_TABLE, event_type)
+    else {
         return;
-    }
-    if event_type == "response.function_call_arguments.delta" {
-        let Some(delta) = payload.get("delta").and_then(Value::as_str) else {
-            return;
-        };
-        let output_index = payload
-            .get("output_index")
-            .and_then(Value::as_u64)
-            .and_then(|index| usize::try_from(index).ok())
-            .unwrap_or(0);
-        if let Some(buffers) = argument_buffers {
-            if buffers.len() <= output_index {
-                buffers.resize(output_index + 1, String::new());
-            }
-            buffers[output_index].push_str(delta);
-            // A provider argument fragment is not yet the complete parameter
-            // object: do not expose the auxiliary fields one delta at a time.
-            // The complete redacted object is emitted at the `done` event.
-            payload["delta"] = Value::String(String::new());
+    };
+    let output_index = payload
+        .get("output_index")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .unwrap_or(0);
+    match action {
+        ResponsesToolThinkingStreamAction::StripRequestArtifacts => {
+            strip_v3_tool_thinking_request_artifacts_at_resp03(payload);
         }
-        return;
-    }
-    if event_type == "response.function_call_arguments.done" {
-        let output_index = payload
-            .get("output_index")
-            .and_then(Value::as_u64)
-            .and_then(|index| usize::try_from(index).ok())
-            .unwrap_or(0);
-        let buffered_arguments = argument_buffers.as_deref().and_then(|buffers| {
-            buffers
-                .get(output_index)
-                .filter(|arguments| !arguments.is_empty())
-                .map(String::as_str)
-        });
-        let Some(arguments) =
-            buffered_arguments.or_else(|| payload.get("arguments").and_then(Value::as_str))
-        else {
-            return;
-        };
-        let arguments_were_buffered = buffered_arguments.is_some();
-        let Some(mut parameter) = parse_v3_resp03_unambiguous_object(arguments) else {
-            if arguments_were_buffered {
-                payload["arguments"] = Value::String(arguments.to_string());
+        ResponsesToolThinkingStreamAction::BufferArgumentsDelta => {
+            let Some(delta) = payload.get("delta").and_then(Value::as_str) else {
+                return;
+            };
+            if let Some(buffers) = argument_buffers {
+                push_buffered_tool_arg_fragment(buffers, output_index, delta);
+                payload["delta"] = Value::String(String::new());
             }
-            return;
-        };
-        if v3_tool_thinking_fields_from_parameter_value_at_resp03(&parameter).is_none() {
-            if arguments_were_buffered {
-                payload["arguments"] = Value::String(arguments.to_string());
-            }
-            return;
         }
-        strip_v3_tool_thinking_fields_from_parameter_value_at_resp03(&mut parameter);
-        let Ok(redacted_arguments) = serde_json::to_string(&parameter) else {
-            return;
-        };
-        payload["arguments"] = Value::String(redacted_arguments);
-        return;
-    }
-    if event_type == "response.output_item.done" {
-        let is_message = payload.pointer("/item/type").and_then(Value::as_str) == Some("message");
-        if !is_message {
-            if let Some(item) = payload.get_mut("item").and_then(Value::as_object_mut) {
-                strip_v3_tool_thinking_fields_from_object_at_resp03(item);
+        ResponsesToolThinkingStreamAction::RedactArgumentsDone => {
+            let buffered_arguments = argument_buffers.as_deref().and_then(|buffers| {
+                buffers
+                    .get(output_index)
+                    .filter(|arguments| !arguments.is_empty())
+                    .map(String::as_str)
+            });
+            let Some(arguments) =
+                buffered_arguments.or_else(|| payload.get("arguments").and_then(Value::as_str))
+            else {
+                return;
+            };
+            let arguments_were_buffered = buffered_arguments.is_some();
+            let Some(mut parameter) = parse_v3_resp03_unambiguous_object(arguments) else {
+                if arguments_were_buffered {
+                    payload["arguments"] = Value::String(arguments.to_string());
+                }
+                return;
+            };
+            if v3_tool_thinking_fields_from_parameter_value_at_resp03(&parameter).is_none() {
+                if arguments_were_buffered {
+                    payload["arguments"] = Value::String(arguments.to_string());
+                }
+                return;
+            }
+            strip_v3_tool_thinking_fields_from_parameter_value_at_resp03(&mut parameter);
+            if let Ok(redacted_arguments) = serde_json::to_string(&parameter) {
+                payload["arguments"] = Value::String(redacted_arguments);
+            }
+        }
+        ResponsesToolThinkingStreamAction::StripOutputItemDone => {
+            if payload.pointer("/item/type").and_then(Value::as_str) != Some("message") {
+                if let Some(item) = payload.get_mut("item").and_then(Value::as_object_mut) {
+                    strip_v3_tool_thinking_fields_from_object_at_resp03(item);
+                }
             }
         }
     }
