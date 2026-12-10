@@ -11,7 +11,7 @@ use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{
     build_v3_anthropic_provider_request_header, is_v3_anthropic_provider_request_header_name,
-    ResponsesTransport, V3ProviderError, V3ProviderSseStream,
+    ResponsesTransport, V3ProviderError,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_02_from_fields,
@@ -653,22 +653,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
     ) {
     }
 
-    fn project_sse(
-        _: &str,
-        _: V3ProviderSseStream,
-        _: V3HubProviderWireProtocol,
-        _: Option<String>,
-        _: bool,
-        _: bool,
-        _: V3RuntimeStreamObservation,
-        _: bool,
-        _: (),
-    ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "Anthropic Relay uses buffered SSE closeout".to_string(),
-        ))
-    }
-
     fn assemble_json_output(
         client_response: Value,
         trace: Vec<&'static str>,
@@ -747,24 +731,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             }
         }
         provider_response_governance_failure(error, request_id, provider_id)
-    }
-
-    fn assemble_sse_output(
-        _: V3RelayCommittedSseStream,
-        trace: Vec<&'static str>,
-        _: V3RuntimeObservability,
-        _: V3RuntimeStreamObservation,
-        _: V3RelayProviderSnapshots,
-    ) -> V3AnthropicRelayRuntimeOutput {
-        provider_failure_output(
-            provider_request_failure(
-                "V3AnthropicRelayCodec",
-                "unexpected_streaming_sse",
-                "Anthropic Relay requires buffered SSE closeout",
-            ),
-            trace,
-            Vec::new(),
-        )
     }
 
     fn assemble_failure_output(

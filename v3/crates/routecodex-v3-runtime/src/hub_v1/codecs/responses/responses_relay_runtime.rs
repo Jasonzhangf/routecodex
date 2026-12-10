@@ -15,9 +15,9 @@ use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPol
 #[cfg(test)]
 use routecodex_v3_debug::V3DebugError;
 #[cfg(test)]
-use routecodex_v3_error::V3ErrorHandlingCenter;
+use routecodex_v3_error::{V3ErrorHandlingCenter, V3_ERROR_CHAIN_NODE_IDS};
 use routecodex_v3_error::{
-    V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope, V3_ERROR_CHAIN_NODE_IDS,
+    V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope,
 };
 #[cfg(test)]
 use routecodex_v3_provider_responses::V3ProviderAuthHandle;
@@ -313,65 +313,30 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
         {
             accumulated_attempts = Some(accumulated_attempts.unwrap_or(0).saturating_add(attempts));
         }
-        let refill_plan = crate::operation_runner::evaluate_refill_round(
-            refill_state,
-            &crate::operation_runner::V3RefillOpContext {
-                has_tool_calls: false,
-                has_source_summary: false,
-                response_completed: chat_process_refill
-                    == Some(V3ChatProcessRefillDisposition::RequestRefill),
-                deliver_immediately: false,
-                refill_used: control.refill_used(),
-                max_consecutive_refills: max_refills,
-                has_finalized_response: output.finalized_response.is_some(),
-                deadline_active: control.deadline_unix_ms().is_ok(),
-            },
-        );
-        if matches!(
-            refill_plan,
-            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
-        ) {
-            if let Some(finalized) = output.finalized_response.as_ref() {
-                if let Ok(next_payload) = build_v3_chat_process_refill_continuation_request(
-                    V3HubEntryProtocol::Responses,
-                    &payload,
-                    finalized,
-                ) {
-                    if control.try_admit_refill(max_refills) {
-                        refill_state = crate::operation_runner::apply_refill_transition(
-                            refill_state,
-                            &refill_plan,
-                        );
-                        // A refill is a new execution of the Runtime mainline:
-                        // it owns its own provider transport attempt allowance
-                        // while the request-scoped refill budget and residence
-                        // deadline stay unchanged.
-                        control.begin_refill_execution();
-                        accumulated_items
-                            .extend(collect_v3_chat_process_business_output_items(finalized));
-                        accumulate_v3_chat_process_refill_usage(
-                            &mut accumulated_usage,
-                            extract_v3_runtime_usage_summary(finalized),
-                        );
-                        accumulated_trace.append(&mut output.node_trace);
-                        if let Some(observability) = output.observability.as_mut() {
-                            accumulated_failures.append(&mut observability.provider_failure_events);
-                        }
-                        (payload, request_origin_kind) =
-                            crate::operation_runner::capture_refill_client_json(
-                                next_payload,
-                                &input.request_id,
-                                control.refill_used(),
-                            )
-                            .map_err(|error| {
-                                V3ResponsesRelayRuntimeError::StaticRegistry(error.to_string())
-                            })?;
-                        accumulated_trace.push("capture_client_json");
-                        rounds += 1;
-                        continue;
-                    }
-                }
+        if super::relay_runtime_core::try_advance_chat_process_refill_round(
+            V3HubEntryProtocol::Responses,
+            &input.request_id,
+            &mut refill_state,
+            false,
+            false,
+            chat_process_refill == Some(V3ChatProcessRefillDisposition::RequestRefill),
+            max_refills,
+            &control,
+            &mut payload,
+            output.finalized_response.as_ref(),
+            &mut accumulated_items,
+            &mut accumulated_usage,
+            &mut request_origin_kind,
+        )
+        .map_err(V3ResponsesRelayRuntimeError::StaticRegistry)?
+        {
+            accumulated_trace.append(&mut output.node_trace);
+            if let Some(observability) = output.observability.as_mut() {
+                accumulated_failures.append(&mut observability.provider_failure_events);
             }
+            accumulated_trace.push("capture_client_json");
+            rounds += 1;
+            continue;
         }
         if rounds > 0 || inherited_prefix {
             if let Some(mut finalized) = output.finalized_response.take() {

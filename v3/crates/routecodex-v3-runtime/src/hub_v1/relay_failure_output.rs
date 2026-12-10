@@ -64,3 +64,46 @@ pub(crate) fn assemble_relay_failure_output(
         error_detail: Some(projected.error_detail),
     }
 }
+
+/// Assemble the shared part of a local (non-provider-attempt) error projection.
+pub(crate) fn assemble_local_error_output(
+    projected: Result<
+        routecodex_v3_error::V3Error06ClientProjected,
+        crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+    >,
+    mut node_trace: Vec<&'static str>,
+    extend_error_chain: bool,
+    terminal_disposition_on_ok: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
+) -> RelayFailureOutput {
+    match projected {
+        Ok(projected) => {
+            if extend_error_chain {
+                node_trace.extend(routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS);
+            }
+            RelayFailureOutput {
+                status: projected.status,
+                terminal_disposition: terminal_disposition_on_ok,
+                body: projected.body,
+                node_trace,
+                error_chain: Some(projected.chain.to_vec()),
+                diagnostic_source: projected.diagnostic_source,
+                diagnostic_cause: None,
+                error_class: Some(projected.error_class),
+                error_detail: Some(projected.error_detail),
+            }
+        }
+        Err(fault) => RelayFailureOutput {
+            status: 599,
+            terminal_disposition: Some(
+                routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
+            ),
+            body: Value::Null,
+            node_trace,
+            error_chain: None,
+            diagnostic_source: *fault.policy_failure,
+            diagnostic_cause: fault.original_source.map(|s| *s),
+            error_class: None,
+            error_detail: None,
+        },
+    }
+}

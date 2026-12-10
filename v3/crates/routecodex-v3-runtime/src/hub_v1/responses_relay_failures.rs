@@ -1,8 +1,7 @@
 use super::*;
 use routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE;
 #[cfg(test)]
-use serde_json::json;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// relay transport 挂起判定的固定 reason：与 `responses_relay_runtime_inner.rs`
 /// 的响应头等待超时构造保持一致，作为「瞬态挂起」的单一真源。
@@ -518,41 +517,21 @@ pub(super) fn local_error_output_from_projection(
         routecodex_v3_error::V3Error06ClientProjected,
         crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
     >,
-    mut trace: Vec<&'static str>,
+    trace: Vec<&'static str>,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesRelayRuntimeOutput {
-    let projected = match projected {
-        Ok(projected) => projected,
-        Err(fault) => {
-            return V3ResponsesRelayRuntimeOutput {
-                status: 599,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                client_body: V3ResponsesRelayClientBody::Json(Value::Null),
-                node_trace: trace,
-                error_chain: None,
-                observability,
-                diagnostic_source: Some(*fault.policy_failure),
-                diagnostic_cause: fault.original_source.map(|s| *s),
-                stream_observation: None,
-                finalized_response: None,
-                provider_snapshots: None,
-                protocol_direct_handoff: None,
-                request_execution_control: None,
-            }
-        }
-    };
-    trace.extend(V3_ERROR_CHAIN_NODE_IDS);
+    let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
+        projected, trace, true, None,
+    );
     V3ResponsesRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: None,
-        client_body: V3ResponsesRelayClientBody::Json(projected.body),
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_body: V3ResponsesRelayClientBody::Json(out.body),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability,
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation: None,
         finalized_response: None,
         provider_snapshots: None,
