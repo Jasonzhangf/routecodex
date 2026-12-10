@@ -1,9 +1,10 @@
 use super::direct_runtime_helpers::{
     apply_v3_direct_policy_result, build_v3_direct_runtime_observability,
-    direct_compaction_completed, publish_v3_direct_provider_failure_event,
+    direct_compaction_completed,
     run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch,
-    v3_direct_client_transport_label, v3_direct_selection_now_ms, V3DirectPolicyStepOutcome,
-    V3DirectProviderFailurePolicyContext, V3DirectProviderFailurePolicyState,
+    v3_direct_client_transport_label, v3_direct_selection_now_ms, V3DirectPolicyApplyOptions,
+    V3DirectPolicyStepOutcome, V3DirectProviderFailurePolicyContext,
+    V3DirectProviderFailurePolicyState,
 };
 use super::direct_runtime_helpers_stream::{
     collect_direct_sse_attempt, direct_runtime_allowed_execution_modes, error_output,
@@ -150,49 +151,6 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn execute_v3_direct_runtime_kernel_core_with_options<
-    C,
-    T: ResponsesTransport + ?Sized,
->(
-    control: C::Control,
-    manifest: &V3Config05ManifestPublished,
-    raw: V3Server03HttpRequestRaw,
-    transport: &T,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    now_epoch_ms: u64,
-    allow_exhaustion_rescue_probe: bool,
-    provider_failure_event_sink: Option<&V3RuntimeProviderFailureEventSink>,
-    route_selection_event_sink: Option<&V3RuntimeRouteSelectionEventSink>,
-    request_key_catalog: &crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog,
-    active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    options: V3DirectExecutionOptions<C::Standardized>,
-    fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
-) -> V3ResponsesDirectRuntimeOutput
-where
-    C: V3DirectProtocolCodec + Send + Sync + 'static,
-    C::Control: Send + Sync + 'static,
-    C::Standardized: Send + Sync + 'static,
-    C::Policy: Send + Sync + 'static,
-{
-    execute_v3_direct_runtime_kernel_core_resident::<C, T>(
-        control,
-        manifest,
-        raw,
-        transport,
-        provider_health,
-        now_epoch_ms,
-        allow_exhaustion_rescue_probe,
-        provider_failure_event_sink,
-        route_selection_event_sink,
-        request_key_catalog,
-        active_keys,
-        options,
-        fsm_driver,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn execute_v3_direct_runtime_kernel_core_with_fsm<
     C,
     T: ResponsesTransport + ?Sized,
@@ -320,7 +278,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_v3_direct_runtime_kernel_core_resident<
+pub(crate) async fn execute_v3_direct_runtime_kernel_core_resident<
     C,
     T: ResponsesTransport + ?Sized,
 >(
@@ -366,121 +324,6 @@ where
         observability_accumulator.unwrap_or_else(V3RuntimeObservabilityAccumulator::start);
     let runtime_timing = accumulator.timing();
     let mut trace = vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"];
-    macro_rules! settle_direct_provider_failure {
-        (
-            $fsm_driver:expr,
-            $retry_selected:expr,
-            $last_external_http:expr,
-            $control:expr,
-            $manifest:expr,
-            $standardized:expr,
-            $policy:expr,
-            $trace:expr,
-            $provider_failure_events:expr,
-            $accumulator:expr,
-            $send_attempts:expr,
-            $decision:expr,
-            $retry_sel:expr,
-            $transport_label:expr,
-            $status_opt:expr,
-            $req_snap:expr,
-            $resp_snap:expr,
-            $strict_non_provider:expr
-        ) => {{
-            let directive = crate::operation_runner::resolve_request_error_step(
-                $fsm_driver,
-                &$decision.action,
-                $last_external_http.is_some(),
-            )
-            .unwrap_or_else(|_| {
-                if $strict_non_provider {
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-                    }
-                } else {
-                    crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                        cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                        finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-                    }
-                }
-            });
-            match directive {
-                crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
-                    preserve_retry_selection,
-                    ..
-                } => {
-                    $retry_selected = if preserve_retry_selection {
-                        $retry_sel.map(|selected| *selected)
-                    } else {
-                        None
-                    };
-                    continue;
-                }
-                crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
-                    if $strict_non_provider =>
-                {
-                    return direct_runtime_helpers_stream::client_disconnect_terminal_output(
-                        $decision,
-                        $trace,
-                        None,
-                    );
-                }
-                crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider { .. }
-                    if $strict_non_provider =>
-                {
-                    return direct_runtime_helpers_stream::source_failure_output(
-                        runtime_source(
-                            "V3Error05ExecutionDecision",
-                            "provider failure entered a non-provider Error05 lane",
-                        ),
-                        $last_external_http.clone(),
-                        $trace,
-                        &hook_registry,
-                    );
-                }
-                _ => {
-                    if let Err(release_error) = C::release_after_error(
-                        &$control,
-                        $manifest,
-                        C::server_id(&$standardized),
-                        &$standardized,
-                        C::request_id(&$standardized),
-                        &mut $trace,
-                    ) {
-                        return error_output(
-                            release_error,
-                            $trace,
-                            &hook_registry,
-                        );
-                    }
-                    let mut observability = build_v3_direct_runtime_observability(
-                        C::policy_target(&$policy),
-                        C::ENTRY_PROTOCOL,
-                        $transport_label,
-                        $status_opt,
-                        "failed",
-                        $provider_failure_events.clone(),
-                    );
-                    observability.attempts = Some(total_attempts(&$accumulator, $send_attempts));
-                    if $strict_non_provider {
-                        observability.timing = runtime_timing.finish_runtime_nonfatal(
-                            C::request_id(&$standardized),
-                            "direct_provider_terminal",
-                        );
-                    }
-                    return direct_runtime_helpers_stream::provider_terminal_output(
-                        $decision,
-                        $last_external_http,
-                        $trace,
-                        Some(observability),
-                        Some($req_snap.value()),
-                        $resp_snap,
-                    );
-                }
-            }
-        }};
-    }
     // stage-3 丢弃记录要写「客户端原始值」，必须在 codec 标准化之前取句柄：
     // `standardized` 之后还会被 before-send prepare 改写。
     let client_original_body = std::sync::Arc::new(raw.body.clone());
@@ -985,10 +828,7 @@ where
                     &hook_registry,
                 );
             }
-            match crate::kernel::v3_direct_admit_pinned_target(selected) {
-                Ok(selected) => (selected, None),
-                Err(output) => return *output,
-            }
+            (selected, None)
         } else {
             return direct_runtime_helpers_stream::source_failure_output(
                 runtime_source(
@@ -1225,12 +1065,18 @@ where
                     &mut provider_failure_events,
                     total_attempts(&accumulator, send_attempts),
                     last_external_http.clone(),
-                    &trace,
+                    &mut trace,
                     $req_snapshot,
                     $resp_snapshot,
                     runtime_source($error_stage, $error_msg),
                     &hook_registry,
-                    None,
+                    V3DirectPolicyApplyOptions {
+                        failed_attempt_evidence: None,
+                        observability_status: None,
+                        strict_non_provider: true,
+                        terminal_timing: None,
+                        release_after_error: None,
+                    },
                     fsm_driver.as_deref_mut(),
                 ) {
                     V3DirectPolicyStepOutcome::Retry(next) => {
@@ -1268,47 +1114,52 @@ where
                         );
                     }
                 }
-                if let Some(diagnostic) = policy_result.durability_diagnostic.clone() {
-                    provider_failure_events.push(diagnostic);
-                }
-                if let Some(mut event) = policy_result.event.clone() {
-                    if let Some(evidence) = $evidence {
-                        event.failed_attempt_evidence = Some(evidence);
-                    }
-                    provider_failure_events.push(event.clone());
-                    publish_v3_direct_provider_failure_event(
-                        provider_failure_event_sink,
-                        C::policy_target(&policy),
-                        C::ENTRY_PROTOCOL,
-                        $transport,
-                        event.external_error_status,
-                        &provider_failure_events,
-                        &event,
-                        total_attempts(&accumulator, send_attempts),
-                    );
-                }
-                let settled_status =
-                    $obs_status.or_else(|| policy_result.event.as_ref().map(|event| event.status));
-                settle_direct_provider_failure!(
-                    fsm_driver.as_deref_mut(),
-                    retry_selected,
-                    last_external_http,
-                    control,
-                    manifest,
-                    standardized,
-                    policy,
-                    trace,
-                    provider_failure_events,
-                    accumulator,
-                    send_attempts,
-                    policy_result.decision,
-                    policy_result.retry_selected,
+                let release_fn = |trace: &mut Vec<&'static str>| {
+                    C::release_after_error(
+                        &control,
+                        manifest,
+                        C::server_id(&standardized),
+                        &standardized,
+                        C::request_id(&standardized),
+                        trace,
+                    )
+                };
+                match apply_v3_direct_policy_result(
+                    policy_result,
+                    C::policy_target(&policy),
+                    C::ENTRY_PROTOCOL,
                     $transport,
-                    settled_status,
-                    $req_snapshot,
-                    $resp_snapshot,
-                    $record_timing
-                );
+                    provider_failure_event_sink,
+                    &mut provider_failure_events,
+                    total_attempts(&accumulator, send_attempts),
+                    last_external_http.clone(),
+                    &mut trace,
+                    Some($req_snapshot.value()),
+                    $resp_snapshot.clone(),
+                    runtime_source(
+                        "V3Error05ExecutionDecision",
+                        "provider failure entered a non-provider Error05 lane",
+                    ),
+                    &hook_registry,
+                    V3DirectPolicyApplyOptions {
+                        failed_attempt_evidence: $evidence,
+                        observability_status: $obs_status,
+                        strict_non_provider: $record_timing,
+                        terminal_timing: $record_timing.then_some((
+                            &runtime_timing,
+                            C::request_id(&standardized),
+                            "direct_provider_terminal",
+                        )),
+                        release_after_error: Some(&release_fn),
+                    },
+                    fsm_driver.as_deref_mut(),
+                ) {
+                    V3DirectPolicyStepOutcome::Retry(next) => {
+                        retry_selected = next;
+                        continue;
+                    }
+                    V3DirectPolicyStepOutcome::Return(output) => return output,
+                }
             }};
         }
         macro_rules! recover_post_selection_build_error {
