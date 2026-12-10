@@ -281,102 +281,43 @@ fn provider_request_failure(
 }
 
 fn provider_runtime_failure(error: V3ProviderError, provider_id: &str) -> V3RelayProviderFailure {
-    if let V3ProviderError::InternalTransport { lane, .. } = &error {
-        let source_stage = match lane {
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Request => {
-                "V3ProviderReqOutbound09TransportRequest"
-            }
-            routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response => {
-                "V3ProviderRespInbound01Raw"
-            }
-        };
-        let fallback_message = error.to_string();
-        let source = crate::hooks::build_v3_provider_error_source(source_stage, error);
-        let (status, message, terminal_projection, error_operator_fault) =
-            match source.and_then(|source| {
-                crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-                    source,
-                    V3ErrorActionScope::None,
-                    0,
-                    None,
-                )
-            }) {
-                Ok(projected) => (
-                    projected.status,
-                    projected.error_detail.clone(),
-                    Some(projected),
-                    None,
-                ),
-                Err(fault) => (599, fallback_message, None, Some(fault)),
-            };
-        return V3RelayProviderFailure {
-            status,
-            // Internal transport handoff failure: no upstream HTTP response exists.
-            provider_status: None,
-            provider_body_read_failure: None,
-            client_response: json!({
-                "type": "error",
-                "error": {
-                    "type": "provider_internal_transport_error",
-                    "message": message
-                }
-            }),
-            source_stage,
-            attempt_source: None,
-            terminal_projection,
-            terminal_disposition: None,
-            error_operator_fault,
-            failed_attempt_evidence: None,
-            error_type_fn: extract_error_type_style,
-            error_message_fn: extract_message_type_style,
-        };
+    let is_internal_transport = matches!(&error, V3ProviderError::InternalTransport { .. });
+    let is_malformed_sse = matches!(&error, V3ProviderError::MalformedSse { .. });
+    let mut failure = super::relay_runtime_shared::provider_runtime_failure(error, provider_id);
+    let mut error_type = (failure.error_type_fn)(&failure.client_response)
+        .unwrap_or_else(|| "provider_error".to_string());
+    if is_malformed_sse {
+        error_type = "provider_error".to_string();
     }
-    let (terminal_projection, error_operator_fault) =
-        if matches!(&error, V3ProviderError::ClientDisconnect { .. }) {
-            match project_v3_client_disconnect(
-                provider_id,
-                provider_runtime_failure_stage(&error),
-                error.to_string(),
+    let mut message = (failure.error_message_fn)(&failure.client_response);
+    if is_internal_transport {
+        if let Some(source) = failure.attempt_source.take() {
+            match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
+                source,
+                V3ErrorActionScope::None,
+                0,
+                None,
             ) {
-                Ok(projected) => (Some(projected), None),
-                Err(fault) => (None, Some(fault)),
+                Ok(projected) => {
+                    failure.status = projected.status;
+                    message = projected.error_detail.clone();
+                    failure.terminal_projection = Some(projected);
+                }
+                Err(fault) => {
+                    failure.status = 599;
+                    failure.error_operator_fault = Some(fault);
+                }
             }
-        } else {
-            (None, None)
-        };
-    let error_type = match &error {
-        V3ProviderError::Transport { reason, .. }
-            if routecodex_v3_error::is_v3_provider_response_header_timeout_reason(reason) =>
-        {
-            routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE
         }
-        _ => "provider_error",
-    };
-    V3RelayProviderFailure {
-        status: if terminal_projection.is_some() {
-            499
-        } else {
-            502
-        },
-        // Only a real upstream HTTP status may be recorded here.
-        provider_status: match &error {
-            V3ProviderError::HttpStatus { response } => Some(response.status),
-            _ => None,
-        },
-        provider_body_read_failure: match &error {
-            V3ProviderError::ResponseBodyUnreadable { reason, .. } => Some(reason.clone()),
-            _ => None,
-        },
-        client_response: json!({"type":"error","error":{"type":error_type,"message":error.to_string()}}),
-        source_stage: provider_runtime_failure_stage(&error),
-        attempt_source: None,
-        terminal_projection,
-        terminal_disposition: None,
-        error_operator_fault,
-        failed_attempt_evidence: None,
-        error_type_fn: extract_error_type_style,
-        error_message_fn: extract_message_type_style,
+        failure.terminal_disposition = None;
+    } else {
+        failure.attempt_source = None;
     }
+    failure.client_response =
+        json!({"type": "error", "error": {"type": error_type, "message": message}});
+    failure.error_type_fn = extract_error_type_style;
+    failure.error_message_fn = extract_message_type_style;
+    failure
 }
 
 fn provider_failure_output(

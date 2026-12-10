@@ -91,7 +91,7 @@ use direct_execution_control::resolve_v3_direct_request_execution_control;
 use direct_runtime_timing::finish_v3_direct_runtime_timing;
 pub(crate) use direct_sse_consumers::V3DirectSseTypedHookCatalog;
 mod v3_direct_gemini_codec;
-mod v3_direct_protocol_codec;
+pub(crate) mod v3_direct_protocol_codec;
 pub use crate::operation_runner::provider_request::{
     V3DirectProviderRequest, V3DirectProviderRequestError,
 };

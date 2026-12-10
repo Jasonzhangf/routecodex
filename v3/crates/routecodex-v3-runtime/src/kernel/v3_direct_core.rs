@@ -1545,8 +1545,11 @@ where
         let mut json_has_source_summary = false;
         if let Some(body) = provider_raw.json_body() {
             let capture_snapshot =
-                crate::attempt_recovery::capture_snapshot_stage(manifest, "provider-response")
-                    || crate::attempt_recovery::diagnostics_triggered(&request_execution_control);
+                crate::hub_v1::skeleton::unified_attempt::should_capture_provider_snapshot(
+                    manifest,
+                    &request_execution_control,
+                    "provider-response",
+                );
             if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
                 json_has_source_summary =
                     crate::hub_v1::has_v3_source_explicit_nonempty_summary(&parsed);
@@ -2032,46 +2035,28 @@ where
         ) {
             return error_output(commit_error, trace, &hook_registry);
         }
-        if !provider_health_neutral && (C::ENTRY_PROTOCOL == "responses" || provider_status < 400) {
-            if let Err(error) = failed_candidates.settle_success(
-                &attempt_success_receipt,
-                &provider_health,
-                &request_execution_control,
-                &direct_failure_session_scope,
-                C::policy_target(&policy),
-                now_epoch_ms,
-            ) {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3ProviderHealthStateMutated", error),
-                    last_external_http.clone(),
-                    trace,
-                    &hook_registry,
-                );
-            }
-        }
-        if let (Some(state), Some(episode)) = (active_keys.as_ref(), active_episode.as_mut()) {
-            if let Err(error) = state.accepted_success(episode) {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3ActiveKeyAcceptedSuccess", error),
-                    last_external_http.clone(),
-                    trace,
-                    &hook_registry,
-                );
-            }
-        }
-        if provider_status < 400 {
-            crate::provider_failure_runtime_policy::record_v3_route_affinity_success(
-                active_keys.as_deref(),
-                &direct_failure_session_scope,
-                C::policy_target(&policy),
-                now_epoch_ms,
-            );
-        }
-        crate::hub_v1::skeleton::unified_attempt::commit_route_policy_pending_nonfatal(
+        if let Err((stage, error)) = failed_candidates.settle_attempt_success_full(
+            &attempt_success_receipt,
+            &provider_health,
+            &request_execution_control,
+            &direct_failure_session_scope,
+            C::policy_target(&policy),
+            active_keys.as_deref(),
+            active_episode.as_mut(),
             route_policy_pending.as_ref(),
             C::request_id(&standardized),
             "direct_complete",
-        );
+            now_epoch_ms,
+            !provider_health_neutral && (C::ENTRY_PROTOCOL == "responses" || provider_status < 400),
+            provider_status < 400,
+        ) {
+            return direct_runtime_helpers_stream::source_failure_output(
+                runtime_source(stage, error),
+                last_external_http.clone(),
+                trace,
+                &hook_registry,
+            );
+        }
         if C::ENTRY_PROTOCOL == "responses" {
             trace.push("V3DirectResp15ClientPayloadReady");
             trace.push("V3Resp15ClientPayload");
