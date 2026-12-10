@@ -43,8 +43,10 @@ pub(crate) mod direct_runtime_helpers_stream;
 pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
 #[cfg(test)]
 pub(crate) use direct_runtime_helpers::{
-    record_v3_direct_provider_failure_record, run_v3_direct_provider_failure_policy,
+    run_v3_direct_provider_failure_policy,
 };
+#[cfg(test)]
+use direct_runtime_helpers::record_v3_direct_provider_failure_record;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use direct_runtime_helpers_stream::v3_test_set_direct_sse_frame_fault;
