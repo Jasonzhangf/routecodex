@@ -23,9 +23,9 @@ use crate::provider_failure_runtime_policy::{
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
-    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter,
-    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
-    V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
+    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
+    V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness, V3_ERROR_CHAIN_NODE_IDS,
+    V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
     v3_provider_auth_handle_from_manifest_entry, V3ProviderError, V3ProviderHttpFailure,
@@ -520,12 +520,16 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
             };
             Ok(None)
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. } => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+            ..
+        } => {
             failure.terminal_projection = result.terminal_projection;
             failure.terminal_disposition = result.terminal_disposition;
             Ok(Some(failure))
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+            ..
+        }
         | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
             ..
         } => Err("provider failure entered a non-provider Error05 lane".to_string()),
@@ -1568,7 +1572,8 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
 
 pub(crate) struct V3RelaySseProviderOutcome {
     pub(crate) response_control: V3RuntimeStreamObservation,
-    pub(crate) provider_health: crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+    pub(crate) provider_health:
+        crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
     pub(crate) failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope,
     pub(crate) provider_id: String,
     pub(crate) interface_id: String,
@@ -1680,7 +1685,10 @@ pub(crate) fn project_v3_relay_failure_source(
     );
     let source = match classification {
         V3RelayFailureClassification::ProviderPoolExhausted(attempted_candidates) => {
-            provider_pool_exhausted_source("V3Target10ConcreteProviderSelected", attempted_candidates)
+            provider_pool_exhausted_source(
+                "V3Target10ConcreteProviderSelected",
+                attempted_candidates,
+            )
         }
         V3RelayFailureClassification::ProviderCompat(error) => {
             classify_v3_relay_provider_compat_error(error, error_code)
@@ -1714,7 +1722,10 @@ pub(crate) fn project_v3_relay_json_response_via_graph<E, FNorm, FProj>(
     map_target: fn(String) -> E,
 ) -> Result<Value, E>
 where
-    E: std::fmt::Display + Send + 'static + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
+    E: std::fmt::Display
+        + Send
+        + 'static
+        + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
     FNorm: FnOnce(
             super::ProviderRespCompat02ProviderCompat,
         ) -> Result<(super::V3HubRespInbound02Normalized, bool), E>
@@ -1875,44 +1886,46 @@ where
         on_frames,
         on_eof_after_terminal,
     };
-    Box::pin(futures_util::stream::unfold(state, |mut state| async move {
-        loop {
-            if let Some(item) = state.pending.pop_front() {
-                return Some((item, state));
-            }
-            if state.done {
-                return None;
-            }
-            let Some(chunk) = state.provider.next().await else {
-                state.done = true;
-                let decoder = std::mem::replace(
-                    &mut state.decoder,
-                    SseIncrementalDecoder::new(SseTransportLimits::default()),
-                );
-                if let Err(error) = decoder.finish() {
-                    let error = error.to_string();
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error)
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
+    Box::pin(futures_util::stream::unfold(
+        state,
+        |mut state| async move {
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
                 }
-                if !state.terminal {
-                    let error = state.missing_terminal_error.to_string();
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error)
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
+                if state.done {
+                    return None;
                 }
-                (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
-                return state.pending.pop_front().map(|item| (item, state));
-            };
-            let result = match chunk {
+                let Some(chunk) = state.provider.next().await else {
+                    state.done = true;
+                    let decoder = std::mem::replace(
+                        &mut state.decoder,
+                        SseIncrementalDecoder::new(SseTransportLimits::default()),
+                    );
+                    if let Err(error) = decoder.finish() {
+                        let error = error.to_string();
+                        let result = state
+                            .provider_outcome
+                            .record_failure(&error)
+                            .await
+                            .map(|()| error)
+                            .and_then(Err);
+                        return Some((result, state));
+                    }
+                    if !state.terminal {
+                        let error = state.missing_terminal_error.to_string();
+                        let result = state
+                            .provider_outcome
+                            .record_failure(&error)
+                            .await
+                            .map(|()| error)
+                            .and_then(Err);
+                        return Some((result, state));
+                    }
+                    (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
+                    return state.pending.pop_front().map(|item| (item, state));
+                };
+                let result = match chunk {
                 Err(error @ routecodex_v3_provider_responses::V3ProviderError::ClientDisconnect { .. }) => {
                     if let Err(observation_error) = state
                         .provider_outcome
@@ -1940,18 +1953,19 @@ where
                     frames,
                 )
             });
-            if let Err(error) = result {
-                state.done = true;
-                let result = state
-                    .provider_outcome
-                    .record_failure(&error)
-                    .await
-                    .map(|()| error)
-                    .and_then(Err);
-                return Some((result, state));
+                if let Err(error) = result {
+                    state.done = true;
+                    let result = state
+                        .provider_outcome
+                        .record_failure(&error)
+                        .await
+                        .map(|()| error)
+                        .and_then(Err);
+                    return Some((result, state));
+                }
             }
-        }
-    }))
+        },
+    ))
 }
 
 #[cfg(test)]

@@ -20,32 +20,86 @@ const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] 
     ("message", V3ResponsesSseOutputItemKind::Message),
     ("reasoning", V3ResponsesSseOutputItemKind::Reasoning),
     ("function_call", V3ResponsesSseOutputItemKind::FunctionCall),
-    ("custom_tool_call", V3ResponsesSseOutputItemKind::CustomToolCall),
-    ("function_call_output", V3ResponsesSseOutputItemKind::FunctionCallOutput),
-    ("web_search_call", V3ResponsesSseOutputItemKind::WebSearchCall),
-    ("file_search_call", V3ResponsesSseOutputItemKind::FileSearchCall),
-    ("code_interpreter_call", V3ResponsesSseOutputItemKind::CodeInterpreterCall),
+    (
+        "custom_tool_call",
+        V3ResponsesSseOutputItemKind::CustomToolCall,
+    ),
+    (
+        "function_call_output",
+        V3ResponsesSseOutputItemKind::FunctionCallOutput,
+    ),
+    (
+        "web_search_call",
+        V3ResponsesSseOutputItemKind::WebSearchCall,
+    ),
+    (
+        "file_search_call",
+        V3ResponsesSseOutputItemKind::FileSearchCall,
+    ),
+    (
+        "code_interpreter_call",
+        V3ResponsesSseOutputItemKind::CodeInterpreterCall,
+    ),
     ("computer_call", V3ResponsesSseOutputItemKind::ComputerCall),
     ("mcp_call", V3ResponsesSseOutputItemKind::McpCall),
     ("mcp_list_tools", V3ResponsesSseOutputItemKind::McpListTools),
-    ("mcp_approval_request", V3ResponsesSseOutputItemKind::McpApprovalRequest),
-    ("tool_search_call", V3ResponsesSseOutputItemKind::ToolSearchCall),
-    ("apply_patch_call", V3ResponsesSseOutputItemKind::ApplyPatchCall),
+    (
+        "mcp_approval_request",
+        V3ResponsesSseOutputItemKind::McpApprovalRequest,
+    ),
+    (
+        "tool_search_call",
+        V3ResponsesSseOutputItemKind::ToolSearchCall,
+    ),
+    (
+        "apply_patch_call",
+        V3ResponsesSseOutputItemKind::ApplyPatchCall,
+    ),
 ];
 
 const RESPONSES_CONTENT_KIND_TABLE: &[(&str, V3ResponsesSseContentKind)] = &[
-    ("response.output_text.delta", V3ResponsesSseContentKind::OutputText),
-    ("response.output_text.done", V3ResponsesSseContentKind::OutputText),
+    (
+        "response.output_text.delta",
+        V3ResponsesSseContentKind::OutputText,
+    ),
+    (
+        "response.output_text.done",
+        V3ResponsesSseContentKind::OutputText,
+    ),
     ("response.refusal.delta", V3ResponsesSseContentKind::Refusal),
     ("response.refusal.done", V3ResponsesSseContentKind::Refusal),
-    ("response.reasoning_text.delta", V3ResponsesSseContentKind::ReasoningText),
-    ("response.reasoning_text.done", V3ResponsesSseContentKind::ReasoningText),
-    ("response.reasoning_summary_text.delta", V3ResponsesSseContentKind::ReasoningSummary),
-    ("response.reasoning_summary_text.done", V3ResponsesSseContentKind::ReasoningSummary),
-    ("response.function_call_arguments.delta", V3ResponsesSseContentKind::FunctionArguments),
-    ("response.function_call_arguments.done", V3ResponsesSseContentKind::FunctionArguments),
-    ("response.custom_tool_call_input.delta", V3ResponsesSseContentKind::CustomToolInput),
-    ("response.custom_tool_call_input.done", V3ResponsesSseContentKind::CustomToolInput),
+    (
+        "response.reasoning_text.delta",
+        V3ResponsesSseContentKind::ReasoningText,
+    ),
+    (
+        "response.reasoning_text.done",
+        V3ResponsesSseContentKind::ReasoningText,
+    ),
+    (
+        "response.reasoning_summary_text.delta",
+        V3ResponsesSseContentKind::ReasoningSummary,
+    ),
+    (
+        "response.reasoning_summary_text.done",
+        V3ResponsesSseContentKind::ReasoningSummary,
+    ),
+    (
+        "response.function_call_arguments.delta",
+        V3ResponsesSseContentKind::FunctionArguments,
+    ),
+    (
+        "response.function_call_arguments.done",
+        V3ResponsesSseContentKind::FunctionArguments,
+    ),
+    (
+        "response.custom_tool_call_input.delta",
+        V3ResponsesSseContentKind::CustomToolInput,
+    ),
+    (
+        "response.custom_tool_call_input.done",
+        V3ResponsesSseContentKind::CustomToolInput,
+    ),
 ];
 
 #[derive(Clone, Copy)]
@@ -666,7 +720,10 @@ impl V3ResponsesSseReducerState {
                 }
             }
             Some(ResponsesReducerAction::ReasoningSummaryPart) => {
-                if let Some(summary_index) = event.as_object().and_then(|o| json_usize(o, "summary_index")) {
+                if let Some(summary_index) = event
+                    .as_object()
+                    .and_then(|o| json_usize(o, "summary_index"))
+                {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
                         if let Some(part) = event.get("part") {
                             item.set_reasoning_summary_part(summary_index, part)?;
@@ -676,7 +733,9 @@ impl V3ResponsesSseReducerState {
             }
             Some(ResponsesReducerAction::ReasoningSummaryTextDelta) => {
                 if let (Some(summary_index), Some(delta)) = (
-                    event.as_object().and_then(|o| json_usize(o, "summary_index")),
+                    event
+                        .as_object()
+                        .and_then(|o| json_usize(o, "summary_index")),
                     event.get("delta").and_then(Value::as_str),
                 ) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
@@ -686,7 +745,9 @@ impl V3ResponsesSseReducerState {
             }
             Some(ResponsesReducerAction::ReasoningSummaryTextDone) => {
                 if let (Some(summary_index), Some(text)) = (
-                    event.as_object().and_then(|o| json_usize(o, "summary_index")),
+                    event
+                        .as_object()
+                        .and_then(|o| json_usize(o, "summary_index")),
                     event.get("text").and_then(Value::as_str),
                 ) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {

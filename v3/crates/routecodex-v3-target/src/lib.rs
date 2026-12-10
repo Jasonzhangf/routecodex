@@ -1141,8 +1141,8 @@ impl V3TargetInterpreter {
             let session_id = active
                 .and_then(|context| context.session_id)
                 .filter(|value| !value.trim().is_empty());
-            let route_affinity_enabled = active
-                .is_some_and(|context| context.state.route_affinity_enabled());
+            let route_affinity_enabled =
+                active.is_some_and(|context| context.state.route_affinity_enabled());
             let sticky_position = if !is_active && route_affinity_enabled {
                 if let (Some(context), Some(session_id)) = (active, session_id) {
                     let eligible_identities: BTreeSet<_> = tier

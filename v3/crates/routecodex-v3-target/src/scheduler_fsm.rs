@@ -49,9 +49,7 @@ pub struct V3TargetSchedulerOpContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3TargetSchedulerTransitionPlan {
-    SelectCandidate {
-        strategy: V3TargetSelectionStrategy,
-    },
+    SelectCandidate { strategy: V3TargetSelectionStrategy },
     DropBucketAndContinue,
     ExhaustTarget,
 }
@@ -138,7 +136,10 @@ const TARGET_SCHEDULER_FSM: TableFsmSpec<
                 if !c.is_active_pool && !affinity_eligible(c) {
                     Ok(())
                 } else {
-                    Err("weighted sampling applies to non-active pools without route affinity".into())
+                    Err(
+                        "weighted sampling applies to non-active pools without route affinity"
+                            .into(),
+                    )
                 }
             },
             plan: |_, _| V3TargetSchedulerTransitionPlan::SelectCandidate {
@@ -277,7 +278,10 @@ mod tests {
             sticky_affinity_hit: true,
         };
         assert_eq!(
-            resolve_bucket_selection_action(V3TargetSchedulerState::ScanningBuckets, &unavailable_active),
+            resolve_bucket_selection_action(
+                V3TargetSchedulerState::ScanningBuckets,
+                &unavailable_active
+            ),
             V3TargetSchedulerTransitionPlan::DropBucketAndContinue
         );
         let available_active = V3TargetSchedulerOpContext {
@@ -285,7 +289,10 @@ mod tests {
             ..unavailable_active
         };
         assert_eq!(
-            resolve_bucket_selection_action(V3TargetSchedulerState::ScanningBuckets, &available_active),
+            resolve_bucket_selection_action(
+                V3TargetSchedulerState::ScanningBuckets,
+                &available_active
+            ),
             V3TargetSchedulerTransitionPlan::SelectCandidate {
                 strategy: V3TargetSelectionStrategy::ActiveKeyQueue
             }
@@ -308,14 +315,20 @@ mod tests {
                 strategy: V3TargetSelectionStrategy::RouteAffinitySticky
             }
         );
-        let hrw_ctx = V3TargetSchedulerOpContext { sticky_affinity_hit: false, ..sticky_ctx };
+        let hrw_ctx = V3TargetSchedulerOpContext {
+            sticky_affinity_hit: false,
+            ..sticky_ctx
+        };
         assert_eq!(
             resolve_bucket_selection_action(V3TargetSchedulerState::ScanningBuckets, &hrw_ctx),
             V3TargetSchedulerTransitionPlan::SelectCandidate {
                 strategy: V3TargetSelectionStrategy::RouteAffinityHrw
             }
         );
-        let weighted_ctx = V3TargetSchedulerOpContext { route_affinity_enabled: false, ..hrw_ctx };
+        let weighted_ctx = V3TargetSchedulerOpContext {
+            route_affinity_enabled: false,
+            ..hrw_ctx
+        };
         assert_eq!(
             resolve_bucket_selection_action(V3TargetSchedulerState::ScanningBuckets, &weighted_ctx),
             V3TargetSchedulerTransitionPlan::SelectCandidate {
