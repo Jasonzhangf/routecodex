@@ -290,8 +290,8 @@ if (responsesDirectKernelSource !== null) {
     responsesDirectResidentKernel,
     responsesDirectCallerFile,
   );
-  if (residentBody !== null && !residentBody.includes('execute_v3_direct_runtime_kernel_core_with_options')) {
-    fail(`${responsesDirectCallerFile}: ${responsesDirectResidentKernel} must delegate to execute_v3_direct_runtime_kernel_core_with_options`);
+  if (residentBody !== null && !residentBody.includes('execute_v3_direct_runtime_kernel_core_resident')) {
+    fail(`${responsesDirectCallerFile}: ${responsesDirectResidentKernel} must delegate to execute_v3_direct_runtime_kernel_core_resident`);
   }
 }
 const responsesDirectAlternateAssociations = [
