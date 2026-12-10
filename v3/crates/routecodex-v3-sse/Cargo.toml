@@ -10,4 +10,5 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
+routecodex-v3-fsm = { path = "../routecodex-v3-fsm" }
 thiserror.workspace = true

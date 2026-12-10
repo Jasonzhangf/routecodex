@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+routecodex-v3-fsm = { path = "../routecodex-v3-fsm" }
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true

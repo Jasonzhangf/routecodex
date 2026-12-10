@@ -2,7 +2,7 @@ mod attempt_store;
 mod auth_types;
 mod defaults;
 mod entry_protocol_validation;
-pub mod table_fsm;
+pub use routecodex_v3_fsm as table_fsm;
 pub mod lifecycle_fsm;
 pub use lifecycle_fsm::{
     apply_lifecycle_transition, derive_managed_display_state, enabled_lifecycle_operations,
