@@ -261,20 +261,10 @@ pub(crate) fn project_v3_anthropic_relay_runtime_failure_with_trace(
 }
 
 fn provider_http_failure(status: u16, body: &[u8], _provider_id: &str) -> V3RelayProviderFailure {
-    V3RelayProviderFailure {
+    super::relay_runtime_shared::provider_http_failure_type_style(
         status,
-        provider_status: Some(status),
-        provider_body_read_failure: None,
-        client_response: project_v3_responses_error_as_anthropic_error(body),
-        source_stage: "V3ProviderReqOutbound09TransportRequest",
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        error_type_fn: extract_error_type_style,
-        error_message_fn: extract_message_type_style,
-    }
+        project_v3_responses_error_as_anthropic_error(body),
+    )
 }
 
 fn provider_request_failure(
@@ -282,21 +272,12 @@ fn provider_request_failure(
     error_type: &'static str,
     error: impl std::fmt::Display,
 ) -> V3RelayProviderFailure {
-    V3RelayProviderFailure {
-        status: 502,
-        // Request-construction failure: no upstream HTTP response exists.
-        provider_status: None,
-        provider_body_read_failure: None,
-        client_response: json!({"type":"error","error":{"type":error_type,"message":error.to_string()}}),
+    super::relay_runtime_shared::provider_request_failure_with_body(
         source_stage,
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        error_type_fn: extract_error_type_style,
-        error_message_fn: extract_message_type_style,
-    }
+        json!({"type":"error","error":{"type":error_type,"message":error.to_string()}}),
+        extract_error_type_style,
+        extract_message_type_style,
+    )
 }
 
 fn provider_runtime_failure(error: V3ProviderError, provider_id: &str) -> V3RelayProviderFailure {
@@ -433,38 +414,20 @@ fn error_output_from_projection(
     >,
     trace: Vec<&'static str>,
 ) -> V3AnthropicRelayRuntimeOutput {
-    let projected = match projected {
-        Ok(projected) => projected,
-        Err(fault) => {
-            return V3AnthropicRelayRuntimeOutput {
-                status: 599,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                client_response: Value::Null,
-                client_body: V3AnthropicRelayClientBody::Json,
-                node_trace: trace,
-                error_chain: None,
-                observability: None,
-                provider_failure_attempts: Vec::new(),
-                diagnostic_source: Some(*fault.policy_failure),
-                diagnostic_cause: fault.original_source.map(|s| *s),
-                stream_observation: None,
-                provider_snapshots: None,
-            }
-        }
-    };
+    let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
+        projected, trace, false, None,
+    );
     V3AnthropicRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: None,
-        client_response: projected.body,
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_response: out.body,
         client_body: V3AnthropicRelayClientBody::Json,
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability: None,
         provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation: None,
         provider_snapshots: None,
     }

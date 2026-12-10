@@ -19,7 +19,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -90,14 +89,72 @@ pub struct PatrolResult {
     pub persist_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatrolLifecycleState {
+    Idle,
+    LoopIdle,
+    Running { loop_started: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatrolLifecycleOp {
+    StartLoop,
+    BeginRun,
+    EndRun,
+}
+
+const PATROL_LIFECYCLE_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    PatrolLifecycleState,
+    PatrolLifecycleOp,
+    (),
+    PatrolLifecycleState,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: PatrolLifecycleOp::StartLoop,
+            guard: |_, _| Ok(()),
+            plan: |s, _| match s {
+                PatrolLifecycleState::Running { .. } => {
+                    PatrolLifecycleState::Running { loop_started: true }
+                }
+                _ => PatrolLifecycleState::LoopIdle,
+            },
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: PatrolLifecycleOp::BeginRun,
+            guard: |s, _| match s {
+                PatrolLifecycleState::Running { .. } => Err("patrol batch already running".into()),
+                _ => Ok(()),
+            },
+            plan: |s, _| PatrolLifecycleState::Running {
+                loop_started: matches!(s, PatrolLifecycleState::LoopIdle),
+            },
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: PatrolLifecycleOp::EndRun,
+            guard: |s, _| match s {
+                PatrolLifecycleState::Running { .. } => Ok(()),
+                _ => Err("patrol batch is not running".into()),
+            },
+            plan: |s, _| match s {
+                PatrolLifecycleState::Running { loop_started: true } => {
+                    PatrolLifecycleState::LoopIdle
+                }
+                _ => PatrolLifecycleState::Idle,
+            },
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 pub struct PatrolRuntime {
     pub config_path: PathBuf,
     plans: Mutex<BTreeMap<String, PatrolPlan>>,
     last_run_epoch_ms: Mutex<BTreeMap<String, u64>>,
     plan_load_error: Option<String>,
-    running: AtomicBool,
-    /// Set when this runtime owns the process-wide background tick loop.
-    loop_started: AtomicBool,
+    lifecycle: Mutex<PatrolLifecycleState>,
     /// Wakes the tick loop when a plan is saved or deleted, so a newly enabled
     /// plan is picked up immediately instead of at the end of the idle tick.
     plan_change: Notify,
@@ -141,8 +198,7 @@ impl PatrolRuntime {
             plans: Mutex::new(plans),
             last_run_epoch_ms: Mutex::new(BTreeMap::new()),
             plan_load_error,
-            running: AtomicBool::new(false),
-            loop_started: AtomicBool::new(false),
+            lifecycle: Mutex::new(PatrolLifecycleState::Idle),
             plan_change: Notify::new(),
         }
     }
@@ -268,7 +324,28 @@ impl PatrolRuntime {
 
     /// 是否已启动本进程唯一的后台 tick loop（`loop_started` 只在真实入口启动后为真）。
     pub fn loop_started(&self) -> bool {
-        self.loop_started.load(Ordering::SeqCst)
+        matches!(
+            *self.lifecycle.lock().expect("patrol lifecycle lock"),
+            PatrolLifecycleState::LoopIdle | PatrolLifecycleState::Running { loop_started: true }
+        )
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(
+            *self.lifecycle.lock().expect("patrol lifecycle lock"),
+            PatrolLifecycleState::Running { .. }
+        )
+    }
+
+    fn transition_lifecycle(&self, op: PatrolLifecycleOp) -> bool {
+        let mut state = self.lifecycle.lock().expect("patrol lifecycle lock");
+        match PATROL_LIFECYCLE_FSM.evaluate(*state, op, &()) {
+            Ok(next) => {
+                *state = PATROL_LIFECYCLE_FSM.apply(*state, &next);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// 等待计划变更（保存/删除）；由 tick loop 与定时睡眠一起 select。
@@ -386,7 +463,7 @@ impl PatrolRuntime {
 
     /// 跑所有到期的已启用计划（同一时刻只允许一个 run 批次）。
     pub async fn run_due(&self, state: &AppState) {
-        if self.running.swap(true, Ordering::SeqCst) {
+        if !self.transition_lifecycle(PatrolLifecycleOp::BeginRun) {
             return;
         }
         let now = now_ms();
@@ -408,7 +485,7 @@ impl PatrolRuntime {
         for provider_id in due {
             self.run(state, &provider_id, "scheduled").await;
         }
-        self.running.store(false, Ordering::SeqCst);
+        self.transition_lifecycle(PatrolLifecycleOp::EndRun);
     }
 
     /// 下一次 tick 的等待时间：最短的到期剩余时间，限制在 [1s, 30s]。
@@ -492,7 +569,7 @@ pub fn spawn_patrol_loop(state: Arc<AppState>) {
         );
         return;
     }
-    state.patrol.loop_started.store(true, Ordering::SeqCst);
+    state.patrol.transition_lifecycle(PatrolLifecycleOp::StartLoop);
     runtime.spawn(async move {
         loop {
             // The due check and the wake interval are separate concerns: wake no
@@ -542,7 +619,7 @@ async fn patrol_status(State(state): State<AppState>) -> Json<Value> {
     let plans = state.patrol.plans();
     Json(json!({
         "ok": true,
-        "running": state.patrol.running.load(Ordering::SeqCst),
+        "running": state.patrol.is_running(),
         "loop_started": state.patrol.loop_started(),
         "plan_count": plans.len(),
         "enabled_count": plans.iter().filter(|plan| plan.enabled).count(),

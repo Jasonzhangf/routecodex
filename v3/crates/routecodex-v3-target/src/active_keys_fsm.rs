@@ -5,37 +5,13 @@
 //! (`evaluate_active_key_transition`), and deterministic state folding
 //! (`apply_active_key_transition`).
 
+use routecodex_v3_config::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use routecodex_v3_config::V3ActiveKeyFailureAction;
 use serde::{Deserialize, Serialize};
 
 pub const V3_ACTIVE_KEY_FAILURE_THRESHOLD: u32 = 4;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct V3ActiveKeyEnabledOp {
-    pub op: V3ActiveKeyMemberOp,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl V3ActiveKeyEnabledOp {
-    pub fn allow(op: V3ActiveKeyMemberOp) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: V3ActiveKeyMemberOp, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub type V3ActiveKeyEnabledOp = TableFsmEnabledOp<V3ActiveKeyMemberOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,132 +108,94 @@ pub fn derive_active_key_member_state(
     }
 }
 
-pub fn enabled_active_key_operations(
-    state: V3ActiveKeyMemberState,
-    ctx: &V3ActiveKeyOpContext,
-) -> Vec<V3ActiveKeyEnabledOp> {
-    let select = match state {
-        V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => {
-            V3ActiveKeyEnabledOp::allow(V3ActiveKeyMemberOp::Select)
-        }
-        V3ActiveKeyMemberState::Held => V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::Select,
-            "active key member is currently held",
-        ),
-        V3ActiveKeyMemberState::Unconfigured => V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::Select,
-            "active key member is not configured in this scope",
-        ),
-    };
-
-    let record_success = if matches!(state, V3ActiveKeyMemberState::Unconfigured) {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordSuccess,
-            "active key member is not configured in this scope",
-        )
-    } else if matches!(state, V3ActiveKeyMemberState::Held) {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordSuccess,
-            "held member cannot accept a stale business success",
-        )
-    } else if ctx.stale {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordSuccess,
-            "selection generation is stale",
-        )
-    } else if !ctx.episode_dispatch_active {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordSuccess,
-            "episode has no active uncompleted dispatch",
-        )
-    } else {
-        V3ActiveKeyEnabledOp::allow(V3ActiveKeyMemberOp::RecordSuccess)
-    };
-
-    let record_delivery_failure = if matches!(state, V3ActiveKeyMemberState::Unconfigured) {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            "active key member is not configured in this scope",
-        )
-    } else if ctx.stale {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            "selection generation is stale",
-        )
-    } else if !ctx.episode_dispatch_active {
-        V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            "episode has no active uncompleted dispatch",
-        )
-    } else {
-        V3ActiveKeyEnabledOp::allow(V3ActiveKeyMemberOp::RecordDeliveryFailure)
-    };
-
-    let release = match state {
-        V3ActiveKeyMemberState::Held => V3ActiveKeyEnabledOp::allow(V3ActiveKeyMemberOp::Release),
-        V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => {
-            V3ActiveKeyEnabledOp::deny(
-                V3ActiveKeyMemberOp::Release,
-                "active key member is not currently held",
-            )
-        }
-        V3ActiveKeyMemberState::Unconfigured => V3ActiveKeyEnabledOp::deny(
-            V3ActiveKeyMemberOp::Release,
-            "active key member is not configured in this scope",
-        ),
-    };
-
-    vec![select, record_success, record_delivery_failure, release]
-}
-
-pub fn evaluate_active_key_transition(
-    state: V3ActiveKeyMemberState,
-    op: V3ActiveKeyMemberOp,
-    ctx: &V3ActiveKeyOpContext,
-) -> Result<V3ActiveKeyTransitionPlan, String> {
-    let ops = enabled_active_key_operations(state, ctx);
-    if let Some(entry) = ops.into_iter().find(|entry| entry.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("operation {op:?} disabled")));
-        }
-    }
-
-    Ok(match op {
-        V3ActiveKeyMemberOp::Select => V3ActiveKeyTransitionPlan::Select,
-        V3ActiveKeyMemberOp::RecordSuccess => V3ActiveKeyTransitionPlan::ResetFailureAndBindSession,
-        V3ActiveKeyMemberOp::RecordDeliveryFailure => {
-            let threshold = ctx.failure_threshold.max(1);
-            let next_failures = state.consecutive_failures().saturating_add(1);
-            if next_failures < threshold {
-                V3ActiveKeyTransitionPlan::IncrementFailure { next_failures }
-            } else {
-                let (next_state, persist_hold) = match ctx.on_failure {
-                    V3ActiveKeyFailureAction::Hold => (V3ActiveKeyMemberState::Held, true),
-                    V3ActiveKeyFailureAction::Tail => (V3ActiveKeyMemberState::Active, false),
-                };
-                V3ActiveKeyTransitionPlan::ThresholdTransition {
-                    action: ctx.on_failure,
-                    next_state,
-                    increment_generation: true,
-                    invalidate_sessions: true,
-                    persist_hold,
+const ACTIVE_KEY_FSM: TableFsmSpec<
+    V3ActiveKeyMemberState,
+    V3ActiveKeyMemberOp,
+    V3ActiveKeyOpContext,
+    V3ActiveKeyTransitionPlan,
+> = TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        TableFsmOpRule {
+            op: V3ActiveKeyMemberOp::Select,
+            guard: |s, _| match s {
+                V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => Ok(()),
+                V3ActiveKeyMemberState::Held => Err("active key member is currently held".into()),
+                V3ActiveKeyMemberState::Unconfigured => {
+                    Err("active key member is not configured in this scope".into())
                 }
-            }
-        }
-        V3ActiveKeyMemberOp::Release => V3ActiveKeyTransitionPlan::ReleaseToTail {
-            increment_generation: true,
-            reset_failures: true,
+            },
+            plan: |_, _| V3ActiveKeyTransitionPlan::Select,
         },
-    })
-}
-
-pub fn apply_active_key_transition(
-    state: V3ActiveKeyMemberState,
-    plan: &V3ActiveKeyTransitionPlan,
-) -> V3ActiveKeyMemberState {
-    match *plan {
+        TableFsmOpRule {
+            op: V3ActiveKeyMemberOp::RecordSuccess,
+            guard: |s, c| {
+                if matches!(s, V3ActiveKeyMemberState::Unconfigured) {
+                    Err("active key member is not configured in this scope".into())
+                } else if matches!(s, V3ActiveKeyMemberState::Held) {
+                    Err("held member cannot accept a stale business success".into())
+                } else if c.stale {
+                    Err("selection generation is stale".into())
+                } else if !c.episode_dispatch_active {
+                    Err("episode has no active uncompleted dispatch".into())
+                } else {
+                    Ok(())
+                }
+            },
+            plan: |_, _| V3ActiveKeyTransitionPlan::ResetFailureAndBindSession,
+        },
+        TableFsmOpRule {
+            op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+            guard: |s, c| {
+                if matches!(s, V3ActiveKeyMemberState::Unconfigured) {
+                    Err("active key member is not configured in this scope".into())
+                } else if c.stale {
+                    Err("selection generation is stale".into())
+                } else if !c.episode_dispatch_active {
+                    Err("episode has no active uncompleted dispatch".into())
+                } else {
+                    Ok(())
+                }
+            },
+            plan: |s, c| {
+                let threshold = c.failure_threshold.max(1);
+                let next_failures = s.consecutive_failures().saturating_add(1);
+                if next_failures < threshold {
+                    V3ActiveKeyTransitionPlan::IncrementFailure { next_failures }
+                } else {
+                    let (next_state, persist_hold) = match c.on_failure {
+                        V3ActiveKeyFailureAction::Hold => (V3ActiveKeyMemberState::Held, true),
+                        V3ActiveKeyFailureAction::Tail => (V3ActiveKeyMemberState::Active, false),
+                    };
+                    V3ActiveKeyTransitionPlan::ThresholdTransition {
+                        action: c.on_failure,
+                        next_state,
+                        increment_generation: true,
+                        invalidate_sessions: true,
+                        persist_hold,
+                    }
+                }
+            },
+        },
+        TableFsmOpRule {
+            op: V3ActiveKeyMemberOp::Release,
+            guard: |s, _| match s {
+                V3ActiveKeyMemberState::Held => Ok(()),
+                V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => {
+                    Err("active key member is not currently held".into())
+                }
+                V3ActiveKeyMemberState::Unconfigured => {
+                    Err("active key member is not configured in this scope".into())
+                }
+            },
+            plan: |_, _| V3ActiveKeyTransitionPlan::ReleaseToTail {
+                increment_generation: true,
+                reset_failures: true,
+            },
+        },
+    ],
+    apply: |state, plan| match *plan {
         V3ActiveKeyTransitionPlan::Select => state,
         V3ActiveKeyTransitionPlan::ResetFailureAndBindSession => V3ActiveKeyMemberState::Active,
         V3ActiveKeyTransitionPlan::IncrementFailure { next_failures } => {
@@ -267,7 +205,29 @@ pub fn apply_active_key_transition(
         }
         V3ActiveKeyTransitionPlan::ThresholdTransition { next_state, .. } => next_state,
         V3ActiveKeyTransitionPlan::ReleaseToTail { .. } => V3ActiveKeyMemberState::Active,
-    }
+    },
+};
+
+pub fn enabled_active_key_operations(
+    state: V3ActiveKeyMemberState,
+    ctx: &V3ActiveKeyOpContext,
+) -> Vec<V3ActiveKeyEnabledOp> {
+    ACTIVE_KEY_FSM.enabled_operations(state, ctx)
+}
+
+pub fn evaluate_active_key_transition(
+    state: V3ActiveKeyMemberState,
+    op: V3ActiveKeyMemberOp,
+    ctx: &V3ActiveKeyOpContext,
+) -> Result<V3ActiveKeyTransitionPlan, String> {
+    ACTIVE_KEY_FSM.evaluate(state, op, ctx)
+}
+
+pub fn apply_active_key_transition(
+    state: V3ActiveKeyMemberState,
+    plan: &V3ActiveKeyTransitionPlan,
+) -> V3ActiveKeyMemberState {
+    ACTIVE_KEY_FSM.apply(state, plan)
 }
 
 #[cfg(test)]

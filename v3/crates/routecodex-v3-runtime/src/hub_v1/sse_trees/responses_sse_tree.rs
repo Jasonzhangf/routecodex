@@ -1,26 +1,167 @@
+use crate::hub_v1::sse_table_engine::{
+    collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64,
+    insert_opt_usize, json_str, json_u64, json_usize, lookup_key_by_val, lookup_sse_event_row,
+    lookup_str_table, step_upstream_sse_phase, SseEventTableRow, V3SseExtension,
+    V3SseTransportObject,
+};
+use crate::hub_v1::sse_terminal_fsm::{
+    classify_responses_sse_terminal_event, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
+};
 use serde_json::Value;
 use std::fmt;
 use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ResponsesSseTransportObject {
-    event_name: Option<String>,
-    data: Value,
+pub type V3ResponsesSseTransportObject = V3SseTransportObject;
+pub type V3ResponsesSseExtension = V3SseExtension;
+
+const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] = &[
+    ("output_text", V3ResponsesSseOutputItemKind::OutputText),
+    ("refusal", V3ResponsesSseOutputItemKind::Refusal),
+    ("message", V3ResponsesSseOutputItemKind::Message),
+    ("reasoning", V3ResponsesSseOutputItemKind::Reasoning),
+    ("function_call", V3ResponsesSseOutputItemKind::FunctionCall),
+    ("custom_tool_call", V3ResponsesSseOutputItemKind::CustomToolCall),
+    ("function_call_output", V3ResponsesSseOutputItemKind::FunctionCallOutput),
+    ("web_search_call", V3ResponsesSseOutputItemKind::WebSearchCall),
+    ("file_search_call", V3ResponsesSseOutputItemKind::FileSearchCall),
+    ("code_interpreter_call", V3ResponsesSseOutputItemKind::CodeInterpreterCall),
+    ("computer_call", V3ResponsesSseOutputItemKind::ComputerCall),
+    ("mcp_call", V3ResponsesSseOutputItemKind::McpCall),
+    ("mcp_list_tools", V3ResponsesSseOutputItemKind::McpListTools),
+    ("mcp_approval_request", V3ResponsesSseOutputItemKind::McpApprovalRequest),
+    ("tool_search_call", V3ResponsesSseOutputItemKind::ToolSearchCall),
+    ("apply_patch_call", V3ResponsesSseOutputItemKind::ApplyPatchCall),
+];
+
+const RESPONSES_CONTENT_KIND_TABLE: &[(&str, V3ResponsesSseContentKind)] = &[
+    ("response.output_text.delta", V3ResponsesSseContentKind::OutputText),
+    ("response.output_text.done", V3ResponsesSseContentKind::OutputText),
+    ("response.refusal.delta", V3ResponsesSseContentKind::Refusal),
+    ("response.refusal.done", V3ResponsesSseContentKind::Refusal),
+    ("response.reasoning_text.delta", V3ResponsesSseContentKind::ReasoningText),
+    ("response.reasoning_text.done", V3ResponsesSseContentKind::ReasoningText),
+    ("response.reasoning_summary_text.delta", V3ResponsesSseContentKind::ReasoningSummary),
+    ("response.reasoning_summary_text.done", V3ResponsesSseContentKind::ReasoningSummary),
+    ("response.function_call_arguments.delta", V3ResponsesSseContentKind::FunctionArguments),
+    ("response.function_call_arguments.done", V3ResponsesSseContentKind::FunctionArguments),
+    ("response.custom_tool_call_input.delta", V3ResponsesSseContentKind::CustomToolInput),
+    ("response.custom_tool_call_input.done", V3ResponsesSseContentKind::CustomToolInput),
+];
+
+#[derive(Clone, Copy)]
+enum ResponsesReducerAction {
+    ResponseContainer,
+    OutputItem,
+    ContentPart,
+    OutputTextDelta,
+    OutputTextDone,
+    FunctionArgsDelta,
+    FunctionArgsDone,
+    CustomToolInputDelta,
+    CustomToolInputDone,
+    ReasoningSummaryPart,
+    ReasoningSummaryTextDelta,
+    ReasoningSummaryTextDone,
 }
 
-impl V3ResponsesSseTransportObject {
-    pub fn new(event_name: Option<String>, data: Value) -> Self {
-        Self { event_name, data }
-    }
-
-    pub fn event_name(&self) -> Option<&str> {
-        self.event_name.as_deref()
-    }
-
-    pub fn data(&self) -> &Value {
-        &self.data
-    }
-}
+const RESPONSES_REDUCER_EVENT_TABLE: &[SseEventTableRow<ResponsesReducerAction>] = &[
+    SseEventTableRow {
+        event_type: "response.created",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveStart,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ResponseContainer,
+    },
+    SseEventTableRow {
+        event_type: "response.in_progress",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveStart,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ResponseContainer,
+    },
+    SseEventTableRow {
+        event_type: "response.output_item.added",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::OutputItem,
+    },
+    SseEventTableRow {
+        event_type: "response.output_item.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::OutputItem,
+    },
+    SseEventTableRow {
+        event_type: "response.content_part.added",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ContentPart,
+    },
+    SseEventTableRow {
+        event_type: "response.content_part.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ContentPart,
+    },
+    SseEventTableRow {
+        event_type: "response.output_text.delta",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::OutputTextDelta,
+    },
+    SseEventTableRow {
+        event_type: "response.output_text.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::OutputTextDone,
+    },
+    SseEventTableRow {
+        event_type: "response.function_call_arguments.delta",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::FunctionArgsDelta,
+    },
+    SseEventTableRow {
+        event_type: "response.function_call_arguments.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::FunctionArgsDone,
+    },
+    SseEventTableRow {
+        event_type: "response.custom_tool_call_input.delta",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::CustomToolInputDelta,
+    },
+    SseEventTableRow {
+        event_type: "response.custom_tool_call_input.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::CustomToolInputDone,
+    },
+    SseEventTableRow {
+        event_type: "response.reasoning_summary_part.added",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ReasoningSummaryPart,
+    },
+    SseEventTableRow {
+        event_type: "response.reasoning_summary_part.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ReasoningSummaryPart,
+    },
+    SseEventTableRow {
+        event_type: "response.reasoning_summary_text.delta",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ReasoningSummaryTextDelta,
+    },
+    SseEventTableRow {
+        event_type: "response.reasoning_summary_text.done",
+        fsm_op: V3UpstreamSseStreamOp::ReceiveDelta,
+        terminal_kind: None,
+        action: ResponsesReducerAction::ReasoningSummaryTextDone,
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3ResponsesSseProtocolMetadata {
@@ -45,11 +186,11 @@ impl V3ResponsesSseProtocolMetadata {
             .to_owned();
         Ok(Self {
             event_type,
-            response_id: string_field(object, "response_id"),
-            output_index: usize_field(object, "output_index"),
-            item_id: string_field(object, "item_id"),
-            content_index: usize_field(object, "content_index"),
-            sequence_number: u64_field(object, "sequence_number"),
+            response_id: json_str(object, "response_id"),
+            output_index: json_usize(object, "output_index"),
+            item_id: json_str(object, "item_id"),
+            content_index: json_usize(object, "content_index"),
+            sequence_number: json_u64(object, "sequence_number"),
         })
     }
 
@@ -126,21 +267,11 @@ impl V3ResponsesSseSemanticObject {
             "type".to_owned(),
             Value::String(self.protocol.event_type.clone()),
         );
-        if let Some(response_id) = &self.protocol.response_id {
-            value.insert("response_id".to_owned(), Value::String(response_id.clone()));
-        }
-        if let Some(output_index) = self.protocol.output_index {
-            value.insert("output_index".to_owned(), Value::from(output_index));
-        }
-        if let Some(item_id) = &self.protocol.item_id {
-            value.insert("item_id".to_owned(), Value::String(item_id.clone()));
-        }
-        if let Some(content_index) = self.protocol.content_index {
-            value.insert("content_index".to_owned(), Value::from(content_index));
-        }
-        if let Some(sequence_number) = self.protocol.sequence_number {
-            value.insert("sequence_number".to_owned(), Value::from(sequence_number));
-        }
+        insert_opt_str(&mut value, "response_id", &self.protocol.response_id);
+        insert_opt_usize(&mut value, "output_index", self.protocol.output_index);
+        insert_opt_str(&mut value, "item_id", &self.protocol.item_id);
+        insert_opt_usize(&mut value, "content_index", self.protocol.content_index);
+        insert_opt_u64(&mut value, "sequence_number", self.protocol.sequence_number);
         if let Some(item) = &self.item_object {
             value.insert("item".to_owned(), item.to_normalized_value());
         }
@@ -150,9 +281,7 @@ impl V3ResponsesSseSemanticObject {
         if let Some(response) = &self.response {
             value.insert("response".to_owned(), response.to_normalized_value());
         }
-        for extension in &self.extensions {
-            value.insert(extension.name.clone(), extension.value.clone());
-        }
+        insert_extensions(&mut value, &self.extensions);
         Value::Object(value)
     }
 
@@ -206,12 +335,6 @@ pub enum V3ResponsesSseOutputItemKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ResponsesSseExtension {
-    pub name: String,
-    pub value: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3ResponsesSseUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -242,15 +365,9 @@ pub struct V3ResponsesSseResponseContainer {
 impl V3ResponsesSseResponseContainer {
     pub fn to_normalized_value(&self) -> Value {
         let mut value = serde_json::Map::new();
-        if let Some(id) = &self.id {
-            value.insert("id".to_owned(), Value::String(id.clone()));
-        }
-        if let Some(status) = &self.status {
-            value.insert("status".to_owned(), Value::String(status.clone()));
-        }
-        if let Some(model) = &self.model {
-            value.insert("model".to_owned(), Value::String(model.clone()));
-        }
+        insert_opt_str(&mut value, "id", &self.id);
+        insert_opt_str(&mut value, "status", &self.status);
+        insert_opt_str(&mut value, "model", &self.model);
         if let Some(instructions) = &self.instructions {
             value.insert("instructions".to_owned(), instructions.clone());
         }
@@ -267,39 +384,21 @@ impl V3ResponsesSseResponseContainer {
         }
         if let Some(usage) = &self.usage {
             let mut usage_value = serde_json::Map::new();
-            if let Some(tokens) = usage.input_tokens {
-                usage_value.insert("input_tokens".to_owned(), Value::from(tokens));
-            }
-            if let Some(tokens) = usage.output_tokens {
-                usage_value.insert("output_tokens".to_owned(), Value::from(tokens));
-            }
-            if let Some(tokens) = usage.total_tokens {
-                usage_value.insert("total_tokens".to_owned(), Value::from(tokens));
-            }
-            for extension in &usage.extensions {
-                usage_value.insert(extension.name.clone(), extension.value.clone());
-            }
+            insert_opt_u64(&mut usage_value, "input_tokens", usage.input_tokens);
+            insert_opt_u64(&mut usage_value, "output_tokens", usage.output_tokens);
+            insert_opt_u64(&mut usage_value, "total_tokens", usage.total_tokens);
+            insert_extensions(&mut usage_value, &usage.extensions);
             value.insert("usage".to_owned(), Value::Object(usage_value));
         }
         if let Some(error) = &self.error {
             let mut error_value = serde_json::Map::new();
-            if let Some(error_type) = &error.error_type {
-                error_value.insert("type".to_owned(), Value::String(error_type.clone()));
-            }
-            if let Some(code) = &error.code {
-                error_value.insert("code".to_owned(), Value::String(code.clone()));
-            }
-            if let Some(message) = &error.message {
-                error_value.insert("message".to_owned(), Value::String(message.clone()));
-            }
-            for extension in &error.extensions {
-                error_value.insert(extension.name.clone(), extension.value.clone());
-            }
+            insert_opt_str(&mut error_value, "type", &error.error_type);
+            insert_opt_str(&mut error_value, "code", &error.code);
+            insert_opt_str(&mut error_value, "message", &error.message);
+            insert_extensions(&mut error_value, &error.extensions);
             value.insert("error".to_owned(), Value::Object(error_value));
         }
-        for extension in &self.extensions {
-            value.insert(extension.name.clone(), extension.value.clone());
-        }
+        insert_extensions(&mut value, &self.extensions);
         Value::Object(value)
     }
 }
@@ -439,7 +538,7 @@ impl V3ResponsesJsonDocument {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         };
-        let extensions = event_extensions(
+        let extensions = collect_extensions_from_map(
             object,
             &[
                 "object",
@@ -453,7 +552,7 @@ impl V3ResponsesJsonDocument {
             ],
         );
         Ok(Self {
-            object: string_field(object, "object"),
+            object: json_str(object, "object"),
             response,
             output_present,
             items,
@@ -491,21 +590,21 @@ impl V3ResponsesSseReducerState {
     pub fn apply_event(&mut self, event: &Value) -> Result<(), V3ResponsesSseTreeError> {
         let metadata = V3ResponsesSseProtocolMetadata::from_event(event)?;
         self.sequence_number = metadata.sequence_number.or(self.sequence_number);
-        match metadata.event_type.as_str() {
-            "response.created" | "response.in_progress" => {
+        let row = lookup_sse_event_row(RESPONSES_REDUCER_EVENT_TABLE, &metadata.event_type);
+        match row.map(|r| r.action) {
+            Some(ResponsesReducerAction::ResponseContainer) => {
                 if let Some(response) = event.get("response") {
                     self.response = Some(parse_response_container(response)?);
                     self.response_output_slots.clear();
                 }
             }
-            "response.output_item.added" | "response.output_item.done" => {
+            Some(ResponsesReducerAction::OutputItem) => {
                 let item = event
                     .get("item")
                     .ok_or(V3ResponsesSseTreeError::MissingOutputItem)?;
-                let typed = V3ResponsesSseTypedOutputItem::from_item(
+                let mut typed = V3ResponsesSseTypedOutputItem::from_item(
                     classify_v3_responses_sse_output_item(item)?,
                 );
-                let mut typed = typed;
                 if typed.item().identity().output_index.is_none() {
                     typed.item_mut().identity.output_index = metadata.output_index;
                 }
@@ -521,57 +620,53 @@ impl V3ResponsesSseReducerState {
                     self.items.push(typed);
                 }
             }
-            "response.content_part.added" | "response.content_part.done" => {
+            Some(ResponsesReducerAction::ContentPart) => {
                 if let Some(item) = self.item_mut_for_event(&metadata) {
                     if let Some(part) = event.get("part").or_else(|| event.get("content_part")) {
                         item.set_message_content_part(part)?;
                     }
                 }
             }
-            "response.output_text.delta" => {
+            Some(ResponsesReducerAction::OutputTextDelta) => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
                     self.output_text.push_str(delta);
                 }
             }
-            "response.output_text.done" => {
+            Some(ResponsesReducerAction::OutputTextDone) => {
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
                     self.output_text = text.to_owned();
                 }
             }
-            "response.function_call_arguments.delta" => {
+            Some(ResponsesReducerAction::FunctionArgsDelta) => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
                         item.append_function_arguments(delta);
                     }
                 }
             }
-            "response.function_call_arguments.done" => {
+            Some(ResponsesReducerAction::FunctionArgsDone) => {
                 if let Some(arguments) = event.get("arguments") {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
                         item.set_function_arguments(arguments);
                     }
                 }
             }
-            "response.custom_tool_call_input.delta" => {
+            Some(ResponsesReducerAction::CustomToolInputDelta) => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
                         item.append_custom_tool_input(delta);
                     }
                 }
             }
-            "response.custom_tool_call_input.done" => {
+            Some(ResponsesReducerAction::CustomToolInputDone) => {
                 if let Some(input) = event.get("input") {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
                         item.set_custom_tool_input(input);
                     }
                 }
             }
-            "response.reasoning_summary_part.added" | "response.reasoning_summary_part.done" => {
-                if let Some(summary_index) = event
-                    .get("summary_index")
-                    .and_then(Value::as_u64)
-                    .and_then(|value| usize::try_from(value).ok())
-                {
+            Some(ResponsesReducerAction::ReasoningSummaryPart) => {
+                if let Some(summary_index) = event.as_object().and_then(|o| json_usize(o, "summary_index")) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
                         if let Some(part) = event.get("part") {
                             item.set_reasoning_summary_part(summary_index, part)?;
@@ -579,12 +674,9 @@ impl V3ResponsesSseReducerState {
                     }
                 }
             }
-            "response.reasoning_summary_text.delta" => {
+            Some(ResponsesReducerAction::ReasoningSummaryTextDelta) => {
                 if let (Some(summary_index), Some(delta)) = (
-                    event
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .and_then(|value| usize::try_from(value).ok()),
+                    event.as_object().and_then(|o| json_usize(o, "summary_index")),
                     event.get("delta").and_then(Value::as_str),
                 ) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
@@ -592,12 +684,9 @@ impl V3ResponsesSseReducerState {
                     }
                 }
             }
-            "response.reasoning_summary_text.done" => {
+            Some(ResponsesReducerAction::ReasoningSummaryTextDone) => {
                 if let (Some(summary_index), Some(text)) = (
-                    event
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .and_then(|value| usize::try_from(value).ok()),
+                    event.as_object().and_then(|o| json_usize(o, "summary_index")),
                     event.get("text").and_then(Value::as_str),
                 ) {
                     if let Some(item) = self.item_mut_for_event(&metadata) {
@@ -605,51 +694,27 @@ impl V3ResponsesSseReducerState {
                     }
                 }
             }
-            event_type
-                if crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(
-                    event_type,
-                )
-                .is_some() =>
-            {
-                use crate::hub_v1::sse_terminal_fsm::{
-                    apply_upstream_sse_transition, classify_responses_sse_terminal_event,
-                    evaluate_upstream_sse_transition, V3UpstreamSseOpContext,
-                    V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
-                };
-                if let Some(kind) = classify_responses_sse_terminal_event(event_type) {
-                    if let Ok(plan) = evaluate_upstream_sse_transition(
-                        self.phase,
+            None => {
+                if let Some(kind) = classify_responses_sse_terminal_event(&metadata.event_type) {
+                    let _ = step_upstream_sse_phase(
+                        &mut self.phase,
+                        V3UpstreamSseProtocol::Responses,
                         V3UpstreamSseStreamOp::ObserveTerminal,
-                        &V3UpstreamSseOpContext {
-                            protocol: V3UpstreamSseProtocol::Responses,
-                            observed_terminal: Some(kind),
-                        },
-                    ) {
-                        self.phase = apply_upstream_sse_transition(self.phase, &plan);
-                    }
+                        Some(kind),
+                    );
                 }
             }
-            _ => {}
         }
         if !self.phase.is_terminal() {
-            use crate::hub_v1::sse_terminal_fsm::{
-                apply_upstream_sse_transition, evaluate_upstream_sse_transition,
-                V3UpstreamSseOpContext, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
-            };
-            let op = match metadata.event_type.as_str() {
-                "response.created" | "response.in_progress" => V3UpstreamSseStreamOp::ReceiveStart,
-                _ => V3UpstreamSseStreamOp::ReceiveDelta,
-            };
-            if let Ok(plan) = evaluate_upstream_sse_transition(
-                self.phase,
+            let op = row
+                .map(|r| r.fsm_op)
+                .unwrap_or(V3UpstreamSseStreamOp::ReceiveDelta);
+            let _ = step_upstream_sse_phase(
+                &mut self.phase,
+                V3UpstreamSseProtocol::Responses,
                 op,
-                &V3UpstreamSseOpContext {
-                    protocol: V3UpstreamSseProtocol::Responses,
-                    observed_terminal: None,
-                },
-            ) {
-                self.phase = apply_upstream_sse_transition(self.phase, &plan);
-            }
+                None,
+            );
         }
         Ok(())
     }
@@ -678,27 +743,11 @@ impl V3ResponsesSseReducerState {
 
 impl V3ResponsesSseOutputItemKind {
     fn parse(value: &str) -> Result<Self, V3ResponsesSseTreeError> {
-        match value {
-            "output_text" => Ok(Self::OutputText),
-            "refusal" => Ok(Self::Refusal),
-            "message" => Ok(Self::Message),
-            "reasoning" => Ok(Self::Reasoning),
-            "function_call" => Ok(Self::FunctionCall),
-            "custom_tool_call" => Ok(Self::CustomToolCall),
-            "function_call_output" => Ok(Self::FunctionCallOutput),
-            "web_search_call" => Ok(Self::WebSearchCall),
-            "file_search_call" => Ok(Self::FileSearchCall),
-            "code_interpreter_call" => Ok(Self::CodeInterpreterCall),
-            "computer_call" => Ok(Self::ComputerCall),
-            "mcp_call" => Ok(Self::McpCall),
-            "mcp_list_tools" => Ok(Self::McpListTools),
-            "mcp_approval_request" => Ok(Self::McpApprovalRequest),
-            "tool_search_call" => Ok(Self::ToolSearchCall),
-            "apply_patch_call" => Ok(Self::ApplyPatchCall),
-            other => Err(V3ResponsesSseTreeError::UnsupportedItemType {
-                item_type: other.to_owned(),
-            }),
-        }
+        lookup_str_table(RESPONSES_OUTPUT_ITEM_KIND_TABLE, value).ok_or_else(|| {
+            V3ResponsesSseTreeError::UnsupportedItemType {
+                item_type: value.to_owned(),
+            }
+        })
     }
 }
 
@@ -1004,24 +1053,9 @@ pub enum V3ResponsesSseTreeError {
 
 impl fmt::Display for V3ResponsesSseOutputItemKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::OutputText => "output_text",
-            Self::Refusal => "refusal",
-            Self::Message => "message",
-            Self::Reasoning => "reasoning",
-            Self::FunctionCall => "function_call",
-            Self::CustomToolCall => "custom_tool_call",
-            Self::FunctionCallOutput => "function_call_output",
-            Self::WebSearchCall => "web_search_call",
-            Self::FileSearchCall => "file_search_call",
-            Self::CodeInterpreterCall => "code_interpreter_call",
-            Self::ComputerCall => "computer_call",
-            Self::McpCall => "mcp_call",
-            Self::McpListTools => "mcp_list_tools",
-            Self::McpApprovalRequest => "mcp_approval_request",
-            Self::ToolSearchCall => "tool_search_call",
-            Self::ApplyPatchCall => "apply_patch_call",
-        })
+        formatter.write_str(
+            lookup_key_by_val(RESPONSES_OUTPUT_ITEM_KIND_TABLE, *self).unwrap_or("unknown"),
+        )
     }
 }
 
@@ -1039,10 +1073,10 @@ pub fn classify_v3_responses_sse_output_item(
     let kind = V3ResponsesSseOutputItemKind::parse(item_type)?;
     let payload = match kind {
         V3ResponsesSseOutputItemKind::OutputText => V3ResponsesSseItemPayload::OutputText {
-            text: string_field(object, "text"),
+            text: json_str(object, "text"),
         },
         V3ResponsesSseOutputItemKind::Refusal => V3ResponsesSseItemPayload::Refusal {
-            refusal: string_field(object, "refusal"),
+            refusal: json_str(object, "refusal"),
         },
         V3ResponsesSseOutputItemKind::Message => V3ResponsesSseItemPayload::Message {
             content: parse_message_content(object.get("content"))?,
@@ -1054,23 +1088,20 @@ pub fn classify_v3_responses_sse_output_item(
             content: object.get("content").cloned(),
         },
         V3ResponsesSseOutputItemKind::FunctionCall => V3ResponsesSseItemPayload::FunctionCall {
-            call_id: string_field(object, "call_id"),
-            name: string_field(object, "name"),
+            call_id: json_str(object, "call_id"),
+            name: json_str(object, "name"),
             arguments: object.get("arguments").cloned(),
         },
         V3ResponsesSseOutputItemKind::CustomToolCall => V3ResponsesSseItemPayload::CustomToolCall {
-            call_id: string_field(object, "call_id"),
-            name: string_field(object, "name"),
+            call_id: json_str(object, "call_id"),
+            name: json_str(object, "name"),
             input: object.get("input").cloned(),
         },
-        _ => V3ResponsesSseItemPayload::StructuredExtensions(event_extensions(
+        _ => V3ResponsesSseItemPayload::StructuredExtensions(collect_extensions_from_map(
             object,
             &["type", "id", "output_index", "status"],
         )),
     };
-    // Only fields represented by this item's typed payload are consumed.
-    // In particular, message-level text is an opaque business extension,
-    // rather than the OutputText variant's typed text field.
     let payload_fields: &[&str] = match kind {
         V3ResponsesSseOutputItemKind::OutputText => &["text"],
         V3ResponsesSseOutputItemKind::Refusal => &["refusal"],
@@ -1082,13 +1113,13 @@ pub fn classify_v3_responses_sse_output_item(
     };
     let mut consumed_fields = vec!["type", "id", "output_index", "status"];
     consumed_fields.extend_from_slice(payload_fields);
-    let extensions = event_extensions(object, &consumed_fields);
+    let extensions = collect_extensions_from_map(object, &consumed_fields);
     Ok(V3ResponsesSseOutputItem {
         kind,
         identity: V3ResponsesSseItemIdentity {
-            item_id: string_field(object, "id"),
-            output_index: usize_field(object, "output_index"),
-            status: string_field(object, "status"),
+            item_id: json_str(object, "id"),
+            output_index: json_usize(object, "output_index"),
+            status: json_str(object, "status"),
         },
         payload,
         extensions,
@@ -1106,38 +1137,17 @@ pub fn classify_v3_responses_sse_event(
         .map(classify_v3_responses_sse_output_item)
         .transpose()?;
     let item = item_object.as_ref().map(|item| item.kind());
-    let content = match metadata.event_type.as_str() {
-        "response.output_text.delta" | "response.output_text.done" => {
-            Some(V3ResponsesSseContentKind::OutputText)
-        }
-        "response.refusal.delta" | "response.refusal.done" => {
-            Some(V3ResponsesSseContentKind::Refusal)
-        }
-        "response.reasoning_text.delta" | "response.reasoning_text.done" => {
-            Some(V3ResponsesSseContentKind::ReasoningText)
-        }
-        "response.reasoning_summary_text.delta" | "response.reasoning_summary_text.done" => {
-            Some(V3ResponsesSseContentKind::ReasoningSummary)
-        }
-        "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
-            Some(V3ResponsesSseContentKind::FunctionArguments)
-        }
-        "response.custom_tool_call_input.delta" | "response.custom_tool_call_input.done" => {
-            Some(V3ResponsesSseContentKind::CustomToolInput)
-        }
-        _ => None,
-    };
-    let (content_field, content_value) =
-        if let Some(value) = event.get("delta").and_then(Value::as_str) {
-            (Some("delta".to_owned()), Some(value.to_owned()))
-        } else if let Some(value) = event.get("text").and_then(Value::as_str) {
-            (Some("text".to_owned()), Some(value.to_owned()))
-        } else if let Some(value) = event.get("refusal").and_then(Value::as_str) {
-            (Some("refusal".to_owned()), Some(value.to_owned()))
-        } else {
-            (None, None)
-        };
-    let extensions = event_extensions(
+    let content = lookup_str_table(RESPONSES_CONTENT_KIND_TABLE, &metadata.event_type);
+    let (content_field, content_value) = ["delta", "text", "refusal"]
+        .iter()
+        .find_map(|field| {
+            event
+                .get(*field)
+                .and_then(Value::as_str)
+                .map(|value| (Some((*field).to_owned()), Some(value.to_owned())))
+        })
+        .unwrap_or((None, None));
+    let extensions = collect_extensions_from_map(
         event
             .as_object()
             .ok_or(V3ResponsesSseTreeError::EventNotObject)?,
@@ -1239,14 +1249,12 @@ fn parse_message_content_part(
     let object = value
         .as_object()
         .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
-    let part_type =
-        string_field(object, "type").ok_or(V3ResponsesSseTreeError::MissingEventType)?;
-    let extensions = event_extensions(object, &["type", "text", "refusal"]);
+    let part_type = json_str(object, "type").ok_or(V3ResponsesSseTreeError::MissingEventType)?;
     Ok(V3ResponsesSseMessageContentPart {
         part_type,
-        text: string_field(object, "text"),
-        refusal: string_field(object, "refusal"),
-        extensions,
+        text: json_str(object, "text"),
+        refusal: json_str(object, "refusal"),
+        extensions: collect_extensions_from_map(object, &["type", "text", "refusal"]),
     })
 }
 
@@ -1269,25 +1277,18 @@ fn parse_reasoning_summary_part(
         .as_object()
         .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
     Ok(V3ResponsesSseReasoningSummary {
-        summary_type: string_field(object, "type")
-            .ok_or(V3ResponsesSseTreeError::MissingEventType)?,
-        text: string_field(object, "text"),
-        extensions: event_extensions(object, &["type", "text"]),
+        summary_type: json_str(object, "type").ok_or(V3ResponsesSseTreeError::MissingEventType)?,
+        text: json_str(object, "text"),
+        extensions: collect_extensions_from_map(object, &["type", "text"]),
     })
 }
 
 fn message_content_part_value(part: &V3ResponsesSseMessageContentPart) -> Value {
     let mut value = serde_json::Map::new();
     value.insert("type".to_owned(), Value::String(part.part_type.clone()));
-    if let Some(text) = &part.text {
-        value.insert("text".to_owned(), Value::String(text.clone()));
-    }
-    if let Some(refusal) = &part.refusal {
-        value.insert("refusal".to_owned(), Value::String(refusal.clone()));
-    }
-    for extension in &part.extensions {
-        value.insert(extension.name.clone(), extension.value.clone());
-    }
+    insert_opt_str(&mut value, "text", &part.text);
+    insert_opt_str(&mut value, "refusal", &part.refusal);
+    insert_extensions(&mut value, &part.extensions);
     Value::Object(value)
 }
 
@@ -1297,20 +1298,9 @@ fn reasoning_summary_value(summary: &V3ResponsesSseReasoningSummary) -> Value {
         "type".to_owned(),
         Value::String(summary.summary_type.clone()),
     );
-    if let Some(text) = &summary.text {
-        value.insert("text".to_owned(), Value::String(text.clone()));
-    }
-    for extension in &summary.extensions {
-        value.insert(extension.name.clone(), extension.value.clone());
-    }
+    insert_opt_str(&mut value, "text", &summary.text);
+    insert_extensions(&mut value, &summary.extensions);
     Value::Object(value)
-}
-
-fn string_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<String> {
-    object
-        .get(field)
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
 }
 
 fn append_tool_text(value: &mut Option<Value>, delta: &str) {
@@ -1328,23 +1318,18 @@ pub(crate) fn parse_response_container(
     let object = response
         .as_object()
         .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
-    let known = [
-        "id",
-        "status",
-        "model",
-        "instructions",
-        "output",
-        "usage",
-        "error",
-    ];
-    let extensions = object
-        .iter()
-        .filter(|(name, _)| !known.contains(&name.as_str()))
-        .map(|(name, value)| V3ResponsesSseExtension {
-            name: name.clone(),
-            value: value.clone(),
-        })
-        .collect();
+    let extensions = collect_extensions_from_map(
+        object,
+        &[
+            "id",
+            "status",
+            "model",
+            "instructions",
+            "output",
+            "usage",
+            "error",
+        ],
+    );
     let usage = object
         .get("usage")
         .filter(|value| !value.is_null())
@@ -1368,9 +1353,9 @@ pub(crate) fn parse_response_container(
         })
         .transpose()?;
     Ok(V3ResponsesSseResponseContainer {
-        id: string_field(object, "id"),
-        status: string_field(object, "status"),
-        model: string_field(object, "model"),
+        id: json_str(object, "id"),
+        status: json_str(object, "status"),
+        model: json_str(object, "model"),
         instructions: object
             .get("instructions")
             .filter(|value| !value.is_null())
@@ -1386,20 +1371,14 @@ fn parse_usage(value: &Value) -> Result<V3ResponsesSseUsage, V3ResponsesSseTreeE
     let object = value
         .as_object()
         .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
-    let known = ["input_tokens", "output_tokens", "total_tokens"];
-    let extensions = object
-        .iter()
-        .filter(|(name, _)| !known.contains(&name.as_str()))
-        .map(|(name, value)| V3ResponsesSseExtension {
-            name: name.clone(),
-            value: value.clone(),
-        })
-        .collect();
     Ok(V3ResponsesSseUsage {
-        input_tokens: object.get("input_tokens").and_then(Value::as_u64),
-        output_tokens: object.get("output_tokens").and_then(Value::as_u64),
-        total_tokens: object.get("total_tokens").and_then(Value::as_u64),
-        extensions,
+        input_tokens: json_u64(object, "input_tokens"),
+        output_tokens: json_u64(object, "output_tokens"),
+        total_tokens: json_u64(object, "total_tokens"),
+        extensions: collect_extensions_from_map(
+            object,
+            &["input_tokens", "output_tokens", "total_tokens"],
+        ),
     })
 }
 
@@ -1409,46 +1388,12 @@ fn parse_response_error(
     let object = value
         .as_object()
         .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
-    let known = ["type", "code", "message"];
-    let extensions = object
-        .iter()
-        .filter(|(name, _)| !known.contains(&name.as_str()))
-        .map(|(name, value)| V3ResponsesSseExtension {
-            name: name.clone(),
-            value: value.clone(),
-        })
-        .collect();
     Ok(V3ResponsesSseResponseError {
-        error_type: string_field(object, "type"),
-        code: string_field(object, "code"),
-        message: string_field(object, "message"),
-        extensions,
+        error_type: json_str(object, "type"),
+        code: json_str(object, "code"),
+        message: json_str(object, "message"),
+        extensions: collect_extensions_from_map(object, &["type", "code", "message"]),
     })
-}
-
-fn event_extensions(
-    object: &serde_json::Map<String, Value>,
-    known: &[&str],
-) -> Vec<V3ResponsesSseExtension> {
-    object
-        .iter()
-        .filter(|(name, _)| !known.contains(&name.as_str()))
-        .map(|(name, value)| V3ResponsesSseExtension {
-            name: name.clone(),
-            value: value.clone(),
-        })
-        .collect()
-}
-
-fn usize_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<usize> {
-    object
-        .get(field)
-        .and_then(Value::as_u64)
-        .map(|value| value as usize)
-}
-
-fn u64_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<u64> {
-    object.get(field).and_then(Value::as_u64)
 }
 
 #[path = "responses_sse_tree_projection.rs"]

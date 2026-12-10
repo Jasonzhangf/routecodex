@@ -32,6 +32,18 @@ fn project_sse_event_payload(
     result
 }
 
+struct AnthropicChatSseUnfoldState {
+    provider: routecodex_v3_provider_responses::V3ProviderSseStream,
+    decoder: routecodex_v3_sse::SseIncrementalDecoder,
+    transducer: V3OpenAiChatAnthropicSseTransducer,
+    pending: VecDeque<(Vec<u8>, bool)>,
+    done_seen: bool,
+    finished: bool,
+    compatibility_profile: Option<String>,
+    retain_response_cipher: bool,
+    provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
+}
+
 /// Anthropic wire SSE stream -> responses canonical -> OpenAI Chat SSE 事件流
 /// （chat 入口 outbound 投影；SSE 仅负责 framing，语义转换走 canonical）。
 fn project_anthropic_sse_as_openai_chat_stream(
@@ -45,227 +57,128 @@ fn project_anthropic_sse_as_openai_chat_stream(
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     use futures_util::StreamExt;
-    let decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
-        routecodex_v3_sse::SseTransportLimits::default(),
-    );
-    let transducer = V3OpenAiChatAnthropicSseTransducer::new(false);
-    Box::pin(futures_util::stream::unfold(
-        (
-            stream,
-            decoder,
-            transducer,
-            VecDeque::<(Vec<u8>, bool)>::new(),
-            false,
-            false,
-            compatibility_profile,
-            retain_response_cipher,
-            provider_outcome,
+    let state = AnthropicChatSseUnfoldState {
+        provider: stream,
+        decoder: routecodex_v3_sse::SseIncrementalDecoder::new(
+            routecodex_v3_sse::SseTransportLimits::default(),
         ),
-        move |(
-            mut provider,
-            mut decoder,
-            mut transducer,
-            mut pending,
-            mut done_seen,
-            mut finished,
-            compatibility_profile,
-            retain_response_cipher,
-            mut provider_outcome,
-        )| {
-            let request_id = request_id.clone();
-            let session_id = session_id.clone();
-            async move {
-                loop {
-                    if let Some((frame, terminal)) = pending.pop_front() {
-                        if terminal {
-                            if let Err(error) = provider_outcome
-                                .response_control
-                                .record_semantic_terminal(V3RuntimeSemanticTerminal::Success)
-                            {
-                                return Some((
-                                    Err(error),
-                                    (
-                                        provider,
-                                        decoder,
-                                        transducer,
-                                        pending,
-                                        done_seen,
-                                        finished,
-                                        compatibility_profile,
-                                        retain_response_cipher,
-                                        provider_outcome,
-                                    ),
-                                ));
-                            }
-                        }
-                        return Some((
-                            Ok(frame),
-                            (
-                                provider,
-                                decoder,
-                                transducer,
-                                pending,
-                                done_seen,
-                                finished,
-                                compatibility_profile,
-                                retain_response_cipher,
-                                provider_outcome,
-                            ),
-                        ));
-                    }
-                    if finished {
-                        return None;
-                    }
-                    let Some(chunk) = provider.next().await else {
-                        finished = true;
-                        let decoder_to_finish = std::mem::replace(
-                            &mut decoder,
-                            routecodex_v3_sse::SseIncrementalDecoder::new(
-                                routecodex_v3_sse::SseTransportLimits::default(),
-                            ),
-                        );
-                        let decoder_result = decoder_to_finish
-                            .finish()
-                            .map_err(|error| error.to_string());
-                        let result = decoder_result.and_then(|_| transducer.finish());
-                        if let Err(error) = result {
-                            let recorded = provider_outcome.record_failure(&error).await;
-                            return Some((
-                                Err(recorded.map(|_| error).unwrap_or_else(|record| record)),
-                                (
-                                    provider,
-                                    decoder,
-                                    transducer,
-                                    pending,
-                                    done_seen,
-                                    finished,
-                                    compatibility_profile,
-                                    retain_response_cipher,
-                                    provider_outcome,
-                                ),
-                            ));
-                        }
-                        // Anthropic Messages wire 无 [DONE] 定义（标准流以 message_stop
-                        // 结束；transducer.finish() 成功即 message_stop + terminal
-                        // finish_reason 已到达）。MEMORY 合同（08-08）："[DONE]" 由网关在
-                        // 客户端侧补发 transport sentinel，不是 provider 必发——缺失不记
-                        // provider-health 失败。
-                        if !done_seen {
-                            done_seen = true;
-                            pending.push_back((crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(), false));
-                        }
-                        return match pending.pop_front() {
-                            Some((frame, _terminal)) => Some((
-                                Ok(frame),
-                                (
-                                    provider,
-                                    decoder,
-                                    transducer,
-                                    pending,
-                                    done_seen,
-                                    finished,
-                                    compatibility_profile,
-                                    retain_response_cipher,
-                                    provider_outcome,
-                                ),
-                            )),
-                            None => None,
-                        };
-                    };
-                    let result = match &chunk {
-                    Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
-                        // client disconnect 是健康中性事件（客户端断开导致
-                        // provider 流中止）：禁止写 provider 失败/冷却，与
-                        // project_sse_stream / gemini / direct 路径一致。
-                        if let Err(observation_error) =
-                            provider_outcome.response_control.record_client_disconnect()
+        transducer: V3OpenAiChatAnthropicSseTransducer::new(false),
+        pending: VecDeque::new(),
+        done_seen: false,
+        finished: false,
+        compatibility_profile,
+        retain_response_cipher,
+        provider_outcome,
+    };
+    Box::pin(futures_util::stream::unfold(state, move |mut s| {
+        let request_id = request_id.clone();
+        let session_id = session_id.clone();
+        async move {
+            loop {
+                if let Some((frame, terminal)) = s.pending.pop_front() {
+                    if terminal {
+                        if let Err(error) = s
+                            .provider_outcome
+                            .response_control
+                            .record_semantic_terminal(V3RuntimeSemanticTerminal::Success)
                         {
-                            finished = true;
-                            return Some((
-                                Err(observation_error),
-                                (
-                                    provider,
-                                    decoder,
-                                    transducer,
-                                    pending,
-                                    done_seen,
-                                    finished,
-                                    compatibility_profile,
-                                    retain_response_cipher,
-                                    provider_outcome,
-                                ),
-                            ));
+                            return Some((Err(error), s));
                         }
-                        finished = true;
+                    }
+                    return Some((Ok(frame), s));
+                }
+                if s.finished {
+                    return None;
+                }
+                let Some(chunk) = s.provider.next().await else {
+                    s.finished = true;
+                    let decoder_to_finish = std::mem::replace(
+                        &mut s.decoder,
+                        routecodex_v3_sse::SseIncrementalDecoder::new(
+                            routecodex_v3_sse::SseTransportLimits::default(),
+                        ),
+                    );
+                    let result = decoder_to_finish
+                        .finish()
+                        .map_err(|error| error.to_string())
+                        .and_then(|_| s.transducer.finish());
+                    if let Err(error) = result {
+                        let recorded = s.provider_outcome.record_failure(&error).await;
                         return Some((
-                            Err(error.to_string()),
-                            (
-                                provider,
-                                decoder,
-                                transducer,
-                                pending,
-                                done_seen,
-                                finished,
-                                compatibility_profile,
-                                retain_response_cipher,
-                                provider_outcome,
-                            ),
+                            Err(recorded.map(|_| error).unwrap_or_else(|record| record)),
+                            s,
                         ));
+                    }
+                    if !s.done_seen {
+                        s.done_seen = true;
+                        s.pending.push_back((
+                            crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+                            false,
+                        ));
+                    }
+                    return s.pending.pop_front().map(|(frame, _)| (Ok(frame), s));
+                };
+                let result = match &chunk {
+                    Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
+                        s.finished = true;
+                        if let Err(observation_error) = s
+                            .provider_outcome
+                            .response_control
+                            .record_client_disconnect()
+                        {
+                            return Some((Err(observation_error), s));
+                        }
+                        return Some((Err(error.to_string()), s));
                     }
                     Err(error) => Err(error.to_string()),
-                    Ok(chunk) => decoder
+                    Ok(chunk) => s
+                        .decoder
                         .push(routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(
                             chunk,
                         ))
                         .map_err(|error| error.to_string())
                         .and_then(|frames| {
                             for frame in frames {
-                                let mut data = String::new();
-                                for field in frame.frame().fields() {
-                                    if let routecodex_v3_sse::SseField::Named { name, value } =
-                                        field
-                                    {
-                                        if name == "data" {
-                                            if !data.is_empty() {
-                                                data.push('\n');
-                                            }
-                                            data.push_str(value);
-                                        }
-                                    }
-                                }
+                                let data = super::provider_sse_json_codec::collect_v3_provider_sse_json_data(
+                                    frame.frame().fields(),
+                                );
                                 let data = data.trim();
                                 if data.is_empty() {
                                     continue;
                                 }
                                 if data == "[DONE]" {
-                                    transducer.finish()?;
-                                    done_seen = true;
-                                    pending.push_back((crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(), false));
+                                    s.transducer.finish()?;
+                                    s.done_seen = true;
+                                    s.pending.push_back((
+                                        crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),
+                                        false,
+                                    ));
                                     continue;
                                 }
-                                if done_seen {
+                                if s.done_seen {
                                     return Err(
                                         "Anthropic SSE emitted data after [DONE]".to_string()
                                     );
                                 }
                                 let event: Value = serde_json::from_str(data)
                                     .map_err(|error| error.to_string())?;
-                                let is_message_stop =
+                                let mut mark_terminal =
                                     event.get("type").and_then(Value::as_str) == Some("message_stop");
-                                let mut mark_terminal = is_message_stop;
-                                for payload in transducer.push_event(event)? {
+                                for payload in s.transducer.push_event(event)? {
                                     let governed = project_sse_event_payload(
                                         request_id.as_str(),
                                         Some(session_id.as_str()),
                                         payload,
-                                        compatibility_profile.as_deref(),
-                                        retain_response_cipher,
-                                        provider_outcome.model_id.as_str(),
-                                        &provider_outcome.response_control,
+                                        s.compatibility_profile.as_deref(),
+                                        s.retain_response_cipher,
+                                        s.provider_outcome.model_id.as_str(),
+                                        &s.provider_outcome.response_control,
                                     )
                                     .map_err(|error| error.to_string())?;
-                                    pending.push_back((
-                                        FrameCommittedClientResponseJsonOperator::encode_sse_data(&governed),
+                                    s.pending.push_back((
+                                        FrameCommittedClientResponseJsonOperator::encode_sse_data(
+                                            &governed,
+                                        ),
                                         mark_terminal,
                                     ));
                                     mark_terminal = false;
@@ -274,34 +187,17 @@ fn project_anthropic_sse_as_openai_chat_stream(
                             Ok(())
                         }),
                 };
-                    match result {
-                        Ok(()) if !pending.is_empty() => {
-                            continue;
-                        }
-                        Ok(_) => continue,
-                        Err(error) => {
-                            finished = true;
-                            let recorded = provider_outcome.record_failure(&error).await;
-                            return Some((
-                                Err(recorded.map(|_| error).unwrap_or_else(|record| record)),
-                                (
-                                    provider,
-                                    decoder,
-                                    transducer,
-                                    pending,
-                                    done_seen,
-                                    finished,
-                                    compatibility_profile,
-                                    retain_response_cipher,
-                                    provider_outcome,
-                                ),
-                            ));
-                        }
-                    }
+                if let Err(error) = result {
+                    s.finished = true;
+                    let recorded = s.provider_outcome.record_failure(&error).await;
+                    return Some((
+                        Err(recorded.map(|_| error).unwrap_or_else(|record| record)),
+                        s,
+                    ));
                 }
             }
-        },
-    ))
+        }
+    }))
 }
 
 /// Gemini wire SSE -> native JSON -> governed OpenAI Chat JSON -> Chat SSE.

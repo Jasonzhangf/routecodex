@@ -46,41 +46,20 @@ pub(super) fn error_output_from_projection(
     >,
     trace: Vec<&'static str>,
 ) -> V3OpenAiChatRelayRuntimeOutput {
-    let projected = match projected {
-        Ok(projected) => projected,
-        Err(fault) => {
-            return V3OpenAiChatRelayRuntimeOutput {
-                status: 599,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                client_body: V3OpenAiChatRelayClientBody::Json(Value::Null),
-                node_trace: trace,
-                error_chain: None,
-                error_class: None,
-                error_detail: None,
-                provider_failure_attempts: Vec::new(),
-                diagnostic_source: Some(*fault.policy_failure),
-                diagnostic_cause: fault.original_source.map(|s| *s),
-                observability: None,
-                stream_observation: None,
-                provider_snapshots: None,
-            }
-        }
-    };
-    let error_class = projected.error_class;
-    let error_detail = projected.error_detail.clone();
+    let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
+        projected, trace, false, None,
+    );
     V3OpenAiChatRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: None,
-        client_body: V3OpenAiChatRelayClientBody::Json(projected.body),
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
-        error_class: Some(error_class),
-        error_detail: Some(error_detail),
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_body: V3OpenAiChatRelayClientBody::Json(out.body),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
+        error_class: out.error_class,
+        error_detail: out.error_detail,
         provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         observability: None,
         stream_observation: None,
         provider_snapshots: None,

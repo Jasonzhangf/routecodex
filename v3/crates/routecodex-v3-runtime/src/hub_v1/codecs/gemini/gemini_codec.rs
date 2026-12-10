@@ -1,21 +1,104 @@
+use super::codec_table_engine::{
+    ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
+    V3ProtocolCodecStage, V3ProtocolCodecTrace,
+};
+use super::sse_table_engine::lookup_str_table;
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use serde_json::{Map, Value};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3GeminiCodecStage {
-    ClientInputToHubSemantic,
-    HubSemanticToProviderWire,
-    ProviderRawToHubResponseSemantic,
-    HubResponseSemanticToClientProjection,
+pub type V3GeminiCodecStage = V3ProtocolCodecStage;
+pub type V3GeminiCodecTrace = V3ProtocolCodecTrace;
+pub type V3GeminiHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
+pub type V3GeminiProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
+pub type V3GeminiHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
+pub type V3GeminiClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
+
+const GEMINI_FUNCTION_CALLING_MODE_TABLE: &[(&str, V3GeminiChatToolChoicePolicy)] = &[
+    ("AUTO", V3GeminiChatToolChoicePolicy::Auto),
+    ("ANY", V3GeminiChatToolChoicePolicy::Required),
+    ("NONE", V3GeminiChatToolChoicePolicy::None),
+    ("VALIDATED", V3GeminiChatToolChoicePolicy::ProviderValidated),
+    ("MODE_UNSPECIFIED", V3GeminiChatToolChoicePolicy::Unspecified),
+];
+
+#[derive(Clone, Copy)]
+enum GeminiScalarKind {
+    Number,
+    Integer,
+    Bool,
+    StringList,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3GeminiCodecTrace {
-    pub stage: V3GeminiCodecStage,
-    pub entry_protocol: V3HubEntryProtocol,
-    pub provider_protocol: V3HubProviderWireProtocol,
-    pub transport_intent: V3HubTransportIntent,
+#[derive(Clone, Copy)]
+struct GeminiGenerationScalarSpec {
+    provider_field: &'static str,
+    source_field: &'static str,
+    chat_semantic: V3GeminiChatGenerationConfigScalarSemantic,
+    kind: GeminiScalarKind,
 }
+
+const GEMINI_GENERATION_SCALAR_TABLE: &[GeminiGenerationScalarSpec] = &[
+    GeminiGenerationScalarSpec {
+        provider_field: "temperature",
+        source_field: "request.generationConfig.temperature",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatTemperature,
+        kind: GeminiScalarKind::Number,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "topP",
+        source_field: "request.generationConfig.topP",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatTopP,
+        kind: GeminiScalarKind::Number,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "topK",
+        source_field: "request.generationConfig.topK",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatTopK,
+        kind: GeminiScalarKind::Integer,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "maxOutputTokens",
+        source_field: "request.generationConfig.maxOutputTokens",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatMaxCompletionTokens,
+        kind: GeminiScalarKind::Integer,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "stopSequences",
+        source_field: "request.generationConfig.stopSequences",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatStop,
+        kind: GeminiScalarKind::StringList,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "frequencyPenalty",
+        source_field: "request.generationConfig.frequencyPenalty",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatFrequencyPenalty,
+        kind: GeminiScalarKind::Number,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "presencePenalty",
+        source_field: "request.generationConfig.presencePenalty",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatPresencePenalty,
+        kind: GeminiScalarKind::Number,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "responseLogprobs",
+        source_field: "request.generationConfig.responseLogprobs",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatLogprobs,
+        kind: GeminiScalarKind::Bool,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "logprobs",
+        source_field: "request.generationConfig.logprobs",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatTopLogprobs,
+        kind: GeminiScalarKind::Integer,
+    },
+    GeminiGenerationScalarSpec {
+        provider_field: "seed",
+        source_field: "request.generationConfig.seed",
+        chat_semantic: V3GeminiChatGenerationConfigScalarSemantic::ChatSeed,
+        kind: GeminiScalarKind::Integer,
+    },
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3GeminiChatShapeBranchSemantic {
@@ -120,31 +203,6 @@ pub struct V3GeminiRequestThinkingConfigSemantic {
     pub value: V3GeminiThinkingConfigSemanticValue,
 }
 
-macro_rules! payload_wrapper {
-    ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq)]
-        pub struct $name {
-            payload: Value,
-            trace: V3GeminiCodecTrace,
-        }
-
-        impl $name {
-            pub fn payload(&self) -> &Value {
-                &self.payload
-            }
-
-            pub fn trace(&self) -> &V3GeminiCodecTrace {
-                &self.trace
-            }
-        }
-    };
-}
-
-payload_wrapper!(V3GeminiHubRequestSemantic);
-payload_wrapper!(V3GeminiProviderWirePayload);
-payload_wrapper!(V3GeminiHubResponseSemantic);
-payload_wrapper!(V3GeminiClientProjection);
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3GeminiCodecError {
     #[error("Gemini codec accepts only the Gemini entry protocol")]
@@ -225,13 +283,13 @@ pub fn characterize_v3_gemini_client_input_to_hub_semantic(
     transport_intent: V3HubTransportIntent,
 ) -> Result<V3GeminiHubRequestSemantic, V3GeminiCodecError> {
     validate_v3_gemini_client_input_payload(&payload, entry_protocol)?;
-    Ok(V3GeminiHubRequestSemantic {
+    Ok(V3GeminiHubRequestSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3GeminiCodecStage::ClientInputToHubSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn collect_v3_gemini_request_shape_branch_semantics(
@@ -370,76 +428,54 @@ pub fn collect_v3_gemini_request_generation_config_scalar_semantics(
         .ok_or(V3GeminiCodecError::GenerationConfigNotObject)?;
 
     let mut semantics = Vec::new();
-    push_optional_generation_number(
-        &mut semantics,
-        generation_config,
-        "temperature",
-        "request.generationConfig.temperature",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatTemperature,
-    )?;
-    push_optional_generation_number(
-        &mut semantics,
-        generation_config,
-        "topP",
-        "request.generationConfig.topP",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatTopP,
-    )?;
-    push_optional_generation_integer(
-        &mut semantics,
-        generation_config,
-        "topK",
-        "request.generationConfig.topK",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatTopK,
-    )?;
-    push_optional_generation_integer(
-        &mut semantics,
-        generation_config,
-        "maxOutputTokens",
-        "request.generationConfig.maxOutputTokens",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatMaxCompletionTokens,
-    )?;
-    push_optional_generation_string_list(
-        &mut semantics,
-        generation_config,
-        "stopSequences",
-        "request.generationConfig.stopSequences",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatStop,
-    )?;
-    push_optional_generation_number(
-        &mut semantics,
-        generation_config,
-        "frequencyPenalty",
-        "request.generationConfig.frequencyPenalty",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatFrequencyPenalty,
-    )?;
-    push_optional_generation_number(
-        &mut semantics,
-        generation_config,
-        "presencePenalty",
-        "request.generationConfig.presencePenalty",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatPresencePenalty,
-    )?;
-    push_optional_generation_bool(
-        &mut semantics,
-        generation_config,
-        "responseLogprobs",
-        "request.generationConfig.responseLogprobs",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatLogprobs,
-    )?;
-    push_optional_generation_integer(
-        &mut semantics,
-        generation_config,
-        "logprobs",
-        "request.generationConfig.logprobs",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatTopLogprobs,
-    )?;
-    push_optional_generation_integer(
-        &mut semantics,
-        generation_config,
-        "seed",
-        "request.generationConfig.seed",
-        V3GeminiChatGenerationConfigScalarSemantic::ChatSeed,
-    )?;
+    for spec in GEMINI_GENERATION_SCALAR_TABLE {
+        let Some(raw) = generation_config.get(spec.provider_field) else {
+            continue;
+        };
+        let value = match spec.kind {
+            GeminiScalarKind::Number => V3GeminiGenerationConfigScalarSemanticValue::Number(
+                raw.as_f64()
+                    .ok_or(V3GeminiCodecError::GenerationConfigScalarNotNumber {
+                        field: spec.source_field,
+                    })?,
+            ),
+            GeminiScalarKind::Integer => V3GeminiGenerationConfigScalarSemanticValue::Integer(
+                raw.as_u64()
+                    .ok_or(V3GeminiCodecError::GenerationConfigScalarNotInteger {
+                        field: spec.source_field,
+                    })?,
+            ),
+            GeminiScalarKind::Bool => V3GeminiGenerationConfigScalarSemanticValue::Boolean(
+                raw.as_bool()
+                    .ok_or(V3GeminiCodecError::GenerationConfigScalarNotBoolean {
+                        field: spec.source_field,
+                    })?,
+            ),
+            GeminiScalarKind::StringList => {
+                let items = raw.as_array().ok_or(
+                    V3GeminiCodecError::GenerationConfigStopSequenceNotString { index: 0 },
+                )?;
+                let mut values = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let Some(text) = item.as_str().filter(|text| !text.is_empty()) else {
+                        return Err(V3GeminiCodecError::GenerationConfigStopSequenceNotString {
+                            index,
+                        });
+                    };
+                    values.push(text.to_owned());
+                }
+                if values.is_empty() {
+                    continue;
+                }
+                V3GeminiGenerationConfigScalarSemanticValue::StringList(values)
+            }
+        };
+        semantics.push(V3GeminiRequestGenerationConfigScalarSemantic {
+            source_field: spec.source_field,
+            chat_semantic: spec.chat_semantic,
+            value,
+        });
+    }
     Ok(semantics)
 }
 
@@ -500,13 +536,13 @@ pub fn characterize_v3_gemini_hub_semantic_to_provider_wire(
     semantic: V3GeminiHubRequestSemantic,
 ) -> Result<V3GeminiProviderWirePayload, V3GeminiCodecError> {
     validate_request(&semantic.payload)?;
-    Ok(V3GeminiProviderWirePayload {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3GeminiProviderWirePayload::new(
+        semantic.payload,
+        trace(
             V3GeminiCodecStage::HubSemanticToProviderWire,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_gemini_provider_raw_to_hub_response_semantic(
@@ -515,26 +551,26 @@ pub fn characterize_v3_gemini_provider_raw_to_hub_response_semantic(
     transport_intent: V3HubTransportIntent,
 ) -> Result<V3GeminiHubResponseSemantic, V3GeminiCodecError> {
     validate_v3_gemini_provider_response_payload(&payload, provider_protocol)?;
-    Ok(V3GeminiHubResponseSemantic {
+    Ok(V3GeminiHubResponseSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3GeminiCodecStage::ProviderRawToHubResponseSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_gemini_hub_response_semantic_to_client_projection(
     semantic: V3GeminiHubResponseSemantic,
 ) -> Result<V3GeminiClientProjection, V3GeminiCodecError> {
     validate_response(&semantic.payload)?;
-    Ok(V3GeminiClientProjection {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3GeminiClientProjection::new(
+        semantic.payload,
+        trace(
             V3GeminiCodecStage::HubResponseSemanticToClientProjection,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 fn trace(stage: V3GeminiCodecStage, transport_intent: V3HubTransportIntent) -> V3GeminiCodecTrace {
@@ -567,14 +603,8 @@ fn validate_content_shapes(contents: &[Value]) -> Result<(), V3GeminiCodecError>
 fn map_gemini_function_calling_mode_to_chat_tool_choice_policy(
     mode: &str,
 ) -> V3GeminiChatToolChoicePolicy {
-    match mode {
-        "AUTO" => V3GeminiChatToolChoicePolicy::Auto,
-        "ANY" => V3GeminiChatToolChoicePolicy::Required,
-        "NONE" => V3GeminiChatToolChoicePolicy::None,
-        "VALIDATED" => V3GeminiChatToolChoicePolicy::ProviderValidated,
-        "MODE_UNSPECIFIED" => V3GeminiChatToolChoicePolicy::Unspecified,
-        _ => V3GeminiChatToolChoicePolicy::Unspecified,
-    }
+    lookup_str_table(GEMINI_FUNCTION_CALLING_MODE_TABLE, mode)
+        .unwrap_or(V3GeminiChatToolChoicePolicy::Unspecified)
 }
 
 fn push_optional_branch_string(
@@ -603,106 +633,6 @@ fn push_optional_branch_string(
         source_field,
         chat_semantic,
         value: value.to_owned(),
-    });
-    Ok(())
-}
-
-fn push_optional_generation_number(
-    semantics: &mut Vec<V3GeminiRequestGenerationConfigScalarSemantic>,
-    generation_config: &Map<String, Value>,
-    provider_field: &'static str,
-    source_field: &'static str,
-    chat_semantic: V3GeminiChatGenerationConfigScalarSemantic,
-) -> Result<(), V3GeminiCodecError> {
-    let Some(raw) = generation_config.get(provider_field) else {
-        return Ok(());
-    };
-    let value = raw
-        .as_f64()
-        .ok_or(V3GeminiCodecError::GenerationConfigScalarNotNumber {
-            field: source_field,
-        })?;
-    semantics.push(V3GeminiRequestGenerationConfigScalarSemantic {
-        source_field,
-        chat_semantic,
-        value: V3GeminiGenerationConfigScalarSemanticValue::Number(value),
-    });
-    Ok(())
-}
-
-fn push_optional_generation_bool(
-    semantics: &mut Vec<V3GeminiRequestGenerationConfigScalarSemantic>,
-    generation_config: &Map<String, Value>,
-    provider_field: &'static str,
-    source_field: &'static str,
-    chat_semantic: V3GeminiChatGenerationConfigScalarSemantic,
-) -> Result<(), V3GeminiCodecError> {
-    let Some(raw) = generation_config.get(provider_field) else {
-        return Ok(());
-    };
-    let value = raw
-        .as_bool()
-        .ok_or(V3GeminiCodecError::GenerationConfigScalarNotBoolean {
-            field: source_field,
-        })?;
-    semantics.push(V3GeminiRequestGenerationConfigScalarSemantic {
-        source_field,
-        chat_semantic,
-        value: V3GeminiGenerationConfigScalarSemanticValue::Boolean(value),
-    });
-    Ok(())
-}
-
-fn push_optional_generation_integer(
-    semantics: &mut Vec<V3GeminiRequestGenerationConfigScalarSemantic>,
-    generation_config: &Map<String, Value>,
-    provider_field: &'static str,
-    source_field: &'static str,
-    chat_semantic: V3GeminiChatGenerationConfigScalarSemantic,
-) -> Result<(), V3GeminiCodecError> {
-    let Some(raw) = generation_config.get(provider_field) else {
-        return Ok(());
-    };
-    let value = raw
-        .as_u64()
-        .ok_or(V3GeminiCodecError::GenerationConfigScalarNotInteger {
-            field: source_field,
-        })?;
-    semantics.push(V3GeminiRequestGenerationConfigScalarSemantic {
-        source_field,
-        chat_semantic,
-        value: V3GeminiGenerationConfigScalarSemanticValue::Integer(value),
-    });
-    Ok(())
-}
-
-fn push_optional_generation_string_list(
-    semantics: &mut Vec<V3GeminiRequestGenerationConfigScalarSemantic>,
-    generation_config: &Map<String, Value>,
-    provider_field: &'static str,
-    source_field: &'static str,
-    chat_semantic: V3GeminiChatGenerationConfigScalarSemantic,
-) -> Result<(), V3GeminiCodecError> {
-    let Some(raw) = generation_config.get(provider_field) else {
-        return Ok(());
-    };
-    let items = raw
-        .as_array()
-        .ok_or(V3GeminiCodecError::GenerationConfigStopSequenceNotString { index: 0 })?;
-    let mut values = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let Some(text) = item.as_str().filter(|text| !text.is_empty()) else {
-            return Err(V3GeminiCodecError::GenerationConfigStopSequenceNotString { index });
-        };
-        values.push(text.to_owned());
-    }
-    if values.is_empty() {
-        return Ok(());
-    }
-    semantics.push(V3GeminiRequestGenerationConfigScalarSemantic {
-        source_field,
-        chat_semantic,
-        value: V3GeminiGenerationConfigScalarSemanticValue::StringList(values),
     });
     Ok(())
 }

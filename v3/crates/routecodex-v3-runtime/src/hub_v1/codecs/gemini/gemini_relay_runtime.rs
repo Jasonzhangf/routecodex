@@ -260,35 +260,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Gemini;
     const ENTRY_KIND: &'static str = "gemini";
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
-
-    fn wire_protocol(
-        selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
-        super::provider_compat_shared::provider_wire_protocol_for_selected_candidate(selected)
-            .map_err(V3RelayCoreError::Target)
-    }
-
-    fn request_hook_profile(
-        manifest: &V3Config05ManifestPublished,
-        server_id: &str,
-        _payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        let enabled = v3_tool_thinking_enabled_for_server(manifest, server_id);
-        if enabled {
-            Ok(V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true))
-        } else {
-            Ok(V3HubRequestHookProfile::disabled())
-        }
-    }
-
-    fn provider_http_failure(
-        status: u16,
-        body: &[u8],
-        provider_id: &str,
-    ) -> V3RelayProviderFailure {
-        crate::hub_v1::relay_runtime_shared::provider_http_failure(status, body, provider_id)
-    }
 
     fn model_from_endpoint_path(endpoint_path: &str) -> Result<String, V3RelayCoreError> {
         gemini_model_from_endpoint_path(endpoint_path)
@@ -573,37 +544,23 @@ fn gemini_error_output_from_projection(
     trace: Vec<&'static str>,
     provider_pool_exhausted: bool,
 ) -> V3GeminiRelayRuntimeOutput {
-    let projected = match projected {
-        Ok(projected) => projected,
-        Err(fault) => {
-            return V3GeminiRelayRuntimeOutput {
-                status: 599,
-                terminal_disposition: Some(
-                    routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-                ),
-                client_body: V3GeminiRelayClientBody::Json(Value::Null),
-                node_trace: trace,
-                error_chain: None,
-                observability: None,
-                provider_failure_attempts: Vec::new(),
-                diagnostic_source: Some(*fault.policy_failure),
-                diagnostic_cause: fault.original_source.map(|s| *s),
-                stream_observation: None,
-                provider_snapshots: None,
-            }
-        }
-    };
-    V3GeminiRelayRuntimeOutput {
-        status: projected.status,
-        terminal_disposition: provider_pool_exhausted
+    let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
+        projected,
+        trace,
+        false,
+        provider_pool_exhausted
             .then_some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
-        client_body: V3GeminiRelayClientBody::Json(projected.body),
-        node_trace: trace,
-        error_chain: Some(projected.chain.to_vec()),
+    );
+    V3GeminiRelayRuntimeOutput {
+        status: out.status,
+        terminal_disposition: out.terminal_disposition,
+        client_body: V3GeminiRelayClientBody::Json(out.body),
+        node_trace: out.node_trace,
+        error_chain: out.error_chain,
         observability: None,
         provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(projected.diagnostic_source),
-        diagnostic_cause: None,
+        diagnostic_source: Some(out.diagnostic_source),
+        diagnostic_cause: out.diagnostic_cause,
         stream_observation: None,
         provider_snapshots: None,
     }

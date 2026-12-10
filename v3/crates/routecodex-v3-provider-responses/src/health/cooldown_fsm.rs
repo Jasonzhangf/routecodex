@@ -7,6 +7,7 @@
 //! (`apply_cooldown_transition`).
 
 use super::manual::V3_COOLDOWN_MANUAL_MAX_MS;
+use routecodex_v3_config::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,32 +70,7 @@ pub enum V3CooldownOp {
     PaidDiagnostic,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct V3CooldownEnabledOp {
-    pub op: V3CooldownOp,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl V3CooldownEnabledOp {
-    pub fn allow(op: V3CooldownOp) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: V3CooldownOp, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub type V3CooldownEnabledOp = TableFsmEnabledOp<V3CooldownOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct V3CooldownOpContext {
@@ -139,69 +115,105 @@ pub fn derive_probe_cooldown_state(
     }
 }
 
+const COOLDOWN_FSM: TableFsmSpec<
+    V3CooldownLifecycleState,
+    V3CooldownOp,
+    V3CooldownOpContext,
+    V3CooldownTransitionPlan,
+> = TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        TableFsmOpRule {
+            op: V3CooldownOp::Add,
+            guard: |_, c| match (c.kind, c.duration_ms) {
+                (Some(V3CooldownEntryKind::Session), _) => {
+                    Err("manual cooldown only supports auth_key or probe".into())
+                }
+                (None, _) => Err("manual cooldown kind must be auth_key or probe".into()),
+                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(ms))
+                    if ms == 0 || ms > V3_COOLDOWN_MANUAL_MAX_MS =>
+                {
+                    Err(format!("duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"))
+                }
+                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), _) => Ok(()),
+            },
+            plan: |_, c| {
+                let kind = c.kind.expect("guarded");
+                let next_state = match kind {
+                    V3CooldownEntryKind::AuthKey => V3CooldownLifecycleState::AuthKeyCooldown,
+                    V3CooldownEntryKind::Probe => V3CooldownLifecycleState::Blocked,
+                    V3CooldownEntryKind::Session => unreachable!("guarded"),
+                };
+                V3CooldownTransitionPlan::AddCooldown {
+                    kind,
+                    duration_ms: c.duration_ms.unwrap_or(0),
+                    next_state,
+                }
+            },
+        },
+        TableFsmOpRule {
+            op: V3CooldownOp::Release,
+            guard: |s, c| match (s, c.kind) {
+                (V3CooldownLifecycleState::Routable, _) => Err("entry is not in cooldown".into()),
+                (_, None) => Err("invalid cooldown entry kind".into()),
+                (_, Some(_)) => Ok(()),
+            },
+            plan: |_, c| V3CooldownTransitionPlan::ReleaseCooldown {
+                kind: c.kind.expect("guarded"),
+                next_state: V3CooldownLifecycleState::Routable,
+            },
+        },
+        TableFsmOpRule {
+            op: V3CooldownOp::EnableNextTrial,
+            guard: |s, c| match (s, c.kind) {
+                (V3CooldownLifecycleState::SessionCooldown, _)
+                | (_, Some(V3CooldownEntryKind::Session)) => {
+                    Err("Recovery trials apply to provider cooldowns".into())
+                }
+                (V3CooldownLifecycleState::Routable, _) => {
+                    Err("entry is not in provider cooldown".into())
+                }
+                _ => Ok(()),
+            },
+            plan: |s, _| V3CooldownTransitionPlan::ScheduleNextTrial {
+                next_state: match s {
+                    V3CooldownLifecycleState::Probing => V3CooldownLifecycleState::Probing,
+                    _ => V3CooldownLifecycleState::Waiting,
+                },
+            },
+        },
+        TableFsmOpRule {
+            op: V3CooldownOp::PaidDiagnostic,
+            guard: |s, c| {
+                if matches!(s, V3CooldownLifecycleState::SessionCooldown)
+                    || matches!(c.kind, Some(V3CooldownEntryKind::Session))
+                    || !c.has_auth_alias
+                    || !c.has_model_id
+                {
+                    Err("Diagnostics require a provider, interface, key and model".into())
+                } else {
+                    Ok(())
+                }
+            },
+            plan: |s, _| V3CooldownTransitionPlan::RunPaidDiagnostic { preserve_state: s },
+        },
+    ],
+    apply: |_, plan| match *plan {
+        V3CooldownTransitionPlan::AddCooldown { next_state, .. }
+        | V3CooldownTransitionPlan::ReleaseCooldown { next_state, .. }
+        | V3CooldownTransitionPlan::ScheduleNextTrial { next_state }
+        | V3CooldownTransitionPlan::RunPaidDiagnostic {
+            preserve_state: next_state,
+        } => next_state,
+    },
+};
+
 pub fn enabled_cooldown_operations(
     state: V3CooldownLifecycleState,
     ctx: &V3CooldownOpContext,
 ) -> Vec<V3CooldownEnabledOp> {
-    let add = match (ctx.kind, ctx.duration_ms) {
-        (Some(V3CooldownEntryKind::Session), _) => V3CooldownEnabledOp::deny(
-            V3CooldownOp::Add,
-            "manual cooldown only supports auth_key or probe",
-        ),
-        (None, _) => V3CooldownEnabledOp::deny(
-            V3CooldownOp::Add,
-            "manual cooldown kind must be auth_key or probe",
-        ),
-        (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(ms))
-            if ms == 0 || ms > V3_COOLDOWN_MANUAL_MAX_MS =>
-        {
-            V3CooldownEnabledOp::deny(
-                V3CooldownOp::Add,
-                format!("duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"),
-            )
-        }
-        (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), _) => {
-            V3CooldownEnabledOp::allow(V3CooldownOp::Add)
-        }
-    };
-
-    let release = match (state, ctx.kind) {
-        (V3CooldownLifecycleState::Routable, _) => {
-            V3CooldownEnabledOp::deny(V3CooldownOp::Release, "entry is not in cooldown")
-        }
-        (_, None) => {
-            V3CooldownEnabledOp::deny(V3CooldownOp::Release, "invalid cooldown entry kind")
-        }
-        (_, Some(_)) => V3CooldownEnabledOp::allow(V3CooldownOp::Release),
-    };
-
-    let enable_next_trial = match (state, ctx.kind) {
-        (V3CooldownLifecycleState::SessionCooldown, _)
-        | (_, Some(V3CooldownEntryKind::Session)) => V3CooldownEnabledOp::deny(
-            V3CooldownOp::EnableNextTrial,
-            "Recovery trials apply to provider cooldowns",
-        ),
-        (V3CooldownLifecycleState::Routable, _) => V3CooldownEnabledOp::deny(
-            V3CooldownOp::EnableNextTrial,
-            "entry is not in provider cooldown",
-        ),
-        _ => V3CooldownEnabledOp::allow(V3CooldownOp::EnableNextTrial),
-    };
-
-    let paid_diagnostic = if matches!(state, V3CooldownLifecycleState::SessionCooldown)
-        || matches!(ctx.kind, Some(V3CooldownEntryKind::Session))
-        || !ctx.has_auth_alias
-        || !ctx.has_model_id
-    {
-        V3CooldownEnabledOp::deny(
-            V3CooldownOp::PaidDiagnostic,
-            "Diagnostics require a provider, interface, key and model",
-        )
-    } else {
-        V3CooldownEnabledOp::allow(V3CooldownOp::PaidDiagnostic)
-    };
-
-    vec![add, release, enable_next_trial, paid_diagnostic]
+    COOLDOWN_FSM.enabled_operations(state, ctx)
 }
 
 pub fn evaluate_cooldown_transition(
@@ -209,70 +221,18 @@ pub fn evaluate_cooldown_transition(
     op: V3CooldownOp,
     ctx: &V3CooldownOpContext,
 ) -> Result<V3CooldownTransitionPlan, String> {
-    let ops = enabled_cooldown_operations(state, ctx);
-    if let Some(entry) = ops.into_iter().find(|entry| entry.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("operation {op:?} disabled")));
-        }
+    let plan = COOLDOWN_FSM.evaluate(state, op, ctx)?;
+    if matches!(op, V3CooldownOp::Add) && ctx.duration_ms.is_none() {
+        return Err("manual cooldown requires duration_ms".to_string());
     }
-
-    Ok(match op {
-        V3CooldownOp::Add => {
-            let kind = ctx
-                .kind
-                .ok_or_else(|| "manual cooldown kind must be auth_key or probe".to_string())?;
-            let duration_ms = ctx
-                .duration_ms
-                .ok_or_else(|| "manual cooldown requires duration_ms".to_string())?;
-            let next_state = match kind {
-                V3CooldownEntryKind::AuthKey => V3CooldownLifecycleState::AuthKeyCooldown,
-                V3CooldownEntryKind::Probe => V3CooldownLifecycleState::Blocked,
-                V3CooldownEntryKind::Session => {
-                    return Err("manual cooldown only supports auth_key or probe".to_string())
-                }
-            };
-            V3CooldownTransitionPlan::AddCooldown {
-                kind,
-                duration_ms,
-                next_state,
-            }
-        }
-        V3CooldownOp::Release => {
-            let kind = ctx
-                .kind
-                .ok_or_else(|| "invalid cooldown entry kind".to_string())?;
-            V3CooldownTransitionPlan::ReleaseCooldown {
-                kind,
-                next_state: V3CooldownLifecycleState::Routable,
-            }
-        }
-        V3CooldownOp::EnableNextTrial => {
-            let next_state = match state {
-                V3CooldownLifecycleState::Probing => V3CooldownLifecycleState::Probing,
-                _ => V3CooldownLifecycleState::Waiting,
-            };
-            V3CooldownTransitionPlan::ScheduleNextTrial { next_state }
-        }
-        V3CooldownOp::PaidDiagnostic => V3CooldownTransitionPlan::RunPaidDiagnostic {
-            preserve_state: state,
-        },
-    })
+    Ok(plan)
 }
 
 pub fn apply_cooldown_transition(
-    _state: V3CooldownLifecycleState,
+    state: V3CooldownLifecycleState,
     plan: &V3CooldownTransitionPlan,
 ) -> V3CooldownLifecycleState {
-    match *plan {
-        V3CooldownTransitionPlan::AddCooldown { next_state, .. }
-        | V3CooldownTransitionPlan::ReleaseCooldown { next_state, .. }
-        | V3CooldownTransitionPlan::ScheduleNextTrial { next_state }
-        | V3CooldownTransitionPlan::RunPaidDiagnostic {
-            preserve_state: next_state,
-        } => next_state,
-    }
+    COOLDOWN_FSM.apply(state, plan)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

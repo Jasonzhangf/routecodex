@@ -1,47 +1,18 @@
+use super::codec_table_engine::{
+    ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
+    V3ProtocolCodecStage, V3ProtocolCodecTrace,
+};
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3OpenAiChatCodecStage {
-    ClientInputToHubSemantic,
-    HubSemanticToProviderWire,
-    ProviderRawToHubResponseSemantic,
-    HubResponseSemanticToClientProjection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3OpenAiChatCodecTrace {
-    pub stage: V3OpenAiChatCodecStage,
-    pub entry_protocol: V3HubEntryProtocol,
-    pub provider_protocol: V3HubProviderWireProtocol,
-    pub transport_intent: V3HubTransportIntent,
-}
-
-macro_rules! payload_wrapper {
-    ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq)]
-        pub struct $name {
-            payload: Value,
-            trace: V3OpenAiChatCodecTrace,
-        }
-
-        impl $name {
-            pub fn payload(&self) -> &Value {
-                &self.payload
-            }
-            pub fn trace(&self) -> &V3OpenAiChatCodecTrace {
-                &self.trace
-            }
-        }
-    };
-}
-
-payload_wrapper!(V3OpenAiChatHubRequestSemantic);
-payload_wrapper!(V3OpenAiChatProviderWirePayload);
-payload_wrapper!(V3OpenAiChatHubResponseSemantic);
-payload_wrapper!(V3OpenAiChatClientProjection);
+pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
+pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
+pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
+pub type V3OpenAiChatProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
+pub type V3OpenAiChatHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
+pub type V3OpenAiChatClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3OpenAiChatCodecError {
@@ -88,26 +59,26 @@ pub fn characterize_v3_openai_chat_client_input_to_hub_semantic(
     transport_intent: V3HubTransportIntent,
 ) -> Result<V3OpenAiChatHubRequestSemantic, V3OpenAiChatCodecError> {
     validate_v3_openai_chat_client_input_payload(&payload, entry_protocol)?;
-    Ok(V3OpenAiChatHubRequestSemantic {
+    Ok(V3OpenAiChatHubRequestSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3OpenAiChatCodecStage::ClientInputToHubSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_openai_chat_hub_semantic_to_provider_wire(
     semantic: V3OpenAiChatHubRequestSemantic,
 ) -> Result<V3OpenAiChatProviderWirePayload, V3OpenAiChatCodecError> {
     validate_request(&semantic.payload)?;
-    Ok(V3OpenAiChatProviderWirePayload {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3OpenAiChatProviderWirePayload::new(
+        semantic.payload,
+        trace(
             V3OpenAiChatCodecStage::HubSemanticToProviderWire,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_openai_chat_provider_raw_to_hub_response_semantic(
@@ -120,26 +91,26 @@ pub fn characterize_v3_openai_chat_provider_raw_to_hub_response_semantic(
         provider_protocol,
         transport_intent,
     )?;
-    Ok(V3OpenAiChatHubResponseSemantic {
+    Ok(V3OpenAiChatHubResponseSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3OpenAiChatCodecStage::ProviderRawToHubResponseSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_openai_chat_hub_response_semantic_to_client_projection(
     semantic: V3OpenAiChatHubResponseSemantic,
 ) -> Result<V3OpenAiChatClientProjection, V3OpenAiChatCodecError> {
     validate_response(&semantic.payload, semantic.trace.transport_intent)?;
-    Ok(V3OpenAiChatClientProjection {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3OpenAiChatClientProjection::new(
+        semantic.payload,
+        trace(
             V3OpenAiChatCodecStage::HubResponseSemanticToClientProjection,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 /// Read the canonical Responses tool-item identity used for OpenAI Chat
@@ -363,8 +334,7 @@ pub(crate) use super::usage_normalization::project_v3_chat_usage_from_canonical;
 /// ordering, provider-field interpretation, and client chunk projection.
 #[derive(Debug, Default)]
 pub(crate) struct V3OpenAiChatAnthropicSseTransducer {
-    message_started: bool,
-    message_stopped: bool,
+    phase: super::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     message_id: Option<String>,
     model: Option<String>,
     active_blocks: std::collections::BTreeMap<usize, String>,
@@ -394,7 +364,7 @@ impl V3OpenAiChatAnthropicSseTransducer {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "Anthropic SSE event is missing type".to_string())?;
-        if self.message_stopped && event_type != "ping" {
+        if self.phase.is_terminal() && event_type != "ping" {
             return Err("Anthropic SSE emitted data after message_stop".to_string());
         }
         match event_type {
@@ -425,21 +395,29 @@ impl V3OpenAiChatAnthropicSseTransducer {
     }
 
     pub(crate) fn finish(&self) -> Result<(), String> {
-        if !self.message_stopped {
+        if !self.phase.is_terminal() {
             return Err("Anthropic SSE ended without message_stop".to_string());
         }
         Ok(())
     }
 
     fn message_start(&mut self, object: &Map<String, Value>) -> Result<Vec<Value>, String> {
-        if self.message_started {
+        if !matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
             return Err("Anthropic SSE emitted duplicate message_start".to_string());
         }
         let message = object
             .get("message")
             .and_then(Value::as_object)
             .ok_or_else(|| "Anthropic message_start is missing message".to_string())?;
-        self.message_started = true;
+        let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
+            self.phase,
+            super::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceiveStart,
+            &super::sse_terminal_fsm::V3UpstreamSseOpContext {
+                protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Anthropic,
+                observed_terminal: None,
+            },
+        )?;
+        self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
         self.message_id = message.get("id").and_then(Value::as_str).map(str::to_owned);
         self.model = message
             .get("model")
@@ -627,7 +605,15 @@ impl V3OpenAiChatAnthropicSseTransducer {
         if !self.active_blocks.is_empty() {
             return Err("Anthropic message_stop arrived before content_block_stop".to_string());
         }
-        self.message_stopped = true;
+        let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
+            self.phase,
+            super::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
+            &super::sse_terminal_fsm::V3UpstreamSseOpContext {
+                protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Anthropic,
+                observed_terminal: Some(super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed),
+            },
+        )?;
+        self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
         let finish_reason = self.terminal_finish_reason.clone();
         let mut output = vec![self.chunk(json!({}), finish_reason.as_deref(), false)];
         // 唯一判据：canonical_usage() 同时决定终帧是否携带 usage 与携带什么内容，
@@ -639,7 +625,7 @@ impl V3OpenAiChatAnthropicSseTransducer {
     }
 
     fn require_started(&self, event: &str) -> Result<(), String> {
-        if self.message_started {
+        if !matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
             Ok(())
         } else {
             Err(format!("Anthropic {event} arrived before message_start"))
@@ -791,8 +777,7 @@ fn require_object(payload: &Value) -> Result<&Map<String, Value>, V3OpenAiChatCo
 /// 逐帧映射为 chat.completion.chunk。已登记的 provider 扩展保留在
 /// Chat chunk 的扩展字段中，其他未映射事件仍走错误路径。
 pub(crate) struct V3OpenAiChatResponsesSseTransducer {
-    response_started: bool,
-    completed: bool,
+    phase: super::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     pending_items: super::responses_sse_tree::V3ResponsesSseReducerState,
     emitted_items: BTreeMap<usize, Map<String, Value>>,
     summary_part_indices: BTreeMap<usize, u64>,
@@ -806,8 +791,7 @@ pub(crate) struct V3OpenAiChatResponsesSseTransducer {
 impl Default for V3OpenAiChatResponsesSseTransducer {
     fn default() -> Self {
         Self {
-            response_started: false,
-            completed: false,
+            phase: super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart,
             pending_items: super::responses_sse_tree::V3ResponsesSseReducerState::default(),
             emitted_items: BTreeMap::new(),
             summary_part_indices: BTreeMap::new(),
@@ -841,7 +825,7 @@ impl V3OpenAiChatResponsesSseTransducer {
             .get("type")
             .and_then(Value::as_str)
             .ok_or_else(|| "Responses SSE event is missing type".to_string())?;
-        if self.completed {
+        if self.phase.is_terminal() {
             return Ok(Vec::new());
         }
         let has_item = object.get("item").is_some_and(Value::is_object);
@@ -864,10 +848,18 @@ impl V3OpenAiChatResponsesSseTransducer {
         }
         match event_type {
             "response.created" => {
-                if self.response_started {
+                if !matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
                     return Err("Responses SSE emitted duplicate response.created".to_string());
                 }
-                self.response_started = true;
+                let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
+                    self.phase,
+                    super::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceiveStart,
+                    &super::sse_terminal_fsm::V3UpstreamSseOpContext {
+                        protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
+                        observed_terminal: None,
+                    },
+                )?;
+                self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                 let response = object.get("response").and_then(Value::as_object);
                 self.response_id = response
                     .and_then(|response| response.get("id"))
@@ -884,8 +876,16 @@ impl V3OpenAiChatResponsesSseTransducer {
                 // response.created as a status transition. It is idempotent here:
                 // it starts the response when it arrives first (some implementations
                 // emit no created event) and otherwise carries no output.
-                if !self.response_started {
-                    self.response_started = true;
+                if matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
+                    let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
+                        self.phase,
+                        super::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceiveStart,
+                        &super::sse_terminal_fsm::V3UpstreamSseOpContext {
+                            protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
+                            observed_terminal: None,
+                        },
+                    )?;
+                    self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                     let response = object.get("response").and_then(Value::as_object);
                     self.response_id = response
                         .and_then(|response| response.get("id"))
@@ -933,7 +933,15 @@ impl V3OpenAiChatResponsesSseTransducer {
                 self.output_item_chunks(index, &Value::Object(item.clone()))
             }
             "response.completed" => {
-                self.completed = true;
+                let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
+                    self.phase,
+                    super::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
+                    &super::sse_terminal_fsm::V3UpstreamSseOpContext {
+                        protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
+                        observed_terminal: Some(super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed),
+                    },
+                )?;
+                self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                 let response = object.get("response").and_then(Value::as_object);
                 let mut chunks = self.terminal_output_chunks(response)?;
                 // A response.completed event is the Responses protocol's own
@@ -980,7 +988,15 @@ impl V3OpenAiChatResponsesSseTransducer {
             // Share JSON terminal mapping. Preserve opaque reasons and absence;
             // a transport terminal never invents a business stop reason.
             "response.incomplete" => {
-                self.completed = true;
+                let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
+                    self.phase,
+                    super::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
+                    &super::sse_terminal_fsm::V3UpstreamSseOpContext {
+                        protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
+                        observed_terminal: Some(super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Incomplete),
+                    },
+                )?;
+                self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                 let response = object.get("response").and_then(Value::as_object);
                 let reason = object
                     .get("incomplete_details")
@@ -1108,7 +1124,7 @@ impl V3OpenAiChatResponsesSseTransducer {
     }
 
     pub(crate) fn finish(&self) -> Result<(), String> {
-        if !self.completed {
+        if !self.phase.is_terminal() {
             return Err("Responses SSE ended without response.completed".to_string());
         }
         Ok(())

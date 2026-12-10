@@ -1,3 +1,7 @@
+use super::codec_table_engine::{
+    ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
+    V3ProtocolCodecStage, V3ProtocolCodecTrace,
+};
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use serde_json::{json, Map, Value};
 
@@ -54,21 +58,12 @@ pub(super) const ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION: &str =
     "anthropic_native_search_blocks_response";
 const ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS: &[&str] = &["context_management"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3AnthropicCodecStage {
-    ClientInputToHubSemantic,
-    HubSemanticToProviderWire,
-    ProviderRawToHubResponseSemantic,
-    HubResponseSemanticToClientProjection,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3AnthropicCodecTrace {
-    pub stage: V3AnthropicCodecStage,
-    pub entry_protocol: V3HubEntryProtocol,
-    pub provider_protocol: V3HubProviderWireProtocol,
-    pub transport_intent: V3HubTransportIntent,
-}
+pub type V3AnthropicCodecStage = V3ProtocolCodecStage;
+pub type V3AnthropicCodecTrace = V3ProtocolCodecTrace;
+pub type V3AnthropicHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
+pub type V3AnthropicProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
+pub type V3AnthropicHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
+pub type V3AnthropicClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3AnthropicChatShapeBranchSemantic {
@@ -85,30 +80,6 @@ pub struct V3AnthropicRequestShapeBranchSemantic {
     pub source_field: &'static str,
     pub chat_semantic: V3AnthropicChatShapeBranchSemantic,
     pub value: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct V3AnthropicHubRequestSemantic {
-    payload: Value,
-    trace: V3AnthropicCodecTrace,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct V3AnthropicProviderWirePayload {
-    payload: Value,
-    trace: V3AnthropicCodecTrace,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct V3AnthropicHubResponseSemantic {
-    payload: Value,
-    trace: V3AnthropicCodecTrace,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct V3AnthropicClientProjection {
-    payload: Value,
-    trace: V3AnthropicCodecTrace,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1175,13 +1146,13 @@ pub fn characterize_v3_anthropic_client_input_to_hub_semantic(
     }
     require_object(&payload)?;
     require_messages_array(&payload)?;
-    Ok(V3AnthropicHubRequestSemantic {
+    Ok(V3AnthropicHubRequestSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3AnthropicCodecStage::ClientInputToHubSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_anthropic_hub_semantic_to_provider_wire(
@@ -1189,18 +1160,15 @@ pub fn characterize_v3_anthropic_hub_semantic_to_provider_wire(
 ) -> Result<V3AnthropicProviderWirePayload, V3AnthropicCodecError> {
     require_object(&semantic.payload)?;
     require_messages_array(&semantic.payload)?;
-    let V3AnthropicHubRequestSemantic {
-        payload,
-        trace: semantic_trace,
-    } = semantic;
-    let wire = into_object(payload)?;
-    Ok(V3AnthropicProviderWirePayload {
-        payload: Value::Object(wire),
-        trace: trace(
+    let transport_intent = semantic.trace.transport_intent;
+    let wire = into_object(semantic.into_payload())?;
+    Ok(V3AnthropicProviderWirePayload::new(
+        Value::Object(wire),
+        trace(
             V3AnthropicCodecStage::HubSemanticToProviderWire,
-            semantic_trace.transport_intent,
+            transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_anthropic_provider_raw_to_hub_response_semantic(
@@ -1216,13 +1184,13 @@ pub fn characterize_v3_anthropic_provider_raw_to_hub_response_semantic(
         V3HubTransportIntent::Json => validate_json_response(&payload)?,
         V3HubTransportIntent::Sse => validate_sse_event(&payload)?,
     }
-    Ok(V3AnthropicHubResponseSemantic {
+    Ok(V3AnthropicHubResponseSemantic::new(
         payload,
-        trace: trace(
+        trace(
             V3AnthropicCodecStage::ProviderRawToHubResponseSemantic,
             transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn characterize_v3_anthropic_hub_response_semantic_to_client_projection(
@@ -1233,13 +1201,13 @@ pub fn characterize_v3_anthropic_hub_response_semantic_to_client_projection(
         semantic.trace.entry_protocol,
         semantic.trace.transport_intent,
     )?;
-    Ok(V3AnthropicClientProjection {
-        payload: semantic.payload,
-        trace: trace(
+    Ok(V3AnthropicClientProjection::new(
+        semantic.payload,
+        trace(
             V3AnthropicCodecStage::HubResponseSemanticToClientProjection,
             semantic.trace.transport_intent,
         ),
-    })
+    ))
 }
 
 pub fn validate_v3_anthropic_hub_response_payload_for_client_projection(
@@ -1256,50 +1224,6 @@ pub fn validate_v3_anthropic_hub_response_payload_for_client_projection(
         V3HubTransportIntent::Sse => validate_sse_event(payload)?,
     }
     Ok(())
-}
-
-impl V3AnthropicHubRequestSemantic {
-    pub fn payload(&self) -> &Value {
-        &self.payload
-    }
-
-    pub fn trace(&self) -> &V3AnthropicCodecTrace {
-        &self.trace
-    }
-
-    pub fn into_payload(self) -> Value {
-        self.payload
-    }
-}
-
-impl V3AnthropicProviderWirePayload {
-    pub fn payload(&self) -> &Value {
-        &self.payload
-    }
-
-    pub fn trace(&self) -> &V3AnthropicCodecTrace {
-        &self.trace
-    }
-}
-
-impl V3AnthropicHubResponseSemantic {
-    pub fn payload(&self) -> &Value {
-        &self.payload
-    }
-
-    pub fn trace(&self) -> &V3AnthropicCodecTrace {
-        &self.trace
-    }
-}
-
-impl V3AnthropicClientProjection {
-    pub fn payload(&self) -> &Value {
-        &self.payload
-    }
-
-    pub fn trace(&self) -> &V3AnthropicCodecTrace {
-        &self.trace
-    }
 }
 
 fn trace(

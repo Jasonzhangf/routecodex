@@ -1016,20 +1016,28 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol;
     const ENTRY_KIND: &'static str;
-    /// 选中候选的 wire protocol（gemini 固定 Gemini；openai_chat 动态——
-    /// 取决于选中 provider 的协议）。
+    /// 选中候选的 wire protocol（默认按候选声明解析）。
     fn wire_protocol(
         selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError>;
-    /// provider_target 的 provider_type 校验（gemini = Some("Gemini")，其余 None）。
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str>;
+    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
+        super::provider_compat_shared::provider_wire_protocol_for_selected_candidate(selected)
+            .map_err(V3RelayCoreError::Target)
+    }
+    /// provider_target 的 provider_type 校验（默认 None）。
+    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
 
-    /// 请求侧 hook profile.
+    /// 请求侧 hook profile（默认按 server 配置的 tool_thinking 开关决定）。
     fn request_hook_profile(
         manifest: &V3Config05ManifestPublished,
         server_id: &str,
-        payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError>;
+        _payload: &Value,
+    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
+        Ok(if v3_tool_thinking_enabled_for_server(manifest, server_id) {
+            V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
+        } else {
+            V3HubRequestHookProfile::disabled()
+        })
+    }
 
     /// ReqInbound02 归一化（anthropic 特化：responses 语义轴断言 + anthropic 请求
     /// 结构归一化；其余协议用默认共享 builder）。
@@ -1040,15 +1048,23 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
             .map_err(V3RelayCoreError::Target)
     }
 
-    /// HTTP status 失败构造（错误 body 形状是协议 wire 差异：gemini/openai 原样 +
-    /// 各自提取 fn；anthropic 需先转换 responses 错误形状）。
-    fn provider_http_failure(status: u16, body: &[u8], provider_id: &str)
-        -> V3RelayProviderFailure;
+    /// HTTP status 失败构造（默认共享 code-style；协议按 wire 覆载）。
+    fn provider_http_failure(
+        status: u16,
+        body: &[u8],
+        provider_id: &str,
+    ) -> V3RelayProviderFailure {
+        super::relay_runtime_shared::provider_http_failure(status, body, provider_id)
+    }
 
-    /// 从 endpoint path 提取 model。
-    fn model_from_endpoint_path(endpoint_path: &str) -> Result<String, V3RelayCoreError>;
-    /// 校验客户端输入 payload。
-    fn validate_client_payload(payload: &Value) -> Result<(), V3RelayCoreError>;
+    /// 从 endpoint path 提取 model（默认不提取）。
+    fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
+        Ok(String::new())
+    }
+    /// 校验客户端输入 payload（默认直通）。
+    fn validate_client_payload(_payload: &Value) -> Result<(), V3RelayCoreError> {
+        Ok(())
+    }
     /// JSON 响应投影（resp01 -> 02 -> 03 -> 04 -> 05 -> 06）。
     /// `retain_response_cipher`：请求侧 VR 路由决策算好的"保留响应密文"标记（仅 gpt
     /// 单 provider 候选时为 true），响应侧 Resp03 只消费该结果。
@@ -3461,69 +3477,96 @@ where
             // 没有发布 round：SSE 交付或失败出口。当前结果就是最终结果。
             return Ok((output, failure_events));
         };
-        let refill_plan = crate::operation_runner::evaluate_refill_round(
-            refill_state,
-            &crate::operation_runner::V3RefillOpContext {
-                has_tool_calls: round.facts.has_tool_calls,
-                has_source_summary: round.facts.has_source_summary,
-                response_completed: round.response_completed,
-                deliver_immediately: false,
-                refill_used: carrier.request_execution_control.refill_used(),
-                max_consecutive_refills: max_refills,
-                has_finalized_response: true,
-                deadline_active: carrier.request_execution_control.deadline_unix_ms().is_ok(),
-            },
-        );
-        let mut continued = false;
-        if matches!(
-            refill_plan,
-            crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
-        ) {
-            if let Ok(next_payload) =
-                super::resp_chat_process_03_governed::build_v3_chat_process_refill_continuation_request(
-                    C::ENTRY_PROTOCOL,
-                    &payload,
-                    &round.finalized_response,
-                )
-            {
-                if carrier
-                    .request_execution_control
-                    .try_admit_refill(max_refills)
-                {
-                    refill_state = crate::operation_runner::apply_refill_transition(
-                        refill_state,
-                        &refill_plan,
-                    );
-                    carrier.request_execution_control.begin_refill_execution();
-                    carrier.accumulated_items.extend(
-                        super::resp_chat_process_03_governed::
-                            collect_v3_chat_process_business_output_items(
-                                &round.finalized_response,
-                            ),
-                    );
-                    super::resp_chat_process_03_governed::
-                        accumulate_v3_chat_process_refill_usage(
-                            &mut carrier.accumulated_usage,
-                            super::responses_relay_runtime::extract_v3_runtime_usage_summary(
-                                &round.finalized_response,
-                            ),
-                        );
-                    (payload, carrier.request_origin_kind) = crate::operation_runner::capture_refill_client_json(
-                        next_payload,
-                        request_id,
-                        carrier.request_execution_control.refill_used(),
-                    )
-                    .map_err(|error| {
-                        (V3RelayCoreError::StaticRegistry(error.to_string()), failure_events.clone())
-                    })?;
-                    continued = true;
-                }
-            }
-        }
+        let continued = try_advance_chat_process_refill_round(
+            C::ENTRY_PROTOCOL,
+            request_id,
+            &mut refill_state,
+            round.facts.has_tool_calls,
+            round.facts.has_source_summary,
+            round.response_completed,
+            max_refills,
+            &carrier.request_execution_control,
+            &mut payload,
+            Some(&round.finalized_response),
+            &mut carrier.accumulated_items,
+            &mut carrier.accumulated_usage,
+            &mut carrier.request_origin_kind,
+        )
+        .map_err(|error| (V3RelayCoreError::StaticRegistry(error), failure_events.clone()))?;
         if !continued {
             return Ok((output, failure_events));
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_advance_chat_process_refill_round(
+    entry_protocol: V3HubEntryProtocol,
+    request_id: &str,
+    refill_state: &mut crate::operation_runner::V3RefillChainState,
+    has_tool_calls: bool,
+    has_source_summary: bool,
+    response_completed: bool,
+    max_refills: u32,
+    control: &crate::nodes::V3RequestExecutionControl,
+    payload: &mut Value,
+    finalized_response: Option<&Value>,
+    accumulated_items: &mut Vec<Value>,
+    accumulated_usage: &mut Option<V3RuntimeUsageSummary>,
+    request_origin_kind: &mut crate::operation_runner::V3RequestOriginKind,
+) -> Result<bool, String> {
+    let refill_plan = crate::operation_runner::evaluate_refill_round(
+        *refill_state,
+        &crate::operation_runner::V3RefillOpContext {
+            has_tool_calls,
+            has_source_summary,
+            response_completed,
+            deliver_immediately: false,
+            refill_used: control.refill_used(),
+            max_consecutive_refills: max_refills,
+            has_finalized_response: finalized_response.is_some(),
+            deadline_active: control.deadline_unix_ms().is_ok(),
+        },
+    );
+    if !matches!(
+        refill_plan,
+        crate::operation_runner::V3RefillTransitionPlan::ContinueRefill { .. }
+    ) {
+        return Ok(false);
+    }
+    let Some(finalized) = finalized_response else {
+        return Ok(false);
+    };
+    let Ok(next_payload) =
+        super::resp_chat_process_03_governed::build_v3_chat_process_refill_continuation_request(
+            entry_protocol,
+            payload,
+            finalized,
+        )
+    else {
+        return Ok(false);
+    };
+    if !control.try_admit_refill(max_refills) {
+        return Ok(false);
+    }
+    *refill_state = crate::operation_runner::apply_refill_transition(*refill_state, &refill_plan);
+    control.begin_refill_execution();
+    accumulated_items.extend(
+        super::resp_chat_process_03_governed::collect_v3_chat_process_business_output_items(
+            finalized,
+        ),
+    );
+    super::resp_chat_process_03_governed::accumulate_v3_chat_process_refill_usage(
+        accumulated_usage,
+        super::responses_relay_runtime::extract_v3_runtime_usage_summary(finalized),
+    );
+    (*payload, *request_origin_kind) = crate::operation_runner::capture_refill_client_json(
+        next_payload,
+        request_id,
+        control.refill_used(),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 #[cfg(test)]

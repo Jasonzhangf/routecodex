@@ -1,13 +1,7 @@
-//! Pure zero-IO FSM operator for the V3 Error Pipeline (`Err01 -> Err02 -> Err03 -> Err04 -> Err05 -> Err06`).
-//!
-//! Single source of truth for:
-//! - Error stage lifecycle (`Idle -> SourceRaised -> Classified -> LocalActionResolved -> ExhaustionEvaluated -> DecisionEmitted -> TerminalProjected / Faulted`)
-//! - Declarative slice profile (`V3ErrorPipelineSlice`: `Decision02To05`, `SingleStage`)
-//! - Operation enablement (`enabled_error_pipeline_operations`)
-//! - Zero-side-effect transition evaluation (`evaluate_error_pipeline_transition`)
-//! - Deterministic state folding (`apply_error_pipeline_transition`)
-//! - Stateful thin driver (`V3ErrorPipelineDriver`) enforcing legal stage order.
+//! Pure zero-IO FSM operator for the V3 Error Pipeline (`Err01 -> Err06`),
+//! driven by `table_fsm::TableFsmSpec`.
 
+use super::table_fsm::{TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,9 +38,7 @@ pub enum V3ErrorPipelineOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3ErrorPipelineSlice {
-    /// `SourceRaised -> Classified -> LocalActionResolved -> ExhaustionEvaluated -> DecisionEmitted`.
     Decision02To05,
-    /// Standalone stage execution (`Err01`, `Err06`, or single-node slice).
     SingleStage,
 }
 
@@ -59,32 +51,7 @@ impl V3ErrorPipelineSlice {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct V3ErrorPipelineEnabledOp {
-    pub op: V3ErrorPipelineOp,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl V3ErrorPipelineEnabledOp {
-    pub fn allow(op: V3ErrorPipelineOp) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: V3ErrorPipelineOp, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub type V3ErrorPipelineEnabledOp = TableFsmEnabledOp<V3ErrorPipelineOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3ErrorPipelineOpContext {
@@ -96,58 +63,77 @@ pub enum V3ErrorPipelineTransitionPlan {
     Advance { next_state: V3ErrorPipelineState },
 }
 
+fn require_error_step(
+    state: V3ErrorPipelineState,
+    ctx: &V3ErrorPipelineOpContext,
+    expected_state: Option<V3ErrorPipelineState>,
+    op: V3ErrorPipelineOp,
+) -> Result<(), String> {
+    if matches!(ctx.slice, V3ErrorPipelineSlice::SingleStage) || expected_state == Some(state) {
+        Ok(())
+    } else {
+        Err(format!(
+            "operation {op:?} is not enabled in state {state:?} for slice {:?}",
+            ctx.slice
+        ))
+    }
+}
+
+const ERROR_PIPELINE_FSM: TableFsmSpec<
+    V3ErrorPipelineState,
+    V3ErrorPipelineOp,
+    V3ErrorPipelineOpContext,
+    V3ErrorPipelineTransitionPlan,
+> = TableFsmSpec {
+    is_terminal: V3ErrorPipelineState::is_terminal,
+    terminal_reason: "error pipeline already terminated",
+    rules: &[
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::RaiseSource,
+            guard: |s, c| require_error_step(s, c, None, V3ErrorPipelineOp::RaiseSource),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::SourceRaised },
+        },
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::Classify,
+            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::SourceRaised), V3ErrorPipelineOp::Classify),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::Classified },
+        },
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::ResolveLocalAction,
+            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::Classified), V3ErrorPipelineOp::ResolveLocalAction),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::LocalActionResolved },
+        },
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::EvaluateExhaustion,
+            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::LocalActionResolved), V3ErrorPipelineOp::EvaluateExhaustion),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::ExhaustionEvaluated },
+        },
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::EmitDecision,
+            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::ExhaustionEvaluated), V3ErrorPipelineOp::EmitDecision),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::DecisionEmitted },
+        },
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::ProjectTerminal,
+            guard: |s, c| require_error_step(s, c, None, V3ErrorPipelineOp::ProjectTerminal),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::TerminalProjected },
+        },
+        TableFsmOpRule {
+            op: V3ErrorPipelineOp::Fault,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::Faulted },
+        },
+    ],
+    apply: |_, plan| match *plan {
+        V3ErrorPipelineTransitionPlan::Advance { next_state } => next_state,
+    },
+};
+
 pub fn enabled_error_pipeline_operations(
     state: V3ErrorPipelineState,
     ctx: &V3ErrorPipelineOpContext,
 ) -> Vec<V3ErrorPipelineEnabledOp> {
-    let all_ops = [
-        V3ErrorPipelineOp::RaiseSource,
-        V3ErrorPipelineOp::Classify,
-        V3ErrorPipelineOp::ResolveLocalAction,
-        V3ErrorPipelineOp::EvaluateExhaustion,
-        V3ErrorPipelineOp::EmitDecision,
-        V3ErrorPipelineOp::ProjectTerminal,
-        V3ErrorPipelineOp::Fault,
-    ];
-
-    if state.is_terminal() {
-        return all_ops
-            .into_iter()
-            .map(|op| V3ErrorPipelineEnabledOp::deny(op, "error pipeline already terminated"))
-            .collect();
-    }
-
-    if matches!(ctx.slice, V3ErrorPipelineSlice::SingleStage) {
-        return all_ops
-            .into_iter()
-            .map(V3ErrorPipelineEnabledOp::allow)
-            .collect();
-    }
-
-    let allowed_next = match state {
-        V3ErrorPipelineState::SourceRaised => Some(V3ErrorPipelineOp::Classify),
-        V3ErrorPipelineState::Classified => Some(V3ErrorPipelineOp::ResolveLocalAction),
-        V3ErrorPipelineState::LocalActionResolved => Some(V3ErrorPipelineOp::EvaluateExhaustion),
-        V3ErrorPipelineState::ExhaustionEvaluated => Some(V3ErrorPipelineOp::EmitDecision),
-        _ => None,
-    };
-
-    all_ops
-        .into_iter()
-        .map(|op| {
-            if op == V3ErrorPipelineOp::Fault || Some(op) == allowed_next {
-                V3ErrorPipelineEnabledOp::allow(op)
-            } else {
-                V3ErrorPipelineEnabledOp::deny(
-                    op,
-                    format!(
-                        "operation {op:?} is not enabled in state {state:?} for slice {:?}",
-                        ctx.slice
-                    ),
-                )
-            }
-        })
-        .collect()
+    ERROR_PIPELINE_FSM.enabled_operations(state, ctx)
 }
 
 pub fn evaluate_error_pipeline_transition(
@@ -155,73 +141,46 @@ pub fn evaluate_error_pipeline_transition(
     op: V3ErrorPipelineOp,
     ctx: &V3ErrorPipelineOpContext,
 ) -> Result<V3ErrorPipelineTransitionPlan, String> {
-    let ops = enabled_error_pipeline_operations(state, ctx);
-    if let Some(entry) = ops.into_iter().find(|entry| entry.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("operation {op:?} disabled")));
-        }
-    }
-    let next_state = match op {
-        V3ErrorPipelineOp::RaiseSource => V3ErrorPipelineState::SourceRaised,
-        V3ErrorPipelineOp::Classify => V3ErrorPipelineState::Classified,
-        V3ErrorPipelineOp::ResolveLocalAction => V3ErrorPipelineState::LocalActionResolved,
-        V3ErrorPipelineOp::EvaluateExhaustion => V3ErrorPipelineState::ExhaustionEvaluated,
-        V3ErrorPipelineOp::EmitDecision => V3ErrorPipelineState::DecisionEmitted,
-        V3ErrorPipelineOp::ProjectTerminal => V3ErrorPipelineState::TerminalProjected,
-        V3ErrorPipelineOp::Fault => V3ErrorPipelineState::Faulted,
-    };
-    Ok(V3ErrorPipelineTransitionPlan::Advance { next_state })
+    ERROR_PIPELINE_FSM.evaluate(state, op, ctx)
 }
 
 pub fn apply_error_pipeline_transition(
-    _state: V3ErrorPipelineState,
+    state: V3ErrorPipelineState,
     plan: &V3ErrorPipelineTransitionPlan,
 ) -> V3ErrorPipelineState {
-    match *plan {
-        V3ErrorPipelineTransitionPlan::Advance { next_state } => next_state,
-    }
+    ERROR_PIPELINE_FSM.apply(state, plan)
 }
 
 #[derive(Debug, Clone)]
-pub struct V3ErrorPipelineDriver {
-    slice: V3ErrorPipelineSlice,
-    state: V3ErrorPipelineState,
-}
+pub struct V3ErrorPipelineDriver(
+    TableFsmDriver<
+        V3ErrorPipelineState,
+        V3ErrorPipelineOp,
+        V3ErrorPipelineOpContext,
+        V3ErrorPipelineTransitionPlan,
+    >,
+);
 
 impl V3ErrorPipelineDriver {
     pub fn new(slice: V3ErrorPipelineSlice) -> Self {
-        Self {
-            slice,
-            state: slice.initial_state(),
-        }
+        Self(TableFsmDriver::new(
+            &ERROR_PIPELINE_FSM,
+            slice.initial_state(),
+            V3ErrorPipelineOpContext { slice },
+            None,
+        ))
     }
 
     pub fn state(&self) -> V3ErrorPipelineState {
-        self.state
+        self.0.state()
     }
 
     pub fn advance(&mut self, op: V3ErrorPipelineOp) -> Result<V3ErrorPipelineState, String> {
-        let plan = evaluate_error_pipeline_transition(
-            self.state,
-            op,
-            &V3ErrorPipelineOpContext { slice: self.slice },
-        )?;
-        self.state = apply_error_pipeline_transition(self.state, &plan);
-        Ok(self.state)
+        self.0.advance(op)
     }
 
     pub fn mark_faulted(&mut self) {
-        if !self.state.is_terminal() {
-            if let Ok(plan) = evaluate_error_pipeline_transition(
-                self.state,
-                V3ErrorPipelineOp::Fault,
-                &V3ErrorPipelineOpContext { slice: self.slice },
-            ) {
-                self.state = apply_error_pipeline_transition(self.state, &plan);
-            }
-        }
+        self.0.mark_terminal(V3ErrorPipelineOp::Fault);
     }
 }
 
@@ -233,26 +192,10 @@ mod tests {
     fn decision_02_to_05_slice_enforces_exact_stage_order() {
         let mut driver = V3ErrorPipelineDriver::new(V3ErrorPipelineSlice::Decision02To05);
         assert!(driver.advance(V3ErrorPipelineOp::EmitDecision).is_err());
-        assert_eq!(
-            driver.advance(V3ErrorPipelineOp::Classify).unwrap(),
-            V3ErrorPipelineState::Classified
-        );
-        assert_eq!(
-            driver
-                .advance(V3ErrorPipelineOp::ResolveLocalAction)
-                .unwrap(),
-            V3ErrorPipelineState::LocalActionResolved
-        );
-        assert_eq!(
-            driver
-                .advance(V3ErrorPipelineOp::EvaluateExhaustion)
-                .unwrap(),
-            V3ErrorPipelineState::ExhaustionEvaluated
-        );
-        assert_eq!(
-            driver.advance(V3ErrorPipelineOp::EmitDecision).unwrap(),
-            V3ErrorPipelineState::DecisionEmitted
-        );
+        assert_eq!(driver.advance(V3ErrorPipelineOp::Classify).unwrap(), V3ErrorPipelineState::Classified);
+        assert_eq!(driver.advance(V3ErrorPipelineOp::ResolveLocalAction).unwrap(), V3ErrorPipelineState::LocalActionResolved);
+        assert_eq!(driver.advance(V3ErrorPipelineOp::EvaluateExhaustion).unwrap(), V3ErrorPipelineState::ExhaustionEvaluated);
+        assert_eq!(driver.advance(V3ErrorPipelineOp::EmitDecision).unwrap(), V3ErrorPipelineState::DecisionEmitted);
         assert!(driver.advance(V3ErrorPipelineOp::EmitDecision).is_err());
     }
 }

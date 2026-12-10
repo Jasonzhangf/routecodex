@@ -104,11 +104,115 @@ pub enum V3ProviderTransportAttemptState {
     Failed,
 }
 
+fn require_transport_edge(
+    current: V3ProviderTransportAttemptState,
+    target: V3ProviderTransportAttemptState,
+    allowed_from: &[V3ProviderTransportAttemptState],
+) -> Result<(), String> {
+    if allowed_from.contains(&current) {
+        Ok(())
+    } else {
+        Err(format!(
+            "provider transport attempt cannot transition from {current:?} to {target:?}"
+        ))
+    }
+}
+
+const TRANSPORT_ATTEMPT_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    V3ProviderTransportAttemptState,
+    V3ProviderTransportAttemptState,
+    (),
+    V3ProviderTransportAttemptState,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3ProviderTransportAttemptState::Connecting,
+            guard: |c, _| require_transport_edge(c, V3ProviderTransportAttemptState::Connecting, &[]),
+            plan: |_, _| V3ProviderTransportAttemptState::Connecting,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3ProviderTransportAttemptState::Streaming,
+            guard: |c, _| require_transport_edge(
+                c,
+                V3ProviderTransportAttemptState::Streaming,
+                &[
+                    V3ProviderTransportAttemptState::Connecting,
+                    V3ProviderTransportAttemptState::Detached,
+                ],
+            ),
+            plan: |_, _| V3ProviderTransportAttemptState::Streaming,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3ProviderTransportAttemptState::Detached,
+            guard: |c, _| require_transport_edge(
+                c,
+                V3ProviderTransportAttemptState::Detached,
+                &[
+                    V3ProviderTransportAttemptState::Connecting,
+                    V3ProviderTransportAttemptState::Streaming,
+                ],
+            ),
+            plan: |_, _| V3ProviderTransportAttemptState::Detached,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3ProviderTransportAttemptState::Terminal,
+            guard: |c, _| require_transport_edge(
+                c,
+                V3ProviderTransportAttemptState::Terminal,
+                &[
+                    V3ProviderTransportAttemptState::Connecting,
+                    V3ProviderTransportAttemptState::Streaming,
+                    V3ProviderTransportAttemptState::Detached,
+                ],
+            ),
+            plan: |_, _| V3ProviderTransportAttemptState::Terminal,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3ProviderTransportAttemptState::Failed,
+            guard: |c, _| require_transport_edge(
+                c,
+                V3ProviderTransportAttemptState::Failed,
+                &[
+                    V3ProviderTransportAttemptState::Connecting,
+                    V3ProviderTransportAttemptState::Streaming,
+                    V3ProviderTransportAttemptState::Detached,
+                ],
+            ),
+            plan: |_, _| V3ProviderTransportAttemptState::Failed,
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum V3ProviderTransportSendPhase {
     NotSent,
     SendStarted,
 }
+
+const TRANSPORT_SEND_PHASE_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    V3ProviderTransportSendPhase,
+    V3ProviderTransportSendPhase,
+    (),
+    V3ProviderTransportSendPhase,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |p| p == V3ProviderTransportSendPhase::SendStarted,
+    terminal_reason: "provider transport attempt send already started",
+    rules: &[routecodex_v3_config::table_fsm::TableFsmOpRule {
+        op: V3ProviderTransportSendPhase::SendStarted,
+        guard: |p, _| {
+            if p == V3ProviderTransportSendPhase::NotSent {
+                Ok(())
+            } else {
+                Err("provider transport attempt send already started".into())
+            }
+        },
+        plan: |_, _| V3ProviderTransportSendPhase::SendStarted,
+    }],
+    apply: |_, &next| next,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct V3ProviderTransportAttemptKey {
@@ -271,7 +375,13 @@ impl V3ProviderTransportAttemptBroker {
             .lock()
             .expect("provider transport attempt lock");
         if let Some(attempt) = attempts.get_mut(key) {
-            attempt.send_phase = V3ProviderTransportSendPhase::SendStarted;
+            if let Ok(next) = TRANSPORT_SEND_PHASE_FSM.evaluate(
+                attempt.send_phase,
+                V3ProviderTransportSendPhase::SendStarted,
+                &(),
+            ) {
+                attempt.send_phase = TRANSPORT_SEND_PHASE_FSM.apply(attempt.send_phase, &next);
+            }
         }
     }
 
@@ -299,46 +409,8 @@ impl V3ProviderTransportAttemptBroker {
             .get_mut(key)
             .ok_or_else(|| "provider transport attempt key is not registered".to_string())?;
         let current = attempt.checkpoint.state;
-        let allowed = matches!(
-            (current, state),
-            (
-                V3ProviderTransportAttemptState::Connecting,
-                V3ProviderTransportAttemptState::Streaming
-            ) | (
-                V3ProviderTransportAttemptState::Connecting,
-                V3ProviderTransportAttemptState::Detached
-            ) | (
-                V3ProviderTransportAttemptState::Connecting,
-                V3ProviderTransportAttemptState::Terminal
-            ) | (
-                V3ProviderTransportAttemptState::Connecting,
-                V3ProviderTransportAttemptState::Failed
-            ) | (
-                V3ProviderTransportAttemptState::Streaming,
-                V3ProviderTransportAttemptState::Detached
-            ) | (
-                V3ProviderTransportAttemptState::Streaming,
-                V3ProviderTransportAttemptState::Terminal
-            ) | (
-                V3ProviderTransportAttemptState::Streaming,
-                V3ProviderTransportAttemptState::Failed
-            ) | (
-                V3ProviderTransportAttemptState::Detached,
-                V3ProviderTransportAttemptState::Streaming
-            ) | (
-                V3ProviderTransportAttemptState::Detached,
-                V3ProviderTransportAttemptState::Terminal
-            ) | (
-                V3ProviderTransportAttemptState::Detached,
-                V3ProviderTransportAttemptState::Failed
-            )
-        );
-        if !allowed {
-            return Err(format!(
-                "provider transport attempt cannot transition from {current:?} to {state:?}"
-            ));
-        }
-        attempt.checkpoint.state = state;
+        let next = TRANSPORT_ATTEMPT_FSM.evaluate(current, state, &())?;
+        attempt.checkpoint.state = TRANSPORT_ATTEMPT_FSM.apply(current, &next);
         Ok(())
     }
 

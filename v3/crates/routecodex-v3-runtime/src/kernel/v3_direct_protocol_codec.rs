@@ -275,6 +275,97 @@ pub trait V3DirectProtocolCodec {
     }
 }
 
+pub(crate) fn build_direct_transport_handoff_scope(
+    pipeline_id: Option<String>,
+    server_id: &str,
+    port: Option<u16>,
+    failure_session_scope: &routecodex_v3_error::V3ProviderFailureSessionScope,
+) -> Result<routecodex_v3_provider_responses::V3ProviderTransportHandoffScope, String> {
+    Ok(
+        routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
+            pipeline_id: pipeline_id
+                .ok_or_else(|| "provider transport handoff pipeline_id is missing".to_string())?,
+            server_id: server_id.to_owned(),
+            port: port.ok_or_else(|| "provider transport handoff port is missing".to_string())?,
+            session_scope: format!(
+                "{}:{}:{}",
+                failure_session_scope.server_id(),
+                failure_session_scope.routing_group(),
+                failure_session_scope.session_id()
+            ),
+            runtime_generation: failure_session_scope
+                .transport_handoff_scope()
+                .map(|(_, _, generation)| generation)
+                .ok_or_else(|| {
+                    "provider transport handoff runtime_generation is missing".to_string()
+                })?,
+        },
+    )
+}
+
+pub(crate) fn direct_internal_source_error(
+    stage: &'static str,
+    code: &'static str,
+    error: impl Into<String>,
+    internal_code: V3InternalErrorCode,
+) -> crate::shared_parts::V3DirectSourceError {
+    crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+        V3ErrorSourceKind::RuntimeFailure,
+        stage,
+        code,
+        error.into(),
+        V3Err01SourceInput::Internal(internal_code),
+    )
+    .map(|(_, source)| source)
+}
+
+pub(crate) fn prepare_direct_tool_thinking_at_req04(
+    manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+    server_id: &str,
+    body: &mut serde_json::Value,
+    turn_context: &mut crate::hub_v1::V3ToolThinkingTurnContext,
+    stage: &'static str,
+    internal_code: V3InternalErrorCode,
+    detect_payload_start: bool,
+) -> V3DirectSourceResult<bool> {
+    let enabled = crate::hub_v1::v3_tool_thinking_enabled_for_server(manifest, server_id);
+    if turn_context.enabled_flag() {
+        return Ok(true);
+    }
+    *turn_context = crate::operation_runner::provider_request::govern_v3_direct_request(
+        body,
+        move |mut body| {
+            let current_payload_start = if detect_payload_start {
+                crate::hub_v1::current_v3_tool_thinking_payload_start(&body).map_err(|error| {
+                    direct_internal_source_error(
+                        stage,
+                        "direct_tool_thinking_req04_current_boundary_missing",
+                        error,
+                        internal_code,
+                    )
+                })?
+            } else {
+                0
+            };
+            let context = crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
+                &mut body,
+                current_payload_start,
+                enabled,
+            )
+            .map_err(|error| {
+                direct_internal_source_error(
+                    stage,
+                    "direct_tool_thinking_req04_injection_failed",
+                    error.to_string(),
+                    internal_code,
+                )
+            })?;
+            Ok((body, context))
+        },
+    )?;
+    Ok(turn_context.enabled_flag())
+}
+
 pub struct V3ResponsesDirectControl {
     pub hook_registry: crate::V3HookRegistry,
 }
@@ -350,30 +441,12 @@ impl V3DirectProtocolCodec for V3ResponsesDirectCodec {
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,
     ) -> Result<routecodex_v3_provider_responses::V3ProviderTransportHandoffScope, String> {
-        match (
+        build_direct_transport_handoff_scope(
             standardized.pipeline_id.clone(),
+            &standardized.server_id,
             standardized.port,
-            standardized
-                .failure_session_scope
-                .transport_handoff_scope()
-                .map(|(_, _, generation)| generation),
-        ) {
-            (Some(pipeline_id), Some(port), Some(runtime_generation)) => {
-                Ok(routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
-                    pipeline_id,
-                    server_id: standardized.server_id.clone(),
-                    port,
-                    session_scope: format!(
-                        "{}:{}:{}",
-                        standardized.failure_session_scope.server_id(),
-                        standardized.failure_session_scope.routing_group(),
-                        standardized.failure_session_scope.session_id()
-                    ),
-                    runtime_generation,
-                })
-            }
-            _ => Err("provider transport handoff scope is missing".to_string()),
-        }
+            &standardized.failure_session_scope,
+        )
     }
 
     fn run_response_projection(
@@ -561,29 +634,11 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
     fn provider_transport_handoff_scope(
         standardized: &Self::Standardized,
     ) -> Result<routecodex_v3_provider_responses::V3ProviderTransportHandoffScope, String> {
-        Ok(
-            routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
-                pipeline_id: standardized.pipeline_id.clone().ok_or_else(|| {
-                    "provider transport handoff pipeline_id is missing".to_string()
-                })?,
-                server_id: standardized.server_id.clone(),
-                port: standardized
-                    .port
-                    .ok_or_else(|| "provider transport handoff port is missing".to_string())?,
-                session_scope: format!(
-                    "{}:{}:{}",
-                    standardized.failure_session_scope.server_id(),
-                    standardized.failure_session_scope.routing_group(),
-                    standardized.failure_session_scope.session_id()
-                ),
-                runtime_generation: standardized
-                    .failure_session_scope
-                    .transport_handoff_scope()
-                    .map(|(_, _, generation)| generation)
-                    .ok_or_else(|| {
-                        "provider transport handoff runtime_generation is missing".to_string()
-                    })?,
-            },
+        build_direct_transport_handoff_scope(
+            standardized.pipeline_id.clone(),
+            &standardized.server_id,
+            standardized.port,
+            &standardized.failure_session_scope,
         )
     }
 
@@ -604,48 +659,15 @@ impl V3DirectProtocolCodec for V3ChatDirectCodec {
         _trace: &mut Vec<&'static str>,
     ) -> V3DirectSourceResult<bool> {
         let enabled = crate::hub_v1::v3_tool_thinking_enabled_for_server(manifest, server_id);
-        if standardized.tool_thinking_turn_context.enabled_flag() {
-            return Ok(true);
-        }
-        standardized.tool_thinking_turn_context =
-            crate::operation_runner::provider_request::govern_v3_direct_request(
-                &mut standardized.body,
-                move |mut body| {
-                    let current_payload_start =
-                        crate::hub_v1::current_v3_tool_thinking_payload_start(&body).map_err(
-                            |error| {
-                                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                                    V3ErrorSourceKind::RuntimeFailure,
-                                    "V3Req04StandardizedChat",
-                                    "direct_tool_thinking_req04_current_boundary_missing",
-                                    error,
-                                    V3Err01SourceInput::Internal(
-                                        V3InternalErrorCode::V3Req04StandardizedChat,
-                                    ),
-                                )
-                                .map(|(_, source)| source)
-                            },
-                        )?;
-                    let context = crate::hub_v1::compile_v3_tool_thinking_turn_context_at_req04(
-                        &mut body,
-                        current_payload_start,
-                        enabled,
-                    )
-                    .map_err(|error| {
-                        crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                            V3ErrorSourceKind::RuntimeFailure,
-                            "V3Req04StandardizedChat",
-                            "direct_tool_thinking_req04_injection_failed",
-                            error.to_string(),
-                            V3Err01SourceInput::Internal(
-                                V3InternalErrorCode::V3Req04StandardizedChat,
-                            ),
-                        )
-                        .map(|(_, source)| source)
-                    })?;
-                    Ok((body, context))
-                },
-            )?;
+        let _ = prepare_direct_tool_thinking_at_req04(
+            manifest,
+            server_id,
+            &mut standardized.body,
+            &mut standardized.tool_thinking_turn_context,
+            "V3Req04StandardizedChat",
+            V3InternalErrorCode::V3Req04StandardizedChat,
+            true,
+        )?;
         Ok(enabled)
     }
 

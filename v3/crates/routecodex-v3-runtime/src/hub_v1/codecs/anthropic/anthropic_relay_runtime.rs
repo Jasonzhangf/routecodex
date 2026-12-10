@@ -11,7 +11,7 @@ use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{
     build_v3_anthropic_provider_request_header, is_v3_anthropic_provider_request_header_name,
-    ResponsesTransport, V3ProviderError, V3ProviderSseStream,
+    ResponsesTransport, V3ProviderError,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_02_from_fields,
@@ -402,29 +402,8 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
 
     const ENTRY_PROTOCOL: V3HubEntryProtocol = V3HubEntryProtocol::Anthropic;
     const ENTRY_KIND: &'static str = "anthropic";
-    const EXPECTED_PROVIDER_TYPE: Option<&'static str> = None;
     const SSE_MODE: super::relay_runtime_core::V3RelaySseMode =
         super::relay_runtime_core::V3RelaySseMode::BufferedChunks;
-
-    fn wire_protocol(
-        selected: &routecodex_v3_target::V3TargetCandidate,
-    ) -> Result<V3HubProviderWireProtocol, V3RelayCoreError> {
-        super::provider_wire_protocol_for_selected_candidate(selected)
-            .map_err(V3RelayCoreError::Target)
-    }
-
-    fn request_hook_profile(
-        manifest: &V3Config05ManifestPublished,
-        server_id: &str,
-        _payload: &Value,
-    ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        let tool_thinking_enabled = v3_tool_thinking_enabled_for_server(manifest, server_id);
-        Ok(if tool_thinking_enabled {
-            V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
-        } else {
-            V3HubRequestHookProfile::disabled()
-        })
-    }
 
     fn req_inbound_02(
         req01: V3HubReqInbound01ClientRaw,
@@ -447,14 +426,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         error: impl std::fmt::Display,
     ) -> V3RelayProviderFailure {
         provider_request_failure(source_stage, error_type, error)
-    }
-
-    fn model_from_endpoint_path(_endpoint_path: &str) -> Result<String, V3RelayCoreError> {
-        Ok(String::new())
-    }
-
-    fn validate_client_payload(_payload: &Value) -> Result<(), V3RelayCoreError> {
-        Ok(())
     }
 
     fn project_json_response(
@@ -653,22 +624,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
     ) {
     }
 
-    fn project_sse(
-        _: &str,
-        _: V3ProviderSseStream,
-        _: V3HubProviderWireProtocol,
-        _: Option<String>,
-        _: bool,
-        _: bool,
-        _: V3RuntimeStreamObservation,
-        _: bool,
-        _: (),
-    ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "Anthropic Relay uses buffered SSE closeout".to_string(),
-        ))
-    }
-
     fn assemble_json_output(
         client_response: Value,
         trace: Vec<&'static str>,
@@ -747,24 +702,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             }
         }
         provider_response_governance_failure(error, request_id, provider_id)
-    }
-
-    fn assemble_sse_output(
-        _: V3RelayCommittedSseStream,
-        trace: Vec<&'static str>,
-        _: V3RuntimeObservability,
-        _: V3RuntimeStreamObservation,
-        _: V3RelayProviderSnapshots,
-    ) -> V3AnthropicRelayRuntimeOutput {
-        provider_failure_output(
-            provider_request_failure(
-                "V3AnthropicRelayCodec",
-                "unexpected_streaming_sse",
-                "Anthropic Relay requires buffered SSE closeout",
-            ),
-            trace,
-            Vec::new(),
-        )
     }
 
     fn assemble_failure_output(

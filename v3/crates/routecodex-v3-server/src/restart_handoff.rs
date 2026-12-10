@@ -139,6 +139,53 @@ pub enum V3FrontCloseoutState {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3FrontCloseoutOp {
+    SendFrame,
+    SendTerminal,
+    Close,
+}
+
+const FRONT_CLOSEOUT_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    V3FrontCloseoutState,
+    V3FrontCloseoutOp,
+    (),
+    V3FrontCloseoutState,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3FrontCloseoutOp::SendFrame,
+            guard: |s, _| {
+                if s == V3FrontCloseoutState::Open {
+                    Ok(())
+                } else {
+                    Err("stable front request is already closed out".into())
+                }
+            },
+            plan: |s, _| s,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3FrontCloseoutOp::SendTerminal,
+            guard: |s, _| {
+                if s == V3FrontCloseoutState::Open {
+                    Ok(())
+                } else {
+                    Err("stable front terminal closeout already committed".into())
+                }
+            },
+            plan: |_, _| V3FrontCloseoutState::TerminalSent,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: V3FrontCloseoutOp::Close,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3FrontCloseoutState::Closed,
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V3RuntimeHandoffCheckpoint {
     pub key: V3FrontRequestLeaseKey,
@@ -820,9 +867,7 @@ impl V3StableFrontConnection {
             if lease.deadline.is_expired(Instant::now()) {
                 return Err("stable front request deadline expired".to_string());
             }
-            if lease.closeout_state != V3FrontCloseoutState::Open {
-                return Err("stable front request is already closed out".to_string());
-            }
+            FRONT_CLOSEOUT_FSM.evaluate(lease.closeout_state, V3FrontCloseoutOp::SendFrame, &())?;
             lease.frame_sequence.observe_client(sequence)
         };
         if frame_decision != V3FrontFrameDecision::New {
@@ -844,12 +889,15 @@ impl V3StableFrontConnection {
             if lease.deadline.is_expired(Instant::now()) {
                 return Err("stable front request deadline expired".to_string());
             }
-            if lease.closeout_state != V3FrontCloseoutState::Open {
-                return Err("stable front terminal closeout already committed".to_string());
-            }
+            let next_closeout = FRONT_CLOSEOUT_FSM.evaluate(
+                lease.closeout_state,
+                V3FrontCloseoutOp::SendTerminal,
+                &(),
+            )?;
             let frame_decision = lease.frame_sequence.observe_client(sequence);
             if frame_decision == V3FrontFrameDecision::New {
-                lease.closeout_state = V3FrontCloseoutState::TerminalSent;
+                lease.closeout_state =
+                    FRONT_CLOSEOUT_FSM.apply(lease.closeout_state, &next_closeout);
             }
             frame_decision
         };
@@ -868,10 +916,10 @@ impl V3StableFrontConnection {
 
     pub async fn close(&self) -> Result<(), String> {
         {
-            self.lease
-                .lock()
-                .expect("stable front lease lock")
-                .closeout_state = V3FrontCloseoutState::Closed;
+            let mut lease = self.lease.lock().expect("stable front lease lock");
+            if let Ok(next) = FRONT_CLOSEOUT_FSM.evaluate(lease.closeout_state, V3FrontCloseoutOp::Close, &()) {
+                lease.closeout_state = FRONT_CLOSEOUT_FSM.apply(lease.closeout_state, &next);
+            }
         }
         let (ack_tx, ack_rx) = oneshot::channel();
         self.command_tx

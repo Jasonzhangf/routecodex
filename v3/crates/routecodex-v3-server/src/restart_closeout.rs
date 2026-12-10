@@ -1,10 +1,115 @@
+use routecodex_v3_config::table_fsm::{TableFsmOpRule, TableFsmSpec};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{oneshot, Notify};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum V3FrontCloseoutCyclePhase {
+    #[default]
+    Idle,
+    RequestActive,
+    ResponseActive,
+    SuppressedOpen,
+    DeferredExecClose,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3FrontCloseoutCycleOp {
+    StartRequest,
+    StartResponse,
+    SuppressRestartFrame,
+    CloseForExec,
+    CommitDeferredExecClose,
+    AbortWithoutResponse,
+    ForceClose,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct V3FrontCloseoutCycleCtx {
+    closed: bool,
+    transport_wrote: bool,
+}
+
+const FRONT_CLOSEOUT_CYCLE_FSM: TableFsmSpec<
+    V3FrontCloseoutCyclePhase,
+    V3FrontCloseoutCycleOp,
+    V3FrontCloseoutCycleCtx,
+    V3FrontCloseoutCyclePhase,
+> = TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::StartRequest,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3FrontCloseoutCyclePhase::RequestActive,
+        },
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::StartResponse,
+            guard: |_, _| Ok(()),
+            plan: |p, _| match p {
+                V3FrontCloseoutCyclePhase::SuppressedOpen
+                | V3FrontCloseoutCyclePhase::DeferredExecClose
+                | V3FrontCloseoutCyclePhase::Closed => p,
+                _ => V3FrontCloseoutCyclePhase::ResponseActive,
+            },
+        },
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::SuppressRestartFrame,
+            guard: |_, c| {
+                if c.closed {
+                    Err("front closeout already closed".into())
+                } else {
+                    Ok(())
+                }
+            },
+            plan: |_, _| V3FrontCloseoutCyclePhase::SuppressedOpen,
+        },
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::CloseForExec,
+            guard: |_, _| Ok(()),
+            plan: |p, c| {
+                if matches!(
+                    p,
+                    V3FrontCloseoutCyclePhase::SuppressedOpen
+                        | V3FrontCloseoutCyclePhase::DeferredExecClose
+                ) && !c.transport_wrote
+                {
+                    V3FrontCloseoutCyclePhase::DeferredExecClose
+                } else {
+                    V3FrontCloseoutCyclePhase::Closed
+                }
+            },
+        },
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::CommitDeferredExecClose,
+            guard: |p, c| {
+                if p == V3FrontCloseoutCyclePhase::DeferredExecClose && !c.transport_wrote {
+                    Ok(())
+                } else {
+                    Err("no uncommitted deferred exec closeout".into())
+                }
+            },
+            plan: |_, _| V3FrontCloseoutCyclePhase::Closed,
+        },
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::AbortWithoutResponse,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3FrontCloseoutCyclePhase::Closed,
+        },
+        TableFsmOpRule {
+            op: V3FrontCloseoutCycleOp::ForceClose,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3FrontCloseoutCyclePhase::Closed,
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 #[derive(Debug)]
 pub(crate) struct V3FrontTransportCloseoutState {
-    request_cycle: Mutex<V3FrontTransportRequestCycle>,
+    phase: Mutex<V3FrontCloseoutCyclePhase>,
     closed: AtomicBool,
     peer_disconnected: AtomicBool,
     peer_disconnect_notify: Notify,
@@ -12,18 +117,10 @@ pub(crate) struct V3FrontTransportCloseoutState {
     transport_write_notify: Notify,
 }
 
-#[derive(Debug, Default)]
-struct V3FrontTransportRequestCycle {
-    request_started: bool,
-    response_started: bool,
-    terminal_frame_suppressed: bool,
-    restart_deferred: bool,
-}
-
 impl V3FrontTransportCloseoutState {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            request_cycle: Mutex::new(V3FrontTransportRequestCycle::default()),
+            phase: Mutex::new(V3FrontCloseoutCyclePhase::Idle),
             closed: AtomicBool::new(false),
             peer_disconnected: AtomicBool::new(false),
             peer_disconnect_notify: Notify::new(),
@@ -32,108 +129,80 @@ impl V3FrontTransportCloseoutState {
         })
     }
 
+    fn step(&self, op: V3FrontCloseoutCycleOp) -> Result<V3FrontCloseoutCyclePhase, String> {
+        let mut phase = self.phase.lock().expect("front closeout phase lock");
+        let ctx = V3FrontCloseoutCycleCtx {
+            closed: self.closed.load(Ordering::Acquire),
+            transport_wrote: self.transport_wrote.load(Ordering::Acquire),
+        };
+        let next = FRONT_CLOSEOUT_CYCLE_FSM.evaluate(*phase, op, &ctx)?;
+        *phase = FRONT_CLOSEOUT_CYCLE_FSM.apply(*phase, &next);
+        if *phase == V3FrontCloseoutCyclePhase::Closed {
+            self.closed.store(true, Ordering::Release);
+        }
+        Ok(*phase)
+    }
+
     pub(crate) fn mark_request_started(&self) {
-        let mut request_cycle = self
-            .request_cycle
-            .lock()
-            .expect("front closeout request cycle lock");
-        request_cycle.request_started = true;
-        request_cycle.response_started = false;
-        request_cycle.restart_deferred = false;
+        let _ = self.step(V3FrontCloseoutCycleOp::StartRequest);
         self.transport_wrote.store(false, Ordering::Release);
     }
 
     pub(crate) fn mark_response_started(&self) {
-        self.request_cycle
-            .lock()
-            .expect("front closeout request cycle lock")
-            .response_started = true;
+        let _ = self.step(V3FrontCloseoutCycleOp::StartResponse);
     }
 
-    /// Close this connection for an exec replacement.
-    ///
-    /// Returns `false` when the closeout is deferred because a streaming terminal
-    /// already owns the client-visible boundary and its response bytes have not
-    /// reached the client yet. Closing there signals the biased write-worker close,
-    /// which can drop the queued SSE head and turn the transport break back into the
-    /// silent zero-byte close it replaces. Only a typed deferred close is retained;
-    /// restart must never fabricate a client error response.
     pub(crate) fn close_for_exec_replacement(&self) -> bool {
-        let mut request_cycle = self
-            .request_cycle
-            .lock()
-            .expect("front closeout request cycle lock");
-        if request_cycle.terminal_frame_suppressed && !self.transport_wrote() {
-            request_cycle.restart_deferred = true;
-            return false;
-        }
-        self.closed.store(true, Ordering::Release);
-        true
+        matches!(
+            self.step(V3FrontCloseoutCycleOp::CloseForExec),
+            Ok(V3FrontCloseoutCyclePhase::Closed)
+        )
     }
 
-    /// Commit the deferred restart closeout when the streaming terminal's body failed
-    /// and its response bytes never reached the client.
-    ///
-    /// Called from the streaming terminal right before its body fails, so a restart
-    /// replacement that raced the transport break closes without an error frame.
-    /// Returns `true` when the
-    /// closeout must be signalled; response bytes that did reach the client make the
-    /// SSE transport break the client boundary and drop the deferred frame.
     pub(crate) fn commit_deferred_restart_closeout(&self) -> bool {
-        let mut request_cycle = self
-            .request_cycle
-            .lock()
-            .expect("front closeout request cycle lock");
-        if self.transport_wrote() || !request_cycle.restart_deferred {
-            request_cycle.restart_deferred = false;
-            return false;
+        let mut phase = self.phase.lock().expect("front closeout phase lock");
+        let ctx = V3FrontCloseoutCycleCtx {
+            closed: self.closed.load(Ordering::Acquire),
+            transport_wrote: self.transport_wrote.load(Ordering::Acquire),
+        };
+        match FRONT_CLOSEOUT_CYCLE_FSM.evaluate(
+            *phase,
+            V3FrontCloseoutCycleOp::CommitDeferredExecClose,
+            &ctx,
+        ) {
+            Ok(next) => {
+                *phase = FRONT_CLOSEOUT_CYCLE_FSM.apply(*phase, &next);
+                self.closed.store(true, Ordering::Release);
+                true
+            }
+            Err(_) => {
+                if *phase == V3FrontCloseoutCyclePhase::DeferredExecClose {
+                    *phase = V3FrontCloseoutCyclePhase::SuppressedOpen;
+                }
+                false
+            }
         }
-        self.closed.store(true, Ordering::Release);
-        request_cycle.restart_deferred = false;
-        true
-    }
-
-    pub(crate) fn transport_wrote(&self) -> bool {
-        self.transport_wrote.load(Ordering::Acquire)
     }
 
     pub(crate) fn abort_without_response(&self) {
-        let mut request_cycle = self
-            .request_cycle
-            .lock()
-            .expect("front closeout request cycle lock");
-        request_cycle.terminal_frame_suppressed = true;
-        self.closed.store(true, Ordering::Release);
+        let _ = self.step(V3FrontCloseoutCycleOp::AbortWithoutResponse);
     }
 
-    /// Suppress a pending restart closeout frame for a terminal that owns its own
-    /// client-visible boundary.
-    ///
-    /// The streaming no-response terminal owns the incomplete SSE transfer, so a
-    /// concurrent restart replacement must not queue another client frame.
-    /// Unlike `abort_without_response` this leaves the connection open, because Hyper
-    /// still has to write the response head before the body fails.
-    ///
-    /// Returns `false` when a restart closeout already committed on this connection.
-    /// The committed transport close is the client-visible boundary then.
     pub(crate) fn suppress_restart_closeout_frame(&self) -> bool {
-        let mut request_cycle = self
-            .request_cycle
-            .lock()
-            .expect("front closeout request cycle lock");
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
-        request_cycle.terminal_frame_suppressed = true;
-        true
+        self.step(V3FrontCloseoutCycleOp::SuppressRestartFrame).is_ok()
     }
 
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        let _ = self.step(V3FrontCloseoutCycleOp::ForceClose);
     }
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transport_wrote(&self) -> bool {
+        self.transport_wrote.load(Ordering::Acquire)
     }
 
     pub(crate) fn is_peer_disconnected(&self) -> bool {
@@ -153,24 +222,15 @@ impl V3FrontTransportCloseoutState {
         }
     }
 
-    /// Record that the Front transport wrote response bytes to the client socket.
     pub(crate) fn mark_transport_wrote(&self) {
         if !self.transport_wrote.swap(true, Ordering::AcqRel) {
             self.transport_write_notify.notify_waiters();
         }
     }
 
-    /// Wait until the Front transport wrote response bytes to the client socket.
-    ///
-    /// A streaming terminal uses this as its flush boundary: the transfer must not fail
-    /// before the response head and its first frame reached the transport, otherwise the
-    /// client observes a connection that closes without any bytes, which is the silent
-    /// end of stream this terminal must not produce.
     pub(crate) async fn wait_transport_wrote(&self) {
         let notified = self.transport_write_notify.notified();
         tokio::pin!(notified);
-        // Register the waiter before re-reading the flag so a write landing between the
-        // check and the await cannot be lost.
         notified.as_mut().enable();
         if self.transport_wrote.load(Ordering::Acquire) {
             return;

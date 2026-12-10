@@ -239,19 +239,88 @@ fn websocket_output_index(
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebSocketSsePhase {
+    Streaming,
+    DonePending,
+    Finished,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebSocketSseOp {
+    QueueDone,
+    EmitDone,
+    FinishError,
+}
+
+const WEBSOCKET_SSE_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    WebSocketSsePhase,
+    WebSocketSseOp,
+    (),
+    WebSocketSsePhase,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |p| p == WebSocketSsePhase::Finished,
+    terminal_reason: "websocket SSE stream already finished",
+    rules: &[
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: WebSocketSseOp::QueueDone,
+            guard: |p, _| {
+                if p == WebSocketSsePhase::Streaming {
+                    Ok(())
+                } else {
+                    Err("can only queue [DONE] from Streaming".into())
+                }
+            },
+            plan: |_, _| WebSocketSsePhase::DonePending,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: WebSocketSseOp::EmitDone,
+            guard: |p, _| {
+                if p == WebSocketSsePhase::DonePending {
+                    Ok(())
+                } else {
+                    Err("can only emit [DONE] from DonePending".into())
+                }
+            },
+            plan: |_, _| WebSocketSsePhase::Finished,
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: WebSocketSseOp::FinishError,
+            guard: |_, _| Ok(()),
+            plan: |_, _| WebSocketSsePhase::Finished,
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 struct WebSocketSseState {
     connection: OwnedMutexGuard<Option<ResponsesWebSocket>>,
     request_id: String,
     provider_id: String,
     cancellation: Option<V3ProviderCancellation>,
     classify_io_errors: bool,
-    emit_done: bool,
-    finished: bool,
+    phase: WebSocketSsePhase,
+}
+
+impl WebSocketSseState {
+    fn advance(&mut self, op: WebSocketSseOp) {
+        if let Ok(next) = WEBSOCKET_SSE_FSM.evaluate(self.phase, op, &()) {
+            self.phase = WEBSOCKET_SSE_FSM.apply(self.phase, &next);
+        }
+    }
+
+    fn finish_with_error(mut self, drop_conn: bool, error: V3ProviderError) -> Option<(Result<bytes::Bytes, V3ProviderError>, Self)> {
+        if drop_conn {
+            *self.connection = None;
+        }
+        self.advance(WebSocketSseOp::FinishError);
+        Some((Err(error), self))
+    }
 }
 
 impl Drop for WebSocketSseState {
     fn drop(&mut self) {
-        if !self.finished {
+        if self.phase != WebSocketSsePhase::Finished {
             *self.connection = None;
         }
     }
@@ -270,17 +339,15 @@ pub(super) fn websocket_sse_stream(
         provider_id,
         cancellation,
         classify_io_errors,
-        emit_done: false,
-        finished: false,
+        phase: WebSocketSsePhase::Streaming,
     };
     Box::pin(stream::unfold(state, |mut state| async move {
         loop {
-            if state.emit_done {
-                state.emit_done = false;
-                state.finished = true;
+            if state.phase == WebSocketSsePhase::DonePending {
+                state.advance(WebSocketSseOp::EmitDone);
                 return Some((Ok(provider_sse_frame(&[("data", "[DONE]")]).into()), state));
             }
-            if state.finished {
+            if state.phase == WebSocketSsePhase::Finished {
                 return None;
             }
 
@@ -304,22 +371,14 @@ pub(super) fn websocket_sse_stream(
             let message = match next {
                 Ok(Some(message)) => message,
                 Ok(None) => {
-                    *state.connection = None;
-                    state.finished = true;
-                    return Some((
-                        Err(websocket_protocol_error(
-                            &state.request_id,
-                            &state.provider_id,
-                            "connection closed before terminal response event",
-                        )),
-                        state,
-                    ));
+                    let err = websocket_protocol_error(
+                        &state.request_id,
+                        &state.provider_id,
+                        "connection closed before terminal response event",
+                    );
+                    return state.finish_with_error(true, err);
                 }
-                Err(error) => {
-                    *state.connection = None;
-                    state.finished = true;
-                    return Some((Err(error), state));
-                }
+                Err(error) => return state.finish_with_error(true, error),
             };
             let bytes = match message {
                 Message::Text(text) => text.as_bytes().to_vec(),
@@ -328,74 +387,51 @@ pub(super) fn websocket_sse_stream(
                     let result = match state.connection.as_mut() {
                         Some(socket) => socket.send(Message::Pong(payload)).await,
                         None => {
-                            state.finished = true;
-                            return Some((
-                                Err(websocket_protocol_error(
-                                    &state.request_id,
-                                    &state.provider_id,
-                                    "WebSocket session is unavailable",
-                                )),
-                                state,
-                            ));
+                            let err = websocket_protocol_error(
+                                &state.request_id,
+                                &state.provider_id,
+                                "WebSocket session is unavailable",
+                            );
+                            return state.finish_with_error(false, err);
                         }
                     };
                     if let Err(error) = result {
-                        *state.connection = None;
-                        state.finished = true;
-                        return Some((
-                            Err(websocket_io_error(
-                                &state.request_id,
-                                &state.provider_id,
-                                error,
-                                state.classify_io_errors,
-                            )),
-                            state,
-                        ));
+                        let err = websocket_io_error(
+                            &state.request_id,
+                            &state.provider_id,
+                            error,
+                            state.classify_io_errors,
+                        );
+                        return state.finish_with_error(true, err);
                     }
                     continue;
                 }
                 Message::Pong(_) | Message::Frame(_) => continue,
                 Message::Close(_) => {
-                    *state.connection = None;
-                    state.finished = true;
-                    return Some((
-                        Err(websocket_protocol_error(
-                            &state.request_id,
-                            &state.provider_id,
-                            "connection closed before terminal response event",
-                        )),
-                        state,
-                    ));
+                    let err = websocket_protocol_error(
+                        &state.request_id,
+                        &state.provider_id,
+                        "connection closed before terminal response event",
+                    );
+                    return state.finish_with_error(true, err);
                 }
             };
             let server_event: Value = match serde_json::from_slice(&bytes) {
                 Ok(event) => event,
                 Err(error) => {
-                    *state.connection = None;
-                    state.finished = true;
-                    return Some((
-                        Err(websocket_protocol_error(
-                            &state.request_id,
-                            &state.provider_id,
-                            error,
-                        )),
-                        state,
-                    ));
+                    let err = websocket_protocol_error(&state.request_id, &state.provider_id, error);
+                    return state.finish_with_error(true, err);
                 }
             };
             let event_type = match server_event.get("type").and_then(Value::as_str) {
                 Some(event_type) => event_type,
                 None => {
-                    *state.connection = None;
-                    state.finished = true;
-                    return Some((
-                        Err(websocket_protocol_error(
-                            &state.request_id,
-                            &state.provider_id,
-                            "server event is missing type",
-                        )),
-                        state,
-                    ));
+                    let err = websocket_protocol_error(
+                        &state.request_id,
+                        &state.provider_id,
+                        "server event is missing type",
+                    );
+                    return state.finish_with_error(true, err);
                 }
             };
             if let Some(error) = websocket_server_event_error(
@@ -404,9 +440,7 @@ pub(super) fn websocket_sse_stream(
                 &state.request_id,
                 &state.provider_id,
             ) {
-                *state.connection = None;
-                state.finished = true;
-                return Some((Err(error), state));
+                return state.finish_with_error(true, error);
             }
             let frame = match websocket_event_to_sse(
                 event_type,
@@ -415,14 +449,10 @@ pub(super) fn websocket_sse_stream(
                 &state.provider_id,
             ) {
                 Ok(frame) => frame,
-                Err(error) => {
-                    *state.connection = None;
-                    state.finished = true;
-                    return Some((Err(error), state));
-                }
+                Err(error) => return state.finish_with_error(true, error),
             };
             if matches!(event_type, "response.completed" | "response.incomplete") {
-                state.emit_done = true;
+                state.advance(WebSocketSseOp::QueueDone);
             }
             return Some((Ok(frame.into()), state));
         }

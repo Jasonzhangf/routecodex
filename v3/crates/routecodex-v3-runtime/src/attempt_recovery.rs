@@ -46,12 +46,75 @@ pub(crate) fn capture_snapshot_stage(manifest: &V3Config05ManifestPublished, sta
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AttemptRecoveryBudgetState {
+    #[default]
+    Fresh,
+    CompatUsed,
+    OAuthUsed,
+    Exhausted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttemptRecoveryBudgetOp {
+    UseCompatReplay,
+    UseOAuthReplay,
+}
+
+const ATTEMPT_RECOVERY_BUDGET_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
+    AttemptRecoveryBudgetState,
+    AttemptRecoveryBudgetOp,
+    (),
+    AttemptRecoveryBudgetState,
+> = routecodex_v3_config::table_fsm::TableFsmSpec {
+    is_terminal: |s| s == AttemptRecoveryBudgetState::Exhausted,
+    terminal_reason: "attempt recovery replay budget exhausted",
+    rules: &[
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: AttemptRecoveryBudgetOp::UseCompatReplay,
+            guard: |s, _| match s {
+                AttemptRecoveryBudgetState::Fresh | AttemptRecoveryBudgetState::OAuthUsed => Ok(()),
+                _ => Err("compat replay already used in this episode".into()),
+            },
+            plan: |s, _| match s {
+                AttemptRecoveryBudgetState::Fresh => AttemptRecoveryBudgetState::CompatUsed,
+                AttemptRecoveryBudgetState::OAuthUsed => AttemptRecoveryBudgetState::Exhausted,
+                other => other,
+            },
+        },
+        routecodex_v3_config::table_fsm::TableFsmOpRule {
+            op: AttemptRecoveryBudgetOp::UseOAuthReplay,
+            guard: |s, _| match s {
+                AttemptRecoveryBudgetState::Fresh | AttemptRecoveryBudgetState::CompatUsed => {
+                    Ok(())
+                }
+                _ => Err("oauth replay already used in this episode".into()),
+            },
+            plan: |s, _| match s {
+                AttemptRecoveryBudgetState::Fresh => AttemptRecoveryBudgetState::OAuthUsed,
+                AttemptRecoveryBudgetState::CompatUsed => AttemptRecoveryBudgetState::Exhausted,
+                other => other,
+            },
+        },
+    ],
+    apply: |_, &next| next,
+};
+
 #[derive(Default)]
 pub(crate) struct Episode {
-    compat_replay_used: bool,
-    oauth_replay_used: bool,
+    budget: AttemptRecoveryBudgetState,
 }
 impl Episode {
+    fn try_consume(&mut self, op: AttemptRecoveryBudgetOp) -> bool {
+        match ATTEMPT_RECOVERY_BUDGET_FSM.evaluate(self.budget, op, &()) {
+            Ok(next) => {
+                self.budget = ATTEMPT_RECOVERY_BUDGET_FSM.apply(self.budget, &next);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     fn action(
         &mut self,
         status: u16,
@@ -63,19 +126,22 @@ impl Episode {
         if !complete {
             return V3AttemptRecoveryAction::None;
         }
-        if !self.compat_replay_used && matches!(status, 400 | 422) {
+        if matches!(status, 400 | 422)
+            && ATTEMPT_RECOVERY_BUDGET_FSM
+                .evaluate(self.budget, AttemptRecoveryBudgetOp::UseCompatReplay, &())
+                .is_ok()
+        {
             if let Some(path) = serde_json::from_slice(body)
                 .ok()
                 .and_then(|body| recognize_unsupported_parameter(status, &body, payload))
             {
-                self.compat_replay_used = true;
+                let _ = self.try_consume(AttemptRecoveryBudgetOp::UseCompatReplay);
                 return V3AttemptRecoveryAction::StripUnsupportedOptionalParameter {
                     path: path.as_str().into(),
                 };
             }
         }
-        if status == 401 && oauth && !self.oauth_replay_used {
-            self.oauth_replay_used = true;
+        if status == 401 && oauth && self.try_consume(AttemptRecoveryBudgetOp::UseOAuthReplay) {
             return V3AttemptRecoveryAction::RefreshOAuth;
         }
         V3AttemptRecoveryAction::None

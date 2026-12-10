@@ -958,20 +958,53 @@ pub fn provider_request_failure(
     error_type: &'static str,
     error: impl std::fmt::Display,
 ) -> V3RelayProviderFailure {
+    provider_request_failure_with_body(
+        source_stage,
+        json!({"error":{"code":error_type,"message":error.to_string()}}),
+        extract_error_code_style,
+        extract_message_code_style,
+    )
+}
+
+pub fn provider_request_failure_with_body(
+    source_stage: &'static str,
+    client_response: Value,
+    error_type_fn: fn(&Value) -> Option<String>,
+    error_message_fn: fn(&Value) -> String,
+) -> V3RelayProviderFailure {
     V3RelayProviderFailure {
         status: 502,
-        // Request-construction failure: no upstream HTTP response exists.
         provider_status: None,
         provider_body_read_failure: None,
-        client_response: json!({"error":{"code":error_type,"message":error.to_string()}}),
+        client_response,
         source_stage,
         attempt_source: None,
         terminal_projection: None,
         terminal_disposition: None,
         error_operator_fault: None,
         failed_attempt_evidence: None,
-        error_type_fn: extract_error_code_style,
-        error_message_fn: extract_message_code_style,
+        error_type_fn,
+        error_message_fn,
+    }
+}
+
+pub fn provider_http_failure_type_style(
+    status: u16,
+    client_response: Value,
+) -> V3RelayProviderFailure {
+    V3RelayProviderFailure {
+        status,
+        provider_status: Some(status),
+        provider_body_read_failure: None,
+        client_response,
+        source_stage: "V3ProviderReqOutbound09TransportRequest",
+        attempt_source: None,
+        terminal_projection: None,
+        terminal_disposition: None,
+        error_operator_fault: None,
+        failed_attempt_evidence: None,
+        error_type_fn: extract_error_type_style,
+        error_message_fn: extract_message_type_style,
     }
 }
 
