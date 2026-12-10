@@ -13,6 +13,7 @@ use super::lifecycle::{
     V3AttemptCleanupReason, V3AttemptCleanupReceipt, V3MetadataCenterControl,
     V3RequestFinalizeReason, V3RequestFinalizeReceipt, V3RequestOrigin, V3RequestOriginKind,
 };
+use super::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use super::OperationRunnerError;
 use routecodex_v3_error::{
     V3Error01SourceRaised, V3Error05ExecutionAction, V3ErrorSourceKind,
@@ -33,32 +34,7 @@ pub enum V3RequestExecutionOp {
     Finalize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct V3RequestExecutionEnabledOp {
-    pub op: V3RequestExecutionOp,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl V3RequestExecutionEnabledOp {
-    pub fn allow(op: V3RequestExecutionOp) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: V3RequestExecutionOp, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub type V3RequestExecutionEnabledOp = TableFsmEnabledOp<V3RequestExecutionOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3RequestExecutionState {
@@ -240,182 +216,77 @@ pub fn evaluate_request_error_step(
     Ok((directive, plan))
 }
 
-pub fn enabled_request_execution_operations(
-    state: V3RequestExecutionState,
-    ctx: &V3RequestExecutionOpContext,
-) -> Vec<V3RequestExecutionEnabledOp> {
-    if state.is_finalized() {
-        return vec![
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::PlanExecution,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::BeginAttempt,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::BufferResponse,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::CommitClientResponse,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::RaiseAttemptError,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::ApplyErrorDecision,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::HandoffToRelay,
-                "request execution is already finalized",
-            ),
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::Finalize,
-                "request execution is already finalized",
-            ),
-        ];
-    }
-
-    let plan_execution = match state {
-        V3RequestExecutionState::Ingress | V3RequestExecutionState::Planned => {
-            V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::PlanExecution)
-        }
-        _ => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::PlanExecution,
-            "cannot re-plan while an attempt is active",
-        ),
-    };
-
-    let begin_attempt = match state {
-        V3RequestExecutionState::Planned => {
-            V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::BeginAttempt)
-        }
-        V3RequestExecutionState::Ingress => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::BeginAttempt,
-            "execution plan is required before starting an attempt",
-        ),
-        _ => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::BeginAttempt,
-            "active attempt must be cleaned up before starting the next attempt",
-        ),
-    };
-
-    let buffer_response = match state {
-        V3RequestExecutionState::Attempting { .. } => {
-            V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::BufferResponse)
-        }
-        _ => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::BufferResponse,
-            "response buffering requires an active dispatched attempt",
-        ),
-    };
-
-    let commit_client_response = match state {
-        V3RequestExecutionState::Buffering { .. } => {
-            V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::CommitClientResponse)
-        }
-        _ => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::CommitClientResponse,
-            "client response commit requires a validated buffered attempt",
-        ),
-    };
-
-    let raise_attempt_error = match state {
-        V3RequestExecutionState::Attempting { .. } | V3RequestExecutionState::Buffering { .. } => {
-            V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::RaiseAttemptError)
-        }
-        _ => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::RaiseAttemptError,
-            "attempt error requires an active attempt",
-        ),
-    };
-
-    let apply_error_decision = match (state, &ctx.error_action) {
-        (V3RequestExecutionState::ErrorEvaluating { .. }, Some(_)) => {
-            V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::ApplyErrorDecision)
-        }
-        (V3RequestExecutionState::ErrorEvaluating { .. }, None) => {
-            V3RequestExecutionEnabledOp::deny(
-                V3RequestExecutionOp::ApplyErrorDecision,
-                "error decision requires a typed V3Error05ExecutionAction",
-            )
-        }
-        _ => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::ApplyErrorDecision,
-            "error decision is only valid while evaluating an attempt error",
-        ),
-    };
-
-    let handoff_to_relay = match state {
-        V3RequestExecutionState::Committing { .. } => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::HandoffToRelay,
-            "cannot hand off to relay after client response commit has begun",
-        ),
-        _ => V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::HandoffToRelay),
-    };
-
-    let finalize = match ctx.finalize_reason {
-        Some(_) => V3RequestExecutionEnabledOp::allow(V3RequestExecutionOp::Finalize),
-        None => V3RequestExecutionEnabledOp::deny(
-            V3RequestExecutionOp::Finalize,
-            "finalize requires an explicit V3RequestFinalizeReason",
-        ),
-    };
-
-    vec![
-        plan_execution,
-        begin_attempt,
-        buffer_response,
-        commit_client_response,
-        raise_attempt_error,
-        apply_error_decision,
-        handoff_to_relay,
-        finalize,
-    ]
-}
-
-pub fn evaluate_request_execution_transition(
-    state: V3RequestExecutionState,
-    op: V3RequestExecutionOp,
-    ctx: &V3RequestExecutionOpContext,
-) -> Result<V3RequestExecutionTransitionPlan, String> {
-    let ops = enabled_request_execution_operations(state, ctx);
-    if let Some(entry) = ops.into_iter().find(|entry| entry.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("operation {op:?} disabled")));
-        }
-    }
-
-    Ok(match op {
-        V3RequestExecutionOp::PlanExecution => V3RequestExecutionTransitionPlan::PlanExecution,
-        V3RequestExecutionOp::BeginAttempt => V3RequestExecutionTransitionPlan::BeginAttempt {
-            attempt_ordinal: ctx.next_attempt_ordinal.unwrap_or(1).max(1),
+const REQUEST_EXECUTION_FSM: TableFsmSpec<
+    V3RequestExecutionState,
+    V3RequestExecutionOp,
+    V3RequestExecutionOpContext,
+    V3RequestExecutionTransitionPlan,
+> = TableFsmSpec {
+    is_terminal: V3RequestExecutionState::is_finalized,
+    terminal_reason: "request execution is already finalized",
+    rules: &[
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::PlanExecution,
+            guard: |s, _| match s {
+                V3RequestExecutionState::Ingress | V3RequestExecutionState::Planned => Ok(()),
+                _ => Err("cannot re-plan while an attempt is active".into()),
+            },
+            plan: |_, _| V3RequestExecutionTransitionPlan::PlanExecution,
         },
-        V3RequestExecutionOp::BufferResponse => {
-            let attempt_ordinal = state.active_attempt_ordinal().unwrap_or(1);
-            V3RequestExecutionTransitionPlan::BufferResponse { attempt_ordinal }
-        }
-        V3RequestExecutionOp::CommitClientResponse => {
-            let attempt_ordinal = state.active_attempt_ordinal().unwrap_or(1);
-            V3RequestExecutionTransitionPlan::CommitClientResponse { attempt_ordinal }
-        }
-        V3RequestExecutionOp::RaiseAttemptError => {
-            let attempt_ordinal = state.active_attempt_ordinal().unwrap_or(1);
-            V3RequestExecutionTransitionPlan::RaiseAttemptError { attempt_ordinal }
-        }
-        V3RequestExecutionOp::ApplyErrorDecision => {
-            let action = ctx
-                .error_action
-                .as_ref()
-                .ok_or_else(|| "missing V3Error05ExecutionAction".to_string())?;
-            match action {
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::BeginAttempt,
+            guard: |s, _| match s {
+                V3RequestExecutionState::Planned => Ok(()),
+                V3RequestExecutionState::Ingress => {
+                    Err("execution plan is required before starting an attempt".into())
+                }
+                _ => Err("active attempt must be cleaned up before starting the next attempt".into()),
+            },
+            plan: |_, c| V3RequestExecutionTransitionPlan::BeginAttempt {
+                attempt_ordinal: c.next_attempt_ordinal.unwrap_or(1).max(1),
+            },
+        },
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::BufferResponse,
+            guard: |s, _| match s {
+                V3RequestExecutionState::Attempting { .. } => Ok(()),
+                _ => Err("response buffering requires an active dispatched attempt".into()),
+            },
+            plan: |s, _| V3RequestExecutionTransitionPlan::BufferResponse {
+                attempt_ordinal: s.active_attempt_ordinal().unwrap_or(1),
+            },
+        },
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::CommitClientResponse,
+            guard: |s, _| match s {
+                V3RequestExecutionState::Buffering { .. } => Ok(()),
+                _ => Err("client response commit requires a validated buffered attempt".into()),
+            },
+            plan: |s, _| V3RequestExecutionTransitionPlan::CommitClientResponse {
+                attempt_ordinal: s.active_attempt_ordinal().unwrap_or(1),
+            },
+        },
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::RaiseAttemptError,
+            guard: |s, _| match s {
+                V3RequestExecutionState::Attempting { .. }
+                | V3RequestExecutionState::Buffering { .. } => Ok(()),
+                _ => Err("attempt error requires an active attempt".into()),
+            },
+            plan: |s, _| V3RequestExecutionTransitionPlan::RaiseAttemptError {
+                attempt_ordinal: s.active_attempt_ordinal().unwrap_or(1),
+            },
+        },
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::ApplyErrorDecision,
+            guard: |s, c| match (s, &c.error_action) {
+                (V3RequestExecutionState::ErrorEvaluating { .. }, Some(_)) => Ok(()),
+                (V3RequestExecutionState::ErrorEvaluating { .. }, None) => {
+                    Err("error decision requires a typed V3Error05ExecutionAction".into())
+                }
+                _ => Err("error decision is only valid while evaluating an attempt error".into()),
+            },
+            plan: |_, c| match c.error_action.as_ref().expect("guarded") {
                 V3Error05ExecutionAction::Reselect
                 | V3Error05ExecutionAction::WaitThenRetrySame { .. }
                 | V3Error05ExecutionAction::ReevaluateTarget => {
@@ -434,44 +305,48 @@ pub fn evaluate_request_execution_transition(
                 | V3Error05ExecutionAction::RejectNonProviderError => {
                     V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
                         cleanup_reason: V3AttemptCleanupReason::TerminalClientError,
-                        finalize_reason: ctx
+                        finalize_reason: c
                             .finalize_reason
                             .unwrap_or(V3RequestFinalizeReason::UnqualifiedTerminal),
                     }
                 }
-            }
-        }
-        V3RequestExecutionOp::HandoffToRelay => {
-            let cleanup_attempt = state
-                .active_attempt_ordinal()
-                .map(|_| V3AttemptCleanupReason::RetryLaunch);
-            V3RequestExecutionTransitionPlan::HandoffToRelay {
-                cleanup_attempt,
-                finalize_reason: ctx
+            },
+        },
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::HandoffToRelay,
+            guard: |s, _| match s {
+                V3RequestExecutionState::Committing { .. } => {
+                    Err("cannot hand off to relay after client response commit has begun".into())
+                }
+                _ => Ok(()),
+            },
+            plan: |s, c| V3RequestExecutionTransitionPlan::HandoffToRelay {
+                cleanup_attempt: s
+                    .active_attempt_ordinal()
+                    .map(|_| V3AttemptCleanupReason::RetryLaunch),
+                finalize_reason: c
                     .finalize_reason
                     .unwrap_or(V3RequestFinalizeReason::UnqualifiedTerminal),
-            }
-        }
-        V3RequestExecutionOp::Finalize => {
-            let finalize_reason = ctx
-                .finalize_reason
-                .ok_or_else(|| "missing V3RequestFinalizeReason".to_string())?;
-            let cleanup_attempt = state
-                .active_attempt_ordinal()
-                .map(|_| attempt_cleanup_reason_for_finalize(finalize_reason));
-            V3RequestExecutionTransitionPlan::Finalize {
-                cleanup_attempt,
-                finalize_reason,
-            }
-        }
-    })
-}
-
-pub fn apply_request_execution_transition(
-    _state: V3RequestExecutionState,
-    plan: &V3RequestExecutionTransitionPlan,
-) -> V3RequestExecutionState {
-    match *plan {
+            },
+        },
+        TableFsmOpRule {
+            op: V3RequestExecutionOp::Finalize,
+            guard: |_, c| match c.finalize_reason {
+                Some(_) => Ok(()),
+                None => Err("finalize requires an explicit V3RequestFinalizeReason".into()),
+            },
+            plan: |s, c| {
+                let finalize_reason = c.finalize_reason.expect("guarded");
+                V3RequestExecutionTransitionPlan::Finalize {
+                    cleanup_attempt: s
+                        .active_attempt_ordinal()
+                        .map(|_| attempt_cleanup_reason_for_finalize(finalize_reason)),
+                    finalize_reason,
+                }
+            },
+        },
+    ],
+    apply: |_, plan| match *plan {
         V3RequestExecutionTransitionPlan::PlanExecution => V3RequestExecutionState::Planned,
         V3RequestExecutionTransitionPlan::BeginAttempt { attempt_ordinal } => {
             V3RequestExecutionState::Attempting { attempt_ordinal }
@@ -486,18 +361,36 @@ pub fn apply_request_execution_transition(
             V3RequestExecutionState::ErrorEvaluating { attempt_ordinal }
         }
         V3RequestExecutionTransitionPlan::RetryOrReselect { next_state, .. } => next_state,
-        V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
-            finalize_reason, ..
+        V3RequestExecutionTransitionPlan::TerminalErrorFinalize { finalize_reason, .. }
+        | V3RequestExecutionTransitionPlan::HandoffToRelay { finalize_reason, .. }
+        | V3RequestExecutionTransitionPlan::Finalize { finalize_reason, .. } => {
+            V3RequestExecutionState::Finalized {
+                reason: finalize_reason,
+            }
         }
-        | V3RequestExecutionTransitionPlan::HandoffToRelay {
-            finalize_reason, ..
-        }
-        | V3RequestExecutionTransitionPlan::Finalize {
-            finalize_reason, ..
-        } => V3RequestExecutionState::Finalized {
-            reason: finalize_reason,
-        },
-    }
+    },
+};
+
+pub fn enabled_request_execution_operations(
+    state: V3RequestExecutionState,
+    ctx: &V3RequestExecutionOpContext,
+) -> Vec<V3RequestExecutionEnabledOp> {
+    REQUEST_EXECUTION_FSM.enabled_operations(state, ctx)
+}
+
+pub fn evaluate_request_execution_transition(
+    state: V3RequestExecutionState,
+    op: V3RequestExecutionOp,
+    ctx: &V3RequestExecutionOpContext,
+) -> Result<V3RequestExecutionTransitionPlan, String> {
+    REQUEST_EXECUTION_FSM.evaluate(state, op, ctx)
+}
+
+pub fn apply_request_execution_transition(
+    state: V3RequestExecutionState,
+    plan: &V3RequestExecutionTransitionPlan,
+) -> V3RequestExecutionState {
+    REQUEST_EXECUTION_FSM.apply(state, plan)
 }
 
 pub fn attempt_cleanup_reason_for_finalize(

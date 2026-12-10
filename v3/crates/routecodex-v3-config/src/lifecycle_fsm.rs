@@ -7,6 +7,7 @@
 //! (`derive_managed_display_state`), and deterministic state folding
 //! (`apply_lifecycle_transition`).
 
+use crate::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,32 +30,7 @@ pub enum V3ManagedLifecycleOp {
     Stop,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct V3ManagedLifecycleEnabledOp {
-    pub op: V3ManagedLifecycleOp,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl V3ManagedLifecycleEnabledOp {
-    pub fn allow(op: V3ManagedLifecycleOp) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: V3ManagedLifecycleOp, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub type V3ManagedLifecycleEnabledOp = TableFsmEnabledOp<V3ManagedLifecycleOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3ManagedLifecycleOpContext {
@@ -113,91 +89,106 @@ pub fn derive_managed_display_state(
     }
 }
 
+const LIFECYCLE_FSM: TableFsmSpec<
+    Option<V3ManagedRunState>,
+    V3ManagedLifecycleOp,
+    V3ManagedLifecycleOpContext,
+    V3ManagedLifecycleTransitionPlan,
+> = TableFsmSpec {
+    is_terminal: |_| false,
+    terminal_reason: "",
+    rules: &[
+        TableFsmOpRule {
+            op: V3ManagedLifecycleOp::Status,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3ManagedLifecycleTransitionPlan::ReadStatus,
+        },
+        TableFsmOpRule {
+            op: V3ManagedLifecycleOp::Start,
+            guard: |s, c| {
+                let process_live = c.pid_alive != Some(false)
+                    && matches!(
+                        s,
+                        Some(
+                            V3ManagedRunState::Starting
+                                | V3ManagedRunState::Running
+                                | V3ManagedRunState::Stopping
+                        )
+                    );
+                if process_live {
+                    Err("managed instance is already active".into())
+                } else {
+                    Ok(())
+                }
+            },
+            plan: |_, _| V3ManagedLifecycleTransitionPlan::StartInstance {
+                next_state: V3ManagedRunState::Starting,
+            },
+        },
+        TableFsmOpRule {
+            op: V3ManagedLifecycleOp::Restart,
+            guard: |s, c| match s {
+                Some(V3ManagedRunState::Running) if !c.config_match => {
+                    Err("managed instance config does not match served config".into())
+                }
+                Some(V3ManagedRunState::Running) if c.pid_alive == Some(false) => {
+                    Err("managed process is not alive".into())
+                }
+                Some(V3ManagedRunState::Running) => Ok(()),
+                Some(V3ManagedRunState::Starting) => Err("managed instance is still starting".into()),
+                Some(V3ManagedRunState::Stopping) => Err("managed instance is stopping".into()),
+                Some(V3ManagedRunState::Stopped | V3ManagedRunState::Failed) | None => {
+                    Err("managed instance is not running".into())
+                }
+            },
+            plan: |_, _| V3ManagedLifecycleTransitionPlan::RestartInstance {
+                next_state: V3ManagedRunState::Starting,
+            },
+        },
+        TableFsmOpRule {
+            op: V3ManagedLifecycleOp::ReleasePorts,
+            guard: |s, c| match s {
+                Some(V3ManagedRunState::Running | V3ManagedRunState::Stopping)
+                    if c.pid_alive != Some(false) =>
+                {
+                    Ok(())
+                }
+                _ => Err("managed instance has no live listener ports to release".into()),
+            },
+            plan: |s, _| V3ManagedLifecycleTransitionPlan::ReleasePorts {
+                next_state: s.unwrap_or(V3ManagedRunState::Stopping),
+            },
+        },
+        TableFsmOpRule {
+            op: V3ManagedLifecycleOp::Stop,
+            guard: |s, c| match s {
+                Some(V3ManagedRunState::Starting | V3ManagedRunState::Running)
+                    if c.pid_alive != Some(false) =>
+                {
+                    Ok(())
+                }
+                Some(V3ManagedRunState::Stopping) => Err("managed instance is already stopping".into()),
+                _ => Err("managed instance is not running".into()),
+            },
+            plan: |_, _| V3ManagedLifecycleTransitionPlan::StopInstance {
+                next_state: V3ManagedRunState::Stopping,
+            },
+        },
+    ],
+    apply: |state, plan| match *plan {
+        V3ManagedLifecycleTransitionPlan::ReadStatus => state,
+        V3ManagedLifecycleTransitionPlan::StartInstance { next_state }
+        | V3ManagedLifecycleTransitionPlan::RestartInstance { next_state }
+        | V3ManagedLifecycleTransitionPlan::ReleasePorts { next_state }
+        | V3ManagedLifecycleTransitionPlan::StopInstance { next_state } => Some(next_state),
+    },
+};
+
 pub fn enabled_lifecycle_operations(
     state: Option<V3ManagedRunState>,
     ctx: &V3ManagedLifecycleOpContext,
 ) -> Vec<V3ManagedLifecycleEnabledOp> {
-    let process_confirmed_dead = ctx.pid_alive == Some(false);
-    let process_live = !process_confirmed_dead
-        && matches!(
-            state,
-            Some(
-                V3ManagedRunState::Starting
-                    | V3ManagedRunState::Running
-                    | V3ManagedRunState::Stopping
-            )
-        );
-
-    let status = V3ManagedLifecycleEnabledOp::allow(V3ManagedLifecycleOp::Status);
-
-    let start = if process_live {
-        V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::Start,
-            "managed instance is already active",
-        )
-    } else {
-        V3ManagedLifecycleEnabledOp::allow(V3ManagedLifecycleOp::Start)
-    };
-
-    let restart = match state {
-        Some(V3ManagedRunState::Running) if !ctx.config_match => V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::Restart,
-            "managed instance config does not match served config",
-        ),
-        Some(V3ManagedRunState::Running) if process_confirmed_dead => {
-            V3ManagedLifecycleEnabledOp::deny(
-                V3ManagedLifecycleOp::Restart,
-                "managed process is not alive",
-            )
-        }
-        Some(V3ManagedRunState::Running) => {
-            V3ManagedLifecycleEnabledOp::allow(V3ManagedLifecycleOp::Restart)
-        }
-        Some(V3ManagedRunState::Starting) => V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::Restart,
-            "managed instance is still starting",
-        ),
-        Some(V3ManagedRunState::Stopping) => V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::Restart,
-            "managed instance is stopping",
-        ),
-        Some(V3ManagedRunState::Stopped | V3ManagedRunState::Failed) | None => {
-            V3ManagedLifecycleEnabledOp::deny(
-                V3ManagedLifecycleOp::Restart,
-                "managed instance is not running",
-            )
-        }
-    };
-
-    let release_ports = match state {
-        Some(V3ManagedRunState::Running | V3ManagedRunState::Stopping)
-            if !process_confirmed_dead =>
-        {
-            V3ManagedLifecycleEnabledOp::allow(V3ManagedLifecycleOp::ReleasePorts)
-        }
-        _ => V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::ReleasePorts,
-            "managed instance has no live listener ports to release",
-        ),
-    };
-
-    let stop = match state {
-        Some(V3ManagedRunState::Starting | V3ManagedRunState::Running)
-            if !process_confirmed_dead =>
-        {
-            V3ManagedLifecycleEnabledOp::allow(V3ManagedLifecycleOp::Stop)
-        }
-        Some(V3ManagedRunState::Stopping) => V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::Stop,
-            "managed instance is already stopping",
-        ),
-        _ => V3ManagedLifecycleEnabledOp::deny(
-            V3ManagedLifecycleOp::Stop,
-            "managed instance is not running",
-        ),
-    };
-
-    vec![status, start, restart, release_ports, stop]
+    LIFECYCLE_FSM.enabled_operations(state, ctx)
 }
 
 pub fn evaluate_lifecycle_transition(
@@ -205,43 +196,14 @@ pub fn evaluate_lifecycle_transition(
     op: V3ManagedLifecycleOp,
     ctx: &V3ManagedLifecycleOpContext,
 ) -> Result<V3ManagedLifecycleTransitionPlan, String> {
-    let ops = enabled_lifecycle_operations(state, ctx);
-    if let Some(entry) = ops.into_iter().find(|entry| entry.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("operation {op:?} disabled")));
-        }
-    }
-
-    Ok(match op {
-        V3ManagedLifecycleOp::Status => V3ManagedLifecycleTransitionPlan::ReadStatus,
-        V3ManagedLifecycleOp::Start => V3ManagedLifecycleTransitionPlan::StartInstance {
-            next_state: V3ManagedRunState::Starting,
-        },
-        V3ManagedLifecycleOp::Restart => V3ManagedLifecycleTransitionPlan::RestartInstance {
-            next_state: V3ManagedRunState::Starting,
-        },
-        V3ManagedLifecycleOp::ReleasePorts => V3ManagedLifecycleTransitionPlan::ReleasePorts {
-            next_state: state.unwrap_or(V3ManagedRunState::Stopping),
-        },
-        V3ManagedLifecycleOp::Stop => V3ManagedLifecycleTransitionPlan::StopInstance {
-            next_state: V3ManagedRunState::Stopping,
-        },
-    })
+    LIFECYCLE_FSM.evaluate(state, op, ctx)
 }
 
 pub fn apply_lifecycle_transition(
     state: Option<V3ManagedRunState>,
     plan: &V3ManagedLifecycleTransitionPlan,
 ) -> Option<V3ManagedRunState> {
-    match *plan {
-        V3ManagedLifecycleTransitionPlan::ReadStatus => state,
-        V3ManagedLifecycleTransitionPlan::StartInstance { next_state }
-        | V3ManagedLifecycleTransitionPlan::RestartInstance { next_state }
-        | V3ManagedLifecycleTransitionPlan::ReleasePorts { next_state }
-        | V3ManagedLifecycleTransitionPlan::StopInstance { next_state } => Some(next_state),
-    }
+    LIFECYCLE_FSM.apply(state, plan)
 }
 
 #[cfg(test)]
