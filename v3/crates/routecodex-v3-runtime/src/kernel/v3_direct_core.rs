@@ -549,10 +549,12 @@ where
                 crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault),
             )) => {
                 trace.push(C::STANDARDIZED_STAGE);
-                return direct_runtime_helpers_stream::operator_fault_output(
+                return direct_runtime_helpers_stream::operator_fault_output_with_observability_and_snapshots(
                     fault,
                     trace,
-                    &hook_registry,
+                    None,
+                    None,
+                    None,
                 );
             }
         };
