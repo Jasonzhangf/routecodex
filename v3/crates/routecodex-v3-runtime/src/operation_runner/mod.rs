@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 mod error_decision;
+pub mod table_fsm;
+pub use table_fsm::{TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 mod error_pipeline_fsm;
 pub use error_pipeline_fsm::{
     apply_error_pipeline_transition, enabled_error_pipeline_operations,
