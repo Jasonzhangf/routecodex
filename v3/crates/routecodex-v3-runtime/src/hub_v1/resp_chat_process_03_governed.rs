@@ -1445,6 +1445,44 @@ fn normalize_v3_hub_relay_response(
     .map_err(|error| V3HubRelayResponseError::ProviderCompatFailed { reason: error })
 }
 
+#[allow(dead_code)]
+struct Resp03GovernanceDecisionRule {
+    state: &'static str,
+    fact: &'static str,
+    op: &'static str,
+    escalation: &'static str,
+    branch: V3Resp03FinishReasonBranch,
+    project_tool_calls: bool,
+}
+
+// @table:decisions object=Resp03Outcome module=chat-process-resp
+const V3_RESP03_GOVERNANCE_DECISION_TABLE: &[Resp03GovernanceDecisionRule] = &[
+    Resp03GovernanceDecisionRule {
+        state: "MarkersStripped",
+        fact: "ToolCallBranch",
+        op: "ProjectApplyPatchAndRestoreCustomCalls",
+        escalation: "recompute_governance",
+        branch: V3Resp03FinishReasonBranch::ToolCall,
+        project_tool_calls: true,
+    },
+    Resp03GovernanceDecisionRule {
+        state: "MarkersStripped",
+        fact: "StopBranch",
+        op: "KeepGovernanceAndVerifyVisibleContent",
+        escalation: "reject_empty_if_complete",
+        branch: V3Resp03FinishReasonBranch::Stop,
+        project_tool_calls: false,
+    },
+    Resp03GovernanceDecisionRule {
+        state: "MarkersStripped",
+        fact: "OtherBranch",
+        op: "KeepGovernanceAndVerifyVisibleContent",
+        escalation: "reject_empty_if_complete",
+        branch: V3Resp03FinishReasonBranch::Other,
+        project_tool_calls: false,
+    },
+];
+
 fn govern_v3_hub_relay_response(
     input: V3HubRespInbound02Normalized,
     profile: &V3HubRelayResponseHookProfile,
@@ -1482,24 +1520,20 @@ fn govern_v3_hub_relay_response(
     if profile.complete_provider_attempt && resp03_has_markup(input.provider_payload()) {
         tool_markup::govern_thinking(&mut input);
     }
-    let governance = build_v3_resp03_protocol_governance(&input)?;
+    let mut governance = build_v3_resp03_protocol_governance(&input)?;
     let branch = inspect_v3_resp03_finish_reason(&input, &governance);
-    let (input, governance) = match branch {
-        V3Resp03FinishReasonBranch::ToolCall => {
-            let mut input = project_v3_apply_patch_freeform_calls_at_resp03(input);
-            restore_v3_tool_thinking_custom_calls_at_resp03(
-                &mut input,
-                profile.tool_thinking_original_custom_tool_names(),
-            );
-            let governance = build_v3_resp03_protocol_governance(&input)?;
-            (input, governance)
-        }
-        V3Resp03FinishReasonBranch::Stop => {
-            let governance = build_v3_resp03_protocol_governance(&input)?;
-            (input, governance)
-        }
-        V3Resp03FinishReasonBranch::Other => (input, governance),
-    };
+    let rule = V3_RESP03_GOVERNANCE_DECISION_TABLE
+        .iter()
+        .find(|row| row.branch == branch)
+        .expect("all V3Resp03FinishReasonBranch variants covered");
+    if rule.project_tool_calls {
+        input = project_v3_apply_patch_freeform_calls_at_resp03(input);
+        restore_v3_tool_thinking_custom_calls_at_resp03(
+            &mut input,
+            profile.tool_thinking_original_custom_tool_names(),
+        );
+        governance = build_v3_resp03_protocol_governance(&input)?;
+    }
     // Only the complete post-governance result authorizes client delivery.
     if profile.complete_provider_attempt {
         let has_business_content = super::v3_provider_attempt_has_deliverable_business_content(
@@ -2277,52 +2311,75 @@ fn harvest_v3_responses_think_blocks(payload: &mut Value) -> bool {
     changed
 }
 
-fn harvest_v3_responses_output_item_think_blocks(
-    item: &mut Value,
-    reasoning_segments: &mut Vec<String>,
-) -> bool {
-    let Some(row) = item.as_object_mut() else {
-        return false;
+fn for_each_responses_text_slot(
+    item: &Value,
+    mut f: impl FnMut(&Map<String, Value>),
+) {
+    let Some(row) = item.as_object() else {
+        return;
     };
-    let item_type = row.get("type").and_then(Value::as_str).unwrap_or_default();
-    let mut changed = false;
-    match item_type {
-        "output_text" => {
-            if let Some(text) = row.get("text").and_then(Value::as_str) {
-                let harvest = harvest_v3_think_text(text);
-                if harvest.changed {
-                    changed = true;
-                    reasoning_segments.extend(harvest.reasoning_segments);
-                    row.insert("text".to_string(), Value::String(harvest.visible_text));
-                }
-            }
-        }
-        "message" => {
-            if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
+    match row.get("type").and_then(Value::as_str) {
+        Some("output_text") => f(row),
+        Some("message") => {
+            if let Some(content) = row.get("content").and_then(Value::as_array) {
                 for part in content {
-                    let Some(part_row) = part.as_object_mut() else {
-                        continue;
-                    };
-                    if !matches!(
-                        part_row.get("type").and_then(Value::as_str),
-                        Some("output_text" | "text")
-                    ) {
-                        continue;
-                    }
-                    let Some(text) = part_row.get("text").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let harvest = harvest_v3_think_text(text);
-                    if harvest.changed {
-                        changed = true;
-                        reasoning_segments.extend(harvest.reasoning_segments);
-                        part_row.insert("text".to_string(), Value::String(harvest.visible_text));
+                    if let Some(part_row) = part.as_object() {
+                        if matches!(
+                            part_row.get("type").and_then(Value::as_str),
+                            Some("output_text" | "text")
+                        ) {
+                            f(part_row);
+                        }
                     }
                 }
             }
         }
         _ => {}
     }
+}
+
+fn for_each_responses_text_slot_mut(
+    item: &mut Value,
+    mut f: impl FnMut(&mut Map<String, Value>),
+) {
+    let Some(row) = item.as_object_mut() else {
+        return;
+    };
+    match row.get("type").and_then(Value::as_str) {
+        Some("output_text") => f(row),
+        Some("message") => {
+            if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
+                for part in content {
+                    if let Some(part_row) = part.as_object_mut() {
+                        if matches!(
+                            part_row.get("type").and_then(Value::as_str),
+                            Some("output_text" | "text")
+                        ) {
+                            f(part_row);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn harvest_v3_responses_output_item_think_blocks(
+    item: &mut Value,
+    reasoning_segments: &mut Vec<String>,
+) -> bool {
+    let mut changed = false;
+    for_each_responses_text_slot_mut(item, |slot| {
+        if let Some(text) = slot.get("text").and_then(Value::as_str) {
+            let harvest = harvest_v3_think_text(text);
+            if harvest.changed {
+                changed = true;
+                reasoning_segments.extend(harvest.reasoning_segments);
+                slot.insert("text".to_string(), Value::String(harvest.visible_text));
+            }
+        }
+    });
     changed
 }
 
@@ -2340,17 +2397,14 @@ fn is_v3_resp03_empty_visible_text_item(item: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|parts| {
                 parts.iter().all(|part| {
-                    let Some(part_row) = part.as_object() else {
-                        return false;
-                    };
-                    if !matches!(
-                        part_row.get("type").and_then(Value::as_str),
-                        Some("output_text" | "text")
-                    ) {
-                        return false;
-                    }
-                    part_row
-                        .get("text")
+                    part.as_object()
+                        .filter(|p| {
+                            matches!(
+                                p.get("type").and_then(Value::as_str),
+                                Some("output_text" | "text")
+                            )
+                        })
+                        .and_then(|p| p.get("text"))
                         .and_then(Value::as_str)
                         .is_some_and(|text| text.trim().is_empty())
                 })
@@ -2360,36 +2414,11 @@ fn is_v3_resp03_empty_visible_text_item(item: &Value) -> bool {
 }
 
 fn append_v3_resp03_output_text_segments(output_text: &mut String, item: &Value) {
-    let Some(row) = item.as_object() else {
-        return;
-    };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => {
-            if let Some(text) = row.get("text").and_then(Value::as_str) {
-                output_text.push_str(text);
-            }
+    for_each_responses_text_slot(item, |slot| {
+        if let Some(text) = slot.get("text").and_then(Value::as_str) {
+            output_text.push_str(text);
         }
-        Some("message") => {
-            if let Some(parts) = row.get("content").and_then(Value::as_array) {
-                for part in parts {
-                    if let Some(text) = part
-                        .as_object()
-                        .filter(|part_row| {
-                            matches!(
-                                part_row.get("type").and_then(Value::as_str),
-                                Some("output_text" | "text")
-                            )
-                        })
-                        .and_then(|part_row| part_row.get("text"))
-                        .and_then(Value::as_str)
-                    {
-                        output_text.push_str(text);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 fn harvest_v3_openai_chat_think_blocks(payload: &mut Value) -> bool {
