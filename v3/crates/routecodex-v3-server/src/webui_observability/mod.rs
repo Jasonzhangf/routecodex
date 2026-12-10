@@ -802,26 +802,26 @@ pub(crate) mod tests {
 
     #[test]
     fn issue_f8c64a9_drop_reaper_preserves_accepted_records() {
-        let (writer, dir, records) = terminal_close_test_writer(
+        let (mut writer, dir, records) = terminal_close_test_writer(
             "drop-accepted-work",
             routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits::default(),
         );
+        let (done_tx, done_rx) = mpsc::channel();
+        Arc::get_mut(&mut writer.lifecycle)
+            .expect("fixture must own the only lifecycle handle")
+            .test_drop_joined = Some(done_tx);
         writer.enqueue(terminal_close_test_row(4444, "drop-terminal", 10), None);
         drop(writer);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if v3_provider_usage_read_generation(&records)
-                .map(|generation| !generation.open && generation.last_normal_end_epoch_ms.is_some())
-                .unwrap_or(false)
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "reaper did not close generation"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("reaper did not join the writer")
+            .expect("writer thread panicked");
+        let generation =
+            v3_provider_usage_read_generation(&records).expect("reaper did not write generation");
+        assert!(
+            !generation.open && generation.last_normal_end_epoch_ms.is_some(),
+            "reaper did not close generation"
+        );
         assert_eq!(
             v3_webui_observability_read_provider_usage(&records)
                 .unwrap()
