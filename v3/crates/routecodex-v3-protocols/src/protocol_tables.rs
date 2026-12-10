@@ -496,6 +496,37 @@ pub fn map_field(
     protocol_tables()?.map_field(protocol, field, direction)
 }
 
+/// 便捷查询：按声明顺序返回某协议在 `field_map`（bidi_field_map）中登记的全部
+/// 互逆字段对 `(hub_field, protocol_field)`。
+///
+/// stage-scoped 只读迭代器：membership 完全来自表声明（本函数不新增任何字段名）。
+/// `protocol` 参数即 stage 选择器——对 `openai_chat` 只返回表中登记为
+/// `openai_chat` 的行，不扫其他协议行。调用方对同一组行分别按 Inbound（协议字段
+/// -> hub 字段）或 Outbound（hub 字段 -> 协议字段）消费，从而避免在 codec 中各
+/// 持一份平行源列表；缺失/未登记字段仍由调用方按现有 miss 语义处理，本迭代器不改
+/// 变准入边界。
+pub fn bidi_field_pairs(
+    protocol: &str,
+) -> Result<impl Iterator<Item = (&'static str, &'static str)>, String> {
+    let tables = protocol_tables()?;
+    let table = tables
+        .tables
+        .get(V3TableKind::Field.table_id())
+        .ok_or_else(|| format!("table '{}' not loaded", V3TableKind::Field.table_id()))?;
+    let V3TableData::Field { entries, .. } = table else {
+        return Err("table 'field_map' is not a field map".to_string());
+    };
+    // 表数据驻留进程（OnceLock），entries 永不销毁；filter+map 的返回引用与
+    // entries 同生命周期，在 'static 表上等价于 'static，因此这里用 `impl Trait`
+    // 不携带表借用即可（调用方拿到的是进程级 'static 字符串对）。
+    let pairs: Vec<(&'static str, &'static str)> = entries
+        .iter()
+        .filter(|entry| entry.protocol == protocol)
+        .map(|entry| (entry.hub_field.as_str(), entry.protocol_field.as_str()))
+        .collect();
+    Ok(pairs.into_iter())
+}
+
 /// 便捷查询：顶层字段是否允许向协议透传（见 [`V3ProtocolTables::is_whitelisted`]）。
 pub fn is_whitelisted(protocol: &str, field: &str) -> Result<bool, String> {
     protocol_tables()?.is_whitelisted(protocol, field)
@@ -746,6 +777,54 @@ mod tests {
                 .map_field("openai_chat", "unknown_field", V3TableDirection::Inbound)
                 .unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn responses_item_extension_stage_membership_is_exact_and_bidirectional() {
+        // stage-scoped 迭代器：openai_chat 在 field_map 中登记的互逆字段行
+        // 恰为 Responses item 扩展三对；membership 唯一来自表声明。
+        let pairs: Vec<(&str, &str)> =
+            bidi_field_pairs("openai_chat").unwrap().collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("responses_item_id", "id"),
+                ("responses_status", "status"),
+                ("responses_execution", "execution"),
+            ],
+            "openai_chat field_map membership drifted; item-extension codec relies on exactly these rows"
+        );
+        // 两个消费方向的 miss 语义不变：协议侧 id/status/execution 各自 inbound 命中
+        // 对应 hub 字段；hub 侧 responses_* 各自 outbound 命中对应协议字段。
+        let tables = load_or_panic();
+        for (hub_field, protocol_field) in pairs {
+            assert_eq!(
+                tables
+                    .map_field("openai_chat", protocol_field, V3TableDirection::Inbound)
+                    .unwrap(),
+                Some(hub_field),
+                "inbound miss for {protocol_field}"
+            );
+            assert_eq!(
+                tables
+                    .map_field("openai_chat", hub_field, V3TableDirection::Outbound)
+                    .unwrap(),
+                Some(protocol_field),
+                "outbound miss for {hub_field}"
+            );
+        }
+        // 未登记协议返回空迭代器（不 panic、不越界）。
+        let unknown: Vec<_> = bidi_field_pairs("unknown_protocol").unwrap().collect();
+        assert!(unknown.is_empty());
+        // 其他协议（gemini）行不被 openai_chat stage 吸入，互不串味。
+        let gemini_pairs: Vec<_> = bidi_field_pairs("gemini").unwrap().collect();
+        assert!(
+            !gemini_pairs.is_empty()
+                && gemini_pairs
+                    .iter()
+                    .all(|(hub, _)| !hub.starts_with("responses_")),
+            "gemini stage must not leak responses item-extension rows"
         );
     }
 

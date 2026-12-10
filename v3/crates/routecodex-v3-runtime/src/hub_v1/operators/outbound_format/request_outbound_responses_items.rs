@@ -1,6 +1,4 @@
-use crate::protocol_tables::{
-    map_field as table_map_field, map_value as table_map_value, V3TableDirection, V3TableKind,
-};
+use crate::protocol_tables::{bidi_field_pairs, map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 
 use super::super::request_outbound_mcp_names::provider_function_name;
@@ -386,19 +384,16 @@ fn project_responses_item_extension_fields(
     else {
         return;
     };
-    // hub 字段 -> openai_chat 字段（互逆字段对查表；与原手写数组一致）
-    for source in [
-        "responses_item_id",
-        "responses_status",
-        "responses_execution",
-    ] {
-        if let Some(value) = extension.get(source) {
-            if let Some(target) = table_map_field("openai_chat", source, V3TableDirection::Outbound)
-                .ok()
-                .flatten()
-            {
-                responses_item.insert(target.to_string(), value.clone());
-            }
+    // 互逆字段对查表（Outbound：hub 字段 -> 协议字段）。成员列表唯一来自 field_map
+    // 中登记为 openai_chat 的行，不在 operator 中另持一份源列表；extension 缺源
+    // 字段或表未登记均跳过（miss 语义与原手写数组一致）。表加载失败时迭代器为空、
+    // 零投影。
+    let Ok(pairs) = bidi_field_pairs("openai_chat") else {
+        return;
+    };
+    for (hub_field, protocol_field) in pairs {
+        if let Some(value) = extension.get(hub_field) {
+            responses_item.insert(protocol_field.to_string(), value.clone());
         }
     }
 }
