@@ -230,21 +230,7 @@ async fn execute_v3_openai_chat_relay_runtime_inner<T: ResponsesTransport>(
                 V3RelayCoreError::ResponseGovernance(error) => {
                     V3OpenAiChatRelayRuntimeError::Response(error)
                 }
-                // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
-                V3RelayCoreError::Target(message)
-                | V3RelayCoreError::StaticRegistry(message)
-                | V3RelayCoreError::EndpointPath(message)
-                | V3RelayCoreError::ExecutionControlResponse(message)
-                | V3RelayCoreError::ClientInboundCanonical(message)
-                | V3RelayCoreError::ProviderWireEncoding(message)
-                | V3RelayCoreError::ProviderHealth(message)
-                | V3RelayCoreError::ExecutionControl(message)
-                | V3RelayCoreError::ProviderResponseEventCodec(message) => {
-                    V3OpenAiChatRelayRuntimeError::Target(message)
-                }
-                V3RelayCoreError::Request(error) => {
-                    V3OpenAiChatRelayRuntimeError::Target(error.to_string())
-                }
+                other => V3OpenAiChatRelayRuntimeError::Target(other.into_target_message()),
             };
             if failure_events.is_empty() {
                 source

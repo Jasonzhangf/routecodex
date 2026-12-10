@@ -109,9 +109,6 @@ pub(super) fn relay_failure_to_responses_failure(
 pub(crate) fn map_responses_relay_core_error(error: V3RelayCoreError) -> V3ResponsesRelayRuntimeError {
     match error {
         V3RelayCoreError::StaticRegistry(msg) => V3ResponsesRelayRuntimeError::StaticRegistry(msg),
-        V3RelayCoreError::EndpointPath(msg) | V3RelayCoreError::Target(msg) => {
-            V3ResponsesRelayRuntimeError::Target(msg)
-        }
         V3RelayCoreError::Request(err) => V3ResponsesRelayRuntimeError::Request(err),
         V3RelayCoreError::ClientInboundCanonical(msg) => {
             V3ResponsesRelayRuntimeError::ClientInboundCanonical(msg)
@@ -129,6 +126,9 @@ pub(crate) fn map_responses_relay_core_error(error: V3RelayCoreError) -> V3Respo
         V3RelayCoreError::ResponseGovernance(err) => V3ResponsesRelayRuntimeError::Response(err),
         V3RelayCoreError::ExecutionControlResponse(msg) => {
             V3ResponsesRelayRuntimeError::ExecutionControlResponse(msg)
+        }
+        V3RelayCoreError::EndpointPath(msg) | V3RelayCoreError::Target(msg) => {
+            V3ResponsesRelayRuntimeError::Target(msg)
         }
     }
 }

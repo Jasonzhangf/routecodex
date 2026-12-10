@@ -57,6 +57,24 @@ pub enum V3RelayCoreError {
     ExecutionControlResponse(String),
 }
 
+impl V3RelayCoreError {
+    pub(crate) fn into_target_message(self) -> String {
+        match self {
+            Self::StaticRegistry(message)
+            | Self::EndpointPath(message)
+            | Self::Target(message)
+            | Self::ClientInboundCanonical(message)
+            | Self::ProviderWireEncoding(message)
+            | Self::ProviderHealth(message)
+            | Self::ExecutionControl(message)
+            | Self::ProviderResponseEventCodec(message)
+            | Self::ExecutionControlResponse(message) => message,
+            Self::Request(error) => error.to_string(),
+            Self::ResponseGovernance(error) => error.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for V3RelayCoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

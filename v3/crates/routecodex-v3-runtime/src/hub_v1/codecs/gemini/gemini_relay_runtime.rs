@@ -213,23 +213,7 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             V3RelayCoreError::EndpointPath(message) => {
                 V3GeminiRelayRuntimeError::EndpointPath(message)
             }
-            V3RelayCoreError::ResponseGovernance(error) => {
-                V3GeminiRelayRuntimeError::Target(error.to_string())
-            }
-            // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
-            V3RelayCoreError::Target(message)
-            | V3RelayCoreError::StaticRegistry(message)
-            | V3RelayCoreError::ExecutionControlResponse(message)
-            | V3RelayCoreError::ClientInboundCanonical(message)
-            | V3RelayCoreError::ProviderWireEncoding(message)
-            | V3RelayCoreError::ProviderHealth(message)
-            | V3RelayCoreError::ExecutionControl(message)
-            | V3RelayCoreError::ProviderResponseEventCodec(message) => {
-                V3GeminiRelayRuntimeError::Target(message)
-            }
-            V3RelayCoreError::Request(error) => {
-                V3GeminiRelayRuntimeError::Target(error.to_string())
-            }
+            other => V3GeminiRelayRuntimeError::Target(other.into_target_message()),
         })?;
     Ok(output)
 }

@@ -357,24 +357,13 @@ fn map_anthropic_relay_core_error(error: V3RelayCoreError) -> V3AnthropicRelayRu
         V3RelayCoreError::StaticRegistry(message) => {
             V3AnthropicRelayRuntimeError::StaticRegistry(message)
         }
-        V3RelayCoreError::EndpointPath(message)
-        | V3RelayCoreError::Target(message)
-        | V3RelayCoreError::ClientInboundCanonical(message)
-        | V3RelayCoreError::ProviderWireEncoding(message)
-        | V3RelayCoreError::ProviderHealth(message)
-        | V3RelayCoreError::ExecutionControl(message)
-        | V3RelayCoreError::ProviderResponseEventCodec(message) => {
-            V3AnthropicRelayRuntimeError::Target(message)
-        }
-        V3RelayCoreError::Request(error) => {
-            V3AnthropicRelayRuntimeError::Target(error.to_string())
-        }
         V3RelayCoreError::ResponseGovernance(error) => {
             V3AnthropicRelayRuntimeError::Response(error)
         }
         V3RelayCoreError::ExecutionControlResponse(message) => {
             V3AnthropicRelayRuntimeError::ExecutionControlResponse(message)
         }
+        other => V3AnthropicRelayRuntimeError::Target(other.into_target_message()),
     }
 }
 
