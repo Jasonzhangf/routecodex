@@ -374,6 +374,45 @@ pub(crate) fn should_capture_provider_snapshot(
         || crate::attempt_recovery::diagnostics_triggered(control)
 }
 
+pub(crate) fn capture_attempt_images(
+    control: &V3RequestExecutionControl,
+    body: &serde_json::Value,
+    protocol: crate::hub_v1::V3HubProviderWireProtocol,
+) -> Option<crate::image_history::V3AttemptImageReferences> {
+    control
+        .image_history
+        .as_ref()
+        .map(|history| history.capture_attempt(body, protocol))
+}
+
+pub(crate) fn record_attempt_images_success(
+    control: &V3RequestExecutionControl,
+    receipt: &V3AttemptSuccessReceipt,
+    images: Option<crate::image_history::V3AttemptImageReferences>,
+) {
+    if let (Some(history), Some(images)) = (&control.image_history, images) {
+        history.record_success(receipt, images);
+    }
+}
+
+pub(crate) fn admit_dispatched_attempt(
+    dispatched: bool,
+    last_external_http: &mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
+    attempt_budget: &crate::nodes::V3AttemptBudget,
+    fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
+    cycle_prefix: &str,
+) -> Result<usize, crate::nodes::V3AttemptStoreError> {
+    if !dispatched {
+        return Ok(attempt_budget.transport_attempts());
+    }
+    *last_external_http = None;
+    let admitted = attempt_budget.admit_transport_attempt()?;
+    if let Some(driver) = fsm_driver {
+        let _ = driver.enter_attempt_cycle(format!("{cycle_prefix}-{admitted}"));
+    }
+    Ok(admitted)
+}
+
 // Existing typed Error/Target APIs borrow the canonical failure map directly.
 // No second map or policy translation is introduced at that boundary.
 impl<D: V3WireDialect> Deref for V3UnifiedAttemptSkeleton<D> {

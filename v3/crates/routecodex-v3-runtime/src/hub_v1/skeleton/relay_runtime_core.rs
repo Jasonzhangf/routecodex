@@ -2297,10 +2297,11 @@ where
         trace.push("V3ProviderReqOutbound09TransportRequest");
         let provider_request_snapshot =
             crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
-        let attempt_images = request_execution_control
-            .image_history
-            .as_ref()
-            .map(|history| history.capture_attempt(transport_request.body(), provider_wire_protocol));
+        let attempt_images = super::skeleton::unified_attempt::capture_attempt_images(
+            &request_execution_control,
+            transport_request.body(),
+            provider_wire_protocol,
+        );
         let attempt_timeout = v3_relay_transport_send_timeout(
             manifest,
             &selected_target_provider_id,
@@ -2337,9 +2338,15 @@ where
             } => (result, dispatched, attempt_deadline),
         };
         active_attempt_dispatched = dispatched;
-        let transport_attempt = if active_attempt_dispatched {
-            last_external_http = None;
-            let admitted = attempt_budget.admit_transport_attempt().map_err(|error| {
+        let transport_attempt =
+            super::skeleton::unified_attempt::admit_dispatched_attempt(
+                active_attempt_dispatched,
+                &mut last_external_http,
+                &attempt_budget,
+                fsm_driver.as_deref_mut(),
+                "relay",
+            )
+            .map_err(|error| {
                 if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
                     V3RelayCoreError::ExecutionControl(error.to_string())
                 } else {
@@ -2348,13 +2355,6 @@ where
                     ))
                 }
             })?;
-            if let Some(driver) = fsm_driver.as_deref_mut() {
-                let _ = driver.enter_attempt_cycle(format!("relay-{admitted}"));
-            }
-            admitted
-        } else {
-            attempt_budget.transport_attempts()
-        };
         provider_send_attempts = transport_attempt;
         let provider_raw = match transport_result {
             Ok(raw) => raw,
@@ -2537,11 +2537,11 @@ where
                         .store_refill_excluded_candidates(failed_candidates.into_failures())
                         .map_err(|error| V3RelayCoreError::ExecutionControl(error.to_string()))?;
                 }
-                if let (Some(history), Some(images)) =
-                    (&request_execution_control.image_history, attempt_images)
-                {
-                    history.record_success(&$receipt, images);
-                }
+                super::skeleton::unified_attempt::record_attempt_images_success(
+                    &request_execution_control,
+                    &$receipt,
+                    attempt_images,
+                );
                 if let Some(generation) = compact_generation.filter(|_| {
                     disposition != super::common::V3ChatProcessRefillDisposition::RequestRefill
                         && super::v3_responses_compact_summary_completed(
