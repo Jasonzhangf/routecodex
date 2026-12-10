@@ -1,13 +1,7 @@
-//! Pure zero-IO FSM operator for the V3 Request Pipeline across Direct and Relay.
-//!
-//! Single source of truth for:
-//! - Request stage lifecycle (`Captured -> Normalized -> TargetResolved -> Planned -> Governed -> Projected -> CompatAdjusted -> WireEncoded -> TransportConstructed / Failed`)
-//! - Declarative slice profile (`V3RequestPipelineSlice`: `Ingress`, `Planning`, `Outbound`, `SingleStage`)
-//! - Operation enablement (`enabled_request_pipeline_operations`)
-//! - Zero-side-effect transition evaluation (`evaluate_request_pipeline_transition`)
-//! - Deterministic state folding (`apply_request_pipeline_transition`)
-//! - Stateful thin driver (`V3RequestPipelineDriver`) enforcing legal stage order.
+//! Pure zero-IO FSM operator for the V3 Request Pipeline across Direct and Relay,
+//! driven by `table_fsm::TableFsmSpec`.
 
+use super::table_fsm::{TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,13 +42,9 @@ pub enum V3RequestPipelineOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3RequestPipelineSlice {
-    /// `Captured -> Normalized -> TargetResolved`.
     Ingress,
-    /// `TargetResolved -> Planned -> Governed`.
     Planning,
-    /// `Governed -> Projected -> CompatAdjusted -> WireEncoded -> TransportConstructed`.
     Outbound,
-    /// Single-stage invocation (`Normalize`, `Resolve`, `Plan`, `Govern`, etc.).
     SingleStage,
 }
 
@@ -68,32 +58,7 @@ impl V3RequestPipelineSlice {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct V3RequestPipelineEnabledOp {
-    pub op: V3RequestPipelineOp,
-    pub enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl V3RequestPipelineEnabledOp {
-    pub fn allow(op: V3RequestPipelineOp) -> Self {
-        Self {
-            op,
-            enabled: true,
-            reason: None,
-        }
-    }
-
-    pub fn deny(op: V3RequestPipelineOp, reason: impl Into<String>) -> Self {
-        Self {
-            op,
-            enabled: false,
-            reason: Some(reason.into()),
-        }
-    }
-}
+pub type V3RequestPipelineEnabledOp = TableFsmEnabledOp<V3RequestPipelineOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3RequestPipelineOpContext {
@@ -105,77 +70,90 @@ pub enum V3RequestPipelineTransitionPlan {
     Advance { next_state: V3RequestPipelineState },
 }
 
+fn require_slice_state(
+    state: V3RequestPipelineState,
+    ctx: &V3RequestPipelineOpContext,
+    expected_slice: V3RequestPipelineSlice,
+    expected_state: V3RequestPipelineState,
+    op: V3RequestPipelineOp,
+) -> Result<(), String> {
+    if matches!(ctx.slice, V3RequestPipelineSlice::SingleStage)
+        || (ctx.slice == expected_slice && state == expected_state)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "operation {op:?} is not enabled in state {state:?} for slice {:?}",
+            ctx.slice
+        ))
+    }
+}
+
+const REQUEST_PIPELINE_FSM: TableFsmSpec<
+    V3RequestPipelineState,
+    V3RequestPipelineOp,
+    V3RequestPipelineOpContext,
+    V3RequestPipelineTransitionPlan,
+> = TableFsmSpec {
+    is_terminal: V3RequestPipelineState::is_terminal,
+    terminal_reason: "request pipeline already terminated",
+    rules: &[
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::Normalize,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Ingress, V3RequestPipelineState::Captured, V3RequestPipelineOp::Normalize),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Normalized },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::ResolveTarget,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Ingress, V3RequestPipelineState::Normalized, V3RequestPipelineOp::ResolveTarget),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::TargetResolved },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::PlanExecution,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Planning, V3RequestPipelineState::TargetResolved, V3RequestPipelineOp::PlanExecution),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Planned },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::GovernChatRequest,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Planning, V3RequestPipelineState::Planned, V3RequestPipelineOp::GovernChatRequest),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Governed },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::ProjectOutbound,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::Governed, V3RequestPipelineOp::ProjectOutbound),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Projected },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::AdjustCompat,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::Projected, V3RequestPipelineOp::AdjustCompat),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::CompatAdjusted },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::EncodeWire,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::CompatAdjusted, V3RequestPipelineOp::EncodeWire),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::WireEncoded },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::ConstructTransport,
+            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::WireEncoded, V3RequestPipelineOp::ConstructTransport),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::TransportConstructed },
+        },
+        TableFsmOpRule {
+            op: V3RequestPipelineOp::Fail,
+            guard: |_, _| Ok(()),
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Failed },
+        },
+    ],
+    apply: |_, plan| match *plan {
+        V3RequestPipelineTransitionPlan::Advance { next_state } => next_state,
+    },
+};
+
 pub fn enabled_request_pipeline_operations(
     state: V3RequestPipelineState,
     ctx: &V3RequestPipelineOpContext,
 ) -> Vec<V3RequestPipelineEnabledOp> {
-    let all_ops = [
-        V3RequestPipelineOp::Normalize,
-        V3RequestPipelineOp::ResolveTarget,
-        V3RequestPipelineOp::PlanExecution,
-        V3RequestPipelineOp::GovernChatRequest,
-        V3RequestPipelineOp::ProjectOutbound,
-        V3RequestPipelineOp::AdjustCompat,
-        V3RequestPipelineOp::EncodeWire,
-        V3RequestPipelineOp::ConstructTransport,
-        V3RequestPipelineOp::Fail,
-    ];
-
-    if state.is_terminal() {
-        return all_ops
-            .into_iter()
-            .map(|op| V3RequestPipelineEnabledOp::deny(op, "request pipeline already terminated"))
-            .collect();
-    }
-
-    if matches!(ctx.slice, V3RequestPipelineSlice::SingleStage) {
-        return all_ops
-            .into_iter()
-            .map(V3RequestPipelineEnabledOp::allow)
-            .collect();
-    }
-
-    let allowed_next = match (ctx.slice, state) {
-        (V3RequestPipelineSlice::Ingress, V3RequestPipelineState::Captured) => {
-            Some(V3RequestPipelineOp::Normalize)
-        }
-        (V3RequestPipelineSlice::Ingress, V3RequestPipelineState::Normalized) => {
-            Some(V3RequestPipelineOp::ResolveTarget)
-        }
-        (V3RequestPipelineSlice::Planning, V3RequestPipelineState::TargetResolved) => {
-            Some(V3RequestPipelineOp::PlanExecution)
-        }
-        (V3RequestPipelineSlice::Planning, V3RequestPipelineState::Planned) => {
-            Some(V3RequestPipelineOp::GovernChatRequest)
-        }
-        (V3RequestPipelineSlice::Outbound, V3RequestPipelineState::Governed) => {
-            Some(V3RequestPipelineOp::ProjectOutbound)
-        }
-        (V3RequestPipelineSlice::Outbound, V3RequestPipelineState::Projected) => {
-            Some(V3RequestPipelineOp::AdjustCompat)
-        }
-        (V3RequestPipelineSlice::Outbound, V3RequestPipelineState::CompatAdjusted) => {
-            Some(V3RequestPipelineOp::EncodeWire)
-        }
-        (V3RequestPipelineSlice::Outbound, V3RequestPipelineState::WireEncoded) => {
-            Some(V3RequestPipelineOp::ConstructTransport)
-        }
-        _ => None,
-    };
-
-    all_ops
-        .into_iter()
-        .map(|op| {
-            if op == V3RequestPipelineOp::Fail || Some(op) == allowed_next {
-                V3RequestPipelineEnabledOp::allow(op)
-            } else {
-                V3RequestPipelineEnabledOp::deny(
-                    op,
-                    format!("operation {op:?} is not enabled in state {state:?} for slice {:?}", ctx.slice),
-                )
-            }
-        })
-        .collect()
+    REQUEST_PIPELINE_FSM.enabled_operations(state, ctx)
 }
 
 pub fn evaluate_request_pipeline_transition(
@@ -183,79 +161,50 @@ pub fn evaluate_request_pipeline_transition(
     op: V3RequestPipelineOp,
     ctx: &V3RequestPipelineOpContext,
 ) -> Result<V3RequestPipelineTransitionPlan, String> {
-    let ops = enabled_request_pipeline_operations(state, ctx);
-    if let Some(entry) = ops.into_iter().find(|entry| entry.op == op) {
-        if !entry.enabled {
-            return Err(entry
-                .reason
-                .unwrap_or_else(|| format!("operation {op:?} disabled")));
-        }
-    }
-    let next_state = match op {
-        V3RequestPipelineOp::Normalize => V3RequestPipelineState::Normalized,
-        V3RequestPipelineOp::ResolveTarget => V3RequestPipelineState::TargetResolved,
-        V3RequestPipelineOp::PlanExecution => V3RequestPipelineState::Planned,
-        V3RequestPipelineOp::GovernChatRequest => V3RequestPipelineState::Governed,
-        V3RequestPipelineOp::ProjectOutbound => V3RequestPipelineState::Projected,
-        V3RequestPipelineOp::AdjustCompat => V3RequestPipelineState::CompatAdjusted,
-        V3RequestPipelineOp::EncodeWire => V3RequestPipelineState::WireEncoded,
-        V3RequestPipelineOp::ConstructTransport => V3RequestPipelineState::TransportConstructed,
-        V3RequestPipelineOp::Fail => V3RequestPipelineState::Failed,
-    };
-    Ok(V3RequestPipelineTransitionPlan::Advance { next_state })
+    REQUEST_PIPELINE_FSM.evaluate(state, op, ctx)
 }
 
 pub fn apply_request_pipeline_transition(
-    _state: V3RequestPipelineState,
+    state: V3RequestPipelineState,
     plan: &V3RequestPipelineTransitionPlan,
 ) -> V3RequestPipelineState {
-    match *plan {
-        V3RequestPipelineTransitionPlan::Advance { next_state } => next_state,
-    }
+    REQUEST_PIPELINE_FSM.apply(state, plan)
 }
 
 #[derive(Debug, Clone)]
-pub struct V3RequestPipelineDriver {
-    slice: V3RequestPipelineSlice,
-    state: V3RequestPipelineState,
-}
+pub struct V3RequestPipelineDriver(
+    TableFsmDriver<
+        V3RequestPipelineState,
+        V3RequestPipelineOp,
+        V3RequestPipelineOpContext,
+        V3RequestPipelineTransitionPlan,
+    >,
+);
 
 impl V3RequestPipelineDriver {
     pub fn new(slice: V3RequestPipelineSlice) -> Self {
-        Self {
-            slice,
-            state: slice.initial_state(),
-        }
+        Self(TableFsmDriver::new(
+            &REQUEST_PIPELINE_FSM,
+            slice.initial_state(),
+            V3RequestPipelineOpContext { slice },
+            None,
+        ))
     }
 
     pub fn slice(&self) -> V3RequestPipelineSlice {
-        self.slice
+        self.0.ctx().slice
     }
 
     pub fn state(&self) -> V3RequestPipelineState {
-        self.state
+        self.0.state()
     }
 
     pub fn advance(&mut self, op: V3RequestPipelineOp) -> Result<V3RequestPipelineState, String> {
-        let plan = evaluate_request_pipeline_transition(
-            self.state,
-            op,
-            &V3RequestPipelineOpContext { slice: self.slice },
-        )?;
-        self.state = apply_request_pipeline_transition(self.state, &plan);
-        Ok(self.state)
+        self.0.advance(op)
     }
 
     pub fn mark_failed(&mut self) {
-        if !self.state.is_terminal() {
-            if let Ok(plan) = evaluate_request_pipeline_transition(
-                self.state,
-                V3RequestPipelineOp::Fail,
-                &V3RequestPipelineOpContext { slice: self.slice },
-            ) {
-                self.state = apply_request_pipeline_transition(self.state, &plan);
-            }
-        }
+        self.0.mark_terminal(V3RequestPipelineOp::Fail);
     }
 }
 
@@ -267,45 +216,21 @@ mod tests {
     fn ingress_planning_and_outbound_slices_enforce_exact_stage_order() {
         let mut ingress = V3RequestPipelineDriver::new(V3RequestPipelineSlice::Ingress);
         assert!(ingress.advance(V3RequestPipelineOp::ResolveTarget).is_err());
-        assert_eq!(
-            ingress.advance(V3RequestPipelineOp::Normalize).unwrap(),
-            V3RequestPipelineState::Normalized
-        );
-        assert_eq!(
-            ingress.advance(V3RequestPipelineOp::ResolveTarget).unwrap(),
-            V3RequestPipelineState::TargetResolved
-        );
+        assert_eq!(ingress.advance(V3RequestPipelineOp::Normalize).unwrap(), V3RequestPipelineState::Normalized);
+        assert_eq!(ingress.advance(V3RequestPipelineOp::ResolveTarget).unwrap(), V3RequestPipelineState::TargetResolved);
         assert!(ingress.advance(V3RequestPipelineOp::PlanExecution).is_err());
 
         let mut planning = V3RequestPipelineDriver::new(V3RequestPipelineSlice::Planning);
         assert!(planning.advance(V3RequestPipelineOp::GovernChatRequest).is_err());
-        assert_eq!(
-            planning.advance(V3RequestPipelineOp::PlanExecution).unwrap(),
-            V3RequestPipelineState::Planned
-        );
-        assert_eq!(
-            planning.advance(V3RequestPipelineOp::GovernChatRequest).unwrap(),
-            V3RequestPipelineState::Governed
-        );
+        assert_eq!(planning.advance(V3RequestPipelineOp::PlanExecution).unwrap(), V3RequestPipelineState::Planned);
+        assert_eq!(planning.advance(V3RequestPipelineOp::GovernChatRequest).unwrap(), V3RequestPipelineState::Governed);
 
         let mut outbound = V3RequestPipelineDriver::new(V3RequestPipelineSlice::Outbound);
         assert!(outbound.advance(V3RequestPipelineOp::EncodeWire).is_err());
-        assert_eq!(
-            outbound.advance(V3RequestPipelineOp::ProjectOutbound).unwrap(),
-            V3RequestPipelineState::Projected
-        );
-        assert_eq!(
-            outbound.advance(V3RequestPipelineOp::AdjustCompat).unwrap(),
-            V3RequestPipelineState::CompatAdjusted
-        );
-        assert_eq!(
-            outbound.advance(V3RequestPipelineOp::EncodeWire).unwrap(),
-            V3RequestPipelineState::WireEncoded
-        );
-        assert_eq!(
-            outbound.advance(V3RequestPipelineOp::ConstructTransport).unwrap(),
-            V3RequestPipelineState::TransportConstructed
-        );
+        assert_eq!(outbound.advance(V3RequestPipelineOp::ProjectOutbound).unwrap(), V3RequestPipelineState::Projected);
+        assert_eq!(outbound.advance(V3RequestPipelineOp::AdjustCompat).unwrap(), V3RequestPipelineState::CompatAdjusted);
+        assert_eq!(outbound.advance(V3RequestPipelineOp::EncodeWire).unwrap(), V3RequestPipelineState::WireEncoded);
+        assert_eq!(outbound.advance(V3RequestPipelineOp::ConstructTransport).unwrap(), V3RequestPipelineState::TransportConstructed);
         assert!(outbound.advance(V3RequestPipelineOp::ConstructTransport).is_err());
     }
 }
