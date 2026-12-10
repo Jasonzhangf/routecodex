@@ -2097,7 +2097,10 @@ mod tests {
                 .attempt_source
                 .clone()
                 .expect("InternalTransport must retain the complete Error01 source");
-            assert_eq!(attempt_source.source_kind, V3ErrorSourceKind::RuntimeFailure);
+            assert_eq!(
+                attempt_source.source_kind,
+                V3ErrorSourceKind::RuntimeFailure
+            );
             assert_eq!(attempt_source.source_stage, sdk_source_stage);
             assert_eq!(attempt_source.code, "provider_internal_transport_error");
             assert!(attempt_source.internal_error.is_some());
@@ -2149,9 +2152,11 @@ mod tests {
                     terminalize_provider_failure(failure.clone(), Some(witness.clone()));
                 assert_eq!(
                     witnessed.terminal_disposition,
-                    Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
-                        witness.clone()
-                    ))
+                    Some(
+                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                            witness.clone()
+                        )
+                    )
                 );
                 assert_eq!(witnessed.terminal_projection, terminal.terminal_projection);
                 assert_eq!(witnessed.client_response, client_response);
@@ -2173,7 +2178,10 @@ mod tests {
                         terminalize_provider_failure((*projected).clone(), Some(witness.clone()));
                     assert_eq!(repeated.terminal_projection, projected.terminal_projection);
                     assert_eq!(repeated.client_response, projected.client_response);
-                    assert_eq!(repeated.terminal_disposition, projected.terminal_disposition);
+                    assert_eq!(
+                        repeated.terminal_disposition,
+                        projected.terminal_disposition
+                    );
                     assert_eq!(repeated.attempt_source, projected.attempt_source);
                     assert!(repeated.error_operator_fault.is_none());
                     assert_eq!(

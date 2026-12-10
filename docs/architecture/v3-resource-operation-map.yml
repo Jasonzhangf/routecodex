@@ -722,9 +722,9 @@ resources:
     owner_node: V3Config05ManifestPublished
     identity: [providerId, transportKind, websocketEndpoint, maxInFlight, acquireTimeoutMs, staleLeaseMs]
     semantic_contract:
-      source: legacy concurrency authoring may be read for compatibility; it imposes no business admission or candidate exclusion
-      propagation: selected target carries protocol transport declarations without creating a business capacity reservation
-      admission: parseable business requests proceed immediately without leases, permits, queues or concurrency rejection
+      source: provider concurrency `maxInFlight` is read from config and enforced non-blockingly by the unified VR/Target selection table (`in_flight < max_in_flight`)
+      propagation: selected target carries `initial_concurrency_budget` without creating a business capacity reservation or queue
+      admission: parseable business requests proceed immediately without leases, permits, queues or blocking; saturated candidates are skipped immediately to eligible successors
       probe_limit: background probe scheduling remains independently bounded
       selection: scan declared tier and pool successors immediately without capacity, cooldown recovery or Deferred waits
       timeout: preserve real transport timeouts and original request cancellation; no artificial residence sleep after an attempt count

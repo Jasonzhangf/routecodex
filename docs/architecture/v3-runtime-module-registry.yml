@@ -39,6 +39,10 @@ modules:
     owner_feature_id: v3.responses_direct_mvp_architecture
     owned_paths:
       - v3/crates/routecodex-v3-provider-responses/**
+  - module_id: v3.protocols
+    owner_feature_id: v3.hub_pipeline_static_skeleton
+    owned_paths:
+      - v3/crates/routecodex-v3-protocols/**
   - module_id: v3.route_classifier
     owner_feature_id: vr.route_classifier
     owned_paths:

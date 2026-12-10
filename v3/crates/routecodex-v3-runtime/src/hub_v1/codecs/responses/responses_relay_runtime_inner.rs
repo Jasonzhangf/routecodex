@@ -106,12 +106,9 @@ pub(super) fn relay_failure_to_responses_failure(
     responses_failure
 }
 
-fn map_responses_relay_core_error(error: V3RelayCoreError) -> V3ResponsesRelayRuntimeError {
+pub(crate) fn map_responses_relay_core_error(error: V3RelayCoreError) -> V3ResponsesRelayRuntimeError {
     match error {
         V3RelayCoreError::StaticRegistry(msg) => V3ResponsesRelayRuntimeError::StaticRegistry(msg),
-        V3RelayCoreError::EndpointPath(msg) | V3RelayCoreError::Target(msg) => {
-            V3ResponsesRelayRuntimeError::Target(msg)
-        }
         V3RelayCoreError::Request(err) => V3ResponsesRelayRuntimeError::Request(err),
         V3RelayCoreError::ClientInboundCanonical(msg) => {
             V3ResponsesRelayRuntimeError::ClientInboundCanonical(msg)
@@ -129,6 +126,9 @@ fn map_responses_relay_core_error(error: V3RelayCoreError) -> V3ResponsesRelayRu
         V3RelayCoreError::ResponseGovernance(err) => V3ResponsesRelayRuntimeError::Response(err),
         V3RelayCoreError::ExecutionControlResponse(msg) => {
             V3ResponsesRelayRuntimeError::ExecutionControlResponse(msg)
+        }
+        V3RelayCoreError::EndpointPath(msg) | V3RelayCoreError::Target(msg) => {
+            V3ResponsesRelayRuntimeError::Target(msg)
         }
     }
 }
@@ -615,17 +615,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         })
     }
 
-    fn build_sse_outcome(
-        _provider_health: &V3ProviderFailureRuntimeHealth,
-        _failure_session_scope: &V3ProviderFailureSessionScope,
-        _provider_id: String,
-        _interface_id: String,
-        _auth_alias: String,
-        _model_id: String,
-        _recorded: bool,
-    ) -> Self::SseOutcome {
-    }
-
     fn assemble_failure_output(
         failure: V3RelayProviderFailure,
         trace: Vec<&'static str>,
@@ -733,57 +722,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     >,
 > {
     Box::pin(async move {
-        let chat_process_refill = V3ResponsesRelayRefillSignal::default();
-        execute_v3_responses_relay_runtime_inner_with_refill(
-            manifest,
-            input,
-            transport,
-            provider_health,
-            _retry_policy,
-            allow_exhaustion_rescue_probe,
-            provider_failure_event_sink,
-            route_selection_event_sink,
-            initial_selected_target,
-            initial_expanded,
-            initial_request_local_excluded_candidates,
-            initial_relay_seeds,
-            V3HubInvocationSource::Client,
-            chat_process_refill,
-        )
-        .await
-    })
-}
-
-// Construct the large Relay state machine outside the caller's poll frame.
-// The owner returns only the heap pointer to every caller, including dry-run.
-#[inline(never)]
-pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
-    'a,
-    T: ResponsesTransport + 'a,
->(
-    manifest: &'a V3Config05ManifestPublished,
-    input: V3ResponsesRelayRuntimeInput,
-    transport: &'a T,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    _retry_policy: V3ResponsesRelayRetryPolicy,
-    allow_exhaustion_rescue_probe: bool,
-    provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink>,
-    route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
-    initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
-    initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
-    initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
-    invocation_source: V3HubInvocationSource,
-    chat_process_refill: V3ResponsesRelayRefillSignal,
-) -> std::pin::Pin<
-    Box<
-        impl std::future::Future<
-                Output = Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError>,
-            > + Send
-            + 'a,
-    >,
-> {
-    Box::pin(async move {
         let request_execution_control = match initial_relay_seeds.request_execution_control {
             Some(control) => control,
             None => crate::nodes::V3RequestExecutionControl::from_manifest(
@@ -792,15 +730,10 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             )
             .map_err(|error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string()))?,
         };
-        let request_origin_kind = initial_relay_seeds.request_origin_kind.unwrap_or_else(|| {
-            if invocation_source == V3HubInvocationSource::Refill {
-                crate::operation_runner::V3RequestOriginKind::InternalFollowup
-            } else {
-                crate::operation_runner::V3RequestOriginKind::ClientEntry
-            }
-        });
         let mut refill = V3RelayRefillCarrier {
-            request_origin_kind,
+            request_origin_kind: initial_relay_seeds
+                .request_origin_kind
+                .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry),
             restore_plan: None,
             active_keys: initial_relay_seeds.active_keys.clone(),
             request_execution_control,
@@ -824,8 +757,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner_with_refill<
             provider_failure_event_sink,
             route_selection_event_sink,
             allow_direct_handoff: true,
-            invocation_source: Some(invocation_source),
-            chat_process_refill: Some(chat_process_refill),
+            invocation_source: Some(V3HubInvocationSource::Client),
         };
         execute_v3_relay_runtime_core_with_options::<V3ResponsesRelayCodec, T>(
             manifest,

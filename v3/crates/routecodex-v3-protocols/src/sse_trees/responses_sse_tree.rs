@@ -1,10 +1,10 @@
-use crate::hub_v1::sse_table_engine::{
+use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64,
     insert_opt_usize, json_str, json_u64, json_usize, lookup_key_by_val, lookup_sse_event_row,
     lookup_str_table, step_upstream_sse_phase, SseEventTableRow, V3SseExtension,
     V3SseTransportObject,
 };
-use crate::hub_v1::sse_terminal_fsm::{
+use crate::sse_trees::sse_terminal_fsm::{
     classify_responses_sse_terminal_event, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
 };
 use serde_json::Value;
@@ -236,12 +236,12 @@ pub fn apply_v3_responses_sse_semantic_hook(
     apply_v3_responses_sse_semantic_hook_with_observation(semantic, transport, protocol, hook, None)
 }
 
-pub(crate) fn apply_v3_responses_sse_semantic_hook_with_observation(
+pub fn apply_v3_responses_sse_semantic_hook_with_observation(
     semantic: &mut V3ResponsesSseSemanticObject,
     transport: &V3ResponsesSseTransportObject,
     protocol: &V3ResponsesSseProtocolMetadata,
     hook: &mut impl V3ResponsesSseSemanticHook,
-    observation: Option<&crate::hub_v1::V3RuntimeStreamObservation>,
+    observation: Option<&dyn crate::SseObservationErrorSink>,
 ) -> Result<(), V3ResponsesSseTreeError> {
     let input = V3ResponsesSseHookInput {
         transport,
@@ -494,7 +494,7 @@ pub struct V3ResponsesSseReducerState {
     pub response_output_slots: Vec<usize>,
     pub items: Vec<V3ResponsesSseTypedOutputItem>,
     pub output_text: String,
-    pub phase: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase,
+    pub phase: crate::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     pub sequence_number: Option<u64>,
     pub extensions: Vec<V3ResponsesSseExtension>,
 }
@@ -1312,7 +1312,7 @@ fn append_tool_text(value: &mut Option<Value>, delta: &str) {
     }
 }
 
-pub(crate) fn parse_response_container(
+pub fn parse_response_container(
     response: &Value,
 ) -> Result<V3ResponsesSseResponseContainer, V3ResponsesSseTreeError> {
     let object = response

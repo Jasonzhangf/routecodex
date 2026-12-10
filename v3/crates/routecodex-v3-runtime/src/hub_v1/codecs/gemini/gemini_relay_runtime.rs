@@ -1,10 +1,11 @@
-use super::V3ProviderCompatErrorClassification;
 use super::*;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
-use routecodex_v3_error::{V3ErrorSourceKind, V3ProviderFailureSessionScope};
+use routecodex_v3_error::V3ProviderFailureSessionScope;
+#[cfg(test)]
+use routecodex_v3_error::V3ErrorSourceKind;
 use routecodex_v3_provider_responses::{
     build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency,
     ReqwestResponsesTransport, ResponsesTransport, V3ProviderError, V3ProviderSseStream,
@@ -212,23 +213,7 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
             V3RelayCoreError::EndpointPath(message) => {
                 V3GeminiRelayRuntimeError::EndpointPath(message)
             }
-            V3RelayCoreError::ResponseGovernance(error) => {
-                V3GeminiRelayRuntimeError::Target(error.to_string())
-            }
-            // 直接取内部消息，不叠加 V3RelayCoreError 的 Display 前缀（与原实现消息一致）。
-            V3RelayCoreError::Target(message)
-            | V3RelayCoreError::StaticRegistry(message)
-            | V3RelayCoreError::ExecutionControlResponse(message)
-            | V3RelayCoreError::ClientInboundCanonical(message)
-            | V3RelayCoreError::ProviderWireEncoding(message)
-            | V3RelayCoreError::ProviderHealth(message)
-            | V3RelayCoreError::ExecutionControl(message)
-            | V3RelayCoreError::ProviderResponseEventCodec(message) => {
-                V3GeminiRelayRuntimeError::Target(message)
-            }
-            V3RelayCoreError::Request(error) => {
-                V3GeminiRelayRuntimeError::Target(error.to_string())
-            }
+            other => V3GeminiRelayRuntimeError::Target(other.into_target_message()),
         })?;
     Ok(output)
 }
@@ -305,26 +290,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
             }
             other => V3RelayCoreError::Target(other.to_string()),
         })
-    }
-
-    fn build_sse_outcome(
-        provider_health: &V3ProviderFailureRuntimeHealth,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: String,
-        interface_id: String,
-        auth_alias: String,
-        model_id: String,
-        recorded: bool,
-    ) -> super::relay_runtime_shared::V3RelaySseProviderOutcome {
-        super::relay_runtime_shared::V3RelaySseProviderOutcome::from_parts(
-            provider_health,
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            recorded,
-        )
     }
 
     fn project_sse(
@@ -495,42 +460,26 @@ pub(crate) fn build_v3_gemini_transport_09(
 pub fn project_v3_gemini_relay_runtime_failure(
     error: V3GeminiRelayRuntimeError,
 ) -> V3GeminiRelayRuntimeOutput {
-    let request_payload_invalid = matches!(
-        &error,
-        V3GeminiRelayRuntimeError::ProviderCompat(error)
-            if error.classification() == V3ProviderCompatErrorClassification::RequestPayloadInvalid
-    );
-    let provider_pool_exhausted = matches!(
-        &error,
-        V3GeminiRelayRuntimeError::ProviderPoolExhausted { .. }
-    );
-    let source = match error {
+    let classification = match &error {
         V3GeminiRelayRuntimeError::ProviderPoolExhausted {
             attempted_candidates,
-        } => provider_pool_exhausted_source(
-            "V3Target10ConcreteProviderSelected",
-            &attempted_candidates,
+        } => super::relay_runtime_shared::V3RelayFailureClassification::ProviderPoolExhausted(
+            attempted_candidates,
         ),
-        V3GeminiRelayRuntimeError::ProviderCompat(error) => {
-            super::relay_runtime_shared::classify_v3_relay_provider_compat_error(
-                &error,
-                "gemini_relay_runtime_error",
-            )
+        V3GeminiRelayRuntimeError::ProviderCompat(err) => {
+            super::relay_runtime_shared::V3RelayFailureClassification::ProviderCompat(err)
         }
-        error => crate::shared_parts::direct_plain_error(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3HubRuntime",
-            "gemini_relay_runtime_error",
-            error.to_string(),
-        ),
+        other => {
+            super::relay_runtime_shared::V3RelayFailureClassification::Other(other.to_string())
+        }
     };
-    let (projected, trace) = match source {
-        Ok(source) => error_output(
-            source,
-            if request_payload_invalid { 400 } else { 500 },
-            "none",
-            Vec::new(),
-        ),
+    let (source_result, provider_pool_exhausted) =
+        super::relay_runtime_shared::project_v3_relay_failure_source(
+            classification,
+            "gemini_relay_runtime_error",
+        );
+    let (projected, trace) = match source_result {
+        Ok((source, status)) => error_output(source, status, "none", Vec::new()),
         Err(fault) => (Err(fault), Vec::new()),
     };
     gemini_error_output_from_projection(projected, trace, provider_pool_exhausted)

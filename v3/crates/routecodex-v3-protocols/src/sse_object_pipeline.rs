@@ -14,7 +14,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SseObjectFrame {
+pub struct SseObjectFrame {
     event_name: Option<String>,
     data_value: Option<Value>,
     data_present: bool,
@@ -23,7 +23,7 @@ pub(crate) struct SseObjectFrame {
 }
 
 impl SseObjectFrame {
-    pub(crate) fn from_json(data_json: impl Into<String>) -> Result<Self, SseObjectError> {
+    pub fn from_json(data_json: impl Into<String>) -> Result<Self, SseObjectError> {
         let data_json = data_json.into();
         let data_value = serde_json::from_str::<Value>(&data_json).map_err(|error| {
             SseObjectError::InvalidJson {
@@ -39,7 +39,7 @@ impl SseObjectFrame {
         })
     }
 
-    pub(crate) fn from_event_json(
+    pub fn from_event_json(
         event_name: Option<String>,
         data_json: impl Into<String>,
     ) -> Result<Self, SseObjectError> {
@@ -48,7 +48,7 @@ impl SseObjectFrame {
         Ok(object)
     }
 
-    pub(crate) fn from_frame(frame: &SseTransportIn03ValidatedFrameStream) -> Self {
+    pub fn from_frame(frame: &SseTransportIn03ValidatedFrameStream) -> Self {
         let mut event_name = None;
         let mut data_lines = Vec::new();
         for field in frame.frame().fields() {
@@ -77,40 +77,40 @@ impl SseObjectFrame {
         }
     }
 
-    pub(crate) fn event_name(&self) -> Option<&str> {
+    pub fn event_name(&self) -> Option<&str> {
         self.event_name.as_deref()
     }
 
-    pub(crate) fn normalized_data_json(&self) -> Option<String> {
+    pub fn normalized_data_json(&self) -> Option<String> {
         self.data_value
             .as_ref()
             .and_then(|value| serde_json::to_string(value).ok())
     }
 
-    pub(crate) fn data_value(&self) -> Option<&Value> {
+    pub fn data_value(&self) -> Option<&Value> {
         self.data_value.as_ref()
     }
 
-    pub(crate) fn has_data(&self) -> bool {
+    pub fn has_data(&self) -> bool {
         self.data_present
     }
 
-    pub(crate) fn is_done(&self) -> bool {
+    pub fn is_done(&self) -> bool {
         self.done
     }
 
-    pub(crate) fn is_json_valid(&self) -> bool {
+    pub fn is_json_valid(&self) -> bool {
         self.json_valid
     }
 
-    pub(crate) fn replace_data_value(&mut self, data_value: Value) {
+    pub fn replace_data_value(&mut self, data_value: Value) {
         self.data_value = Some(data_value);
         self.data_present = true;
         self.done = false;
         self.json_valid = true;
     }
 
-    pub(crate) fn encode_sse(&self) -> Result<Vec<u8>, SseObjectError> {
+    pub fn encode_sse(&self) -> Result<Vec<u8>, SseObjectError> {
         let mut fields = Vec::new();
         if let Some(event_name) = &self.event_name {
             fields.push(SseField::Named {
@@ -134,7 +134,7 @@ impl SseObjectFrame {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub(crate) enum SseObjectError {
+pub enum SseObjectError {
     #[error("SSE object data is not valid JSON: {message}")]
     InvalidJson { message: String },
     #[error("SSE object consumer failed: {message}")]
@@ -142,19 +142,19 @@ pub(crate) enum SseObjectError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SseObjectConsumerAction {
+pub enum SseObjectConsumerAction {
     Pass,
     RewriteData,
 }
 
-pub(crate) trait SseObjectConsumer {
+pub trait SseObjectConsumer {
     fn consume(
         &mut self,
         object: &mut SseObjectFrame,
     ) -> Result<SseObjectConsumerAction, SseObjectError>;
 }
 
-pub(crate) fn process_sse_object_frame_shared<C: SseObjectConsumer>(
+pub fn process_sse_object_frame_shared<C: SseObjectConsumer>(
     frame: &SseTransportIn03ValidatedFrameStream,
     consumer: &mut C,
 ) -> Result<bytes::Bytes, SseObjectError> {

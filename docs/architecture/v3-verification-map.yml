@@ -1385,7 +1385,7 @@ features:
   - Provider HTTP transport rejects text/event-stream raw responses for JSON-intent requests instead of silently switching provider response kind
   - Provider transport dispatches by selected provider_type; Anthropic targets use /v1/messages, x-api-key, anthropic-version, Anthropic wire, and Responses client projection
   - Provider errors stay typed for missing auth, HTTP status, transport failure, malformed SSE, and client disconnect
-  - 'Provider business requests never acquire adaptive concurrency, capacity leases, permits, FIFO tickets or queues. Legacy concurrency authoring may still parse for compatibility, but it cannot reject, delay, exclude or defer an accepted request.'
+  - 'Provider business requests never acquire adaptive concurrency, capacity leases, permits, FIFO tickets or queues. The unified Virtual Router / Target selection table checks `in_flight < max_in_flight` from `V3InFlightTracker` as a non-blocking eligibility rule: when a candidate reaches `max_in_flight`, requests immediately route to the next eligible candidate without delaying or queueing, and the slot is released on response/stream completion.'
   - 'Direct and Relay immediately scan the declared tier order, same-tier keys and declared default successor. Empty or cooled tiers continue to declared successors without a capacity, probe or recovery wait.'
   - 'A provider HTTP429 remains exact-identity background health and cooldown evidence only. It cannot make a concurrent or subsequent request join a recovery lane or wait for capacity.'
   - 'Background probes remain independently bounded and exact-identity scoped. Probe scheduling, backlog or in-flight state never gates request admission or successor selection.'
@@ -1398,7 +1398,7 @@ features:
   - A Responses selection-time pool exhaustion (every candidate excluded by the context window before any provider attempt) breaks the client transport for both the streaming and the nonstreaming boundary instead of projecting the synthesized 502 `network_error` body, which stays provider-private Error06 evidence
   - A provider terminal disposition records provider-private evidence before the client transport breaks: the real external upstream status, headers, and body are persisted for the failed request, and a terminal with no provider response records that instead of a fabricated status
   required_contract:
-  - Provider concurrency policy remains Config-owned compatibility input only; maxInFlight and acquireTimeoutMs cannot bound business admission, exclude candidates or delay request execution
+  - Provider concurrency `maxInFlight` is enforced non-blockingly by the unified Virtual Router / Target selection table (`in_flight < max_in_flight`); saturated candidates are skipped immediately to eligible successors without queueing, leases, or delay
   - Provider selection performs one immediate declared-successor scan without capacity waits, probe waits, recovery waits or Router reentry
   - An explicit provider.model request remains pinned; an unavailable pinned candidate immediately follows the declared failure policy without a capacity wait or deferred capacity state
   - Only an actual typed provider failure such as HTTP 429 may enter Error recovery and select another provider after transport
@@ -3840,14 +3840,14 @@ features:
   - Direct and Relay perform one immediate declared-successor scan; an unavailable preferred candidate is skipped by exact-identity background visibility and the next eligible tier/key is selected without a capacity wait or Router reentry.
   - A held provider probe or a full tier cannot delay an accepted request; healthy concurrent work completes while another request is held, and empty/ineligible tiers continue declared successors.
   - A full or cooled candidate never becomes a Deferred admission state; request selection never acquires a business lease, permit, FIFO ticket, or queue.
-  - The only request-local exclusion state is a failed-key/cooled-identity set; capacity-busy provenance and provider_concurrency_busy are removed from active request contracts.
+  - The only request-local exclusion state is a failed-key/cooled-identity set; active concurrency switching uses live `V3InFlightTracker` counts in the unified VR/Target selection table without leases or queues.
   - After a failed Provider attempt, the declared default successor remains eligible if it belongs to another Provider. The current request skips sibling keys and continues without an admission or recovery wait.
   - Client cancellation, actual transport timeout and pre-stream deadline expiry remain terminal inputs. A successor that has started producing frames uses its rolling idle timeout.
   - A provider HTTP429 is exact-identity background health/cooldown evidence only; current and fresh requests use healthy alternatives without joining that identity's wait lane.
   - A received HTTP429 constrains only its exact identity; current and fresh requests immediately use healthy alternatives without joining that identity's wait lane, and unrelated keys/models retain their configured parallelism
   - Post-attempt failure scans declared successors once without awaiting cooled peers, probes, capacity, acquisition budgets or a residence deadline. When no candidate remains, typed Error records exhaustion and the client transport ends detectably without an error payload.
   - Public held-probe SSE regressions prove exhausted requests return without waiting for a probe and subsequent requests can use the independently recovered exact identity.
-  - A saturated local capacity snapshot does not exclude the declared preferred candidate in Direct or Relay
+  - A candidate at `in_flight >= max_in_flight` is skipped immediately by the unified VR/Target selection table to the next eligible successor; it never queues or waits for slot release
   - Direct Chat and Messages precommit SSE failures select an available declared successor immediately; Responses initial protocol preplanning never waits for target recovery.
   - Business requests acquire no capacity lease or permit. An eligible selected recovery attempt acquires exact-identity ownership; other requests immediately use available successors.
   required_negative:

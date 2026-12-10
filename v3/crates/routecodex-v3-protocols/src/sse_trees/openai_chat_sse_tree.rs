@@ -1,4 +1,4 @@
-use crate::hub_v1::sse_table_engine::{
+use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
     json_u64, step_upstream_sse_phase, V3SseExtension, V3SseTransportObject,
 };
@@ -70,7 +70,7 @@ pub struct V3OpenAiChatSseReducerState {
     pub system_fingerprint: Option<String>,
     pub choices: Vec<V3OpenAiChatSseChoice>,
     pub usage: Option<V3OpenAiChatSseUsage>,
-    pub phase: crate::hub_v1::sse_terminal_fsm::V3UpstreamSseStreamPhase,
+    pub phase: crate::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamPhase,
     pub extensions: Vec<V3OpenAiChatSseExtension>,
 }
 
@@ -316,7 +316,7 @@ impl V3OpenAiChatSseReducerState {
         for extension in &semantic.extensions {
             self.extensions.push(extension.clone());
         }
-        use crate::hub_v1::sse_terminal_fsm::{
+        use crate::sse_trees::sse_terminal_fsm::{
             normalize_openai_chat_finish_reason, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
         };
         for mut choice in semantic.choices {
@@ -443,12 +443,12 @@ pub fn apply_v3_openai_chat_sse_semantic_hook(
     )
 }
 
-pub(crate) fn apply_v3_openai_chat_sse_semantic_hook_with_observation(
+pub fn apply_v3_openai_chat_sse_semantic_hook_with_observation(
     semantic: &mut V3OpenAiChatSseSemanticObject,
     transport: &V3OpenAiChatSseTransportObject,
     protocol: &V3OpenAiChatSseProtocolMetadata,
     hook: &mut impl V3OpenAiChatSseSemanticHook,
-    observation: Option<&crate::hub_v1::V3RuntimeStreamObservation>,
+    observation: Option<&dyn crate::SseObservationErrorSink>,
 ) -> Result<(), V3OpenAiChatSseTreeError> {
     let input = V3OpenAiChatSseHookInput {
         transport,
@@ -675,7 +675,7 @@ pub fn classify_v3_openai_chat_sse_chunk(
         .filter(|value| !value.is_null())
         .map(parse_chat_usage)
         .transpose()?;
-    let extensions = object_extensions(
+    let extensions = collect_extensions_from_map(
         object,
         &[
             "object",
@@ -804,8 +804,8 @@ fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChat
                         .get("index")
                         .and_then(Value::as_u64)
                         .unwrap_or(0) as usize,
-                    call_id: string_field(call_object, "id"),
-                    name: function.and_then(|value| string_field(value, "name")),
+                    call_id: json_str(call_object, "id"),
+                    name: function.and_then(|value| json_str(value, "name")),
                     arguments: function.and_then(|value| argument_text_field(value, "arguments")),
                     extensions: tool_call_extensions(call_object, &["index", "id", "function"]),
                 })
@@ -837,8 +837,8 @@ fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChat
         V3OpenAiChatSseDelta::ToolCall(_) | V3OpenAiChatSseDelta::ToolCalls(_) => &["tool_calls"],
         V3OpenAiChatSseDelta::Empty => &[],
     };
-    let delta_extensions = object_extensions(delta_object, consumed);
-    let extensions = object_extensions(object, &["index", "delta", "finish_reason"]);
+    let delta_extensions = collect_extensions_from_map(delta_object, consumed);
+    let extensions = collect_extensions_from_map(object, &["index", "delta", "finish_reason"]);
     let finish_reason = match object.get("finish_reason") {
         None | Some(Value::Null) => None,
         Some(Value::String(reason)) => Some(reason.clone()),
@@ -853,16 +853,6 @@ fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChat
     })
 }
 
-fn object_extensions(
-    object: &serde_json::Map<String, Value>,
-    known: &[&str],
-) -> Vec<V3OpenAiChatSseExtension> {
-    collect_extensions_from_map(object, known)
-}
-
-/// Store the first observation of a chunk extension. Chat providers emit
-/// repeatable extension keys only when they intend to overwrite an earlier
-/// value, and materialization must stay deterministic on the observed order.
 fn accumulate_extension(
     target: &mut BTreeMap<String, Value>,
     extension: &V3OpenAiChatSseExtension,
@@ -923,10 +913,6 @@ fn merge_logprobs_value(existing: &mut Value, incoming: &Value) {
     }
 }
 
-fn string_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<String> {
-    json_str(object, field)
-}
-
 fn argument_text_field(object: &serde_json::Map<String, Value>, field: &str) -> Option<String> {
     match object.get(field) {
         Some(Value::String(value)) => Some(value.clone()),
@@ -939,7 +925,7 @@ fn tool_call_extensions(
     object: &serde_json::Map<String, Value>,
     known: &[&str],
 ) -> Vec<V3OpenAiChatSseExtension> {
-    let mut extensions = object_extensions(object, known);
+    let mut extensions = collect_extensions_from_map(object, known);
     if object
         .get("function")
         .and_then(|function| function.get("arguments"))
@@ -1093,13 +1079,13 @@ impl V3OpenAiChatJsonDocument {
             .transpose()?;
         Ok(Self {
             object: object_type,
-            id: string_field(object, "id"),
+            id: json_str(object, "id"),
             created: object.get("created").and_then(Value::as_u64),
-            model: string_field(object, "model"),
-            system_fingerprint: string_field(object, "system_fingerprint"),
+            model: json_str(object, "model"),
+            system_fingerprint: json_str(object, "system_fingerprint"),
             choices,
             usage,
-            extensions: object_extensions(
+            extensions: collect_extensions_from_map(
                 object,
                 &[
                     "object",
@@ -1262,8 +1248,8 @@ fn parse_v3_openai_chat_json_choice(
     Ok(V3OpenAiChatJsonChoice {
         index,
         message,
-        finish_reason: string_field(object, "finish_reason"),
-        extensions: object_extensions(object, &["index", "message", "finish_reason"]),
+        finish_reason: json_str(object, "finish_reason"),
+        extensions: collect_extensions_from_map(object, &["index", "message", "finish_reason"]),
     })
 }
 
@@ -1297,14 +1283,14 @@ fn parse_v3_openai_chat_json_message(
         .transpose()?
         .unwrap_or_default();
     Ok(V3OpenAiChatJsonMessage {
-        role: string_field(object, "role"),
+        role: json_str(object, "role"),
         content,
         content_present: object.contains_key("content"),
-        refusal: string_field(object, "refusal"),
+        refusal: json_str(object, "refusal"),
         refusal_present: object.contains_key("refusal"),
         tool_calls,
         tool_calls_present: object.contains_key("tool_calls"),
-        extensions: object_extensions(object, &["role", "content", "refusal", "tool_calls"]),
+        extensions: collect_extensions_from_map(object, &["role", "content", "refusal", "tool_calls"]),
     })
 }
 
@@ -1315,12 +1301,12 @@ fn parse_v3_openai_chat_json_content_part(
         .as_object()
         .ok_or(V3OpenAiChatJsonTreeError::ContentPartNotObject)?;
     let part_type =
-        string_field(object, "type").ok_or(V3OpenAiChatJsonTreeError::ContentPartNotObject)?;
+        json_str(object, "type").ok_or(V3OpenAiChatJsonTreeError::ContentPartNotObject)?;
     Ok(V3OpenAiChatJsonContentPart {
         part_type,
-        text: string_field(object, "text"),
-        refusal: string_field(object, "refusal"),
-        extensions: object_extensions(object, &["type", "text", "refusal"]),
+        text: json_str(object, "text"),
+        refusal: json_str(object, "refusal"),
+        extensions: collect_extensions_from_map(object, &["type", "text", "refusal"]),
     })
 }
 
@@ -1335,9 +1321,9 @@ fn parse_v3_openai_chat_json_tool_call(
         .and_then(Value::as_object)
         .ok_or(V3OpenAiChatJsonTreeError::ToolFunctionNotObject)?;
     Ok(V3OpenAiChatJsonToolCall {
-        call_id: string_field(object, "id"),
-        call_type: string_field(object, "type"),
-        function_name: string_field(function, "name"),
+        call_id: json_str(object, "id"),
+        call_type: json_str(object, "type"),
+        function_name: json_str(function, "name"),
         function_arguments: argument_text_field(function, "arguments"),
         extensions: tool_call_extensions(object, &["id", "type", "function"]),
     })

@@ -1,5 +1,5 @@
 //! Complete Responses Direct tool-envelope projection. No routing or error policy.
-use crate::direct_response_hooks::V3DirectResponseHookFailure;
+use crate::tool_markup::V3DirectResponseHookFailure;
 use crate::tool_markup::{
     scan_tool_markup, ParsedToolCall, ToolMarkupDeclarations, ToolMarkupIdentity, ToolMarkupKind,
     ToolMarkupParamKind, ToolMarkupSegment,
@@ -9,18 +9,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Default)]
-pub(crate) struct V3DirectDsmlContext {
+pub struct V3DirectDsmlContext {
     tools: HashMap<String, DsmlToolIdentity>,
     declarations: ToolMarkupDeclarations,
 }
 
 #[derive(Clone, PartialEq)]
-pub(crate) struct DsmlToolIdentity {
+pub struct DsmlToolIdentity {
     namespace: Option<String>,
     leaf: String,
 }
 
-pub(crate) fn declared_parameter_objects(source: &Value) -> Option<&Map<String, Value>> {
+pub fn declared_parameter_objects(source: &Value) -> Option<&Map<String, Value>> {
     source
         .get("parameters")
         .or_else(|| source.pointer("/function/parameters"))
@@ -28,7 +28,7 @@ pub(crate) fn declared_parameter_objects(source: &Value) -> Option<&Map<String, 
         .and_then(Value::as_object)
 }
 
-pub(crate) fn declared_parameter_kinds(source: &Value) -> HashMap<String, ToolMarkupParamKind> {
+pub fn declared_parameter_kinds(source: &Value) -> HashMap<String, ToolMarkupParamKind> {
     declared_parameter_objects(source)
         .map(|properties| {
             properties
@@ -50,7 +50,7 @@ impl V3DirectDsmlContext {
     /// inverse (provider wire name -> client namespace + leaf). The registry
     /// owns nested namespace recursion and every supported discovery channel;
     /// this module never traverses declarations itself.
-    pub(crate) fn from_request_with_aliases(
+    pub fn from_request_with_aliases(
         body: &Value,
         aliases: &provider_compat_core::namespace_identity::NamespaceToolAliases,
     ) -> Self {
@@ -61,7 +61,7 @@ impl V3DirectDsmlContext {
         Self::from_request(body, &inverse)
     }
 
-    pub(crate) fn from_request(body: &Value, inverse: &HashMap<String, (String, String)>) -> Self {
+    pub fn from_request(body: &Value, inverse: &HashMap<String, (String, String)>) -> Self {
         use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
         let mut result = Self::default();
         if body["tool_choice"] == "none" {
@@ -125,7 +125,7 @@ impl V3DirectDsmlContext {
     }
 }
 
-pub(crate) fn fresh_id(prefix: &str) -> String {
+pub fn fresh_id(prefix: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     format!(
         "{prefix}_dsml_{}_{}",
@@ -134,7 +134,7 @@ pub(crate) fn fresh_id(prefix: &str) -> String {
     )
 }
 
-pub(crate) fn dsml_function_call(
+pub fn dsml_function_call(
     identity: &DsmlToolIdentity,
     arguments: String,
     call_id: String,
@@ -146,7 +146,7 @@ pub(crate) fn dsml_function_call(
     call
 }
 
-pub(crate) fn direct_function_call(
+pub fn direct_function_call(
     call: ParsedToolCall<'_>,
     context: &V3DirectDsmlContext,
 ) -> Value {
@@ -161,13 +161,13 @@ pub(crate) fn direct_function_call(
     dsml_function_call(identity, call.arguments, call_id)
 }
 
-pub(crate) struct Replacement {
-    pub(crate) old: usize,
-    pub(crate) start: usize,
-    pub(crate) items: Vec<Value>,
+pub struct Replacement {
+    pub old: usize,
+    pub start: usize,
+    pub items: Vec<Value>,
 }
 
-pub(crate) fn normalize(
+pub fn normalize(
     payload: &mut Value,
     context: &V3DirectDsmlContext,
 ) -> Result<Vec<Replacement>, V3DirectResponseHookFailure> {
@@ -212,7 +212,7 @@ fn rewrite_finish_reason(payload: &mut Value) {
 /// Output indexes whose carrier events carry opaque extensions that the
 /// synthesized replacement events cannot faithfully inherit keep their original
 /// provider text and payload.
-pub(crate) fn normalize_with_protected(
+pub fn normalize_with_protected(
     payload: &mut Value,
     context: &V3DirectDsmlContext,
     protected: &HashSet<usize>,
@@ -301,7 +301,7 @@ pub(crate) fn normalize_with_protected(
     Ok(plans)
 }
 
-pub(crate) fn known_message_item(item: &Value) -> bool {
+pub fn known_message_item(item: &Value) -> bool {
     item["type"] == "message"
         && item["role"] == "assistant"
         && item.get("id").is_none_or(Value::is_string)
@@ -315,7 +315,7 @@ pub(crate) fn known_message_item(item: &Value) -> bool {
         })
 }
 
-pub(crate) fn known_text_part(part: &Value) -> bool {
+pub fn known_text_part(part: &Value) -> bool {
     part["type"] == "output_text"
         && part["text"].is_string()
         && part.as_object().is_some_and(|o| {
@@ -328,13 +328,13 @@ pub(crate) fn known_text_part(part: &Value) -> bool {
         && empty_logprobs(part)
 }
 
-pub(crate) fn empty_logprobs(value: &Value) -> bool {
+pub fn empty_logprobs(value: &Value) -> bool {
     value
         .get("logprobs")
         .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
 }
 
-pub(crate) fn joined_text(output: &[Value]) -> String {
+pub fn joined_text(output: &[Value]) -> String {
     output
         .iter()
         .filter_map(|i| i["content"].as_array())
@@ -343,7 +343,7 @@ pub(crate) fn joined_text(output: &[Value]) -> String {
         .collect()
 }
 
-pub(crate) fn refresh_matching_aggregate(payload: &mut Value, original: &str) {
+pub fn refresh_matching_aggregate(payload: &mut Value, original: &str) {
     if payload.get("output_text").and_then(Value::as_str) == Some(original) {
         if let Some(output) = payload["output"].as_array() {
             payload["output_text"] = joined_text(output).into();
@@ -363,7 +363,7 @@ fn flush_message(original: &Value, content: &mut Vec<Value>, items: &mut Vec<Val
     items.push(item);
 }
 
-pub(crate) fn normalize_v3_direct_dsml_response(
+pub fn normalize_v3_direct_dsml_response(
     payload: &mut Value,
     context: &V3DirectDsmlContext,
 ) -> Result<(), V3DirectResponseHookFailure> {
@@ -373,7 +373,7 @@ pub(crate) fn normalize_v3_direct_dsml_response(
 /// The event-level extension keys the synthesized replacement events keep.
 /// A replaced carrier event that carries any other data field cannot have it
 /// associated with the projected result, so its item keeps provider text.
-pub(crate) const KNOWN_EVENT_FIELDS: &[&str] = &[
+pub const KNOWN_EVENT_FIELDS: &[&str] = &[
     "type",
     "output_index",
     "content_index",

@@ -190,6 +190,66 @@ pub fn apply_target_scheduler_transition(
     TARGET_SCHEDULER_FSM.apply(state, plan)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3CandidateEligibilityVerdict {
+    Eligible,
+    ExcludedAttemptOrKey,
+    ActivePoolUnselectable,
+    AvailabilityInactive,
+    ConcurrencySaturated,
+    HealthBlocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct V3CandidateEligibilityContext {
+    pub attempt_exhausted_or_excluded: bool,
+    pub active_pool_unselectable: bool,
+    pub candidate_admitted: bool,
+    pub in_flight: usize,
+    pub max_in_flight: u32,
+    pub health_available: bool,
+}
+
+type CandidateEligibilityRule = (
+    fn(&V3CandidateEligibilityContext) -> bool,
+    V3CandidateEligibilityVerdict,
+);
+
+// @table:decisions object=TargetCandidate module=virtual-router-target
+const CANDIDATE_ELIGIBILITY_RULES: &[CandidateEligibilityRule] = &[
+    (
+        |ctx| ctx.attempt_exhausted_or_excluded,
+        V3CandidateEligibilityVerdict::ExcludedAttemptOrKey,
+    ),
+    (
+        |ctx| ctx.active_pool_unselectable,
+        V3CandidateEligibilityVerdict::ActivePoolUnselectable,
+    ),
+    (
+        |ctx| !ctx.candidate_admitted,
+        V3CandidateEligibilityVerdict::AvailabilityInactive,
+    ),
+    (
+        |ctx| ctx.max_in_flight > 0 && ctx.in_flight >= ctx.max_in_flight as usize,
+        V3CandidateEligibilityVerdict::ConcurrencySaturated,
+    ),
+    (
+        |ctx| !ctx.health_available,
+        V3CandidateEligibilityVerdict::HealthBlocked,
+    ),
+];
+
+pub fn resolve_candidate_eligibility(
+    ctx: &V3CandidateEligibilityContext,
+) -> V3CandidateEligibilityVerdict {
+    for (predicate, verdict) in CANDIDATE_ELIGIBILITY_RULES {
+        if predicate(ctx) {
+            return *verdict;
+        }
+    }
+    V3CandidateEligibilityVerdict::Eligible
+}
+
 pub fn resolve_bucket_selection_action(
     state: V3TargetSchedulerState,
     ctx: &V3TargetSchedulerOpContext,
@@ -261,6 +321,36 @@ mod tests {
             V3TargetSchedulerTransitionPlan::SelectCandidate {
                 strategy: V3TargetSelectionStrategy::DeterministicWeightedSample
             }
+        );
+    }
+
+    #[test]
+    fn candidate_eligibility_table_switches_on_concurrency_saturation_before_health() {
+        let base = V3CandidateEligibilityContext {
+            attempt_exhausted_or_excluded: false,
+            active_pool_unselectable: false,
+            candidate_admitted: true,
+            in_flight: 2,
+            max_in_flight: 3,
+            health_available: true,
+        };
+        assert_eq!(
+            resolve_candidate_eligibility(&base),
+            V3CandidateEligibilityVerdict::Eligible
+        );
+        assert_eq!(
+            resolve_candidate_eligibility(&V3CandidateEligibilityContext {
+                in_flight: 3,
+                ..base
+            }),
+            V3CandidateEligibilityVerdict::ConcurrencySaturated
+        );
+        assert_eq!(
+            resolve_candidate_eligibility(&V3CandidateEligibilityContext {
+                in_flight: 4,
+                ..base
+            }),
+            V3CandidateEligibilityVerdict::ConcurrencySaturated
         );
     }
 }

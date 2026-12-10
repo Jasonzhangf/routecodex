@@ -413,8 +413,151 @@ pub(crate) fn admit_dispatched_attempt(
     Ok(admitted)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
+    attempt_budget: &crate::nodes::V3AttemptBudget,
+    request_body: serde_json::Value,
+    manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+    source: &crate::operation_runner::plan_execution::V3PlanExecutionTargetSource,
+    scope: &V3ProviderFailureSessionScope,
+    health: &V3ProviderFailureRuntimeHealth,
+    active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    failed_candidates: &mut V3UnifiedAttemptSkeleton<D>,
+    now_ms: u64,
+    deterministic_sample: u64,
+    allow_exhaustion_rescue_probe: bool,
+    preferred: Option<V3Target10ConcreteProviderSelected>,
+    active_episode: Option<&routecodex_v3_target::V3ActiveKeyEpisode>,
+    mode_policy: crate::operation_runner::plan_execution::V3PlanExecutionModePolicy,
+    offline: bool,
+) -> Result<
+    (
+        serde_json::Value,
+        crate::operation_runner::plan_execution::V3PlanExecutionCompleted,
+    ),
+    crate::operation_runner::plan_execution::V3PlanExecutionStop,
+> {
+    let preferred_selection = preferred.map(|s| {
+        crate::operation_runner::plan_execution::V3PreferredSelection::pending(s, active_episode)
+    });
+    let (planned_request, plan) =
+        crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
+            attempt_budget.residence_deadline(),
+            crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
+                attempt_budget.clone(),
+                request_body,
+                manifest,
+                source.clone(),
+                scope,
+                health,
+                active_keys,
+                failed_candidates,
+                &failed_candidates.busy_candidates,
+                now_ms,
+                deterministic_sample,
+                allow_exhaustion_rescue_probe,
+                preferred_selection,
+                mode_policy,
+                offline,
+            ),
+        )
+        .await?;
+    failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates.clone());
+    Ok((planned_request, plan))
+}
+
 // Existing typed Error/Target APIs borrow the canonical failure map directly.
 // No second map or policy translation is introduced at that boundary.
+
+pub(crate) enum V3SettledTransportError {
+    HttpStatus {
+        response: routecodex_v3_provider_responses::V3ProviderHttpFailure,
+        evidence: std::sync::Arc<crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence>,
+    },
+    Other {
+        error: routecodex_v3_provider_responses::V3ProviderError,
+        evidence: Option<std::sync::Arc<crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence>>,
+    },
+}
+
+impl V3SettledTransportError {
+    pub(crate) fn into_provider_error_and_evidence(
+        self,
+    ) -> (
+        routecodex_v3_provider_responses::V3ProviderError,
+        Option<std::sync::Arc<crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence>>,
+    ) {
+        match self {
+            Self::HttpStatus { response, evidence } => (
+                routecodex_v3_provider_responses::V3ProviderError::HttpStatus {
+                    response: Box::new(response),
+                },
+                Some(evidence),
+            ),
+            Self::Other { error, evidence } => (error, evidence),
+        }
+    }
+}
+
+pub(crate) fn settle_transport_result_witness(
+    transport_result: Result<
+        routecodex_v3_provider_responses::V3ProviderResp14Raw,
+        routecodex_v3_provider_responses::V3ProviderError,
+    >,
+    attempt: usize,
+    provider_request_snapshot: serde_json::Value,
+    last_external_http: &mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
+    runtime_timing: &crate::runtime_timing::V3RuntimeTimingState,
+    request_id: &str,
+    ok_timing_stage: Option<&str>,
+    err_timing_stage: Option<&str>,
+) -> Result<routecodex_v3_provider_responses::V3ProviderResp14Raw, V3SettledTransportError> {
+    match transport_result {
+        Ok(raw) => {
+            *last_external_http = Some(crate::hub_v1::external_http_witness_head(&raw));
+            if let Some(stage) = ok_timing_stage {
+                runtime_timing.finish_external_nonfatal(request_id, stage);
+            }
+            Ok(raw)
+        }
+        Err(routecodex_v3_provider_responses::V3ProviderError::HttpStatus { response }) => {
+            *last_external_http = Some(crate::hub_v1::relay_runtime_shared::external_http_witness(
+                &response,
+            ));
+            let evidence =
+                crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_response(
+                    attempt,
+                    Some(provider_request_snapshot),
+                    response.status,
+                    &response.headers,
+                    &response.body,
+                    response.body_read_failure.as_deref(),
+                );
+            if let Some(stage) = err_timing_stage {
+                runtime_timing.finish_external_nonfatal(request_id, stage);
+            }
+            Err(V3SettledTransportError::HttpStatus {
+                response: *response,
+                evidence,
+            })
+        }
+        Err(error) => {
+            if let Some(witness) = crate::hub_v1::external_http_witness_from_provider_error(&error) {
+                *last_external_http = Some(witness);
+            }
+            let evidence =
+                crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_error(
+                    attempt,
+                    Some(provider_request_snapshot),
+                    &error,
+                );
+            if let Some(stage) = err_timing_stage {
+                runtime_timing.finish_external_nonfatal(request_id, stage);
+            }
+            Err(V3SettledTransportError::Other { error, evidence })
+        }
+    }
+}
 impl<D: V3WireDialect> Deref for V3UnifiedAttemptSkeleton<D> {
     type Target = BTreeMap<String, u8>;
     fn deref(&self) -> &Self::Target {

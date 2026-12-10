@@ -11007,7 +11007,7 @@ async fn responses_provider_concurrency_is_not_admission_gated() {
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
     let (first_url, mut first_captures, first_release, first_shutdown) =
         start_controlled_held_upstream().await;
-    let (second_url, mut second_captures, _second_release, second_shutdown) =
+    let (second_url, mut second_captures, second_release, second_shutdown) =
         start_controlled_held_upstream().await;
     std::env::set_var("V3_P6_TEST_KEY", "secret-concurrency-switch");
     let handle = spawn_v3_server_aggregate(concurrency_switch_manifest(&first_url, &second_url))
@@ -11020,20 +11020,20 @@ async fn responses_provider_concurrency_is_not_admission_gated() {
         .unwrap()
         .unwrap();
     let second = spawn_concurrency_client(&endpoint, "concurrency-second");
-    timeout(Duration::from_millis(500), first_captures.recv())
+    timeout(Duration::from_millis(500), second_captures.recv())
         .await
-        .expect("a held provider must still receive the independent second request immediately")
+        .expect("when the first provider is at max_in_flight=1, the second request must immediately route to the second provider")
         .unwrap();
     assert!(
         !first.is_finished(),
         "the first provider must still be held"
     );
     assert!(
-        second_captures.try_recv().is_err(),
-        "the healthy lower-priority provider must receive no request while the first provider is available"
+        first_captures.try_recv().is_err(),
+        "the first provider must not receive a second request while in_flight == max_in_flight"
     );
     first_release.add_permits(1);
-    first_release.add_permits(1);
+    second_release.add_permits(1);
     for task in [first, second] {
         let (status, body) = timeout(Duration::from_secs(2), task)
             .await
@@ -11043,7 +11043,19 @@ async fn responses_provider_concurrency_is_not_admission_gated() {
         assert!(body.contains("response.completed"), "{body}");
         assert_responses_sse_delivered_business_text(&body, "held response released");
     }
-    assert!(second_captures.try_recv().is_err());
+    let third = spawn_concurrency_client(&endpoint, "concurrency-third");
+    timeout(Duration::from_secs(2), first_captures.recv())
+        .await
+        .expect("once the first provider releases its in-flight slot, the next request must route back to it")
+        .unwrap();
+    first_release.add_permits(1);
+    let (status, body) = timeout(Duration::from_secs(2), third)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("response.completed"), "{body}");
+    assert_responses_sse_delivered_business_text(&body, "held response released");
     handle.shutdown().await;
     first_shutdown.send(()).unwrap();
     second_shutdown.send(()).unwrap();

@@ -453,7 +453,7 @@ fn responses_reducer_keeps_container_item_and_terminal_layers_typed() {
     ));
     assert_eq!(
         reducer.phase.terminal_kind(),
-        Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
+        Some(crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed)
     );
     assert_eq!(reducer.sequence_number, Some(9));
     assert_eq!(

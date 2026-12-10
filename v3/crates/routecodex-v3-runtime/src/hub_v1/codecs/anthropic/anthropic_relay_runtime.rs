@@ -102,23 +102,16 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
     .await
 }
 
-pub async fn execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(
+async fn execute_v3_anthropic_relay_dry_run_inner(
     manifest: &V3Config05ManifestPublished,
     input: V3AnthropicRelayRuntimeInput,
     client_headers: Vec<V3AnthropicRelayClientHeader>,
+    response_payload: Value,
+    fixture_id: Option<String>,
 ) -> crate::V3FoundationRuntimeOutput {
     let captured_provider_request = Arc::new(Mutex::new(None));
     let transport = V3ProviderRequestDryRunNoNetworkTransport::new(
-        json!({
-            "id": format!("dry_run_{}", input.request_id),
-            "object": "response",
-            "status": "completed",
-            "output_text": "routecodex provider-request dry-run stopped before provider send",
-            "output": [{
-                "type": "output_text",
-                "text": "routecodex provider-request dry-run stopped before provider send"
-            }]
-        }),
+        response_payload,
         Arc::clone(&captured_provider_request),
     );
     // dry-run 只做一次主线执行：续杯会再发一次请求，超出该入口的声明范围。
@@ -144,47 +137,72 @@ pub async fn execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(
             .node_trace
             .insert(index + 1, "V3DryRunNoNetworkTerminalEffect");
     }
+    let is_response_dry_run = fixture_id.is_some();
+    if is_response_dry_run {
+        output.node_trace.push("V3DryRunResponseReplayCaptured");
+    }
     output.node_trace.push("V3Server16HttpFrame");
     let provider_request = captured_provider_request
         .lock()
         .ok()
         .and_then(|captured| captured.clone())
         .unwrap_or(Value::Null);
-    let dry_run_status = if provider_request.is_null() {
+    let client_response = output.client_response.clone();
+    let status = if !is_response_dry_run && provider_request.is_null() {
         output.status
-    } else {
+    } else if !is_response_dry_run {
         200
+    } else {
+        output.status
     };
+    let debug_node = if is_response_dry_run {
+        "V3DryRunResponseReplayCaptured"
+    } else {
+        "V3DryRunNoNetworkTerminalEffect"
+    };
+    let mut evidence = json!({
+        "stoppedBeforeProviderSend": true,
+        "providerNetworkSend": false,
+        "stoppedBeforeNetworkSend": true,
+        "providerRequestCaptured": !provider_request.is_null()
+    });
+    if is_response_dry_run {
+        evidence["providerResponseConsumed"] = json!(true);
+    }
+    let mut dry_run_meta = json!({
+        "server_id": "anthropic_relay",
+        "method": "POST",
+        "path": "/v1/messages",
+        "terminal_effect": "no_network_send",
+        "provider_pipeline_executed": true,
+        "provider_network_send": false,
+        "stopped_before_network_send": true,
+        "stopped_before_provider_send": true,
+        "provider_request": provider_request,
+        "node_ids": output.node_trace,
+        "snapshots": [],
+        "response_payload": client_response
+    });
+    if let Some(fid) = fixture_id {
+        dry_run_meta["fixture_id"] = json!(fid);
+    } else {
+        dry_run_meta["probe_id"] = json!("anthropic_relay_provider_request");
+    }
+    let mut body = json!({
+        "object": "routecodex.pipeline_dry_run",
+        "kind": if is_response_dry_run { "provider_response" } else { "provider_request" },
+        "dryRun": true,
+        "evidence": evidence,
+        "providerRequest": provider_request,
+        "dry_run": dry_run_meta
+    });
+    if is_response_dry_run {
+        body["clientResponse"] = client_response;
+    }
     crate::V3FoundationRuntimeOutput {
-        status: dry_run_status,
-        body: json!({
-            "object": "routecodex.pipeline_dry_run",
-            "kind": "provider_request",
-            "dryRun": true,
-            "evidence": {
-                "stoppedBeforeProviderSend": true,
-                "providerNetworkSend": false,
-                "stoppedBeforeNetworkSend": true,
-                "providerRequestCaptured": !provider_request.is_null()
-            },
-            "providerRequest": provider_request,
-            "dry_run": {
-                "probe_id": "anthropic_relay_provider_request",
-                "server_id": "anthropic_relay",
-                "method": "POST",
-                "path": "/v1/messages",
-                "terminal_effect": "no_network_send",
-                "provider_pipeline_executed": true,
-                "provider_network_send": false,
-                "stopped_before_network_send": true,
-                "stopped_before_provider_send": true,
-                "provider_request": provider_request,
-                "node_ids": output.node_trace,
-                "snapshots": [],
-                "response_payload": output.client_response
-            }
-        }),
-        debug_node: "V3DryRunNoNetworkTerminalEffect",
+        status,
+        body,
+        debug_node,
         error_node: output
             .error_chain
             .as_ref()
@@ -197,90 +215,38 @@ pub async fn execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(
     }
 }
 
+pub async fn execute_v3_anthropic_relay_dry_run_runtime_with_client_headers(
+    manifest: &V3Config05ManifestPublished,
+    input: V3AnthropicRelayRuntimeInput,
+    client_headers: Vec<V3AnthropicRelayClientHeader>,
+) -> crate::V3FoundationRuntimeOutput {
+    let payload = json!({
+        "id": format!("dry_run_{}", input.request_id),
+        "object": "response",
+        "status": "completed",
+        "output_text": "routecodex provider-request dry-run stopped before provider send",
+        "output": [{
+            "type": "output_text",
+            "text": "routecodex provider-request dry-run stopped before provider send"
+        }]
+    });
+    execute_v3_anthropic_relay_dry_run_inner(manifest, input, client_headers, payload, None).await
+}
+
 pub async fn execute_v3_anthropic_relay_response_dry_run_runtime(
     manifest: &V3Config05ManifestPublished,
     fixture_id: String,
     input: V3AnthropicRelayRuntimeInput,
     response_payload: Value,
 ) -> crate::V3FoundationRuntimeOutput {
-    let captured_provider_request = Arc::new(Mutex::new(None));
-    let transport = V3ProviderRequestDryRunNoNetworkTransport::new(
-        response_payload,
-        Arc::clone(&captured_provider_request),
-    );
-    // dry-run 只做一次主线执行：续杯会再发一次请求，超出该入口的声明范围。
-    let mut output = match execute_v3_anthropic_relay_single_attempt(
+    execute_v3_anthropic_relay_dry_run_inner(
         manifest,
         input,
-        &transport,
         Vec::new(),
-        V3ProviderFailureRuntimeHealth::from_manifest(manifest),
-        false,
+        response_payload,
+        Some(fixture_id),
     )
     .await
-    {
-        Ok(output) => output,
-        Err(error) => project_v3_anthropic_relay_runtime_failure(error),
-    };
-    if let Some(index) = output
-        .node_trace
-        .iter()
-        .position(|node| *node == "V3ProviderReqOutbound09TransportRequest")
-    {
-        output
-            .node_trace
-            .insert(index + 1, "V3DryRunNoNetworkTerminalEffect");
-    }
-    output.node_trace.push("V3DryRunResponseReplayCaptured");
-    output.node_trace.push("V3Server16HttpFrame");
-    let provider_request = captured_provider_request
-        .lock()
-        .ok()
-        .and_then(|captured| captured.clone())
-        .unwrap_or(Value::Null);
-    let client_response = output.client_response.clone();
-    crate::V3FoundationRuntimeOutput {
-        status: output.status,
-        body: json!({
-            "object": "routecodex.pipeline_dry_run",
-            "kind": "provider_response",
-            "dryRun": true,
-            "evidence": {
-                "stoppedBeforeProviderSend": true,
-                "providerNetworkSend": false,
-                "stoppedBeforeNetworkSend": true,
-                "providerRequestCaptured": !provider_request.is_null(),
-                "providerResponseConsumed": true
-            },
-            "providerRequest": provider_request,
-            "clientResponse": client_response,
-            "dry_run": {
-                "fixture_id": fixture_id,
-                "server_id": "anthropic_relay",
-                "method": "POST",
-                "path": "/v1/messages",
-                "terminal_effect": "no_network_send",
-                "provider_pipeline_executed": true,
-                "provider_network_send": false,
-                "stopped_before_network_send": true,
-                "stopped_before_provider_send": true,
-                "provider_request": provider_request,
-                "node_ids": output.node_trace,
-                "snapshots": [],
-                "response_payload": client_response
-            }
-        }),
-        debug_node: "V3DryRunResponseReplayCaptured",
-        error_node: output
-            .error_chain
-            .as_ref()
-            .map_or("none", |_| "V3Error06ClientProjected"),
-        error_chain: output.error_chain.unwrap_or_default(),
-        node_trace: output.node_trace,
-        stopped_before_provider_send: true,
-        diagnostic_source: output.diagnostic_source,
-        diagnostic_cause: output.diagnostic_cause,
-    }
 }
 
 pub async fn execute_v3_anthropic_relay_runtime<T: ResponsesTransport>(
@@ -357,24 +323,13 @@ fn map_anthropic_relay_core_error(error: V3RelayCoreError) -> V3AnthropicRelayRu
         V3RelayCoreError::StaticRegistry(message) => {
             V3AnthropicRelayRuntimeError::StaticRegistry(message)
         }
-        V3RelayCoreError::EndpointPath(message)
-        | V3RelayCoreError::Target(message)
-        | V3RelayCoreError::ClientInboundCanonical(message)
-        | V3RelayCoreError::ProviderWireEncoding(message)
-        | V3RelayCoreError::ProviderHealth(message)
-        | V3RelayCoreError::ExecutionControl(message)
-        | V3RelayCoreError::ProviderResponseEventCodec(message) => {
-            V3AnthropicRelayRuntimeError::Target(message)
-        }
-        V3RelayCoreError::Request(error) => {
-            V3AnthropicRelayRuntimeError::Target(error.to_string())
-        }
         V3RelayCoreError::ResponseGovernance(error) => {
             V3AnthropicRelayRuntimeError::Response(error)
         }
         V3RelayCoreError::ExecutionControlResponse(message) => {
             V3AnthropicRelayRuntimeError::ExecutionControlResponse(message)
         }
+        other => V3AnthropicRelayRuntimeError::Target(other.into_target_message()),
     }
 }
 
@@ -611,17 +566,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 }
             }
         })
-    }
-
-    fn build_sse_outcome(
-        _: &V3ProviderFailureRuntimeHealth,
-        _: &V3ProviderFailureSessionScope,
-        _: String,
-        _: String,
-        _: String,
-        _: String,
-        _: bool,
-    ) {
     }
 
     fn assemble_json_output(
