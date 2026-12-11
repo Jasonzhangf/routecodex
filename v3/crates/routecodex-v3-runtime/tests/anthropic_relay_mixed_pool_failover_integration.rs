@@ -307,7 +307,7 @@ async fn anthropic_relay_mixed_openai_chat_pool_is_served_without_abort() {
 }
 
 #[tokio::test]
-async fn anthropic_relay_provider_concurrency_full_does_not_exclude_declared_candidate() {
+async fn anthropic_relay_provider_concurrency_full_switches_to_declared_successor() {
     let server_id = "mixed_pool_concurrency_failover";
     let mut manifest = manifest(
         server_id,
@@ -327,18 +327,48 @@ async fn anthropic_relay_provider_concurrency_full_does_not_exclude_declared_can
     assert_eq!(tracker.in_flight("kdns:concurrency-test"), 1);
     let transport = JsonChatCompletionTransport::new();
 
+    // A saturated candidate is skipped for this request and remains eligible
+    // for a later request after the existing in-flight operation is released.
     let output = execute_v3_anthropic_relay_runtime(
         &manifest,
         mixed_pool_input(server_id, "req-anthropic-mixed-pool", false),
         &transport,
     )
-    .await;
+    .await
+    .expect("a saturated candidate must not abort the request; the successor serves it");
+
+    assert_eq!(tracker.in_flight("kdns:concurrency-test"), 1);
+    assert_eq!(output.status, 200, "{output:?}");
+    // `in_flight < max_in_flight` is a non-blocking candidate-eligibility rule:
+    // the saturated kdns identity is skipped immediately and the declared
+    // lower-priority successor serves the request without waiting.
+    assert_eq!(
+        transport.provider_ids(),
+        vec!["idle"],
+        "the saturated candidate must receive nothing and the declared successor must serve the request"
+    );
+    assert_eq!(
+        transport.url().as_deref(),
+        Some("http://controlled.invalid/idle/chat/completions")
+    );
+    assert_eq!(
+        output.client_response["content"][0]["text"],
+        json!("RCC_V3_MIXED_POOL_OK")
+    );
+    assert_eq!(output.client_response["stop_reason"], json!("end_turn"));
+
     drop(held);
     assert_eq!(tracker.in_flight("kdns:concurrency-test"), 0);
-    let output = output.expect("request admission must ignore provider capacity");
+    let output = execute_v3_anthropic_relay_runtime(
+        &manifest,
+        mixed_pool_input(server_id, "req-anthropic-mixed-pool-after-release", false),
+        &transport,
+    )
+    .await
+    .expect("a new request must select the preferred candidate after its capacity is released");
 
     assert_eq!(output.status, 200, "{output:?}");
-    assert_eq!(transport.provider_ids(), vec!["kdns"]);
+    assert_eq!(transport.provider_ids(), vec!["idle", "kdns"]);
     assert_eq!(
         transport.url().as_deref(),
         Some("http://controlled.invalid/kdns/chat/completions")
