@@ -203,6 +203,70 @@ pub fn strip_memory_envelope_from_responses_payload(
     }
 }
 
+/// Terminal evidence diagram:
+///
+/// ```text
+/// unobserved -- valid response.completed/response.done without an active tool --> accepted
+/// unobserved -- invalid response.completed/response.done --------------------> rejected
+/// unobserved -- response.incomplete|failed|cancelled|canceled ---------------> revoked
+/// accepted/rejected -- response.incomplete|failed|cancelled|canceled ----------> revoked
+/// accepted/rejected -- duplicate response.completed/response.done ------------> unchanged
+/// revoked -- duplicate revoke ------------------------------------------------> revoked
+/// any state -- unrelated/delta/output_text.done -------------------------------> unchanged
+/// ```
+///
+/// This table is the sole event-name mapping. The accumulator's existing
+/// `completed_event_seen` guard supplies the first-terminal transition and
+/// prevents a later completion from restoring authorization after rejection,
+/// revocation, or a revoked completion. Revocation from the accepted state keeps
+/// the already-observed first completion text but closes authorization, so
+/// `finalize` captures nothing and strips nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TerminalEventAction {
+    Complete,
+    Revoke,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TerminalEventRule {
+    event_type: &'static str,
+    action: TerminalEventAction,
+}
+
+const TERMINAL_EVENT_RULES: &[TerminalEventRule] = &[
+    TerminalEventRule {
+        event_type: "response.completed",
+        action: TerminalEventAction::Complete,
+    },
+    TerminalEventRule {
+        event_type: "response.done",
+        action: TerminalEventAction::Complete,
+    },
+    TerminalEventRule {
+        event_type: "response.incomplete",
+        action: TerminalEventAction::Revoke,
+    },
+    TerminalEventRule {
+        event_type: "response.failed",
+        action: TerminalEventAction::Revoke,
+    },
+    TerminalEventRule {
+        event_type: "response.cancelled",
+        action: TerminalEventAction::Revoke,
+    },
+    TerminalEventRule {
+        event_type: "response.canceled",
+        action: TerminalEventAction::Revoke,
+    },
+];
+
+fn terminal_event_action(event_type: Option<&str>) -> Option<TerminalEventAction> {
+    TERMINAL_EVENT_RULES
+        .iter()
+        .find(|rule| Some(rule.event_type) == event_type)
+        .map(|rule| rule.action)
+}
+
 #[derive(Debug, Default)]
 pub struct ResponsesSseAccumulator {
     delta_text: BTreeMap<(usize, usize), String>,
@@ -246,27 +310,33 @@ impl ResponsesSseAccumulator {
                         .insert(output_text_key(event), text.to_owned());
                 }
             }
-            Some("response.completed" | "response.done") => {
-                if self.completed_event_seen {
-                    return Ok(());
+            Some(_) => {
+                let action = terminal_event_action(event_type);
+                match action {
+                    Some(TerminalEventAction::Complete) => {
+                        if self.completed_event_seen {
+                            return Ok(());
+                        }
+                        self.completed_event_seen = true;
+                        if terminal_completed_event(event) && !event_has_active_tool_output(event) {
+                            self.completed_texts = completed_event_text_parts(event);
+                            self.terminal = Some(MemoryTerminalKind::ResponsesCompletedEvent);
+                        } else {
+                            self.completed_texts.clear();
+                            self.terminal = None;
+                        }
+                    }
+                    Some(TerminalEventAction::Revoke) => {
+                        // Revocation is unconditional: it may follow an accepted
+                        // completion (dropping authorization while keeping the
+                        // first completion text) or arrive from an unobserved
+                        // state. Either way the terminal stays closed and a later
+                        // completion must not restore it.
+                        self.completed_event_seen = true;
+                        self.terminal = None;
+                    }
+                    None => {}
                 }
-                self.completed_event_seen = true;
-                if terminal_completed_event(event) && !event_has_active_tool_output(event) {
-                    self.completed_texts = completed_event_text_parts(event);
-                    self.terminal = Some(MemoryTerminalKind::ResponsesCompletedEvent);
-                } else {
-                    self.completed_texts.clear();
-                    self.terminal = None;
-                }
-            }
-            Some(
-                "response.incomplete"
-                | "response.failed"
-                | "response.cancelled"
-                | "response.canceled",
-            ) => {
-                self.completed_event_seen = true;
-                self.terminal = None;
             }
             _ => {}
         }
@@ -431,4 +501,223 @@ fn response_has_active_tool_output(response: &Value) -> bool {
 
 fn event_has_active_tool_output(event: &Value) -> bool {
     response_has_active_tool_output(event.get("response").unwrap_or(&Value::Null))
+}
+
+#[cfg(test)]
+mod terminal_table_tests {
+    use super::*;
+
+    const ENVELOPE: &str = "{\"memory\":{\"entries\":[{\"schema\":\"routecodex.memory.raw-entry.v1\",\"category\":\"knowledge\",\"title\":\"Terminal table\",\"content\":\"Body\",\"tags\":[]}]}}";
+
+    // Distinct bodies so coordinate/content assertions cannot pass by accident.
+    const DELTA_BODY: &str = "Delta answer";
+    const FIRST_BODY: &str = "First answer";
+    const DUPLICATE_BODY: &str = "Duplicate answer";
+    const LATER_BODY: &str = "Later completed answer";
+    const LATER_DONE_BODY: &str = "Later done answer";
+
+    fn with_envelope(prefix: &str) -> String {
+        format!("{prefix}. {ENVELOPE}")
+    }
+
+    /// Single completion-event constructor: takes the wire event type and the
+    /// output_text body, so each alias is a distinct literal case.
+    fn completion_event(event_type: &str, body: &str) -> Value {
+        serde_json::json!({
+            "type": event_type,
+            "response": {
+                "status": "completed",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": body}]}]
+            }
+        })
+    }
+
+    fn revoke_event(event_type: &str) -> Value {
+        serde_json::json!({"type": event_type, "status": event_type.trim_start_matches("response.")})
+    }
+
+    fn feed_delta(accumulator: &mut ResponsesSseAccumulator, body: &str) {
+        accumulator
+            .feed_event(&serde_json::json!({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": body
+            }))
+            .unwrap();
+    }
+
+    fn captured_body(report: &MemoryCaptureReport) -> String {
+        report.captured[0].entry.content.clone()
+    }
+
+    #[test]
+    fn each_completion_alias_and_each_late_revoke_close_authorization() {
+        let first_payload = with_envelope(FIRST_BODY);
+        let expected = vec![(0usize, 0usize, first_payload.clone())];
+
+        // Each completion alias is a first valid completion in its own
+        // independent accumulator: accepted, canonical coordinates and body
+        // intact, exactly one memory entry captured from the completion text.
+        for event_type in ["response.completed", "response.done"] {
+            let mut accepted = ResponsesSseAccumulator::new();
+            feed_delta(&mut accepted, DELTA_BODY);
+            accepted
+                .feed_event(&completion_event(event_type, &first_payload))
+                .unwrap();
+            assert_eq!(
+                accepted.terminal_kind(),
+                Some(MemoryTerminalKind::ResponsesCompletedEvent),
+                "{event_type} as first valid completion must authorize capture"
+            );
+            assert_eq!(accepted.canonical_output_texts(), expected);
+            let report = accepted.finalize("host", "sample/accepted");
+            assert_eq!(report.captured.len(), 1);
+            assert_eq!(captured_body(&report), "Body");
+
+            // Each late-revoke event closes authorization on the accepted state
+            // while keeping the first completion text, and a later valid
+            // completion (different body) cannot restore it.
+            for revoke_type in [
+                "response.incomplete",
+                "response.failed",
+                "response.cancelled",
+                "response.canceled",
+            ] {
+                let mut revoked = ResponsesSseAccumulator::new();
+                feed_delta(&mut revoked, DELTA_BODY);
+                revoked
+                    .feed_event(&completion_event(event_type, &first_payload))
+                    .unwrap();
+                // A duplicate completion before the revoke cannot replace the
+                // first completion text.
+                revoked
+                    .feed_event(&completion_event(
+                        event_type,
+                        &with_envelope(DUPLICATE_BODY),
+                    ))
+                    .unwrap();
+                assert_eq!(
+                    revoked.canonical_output_texts(),
+                    expected,
+                    "duplicate completion must not rewrite first text"
+                );
+                revoked.feed_event(&revoke_event(revoke_type)).unwrap();
+                assert_eq!(revoked.terminal_kind(), None, "{revoke_type} must revoke");
+                assert_eq!(
+                    revoked.canonical_output_texts(),
+                    expected,
+                    "first completion body must survive revocation"
+                );
+                revoked
+                    .feed_event(&completion_event(
+                        "response.completed",
+                        &with_envelope(LATER_BODY),
+                    ))
+                    .unwrap();
+                assert_eq!(
+                    revoked.terminal_kind(),
+                    None,
+                    "response.completed must not restore authorization after {revoke_type}"
+                );
+                revoked
+                    .feed_event(&completion_event(
+                        "response.done",
+                        &with_envelope(LATER_DONE_BODY),
+                    ))
+                    .unwrap();
+                assert_eq!(
+                    revoked.terminal_kind(),
+                    None,
+                    "response.done must not restore authorization after {revoke_type}"
+                );
+                assert_eq!(
+                    revoked.canonical_output_texts(),
+                    expected,
+                    "later completion must not rewrite canonical text"
+                );
+                let revoked_report = revoked.finalize("host", "sample/late-revoke");
+                assert!(revoked_report.captured.is_empty());
+                assert_eq!(revoked_report.memory_unit_found, false);
+                assert_eq!(
+                    strip_memory_envelope_from_text(&first_payload, &revoked_report),
+                    first_payload
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn non_accepted_first_terminal_cannot_be_restored_by_later_completion() {
+        // Delta carries an envelope on purpose: if an unauthorized terminal
+        // leaked through and canonical fell back to delta, capture would be
+        // non-empty and `captured.is_empty()` would fail.
+        let delta_payload = with_envelope(DELTA_BODY);
+        let valid_payload = with_envelope(FIRST_BODY);
+        let delta_trace = vec![(0usize, 0usize, delta_payload.clone())];
+
+        let first_negative_cases: [(&str, Value); 3] = [
+            (
+                "invalid status completion",
+                serde_json::json!({
+                    "type": "response.completed",
+                    "status": "failed",
+                    "response": {"status": "failed"}
+                }),
+            ),
+            (
+                "active tool completion",
+                serde_json::json!({
+                    "type": "response.completed",
+                    "response": {
+                        "status": "completed",
+                        "output": [{"type": "function_call", "name": "shell", "arguments": "{}"}]
+                    }
+                }),
+            ),
+            ("first negative revoke", revoke_event("response.cancelled")),
+        ];
+
+        for (case, first_terminal) in first_negative_cases {
+            let mut accumulator = ResponsesSseAccumulator::new();
+            feed_delta(&mut accumulator, &delta_payload);
+            accumulator.feed_event(&first_terminal).unwrap();
+            assert_eq!(
+                accumulator.terminal_kind(),
+                None,
+                "{case} must not authorize capture"
+            );
+
+            // Later valid completions on both aliases must not restore it.
+            accumulator
+                .feed_event(&completion_event("response.completed", &valid_payload))
+                .unwrap();
+            assert_eq!(
+                accumulator.terminal_kind(),
+                None,
+                "response.completed must not restore after {case}"
+            );
+            accumulator
+                .feed_event(&completion_event("response.done", &valid_payload))
+                .unwrap();
+            assert_eq!(
+                accumulator.terminal_kind(),
+                None,
+                "response.done must not restore after {case}"
+            );
+            assert_eq!(
+                accumulator.canonical_output_texts(),
+                delta_trace,
+                "later completion must not rewrite canonical text after {case}"
+            );
+
+            let report = accumulator.finalize("host", "sample/not-accepted");
+            assert!(report.captured.is_empty(), "{case} must capture nothing");
+            assert_eq!(report.memory_unit_found, false);
+            assert_eq!(
+                strip_memory_envelope_from_text(&valid_payload, &report),
+                valid_payload
+            );
+        }
+    }
 }
