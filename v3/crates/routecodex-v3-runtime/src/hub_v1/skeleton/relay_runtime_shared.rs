@@ -1085,6 +1085,13 @@ pub fn provider_runtime_failure(
         // 保留下游，健康策略才能把它和 transport hang 区分开。不能降成通用
         // provider_error，否则 relay 会按 transient 同 provider 重试后直接投影给客户端。
         V3ProviderError::MalformedSse { .. } => "provider_response_sse_event_invalid".to_string(),
+        // 截断的 HTTP 200（真实 head 已收到、body 读失败）在 typed 分类中就是
+        // provider_transport_error，必须保留该语义，健康策略才能命中既有的中性
+        // 分类；而已经投递部分业务内容后的未类型化 Transport 仍需按真实失败
+        // 记入健康（openai_chat 反例用例），因此只展开该变体，不泛指整个普通臂。
+        V3ProviderError::ResponseBodyUnreadable { .. } | V3ProviderError::ResponseBody { .. } => {
+            crate::hooks::source_code_for_external_provider_error(&error)
+        }
         _ => "provider_error".to_string(),
     };
     let (terminal_projection, error_operator_fault) =

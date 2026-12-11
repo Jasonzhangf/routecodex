@@ -1036,7 +1036,18 @@ pub(crate) enum V3RelayMaterializedResponseError {
 }
 
 pub(crate) type V3RelayMaterializeSseFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<Value, V3RelayProviderFailure>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    Value,
+                    (
+                        V3RelayProviderFailure,
+                        Option<routecodex_v3_error::V3InternalErrorCode>,
+                    ),
+                >,
+            > + Send
+            + 'a,
+    >,
 >;
 
 pub(crate) type V3RelayBufferedSseFuture<'a> = std::pin::Pin<
@@ -1265,6 +1276,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     fn materialize_sse_stream<'a>(
         _state: &'a Self::RequestState,
         _provider_wire_protocol: V3HubProviderWireProtocol,
+        _provider_status: u16,
         _stream: V3ProviderSseStream,
         _stream_observation: &'a V3RuntimeStreamObservation,
         _attempt_drop_context: crate::projection_drop_log::V3ProjectionDropContext,
@@ -1272,10 +1284,13 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _provider_id: &'a str,
     ) -> V3RelayMaterializeSseFuture<'a> {
         Box::pin(async {
-            Err(provider_request_failure(
-                "V3ProviderRespInbound01Raw",
-                "provider_response_error",
-                "materialized SSE is not enabled for this codec",
+            Err((
+                provider_request_failure(
+                    "V3ProviderRespInbound01Raw",
+                    "provider_response_error",
+                    "materialized SSE is not enabled for this codec",
+                ),
+                None,
             ))
         })
     }
@@ -1906,9 +1921,6 @@ where
         };
         ($selected:expr, $failure:expr, $code:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, $code, false, false, None)
-        };
-        ($selected:expr, $failure:expr, observation: $obs:expr) => {
-            fail_or_continue_relay!($selected, $failure, None, false, false, Some($obs))
         };
         (deadline: $selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, true, false, None)
@@ -2704,6 +2716,7 @@ where
                 let provider_value_result = C::materialize_sse_stream(
                     &request_state,
                     provider_wire_protocol,
+                    provider_status,
                     stream,
                     &stream_observation,
                     attempt_drop_context,
@@ -2718,9 +2731,25 @@ where
                 }
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
-                    Err(mut failure) => {
-                        failure.provider_status = Some(provider_status);
-                        fail_or_continue_relay!(selected, failure, observation: stream_observation);
+                    Err((mut failure, response_processing_code)) => {
+                        // Inherit the real HTTP head as external error status only
+                        // for a registered response-content or typed processing
+                        // failure. An unregistered Transport stall stays statusless.
+                        if response_processing_code.is_some()
+                            || failure.attempt_source.as_ref().is_some_and(
+                                routecodex_v3_error::is_v3_recoverable_response_processing_source,
+                            )
+                        {
+                            failure.provider_status = Some(provider_status);
+                        }
+                        fail_or_continue_relay!(
+                            selected,
+                            failure,
+                            response_processing_code,
+                            false,
+                            false,
+                            Some(stream_observation),
+                        );
                     }
                 };
                 let receipt =

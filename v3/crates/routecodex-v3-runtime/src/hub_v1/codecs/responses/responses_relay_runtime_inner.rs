@@ -388,6 +388,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     fn materialize_sse_stream<'a>(
         state: &'a Self::RequestState,
         provider_wire_protocol: V3HubProviderWireProtocol,
+        provider_status: u16,
         stream: routecodex_v3_provider_responses::V3ProviderSseStream,
         stream_observation: &'a V3RuntimeStreamObservation,
         attempt_drop_context: crate::projection_drop_log::V3ProjectionDropContext,
@@ -408,20 +409,34 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             )
             .await
             .map_err(|error| {
-                let failure =
+                let preserve_http_head = matches!(
+                    error,
+                    V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure { .. }
+                        | V3ResponsesRelayRuntimeError::ProviderJson(_)
+                        | V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(_)
+                        | V3ResponsesRelayRuntimeError::ProviderResponseProjection(_)
+                        | V3ResponsesRelayRuntimeError::ProviderResponseEmpty { .. }
+                );
+                let (mut relay_failure, response_processing_code) =
                     provider_response_stream_relay_failure(error, request_id, provider_id, None)
+                        .map(responses_failure_to_relay_failure)
                         .unwrap_or_else(|err| {
-                            super::responses_relay_failures::provider_runtime_failure(
-                                V3ProviderError::ResponseBody {
-                                    request_id: request_id.to_string(),
-                                    provider_id: provider_id.to_string(),
-                                    reason: err.to_string(),
-                                },
-                                provider_id,
-                                None,
+                            responses_failure_to_relay_failure(
+                                super::responses_relay_failures::provider_runtime_failure(
+                                    V3ProviderError::ResponseBody {
+                                        request_id: request_id.to_string(),
+                                        provider_id: provider_id.to_string(),
+                                        reason: err.to_string(),
+                                    },
+                                    provider_id,
+                                    None,
+                                ),
                             )
                         });
-                responses_failure_to_relay_failure(failure).0
+                if preserve_http_head {
+                    relay_failure.provider_status = Some(provider_status);
+                }
+                (relay_failure, response_processing_code)
             })
         })
     }
