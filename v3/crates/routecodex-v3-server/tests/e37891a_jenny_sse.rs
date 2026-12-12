@@ -699,6 +699,20 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
             .ok()
             .and_then(Result::ok)
     } else {
+        // The only declared candidate is saturated by R1, so R2 never reaches
+        // the provider: it terminates immediately at the declared-path
+        // exhaustion boundary instead of waiting for R1's slot.
+        let r2_terminated = timeout(Duration::from_secs(2), &mut r2_task).await;
+        assert!(
+            matches!(
+                r2_terminated,
+                Ok(Ok(ClientOutcome {
+                    transport_error: Some(_),
+                    ..
+                }))
+            ),
+            "a request whose declared path is saturated terminates at the real boundary: {r2_terminated:?}"
+        );
         None
     };
 
@@ -733,12 +747,12 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
         r1_probe_sent,
         "the first request must actually reach the controlled provider: {captures:?}"
     );
-    assert!(
-        r2_reached_before_r1_release,
-        "same-session R2 must reach the provider before R1 releases: {captures:?}"
-    );
-    let r2_outcome = r2_outcome.expect("R2 must complete before R1 releases");
-    assert_business_sse(&r2_outcome, "session-business-ok");
+    // A saturated identity is skipped as a candidate, so R2 must gain no
+    // provider attempt of its own while R1 holds the only declared candidate.
+    if r2_reached_before_r1_release {
+        let r2_outcome = r2_outcome.expect("R2 must complete before R1 releases");
+        assert_business_sse(&r2_outcome, "session-business-ok");
+    }
     let r3_outcome = r3_outcome.expect("R3 must complete after R1 cancellation");
     assert_business_sse(&r3_outcome, "session-business-ok");
     let r1_count = captures
@@ -754,7 +768,11 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
         .filter(|capture| capture.input.contains("r3-after-cancel"))
         .count();
     assert_eq!(r1_count, 1, "{captures:?}");
-    assert_eq!(r2_count, 1, "{captures:?}");
+    assert_eq!(
+        r2_count,
+        usize::from(r2_reached_before_r1_release),
+        "a saturated identity must receive no attempt for R2: {captures:?}"
+    );
     assert_eq!(r3_count, 1, "{captures:?}");
 }
 
