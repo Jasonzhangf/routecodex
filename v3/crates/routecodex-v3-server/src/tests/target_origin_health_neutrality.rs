@@ -10,12 +10,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::hub_v1_fixture as fixture;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Bind both business listeners inside the process that will serve them and
+/// hold them until the aggregate adopts them. A "pick a free port now, bind
+/// later" helper loses the reservation between the two steps, so a concurrent
+/// test process can take the address first.
+async fn manifest_with_prebound_listeners(
+    home: &std::path::Path,
+    upstream: std::net::SocketAddr,
+) -> (
+    V3Config05ManifestPublished,
+    BTreeMap<String, tokio::net::TcpListener>,
+) {
+    let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_a = listener_a.local_addr().unwrap().port();
+    let port_b = listener_b.local_addr().unwrap().port();
+    let prebound = BTreeMap::from([("a".to_owned(), listener_a), ("b".to_owned(), listener_b)]);
+    (manifest(home, upstream, port_a, port_b), prebound)
 }
 
 fn manifest(
@@ -243,16 +254,24 @@ async fn run_exact_health_child_case(
     let mut assertion_failure = None;
     let mut cleanup_failure_errors = Vec::new();
     for populated in [false, true] {
-        let published = manifest(home, upstream_addr, free_port(), free_port());
+        let (published, prebound) = manifest_with_prebound_listeners(home, upstream_addr).await;
         let interface_id = compiled_provider_interface_id(&published);
         record_exact_health(
             directory,
             "provider_identity",
             format!("provider=test interface={interface_id} key=key model=test"),
         );
-        let handle = spawn_v3_server_aggregate(published)
-            .await
-            .expect("start the exact-health aggregate");
+        let handle = spawn_v3_server_aggregate_with_health_dependencies(
+            published,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prebound),
+        )
+        .await
+        .expect("start the exact-health aggregate");
         let listener_addresses = handle
             .listeners
             .iter()
@@ -1659,10 +1678,18 @@ async fn exact_health_cleanup_failure_preserves_assertion_and_restores_environme
         shutdown_rx,
         Arc::new(AtomicUsize::new(0)),
     ));
-    let handle =
-        spawn_v3_server_aggregate(manifest(&home, upstream_address, free_port(), free_port()))
-            .await
-            .unwrap();
+    let (published, prebound) = manifest_with_prebound_listeners(&home, upstream_address).await;
+    let handle = spawn_v3_server_aggregate_with_health_dependencies(
+        published,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(prebound),
+    )
+    .await
+    .unwrap();
     let addresses = handle
         .listeners
         .iter()

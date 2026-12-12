@@ -857,6 +857,8 @@ pub async fn spawn_v3_server_aggregate_for_managed_startup(
         hooks_sidecar_socket,
         None,
         active_key_startup,
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -872,6 +874,8 @@ pub async fn spawn_v3_server_aggregate_with_health_observation_clock(
         None,
         Some(clock),
         None,
+        #[cfg(test)]
+        None,
     )
     .await
 }
@@ -883,6 +887,10 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     _hooks_sidecar_socket: Option<PathBuf>,
     observation_clock: Option<Arc<dyn routecodex_v3_runtime::V3ProviderHealthObservationClock>>,
     active_key_startup: Option<&V3ActiveKeyControlStartup>,
+    // Test-only ownership seam: a caller that already bound the business
+    // listeners hands them over instead of letting startup bind the declared
+    // addresses again. Production builds have no such input.
+    #[cfg(test)] prebound_listeners: Option<BTreeMap<String, TcpListener>>,
 ) -> Result<V3ServerAggregateHandle, std::io::Error> {
     let mut inherited = active_key_startup
         .map(V3ActiveKeyControlStartup::inherited_owners)
@@ -928,6 +936,11 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
             .map_err(std::io::Error::other)?;
     }
     let admin_config_path_for_router = admin_config_path.clone();
+    // Test-only ownership: a supplied mapping is authoritative. Entry absence or
+    // an address mismatch is an explicit error, never a silent re-bind that
+    // would reopen the port race this seam exists to close.
+    #[cfg(test)]
+    let mut prebound_listeners = prebound_listeners;
     let mut bound = Vec::with_capacity(preflight.listeners.len());
     for server in preflight.listeners {
         let addr = format!("{}:{}", server.bind, server.port)
@@ -939,9 +952,46 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                     .map(|ip| SocketAddr::new(ip, server.port))
             })
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+        #[cfg(test)]
+        let listener = match prebound_listeners
+            .as_mut()
+            .map(|map| map.remove(&server.id))
+        {
+            Some(Some(listener)) => {
+                let bound_addr = listener.local_addr()?;
+                if bound_addr != addr {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "supplied listener for server {} bound {bound_addr}, manifest declares {addr}",
+                            server.id
+                        ),
+                    ));
+                }
+                listener
+            }
+            Some(None) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("no supplied listener for server {}", server.id),
+                ))
+            }
+            None => bind_v3_tcp_listener_retry_eintr(|| TcpListener::bind(addr)).await?,
+        };
+        #[cfg(not(test))]
         let listener = bind_v3_tcp_listener_retry_eintr(|| TcpListener::bind(addr)).await?;
         let bound_addr = listener.local_addr()?;
         bound.push((server, listener, bound_addr));
+    }
+    #[cfg(test)]
+    if let Some(unused) = prebound_listeners.filter(|map| !map.is_empty()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "supplied listeners for unknown servers: {:?}",
+                unused.keys()
+            ),
+        ));
     }
     if let Some(admin) = admin_webui.filter(|admin| admin.enabled) {
         // The admin listener is optional. Its failure must not discard business
