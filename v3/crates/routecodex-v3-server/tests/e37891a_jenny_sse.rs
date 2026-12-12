@@ -14,6 +14,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker;
 use routecodex_v3_server::{spawn_v3_server_aggregate, V3ServerAggregateHandle};
 use serde_json::{json, Value};
 use std::{ffi::OsString, sync::Arc, time::Duration};
@@ -718,6 +719,24 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
 
     r1_task.abort();
     let _ = r1_task.await;
+    // Joining the cancelled client does not acknowledge server-side guard release.
+    // Keep the provider held so only disconnect cancellation can release R1.
+    let tracker = V3InFlightTracker::process_shared();
+    let in_flight_at_abort = tracker.in_flight("session:key");
+    let r1_released = timeout(Duration::from_secs(5), async {
+        while tracker.in_flight("session:key") != 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let in_flight_after_cancel = tracker.in_flight("session:key");
+    eprintln!(
+        "R1 server-side release before R3: at_abort={in_flight_at_abort} after={in_flight_after_cancel}"
+    );
+    assert!(
+        r1_released.is_ok(),
+        "R1 disconnect must release the server-side guard before R3: in_flight={in_flight_after_cancel}"
+    );
     peer.r1_release.add_permits(1);
     peer.r2_release.add_permits(1);
     let r3_outcome = timeout(
