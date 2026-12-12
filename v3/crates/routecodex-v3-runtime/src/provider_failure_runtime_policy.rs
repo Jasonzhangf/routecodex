@@ -709,7 +709,7 @@ pub(crate) fn prepare_selected_dispatch(
     selected: &V3Target10ConcreteProviderSelected,
     expanded: Option<&V3Target09CandidateSetExpanded>,
     keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
-    mut episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+    episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
     control: &crate::execution_control::V3RequestExecutionControl,
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
@@ -766,16 +766,32 @@ pub(crate) fn prepare_selected_dispatch(
         session: &session_reader,
         global: health,
     };
-    let account_allowed = match (&selected.account_rotation, keys) {
-        (Some(_), Some(state)) => {
-            let rotation = state.preview_provider_accounts(
-                std::iter::once(&candidate.provider_id),
-                std::time::Instant::now(),
-            );
-            rotation
-                .get(&candidate.provider_id)
-                .is_none_or(|sel| sel.alias() == candidate.auth_alias)
+    let active_excluded: BTreeSet<_> = attempt_counts
+        .iter()
+        .filter_map(|(id, count)| {
+            (*count >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST)
+                .then_some(id.clone())
+        })
+        .collect();
+    let active_ctx = keys.map(|state| routecodex_v3_target::V3ActiveKeySelectionContext {
+        listener_id: session.server_id(),
+        session_id: session.is_client_session().then_some(session.session_id()),
+        state,
+        excluded: &active_excluded,
+    });
+    let rotation_preview = keys.map(|state| {
+        let mut provider_ids: Vec<&String> = vec![&candidate.provider_id];
+        if let Some(expanded) = expanded {
+            for other in &expanded.candidates {
+                provider_ids.push(&other.provider_id);
+            }
         }
+        state.preview_provider_accounts(provider_ids.into_iter(), std::time::Instant::now())
+    });
+    let account_allowed = match (&selected.account_rotation, &rotation_preview) {
+        (Some(_), Some(rotation)) => rotation
+            .get(&candidate.provider_id)
+            .is_none_or(|sel| sel.alias() == candidate.auth_alias),
         _ => true,
     };
     let (facts, _, _, _) = routecodex_v3_target::collect_v3_candidate_live_facts(
@@ -785,7 +801,7 @@ pub(crate) fn prepare_selected_dispatch(
         &scheduling_reader,
         now_ms,
         account_allowed,
-        None,
+        active_ctx.as_ref(),
         Some(&request_scope),
     );
     let base_verdict = routecodex_v3_target::resolve_candidate_eligibility(&facts);
@@ -799,6 +815,10 @@ pub(crate) fn prepare_selected_dispatch(
             expanded.candidates.iter().any(|other| {
                 other.active_key_identity() != candidate.active_key_identity()
                     && other.occurrences.first().is_some_and(|occ| {
+                        let other_account_allowed = rotation_preview
+                            .as_ref()
+                            .and_then(|rotation| rotation.get(&other.provider_id))
+                            .is_none_or(|sel| sel.alias() == other.auth_alias);
                         let (other_facts, _, _, _) =
                             routecodex_v3_target::collect_v3_candidate_live_facts(
                                 Some(expanded),
@@ -806,8 +826,8 @@ pub(crate) fn prepare_selected_dispatch(
                                 occ,
                                 &scheduling_reader,
                                 now_ms,
-                                true,
-                                None,
+                                other_account_allowed,
+                                active_ctx.as_ref(),
                                 Some(&request_scope),
                             );
                         routecodex_v3_target::resolve_candidate_eligibility(&other_facts)

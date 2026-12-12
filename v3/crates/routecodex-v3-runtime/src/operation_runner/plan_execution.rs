@@ -3,7 +3,7 @@ use crate::hub_v1::{V3HubEntryProtocol, V3HubExecutionMode};
 use crate::nodes::V3Execution11ProtocolDecisionMode;
 use crate::provider_failure_runtime_policy::{
     expand_v3_relay_target_candidates_from_opaque_hit, raise_v3_source_via_err01,
-    select_v3_target_with_session_then_global, V3ProviderFailureRuntimeHealth,
+    V3ProviderFailureRuntimeHealth,
 };
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{

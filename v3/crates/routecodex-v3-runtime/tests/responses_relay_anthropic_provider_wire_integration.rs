@@ -1624,6 +1624,14 @@ async fn responses_relay_anthropic_provider_sse_malformed_reasoning_is_internal_
         failure.error_type.as_deref(),
         Some("provider_response_event_codec_failure")
     );
+    assert!(
+        matches!(
+            output.terminal_disposition,
+            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(ref w)) if w.status() == 200
+        ),
+        "HTTP 200 codec failure must retain ExternalHttp(200) witness without projecting to client: {:?}",
+        output.terminal_disposition
+    );
 }
 
 fn manifest() -> routecodex_v3_config::V3Config05ManifestPublished {

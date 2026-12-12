@@ -1184,3 +1184,138 @@ async fn success_released_recovery_reenters_the_retained_five_second_generation(
         "provider success released a queued recovery directly into transport"
     );
 }
+
+#[tokio::test]
+async fn relay_continue_next_attempt_switches_and_terminal_project_provider_exhausts() {
+    use async_trait::async_trait;
+    use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+    use routecodex_v3_provider_responses::{
+        ResponsesTransport, V3ProviderError, V3ProviderResp14Raw, V3ProviderResponseHeader,
+        V3Transport13ResponsesHttpRequest,
+    };
+    use routecodex_v3_runtime::{execute_v3_responses_relay_runtime, V3ResponsesRelayRuntimeInput};
+    use serde_json::json;
+
+    struct SwitchThenSucceedTransport;
+    #[async_trait]
+    impl ResponsesTransport for SwitchThenSucceedTransport {
+        async fn send(
+            &self,
+            request: V3Transport13ResponsesHttpRequest,
+        ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+            let status = if request.provider_id() == "first" {
+                502
+            } else {
+                200
+            };
+            let body = if status == 502 {
+                br#"{"error":{"message":"first failed","type":"server_error"}}"#.to_vec()
+            } else {
+                br#"{"id":"chatcmpl_ok","object":"chat.completion","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"ok-from-second"},"finish_reason":"stop"}]}"#.to_vec()
+            };
+            Ok(V3ProviderResp14Raw::from_json(
+                request.request_id().to_string(),
+                request.provider_id().to_string(),
+                status,
+                vec![V3ProviderResponseHeader {
+                    name: "content-type".to_string(),
+                    value: b"application/json".to_vec(),
+                }],
+                body,
+            ))
+        }
+    }
+
+    let two_provider_cfg = r#"
+version = 3
+[servers.gw]
+bind = "127.0.0.1"
+port = 5556
+routing_group = "rg"
+endpoints = ["responses"]
+[servers.gw.execution]
+allowed_modes = ["relay"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json"]
+[providers.first]
+type = "openai_chat"
+base_url = "http://first.invalid/v1"
+default_model = "m1"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-1" }] }
+[providers.first.models.m1]
+wire_name = "m1"
+[providers.second]
+type = "openai_chat"
+base_url = "http://second.invalid/v1"
+default_model = "m1"
+auth = { type = "api_key", entries = [{ alias = "k2", api_key = "sk-2" }] }
+[providers.second.models.m1]
+wire_name = "m1"
+[route_groups.rg.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "first", model = "m1", key = "k1", priority = 20 },
+  { kind = "provider_model", provider = "second", model = "m1", key = "k2", priority = 10 },
+]
+"#;
+    let two_manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(two_provider_cfg).unwrap())
+            .unwrap();
+    let scope = V3ProviderFailureSessionScope::new("gw", "rg", "action-gate-continue").unwrap();
+    let ok_out = execute_v3_responses_relay_runtime(
+        &two_manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: "gw".into(),
+            failure_session_scope: scope.clone(),
+            request_id: "req-continue".into(),
+            payload: json!({"model": "m1", "input": "hi", "stream": false}),
+        },
+        &SwitchThenSucceedTransport,
+    )
+    .await
+    .expect("ContinueNextAttempt must reselect second provider and succeed");
+    assert_eq!(ok_out.status, 200);
+
+    let one_provider_cfg = r#"
+version = 3
+[servers.gw]
+bind = "127.0.0.1"
+port = 5556
+routing_group = "rg"
+endpoints = ["responses"]
+[servers.gw.execution]
+allowed_modes = ["relay"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json"]
+[providers.first]
+type = "openai_chat"
+base_url = "http://first.invalid/v1"
+default_model = "m1"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-1" }] }
+[providers.first.models.m1]
+wire_name = "m1"
+[route_groups.rg.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "first", model = "m1", key = "k1", priority = 20 },
+]
+"#;
+    let one_manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(one_provider_cfg).unwrap())
+            .unwrap();
+    let term_out = execute_v3_responses_relay_runtime(
+        &one_manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: "gw".into(),
+            failure_session_scope: scope,
+            request_id: "req-terminal".into(),
+            payload: json!({"model": "m1", "input": "hi", "stream": false}),
+        },
+        &SwitchThenSucceedTransport,
+    )
+    .await
+    .expect("TerminalProjectProvider must return typed Error06 exhaustion");
+    assert_eq!(term_out.status, 502);
+    assert_eq!(term_out.error_chain.as_ref().map(Vec::len), Some(6));
+    assert!(term_out.terminal_disposition.is_some());
+}

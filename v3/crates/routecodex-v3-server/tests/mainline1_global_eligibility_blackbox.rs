@@ -589,9 +589,16 @@ targets = [
             .await
             .unwrap()
     });
-    timeout(Duration::from_secs(5), state.hold_a_entered.notified())
+    if timeout(Duration::from_secs(5), state.hold_a_entered.notified())
         .await
-        .unwrap();
+        .is_err()
+    {
+        panic!(
+            "s01b hold-a timed out; provider_hits={:?}, holder_finished={}",
+            *state.provider_hits.lock().await,
+            holder.is_finished()
+        );
+    }
 
     {
         let mut markers = state.fail_markers.lock().await;
@@ -653,9 +660,16 @@ targets = [
             .await
             .unwrap()
     });
-    timeout(Duration::from_secs(5), state.hold_a_entered.notified())
+    if timeout(Duration::from_secs(5), state.hold_a_entered.notified())
         .await
-        .unwrap();
+        .is_err()
+    {
+        panic!(
+            "s01b hold-a timed out; provider_hits={:?}, holder_finished={}",
+            *state.provider_hits.lock().await,
+            holder.is_finished()
+        );
+    }
 
     // Now send s02-revive-b while A and C are saturated and B's 1h cooldown has NOT expired
     let revive_resp = client
@@ -764,9 +778,16 @@ targets = [
             .await
             .unwrap()
     });
-    timeout(Duration::from_secs(5), state.hold_a_entered.notified())
+    if timeout(Duration::from_secs(5), state.hold_a_entered.notified())
         .await
-        .unwrap();
+        .is_err()
+    {
+        panic!(
+            "s01b hold-a timed out; provider_hits={:?}, holder_finished={}",
+            *state.provider_hits.lock().await,
+            holder.is_finished()
+        );
+    }
 
     {
         let mut markers = state.fail_markers.lock().await;
@@ -785,14 +806,26 @@ targets = [
     }
 
     // With A saturated and B Held, B MUST NOT be selected/revived; B receives 0 hits
-    // and exhaustion terminates transport detectably!
+    // and exhaustion terminates transport detectably (no synthetic 200/502/JSON payload).
     let blocked_resp = client
         .post(format!("{base}/v1/responses"))
         .json(&json!({"model": "m1", "input": "s04-must-not-hit-b", "stream": false}))
         .send()
         .await;
-    if let Ok(resp) = blocked_resp {
-        assert_ne!(resp.status(), 200);
+    match blocked_resp {
+        Err(err) => {
+            assert!(
+                err.is_request() || err.is_body() || err.is_decode() || err.is_connect(),
+                "s04: expected detectable transport termination without HTTP response, got {err:?}"
+            );
+        }
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            panic!(
+                "s04: exhaustion without external HTTP witness must terminate transport, not return synthetic HTTP {status}: {body}"
+            );
+        }
     }
     assert_eq!(
         state.provider_hits.lock().await.get("b:s04-must-not-hit-b"),
@@ -952,9 +985,16 @@ targets = [
             .await
             .unwrap()
     });
-    timeout(Duration::from_secs(5), state.hold_a_entered.notified())
+    if timeout(Duration::from_secs(5), state.hold_a_entered.notified())
         .await
-        .unwrap();
+        .is_err()
+    {
+        panic!(
+            "s01b hold-a timed out; provider_hits={:?}, holder_finished={}",
+            *state.provider_hits.lock().await,
+            holder.is_finished()
+        );
+    }
 
     // s09: Topology shows A is concurrency_saturated (routable: false) and B is routable: true
     let topo: Value = client
@@ -1006,4 +1046,167 @@ targets = [
     let _ = stop_tx.send(());
     upstream_task.await.unwrap();
     });
+}
+
+/// Item 1: With A saturated, B in 1h auto-cooldown (revivable), and C healthy in
+/// provider health but Active Key Held, prepare_selected_dispatch must NOT treat C
+/// as a recovered alternative and must NOT veto B.
+#[tokio::test]
+async fn s01b_auto_cooldown_revival_not_vetoed_by_held_healthy_alternative() {
+    let (_home, _guard) = TEST_LOCK.lock().await;
+    std::env::set_var("V3_M1_AK1", "ak1-secret");
+    std::env::set_var("V3_M1_BK1", "bk1-secret");
+    std::env::set_var("V3_M1_CK1", "ck1-secret");
+
+    let (upstream, state, stop_tx, upstream_task) = spawn_controlled_upstreams().await;
+    let declaration = hub_v1_fixture::hub_v1_test_declaration();
+    let execution = hub_v1_fixture::hub_v1_server_execution("gw");
+    let bus_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config_toml = format!(
+        r#"
+version = 3
+{declaration}
+[servers.gw]
+bind = "127.0.0.1"
+port = {bus_port}
+routing_group = "gw"
+endpoints = ["responses"]
+{execution}
+[providers.a]
+type = "responses"
+base_url = "{upstream}/a/v1"
+default_model = "m1"
+concurrency = {{ max_in_flight = 1, acquire_timeout_ms = 50, stale_lease_ms = 120000 }}
+auth = {{ type = "api_key", entries = [{{ alias = "ak1", env = "V3_M1_AK1" }}] }}
+[providers.a.models.m1]
+wire_name = "m1"
+capabilities = ["text", "thinking"]
+[providers.b]
+type = "responses"
+base_url = "{upstream}/b/v1"
+default_model = "m1"
+auth = {{ type = "api_key", entries = [{{ alias = "bk1", env = "V3_M1_BK1" }}] }}
+[providers.b.models.m1]
+wire_name = "m1"
+[providers.c]
+type = "responses"
+base_url = "{upstream}/c/v1"
+default_model = "m1"
+auth = {{ type = "api_key", entries = [{{ alias = "ck1", env = "V3_M1_CK1" }}] }}
+[providers.c.models.m1]
+wire_name = "m1"
+capabilities = ["text", "thinking"]
+[route_groups.gw.pools.thinking]
+match = {{ precedence = 10, required_capabilities = ["thinking"] }}
+selection = {{ strategy = "active_queue" }}
+active_keys = {{ on_failure = "hold", members = [
+  {{ provider = "a", alias = "ak1" }},
+  {{ provider = "c", alias = "ck1" }}
+] }}
+targets = [
+  {{ kind = "provider_model", provider = "a", model = "m1", priority = 100 }},
+  {{ kind = "provider_model", provider = "c", model = "m1", priority = 50 }}
+]
+[route_groups.gw.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [
+  {{ kind = "provider_model", provider = "b", model = "m1", priority = 10 }}
+]
+"#
+    );
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&config_toml).unwrap()).unwrap();
+    let server = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let base = format!("http://{}", server.listeners[0].addr);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let dummy_reasoning = json!({"effort": "high"});
+
+    // 1. Saturate A (`in_flight == 1`).
+    let c_hold = client.clone();
+    let b_hold = base.clone();
+    let hold_reasoning = dummy_reasoning.clone();
+    let holder = tokio::spawn(async move {
+        c_hold
+            .post(format!("{b_hold}/v1/responses"))
+            .json(&json!({"model": "m1", "input": "hold-a:s01b", "reasoning": hold_reasoning, "stream": false}))
+            .send()
+            .await
+            .unwrap()
+    });
+    if timeout(Duration::from_secs(5), state.hold_a_entered.notified())
+        .await
+        .is_err()
+    {
+        panic!(
+            "s01b hold-a timed out; provider_hits={:?}, holder_finished={}",
+            *state.provider_hits.lock().await,
+            holder.is_finished()
+        );
+    }
+
+    // 2. Put C into Active Key Held via 4x 502 (provider health stays healthy, but active key is Held).
+    {
+        let mut markers = state.fail_markers.lock().await;
+        for i in 0..4 {
+            markers.insert(format!("c:s01b-hold-c-{i}"), 502);
+        }
+    }
+    for i in 0..4 {
+        let resp = client
+            .post(format!("{base}/v1/responses"))
+            .json(&json!({"model": "m1", "input": format!("s01b-hold-c-{i}"), "reasoning": dummy_reasoning, "stream": false}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "s01b: 502 on C should failover to B");
+    }
+
+    // 3. Put B into 1h auto-cooldown via 10x 500 (C is Held so requests hit B).
+    {
+        let mut markers = state.fail_markers.lock().await;
+        for i in 0..10 {
+            markers.insert(format!("b:s01b-cool-b-{i}"), 500);
+        }
+    }
+    for i in 0..10 {
+        let resp = client
+            .post(format!("{base}/v1/responses"))
+            .json(&json!({"model": "m1", "input": format!("s01b-cool-b-{i}"), "reasoning": dummy_reasoning, "stream": false}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 500);
+    }
+
+    // 4. Now A is saturated, C is healthy in provider health but Held in Active Key,
+    //    and B is in 1h auto-cooldown. B MUST be revived and NOT vetoed by C!
+    let revival_resp = client
+        .post(format!("{base}/v1/responses"))
+        .json(&json!({"model": "m1", "input": "s01b-revive-b", "reasoning": dummy_reasoning, "stream": false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        revival_resp.status(),
+        200,
+        "s01b: Held C must not veto auto-cooldown revival of B"
+    );
+    let body = revival_resp.text().await.unwrap();
+    assert!(body.contains("b:s01b-revive-b"), "unexpected body: {body}");
+    assert_eq!(
+        state.provider_hits.lock().await.get("c:s01b-revive-b"),
+        None,
+        "s01b: Held C must not receive traffic"
+    );
+
+    state.hold_a_release.notify_waiters();
+    let _ = holder.await.unwrap();
+    server.shutdown().await;
+    let _ = stop_tx.send(());
+    upstream_task.await.unwrap();
 }
