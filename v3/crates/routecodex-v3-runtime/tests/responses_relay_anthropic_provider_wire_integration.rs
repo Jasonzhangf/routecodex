@@ -1592,13 +1592,13 @@ async fn responses_relay_anthropic_provider_sse_malformed_reasoning_is_internal_
         output.error_chain.is_some(),
         "a reasoning block missing its native payload must stay a typed internal error: {output:?}"
     );
-    assert_eq!(output.status, 599);
+    assert_eq!(output.status, 502);
     assert_eq!(
         output
             .diagnostic_source
             .as_ref()
             .map(|source| source.source_kind.clone()),
-        Some(routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure)
+        Some(routecodex_v3_error::V3ErrorSourceKind::ProviderFailure)
     );
     assert_eq!(
         output

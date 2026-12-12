@@ -2103,6 +2103,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         routecodex_v3_error::is_v3_recoverable_response_processing_source(&attempt_source);
     let is_request_local_compat_failure = session_turn_limit_rejected
         || is_response_processing_failure
+        || provider_body_read_failure.is_some()
         || (!(is_real_http_failure && status == 403)
             && is_health_neutral_request_compat_failure(source_stage, error_type.as_deref()));
     account_rotation::observe_upstream_stream_failure(
