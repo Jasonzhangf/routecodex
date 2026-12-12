@@ -149,7 +149,9 @@ impl V3ProviderHealthStore {
         )
         .map_err(invalid_manual_cooldown)?
         else {
-            return Err(invalid_manual_cooldown("unexpected cooldown transition plan"));
+            return Err(invalid_manual_cooldown(
+                "unexpected cooldown transition plan",
+            ));
         };
         let until_ms = now_ms.saturating_add(duration_ms);
         let mut state = self

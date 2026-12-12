@@ -4345,13 +4345,12 @@ fn concurrency_saturation_switches_provider_and_restores_after_release() {
     pool_targets[0].priority = Some(2);
     pool_targets[1].priority = Some(1);
     for provider_id in ["a", "b"] {
-        manifest.providers.get_mut(provider_id).unwrap().concurrency = Some(
-            routecodex_v3_config::V3ProviderConcurrencyAuthoringConfig {
+        manifest.providers.get_mut(provider_id).unwrap().concurrency =
+            Some(routecodex_v3_config::V3ProviderConcurrencyAuthoringConfig {
                 max_in_flight: 3,
                 acquire_timeout_ms: 60_000,
                 stale_lease_ms: 300_000,
-            },
-        );
+            });
     }
 
     let target = V3TargetInterpreter::default();

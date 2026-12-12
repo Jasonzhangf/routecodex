@@ -2131,8 +2131,9 @@ targets = [
   { kind = "provider_model", provider = "s05_prov_b", model = "m1", priority = 10 }
 ]
 "#;
-    let manifest = compile_v3_config_05_manifest(parse_v3_config_02_authoring(config_toml).unwrap())
-        .expect("manifest");
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(config_toml).unwrap())
+            .expect("manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let keys = routecodex_v3_target::V3ActiveKeySelectionState::default();
     keys.configure_provider_accounts(&manifest.providers);

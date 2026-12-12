@@ -1290,7 +1290,10 @@ fn parse_v3_openai_chat_json_message(
         refusal_present: object.contains_key("refusal"),
         tool_calls,
         tool_calls_present: object.contains_key("tool_calls"),
-        extensions: collect_extensions_from_map(object, &["role", "content", "refusal", "tool_calls"]),
+        extensions: collect_extensions_from_map(
+            object,
+            &["role", "content", "refusal", "tool_calls"],
+        ),
     })
 }
 

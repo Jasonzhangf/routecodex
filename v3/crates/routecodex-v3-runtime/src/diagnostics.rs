@@ -88,7 +88,8 @@ pub fn project_v3_virtual_router_dry_run_with_account_state<R: V3ProviderAvailab
 }
 
 pub fn project_v3_virtual_router_dry_run_with_scheduling<
-    R: V3ProviderAvailabilityReader + routecodex_v3_provider_responses::key_health::V3ProviderSchedulingReader,
+    R: V3ProviderAvailabilityReader
+        + routecodex_v3_provider_responses::key_health::V3ProviderSchedulingReader,
 >(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,

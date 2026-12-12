@@ -206,8 +206,12 @@ impl V3AnthropicSseReducerState {
                 ));
             }
             Some(AnthropicSseEventAction::MessageStart) => self.apply_message_start(event)?,
-            Some(AnthropicSseEventAction::BlockStart) => self.apply_block_start(&protocol, event)?,
-            Some(AnthropicSseEventAction::BlockDelta) => self.apply_block_delta(&protocol, event)?,
+            Some(AnthropicSseEventAction::BlockStart) => {
+                self.apply_block_start(&protocol, event)?
+            }
+            Some(AnthropicSseEventAction::BlockDelta) => {
+                self.apply_block_delta(&protocol, event)?
+            }
             Some(AnthropicSseEventAction::BlockStop) => self.apply_block_stop(&protocol)?,
             Some(AnthropicSseEventAction::MessageDelta) => self.apply_message_delta(event)?,
             Some(AnthropicSseEventAction::MessageStop) => {

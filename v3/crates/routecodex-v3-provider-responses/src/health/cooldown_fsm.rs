@@ -134,7 +134,9 @@ const COOLDOWN_FSM: TableFsmSpec<
                 (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(ms))
                     if ms == 0 || ms > V3_COOLDOWN_MANUAL_MAX_MS =>
                 {
-                    Err(format!("duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"))
+                    Err(format!(
+                        "duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"
+                    ))
                 }
                 (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), _) => Ok(()),
             },
@@ -363,12 +365,8 @@ mod tests {
             duration_ms: None,
         };
         let state = V3CooldownLifecycleState::SessionCooldown;
-        assert!(
-            evaluate_cooldown_transition(state, V3CooldownOp::EnableNextTrial, &ctx).is_err()
-        );
-        assert!(
-            evaluate_cooldown_transition(state, V3CooldownOp::PaidDiagnostic, &ctx).is_err()
-        );
+        assert!(evaluate_cooldown_transition(state, V3CooldownOp::EnableNextTrial, &ctx).is_err());
+        assert!(evaluate_cooldown_transition(state, V3CooldownOp::PaidDiagnostic, &ctx).is_err());
         let release = evaluate_cooldown_transition(state, V3CooldownOp::Release, &ctx)
             .expect("session cooldown must allow release");
         assert_eq!(
@@ -474,8 +472,7 @@ mod tests {
             act
         };
         action.failure_fingerprint =
-            routecodex_v3_error::build_v3_provider_global_error_fingerprint(status)
-                .unwrap();
+            routecodex_v3_error::build_v3_provider_global_error_fingerprint(status).unwrap();
         action
     }
 
@@ -495,16 +492,24 @@ mod tests {
                 .unwrap();
         }
         let end_ms = base_ms + 10 * 15_000;
-        let blocked = store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 1_000);
+        let blocked =
+            store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 1_000);
         assert!(!blocked.available, "429 must be in <= 60s timer cooldown");
         assert!(
-            !blocked.blocked_scopes.iter().any(|s| s == "provider_cooldown_probe_pending"),
+            !blocked
+                .blocked_scopes
+                .iter()
+                .any(|s| s == "provider_cooldown_probe_pending"),
             "ordinary 429 must never enter probe_pending: {:?}",
             blocked.blocked_scopes
         );
         // After 60_001ms it auto-recovers without probing!
-        let recovered = store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 60_001);
-        assert!(recovered.available, "ordinary 429 must auto-recover after 60s");
+        let recovered =
+            store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 60_001);
+        assert!(
+            recovered.available,
+            "ordinary 429 must auto-recover after 60s"
+        );
 
         // 9 ordinary 429s followed by 1 HTTP 500 must NOT trigger 1h 5xx cooldown.
         let store2 = crate::V3ProviderHealthStore::default();
@@ -512,18 +517,37 @@ mod tests {
             let action = test_action(429, "rate_limit_error");
             let _ = store2
                 .record_provider_failure_action_for_interface(
-                    "p2", "resp", "k1", "m1", &action, base_ms + idx * 1_000,
+                    "p2",
+                    "resp",
+                    "k1",
+                    "m1",
+                    &action,
+                    base_ms + idx * 1_000,
                 )
                 .unwrap();
         }
         let action_500 = test_action(500, "internal_server_error");
         let _ = store2
             .record_provider_failure_action_for_interface(
-                "p2", "resp", "k1", "m1", &action_500, base_ms + 10_000,
+                "p2",
+                "resp",
+                "k1",
+                "m1",
+                &action_500,
+                base_ms + 10_000,
             )
             .unwrap();
-        let still_ok = store2.availability_for_interface("p2", "resp", Some("k1"), Some("m1"), base_ms + 10_001);
-        assert!(still_ok.available, "9x 429 + 1x 500 must not trigger 5xx 1h cooldown");
+        let still_ok = store2.availability_for_interface(
+            "p2",
+            "resp",
+            Some("k1"),
+            Some("m1"),
+            base_ms + 10_001,
+        );
+        assert!(
+            still_ok.available,
+            "9x 429 + 1x 500 must not trigger 5xx 1h cooldown"
+        );
     }
 
     #[test]
@@ -568,7 +592,11 @@ mod tests {
                 base_ms + 5_000,
             )
             .unwrap();
-        let cooled = store.availability_for_interface("p3", "resp", Some("k1"), Some("m1"), base_ms + 6_000);
-        assert!(!cooled.available, "5th consecutive 401/402/403 must enter 1h cooldown");
+        let cooled =
+            store.availability_for_interface("p3", "resp", Some("k1"), Some("m1"), base_ms + 6_000);
+        assert!(
+            !cooled.available,
+            "5th consecutive 401/402/403 must enter 1h cooldown"
+        );
     }
 }

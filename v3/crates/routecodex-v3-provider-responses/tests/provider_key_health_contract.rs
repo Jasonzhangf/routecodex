@@ -1391,7 +1391,13 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
     };
     for step in 0..5 {
         store
-            .record_provider_failure_action("provider-b", "key-b", "model-b", &irrecoverable, 100 + step)
+            .record_provider_failure_action(
+                "provider-b",
+                "key-b",
+                "model-b",
+                &irrecoverable,
+                100 + step,
+            )
             .expect("irrecoverable failure");
     }
     let globally_blocked = store

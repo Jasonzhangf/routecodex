@@ -54,7 +54,9 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
             manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
-            recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
+            recovery_control: Some(
+                &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
+            ),
             availability: &availability,
             expanded: Some(&plan.expanded),
         },
@@ -189,11 +191,15 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
     );
     let _ = (&selected_key, &sibling_key);
     assert!(
-        control.dispatched_failed_providers().contains("hang_sibling_a"),
+        control
+            .dispatched_failed_providers()
+            .contains("hang_sibling_a"),
         "failed provider must be excluded in RequestExecutionControl"
     );
     assert!(
-        !control.dispatched_failed_providers().contains("hang_sibling_b"),
+        !control
+            .dispatched_failed_providers()
+            .contains("hang_sibling_b"),
         "another provider stays eligible for this request"
     );
     assert!(

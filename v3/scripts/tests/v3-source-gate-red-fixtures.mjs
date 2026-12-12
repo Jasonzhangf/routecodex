@@ -31,11 +31,21 @@ const crateSourceFiles = [
 // present in the GREEN baseline; the negative cases below mutate them.
 const stagedResponsesDirectSources = {
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs': `pub struct V3ChatDirectCodec;
+pub struct V3ResponsesDirectCodec;
 
 impl V3DirectProtocolCodec for V3ChatDirectCodec {
     type Standardized = V3Req04StandardizedChat;
     const ENTRY_PROTOCOL: &'static str = "openai_chat";
     const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol = crate::hub_v1::V3HubEntryProtocol::OpenAiChat;
+}
+
+impl V3DirectProtocolCodec for V3ResponsesDirectCodec {
+    type Standardized = V3Req04StandardizedResponses;
+    const ENTRY_PROTOCOL: &'static str = "responses";
+    const HUB_ENTRY_PROTOCOL: crate::hub_v1::V3HubEntryProtocol = crate::hub_v1::V3HubEntryProtocol::Responses;
+    fn prepare_before_send() {
+        crate::hooks::responses_direct_prepare_before_send();
+    }
 }
 `,
   'v3/crates/routecodex-v3-runtime/src/hooks.rs': `pub struct V3HookRegistry;
@@ -43,6 +53,7 @@ pub fn register_responses_direct_hooks() -> V3HookRegistry { V3HookRegistry }
 pub(crate) fn responses_direct_prepare_before_send() {}
 `,
   'v3/crates/routecodex-v3-runtime/src/kernel.rs': `pub(crate) async fn execute_v3_responses_direct_runtime_kernel_core_resident() {
+    execute_v3_direct_runtime_kernel_core_resident().await;
     crate::hooks::responses_direct_prepare_before_send();
 }
 `,
@@ -259,21 +270,21 @@ const fixtures = [
   },
   {
     name: 'Responses Direct kernel loses its hook owner connection',
-    sourceFile: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+    sourceFile: 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs',
     sourceTransform: (source) => source.replace(
       'crate::hooks::responses_direct_prepare_before_send();',
       '// disconnected from the single Responses Direct hook owner',
     ),
-    diagnostic: /does not call/,
+    diagnostic: /Responses Direct codec impl must invoke/,
   },
   {
     name: 'Responses Direct kernel keeps hook call text only in a comment',
-    sourceFile: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+    sourceFile: 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs',
     sourceTransform: (source) => source.replace(
       'crate::hooks::responses_direct_prepare_before_send();',
       '// crate::hooks::responses_direct_prepare_before_send();',
     ),
-    diagnostic: /does not call/,
+    diagnostic: /Responses Direct codec impl must invoke/,
   },
 ];
 

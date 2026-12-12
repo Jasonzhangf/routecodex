@@ -12,6 +12,8 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
 const failures = [];
 const files = {
   gate: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
+  gateFsm: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
+  requestFsm: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
   policy: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
   policyHealth: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs',
   policyTests: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
@@ -296,72 +298,38 @@ function assertAnthropicPolicyBindingAndActionMatch(sharedBody) {
     return;
   }
 
-  const actionMatches = [...sharedBody.matchAll(/\bmatch\s+result\s*\.\s*decision\s*\.\s*action\s*\{/gu)]
-    .filter((match) => braceDepthAt(sharedBody, match.index) === 1);
-  if (actionMatches.length !== 1) {
-    failures.push(`${files.relayShared}: must match result.decision.action exactly once at top level`);
+  const directiveMatch = /\blet\s+directive\s*=\s*crate::operation_runner::resolve_request_error_step\s*\(\s*None\s*,\s*&result\.decision\.action\s*,/u.exec(
+    sharedBody.slice(policyBlockClose + 1),
+  );
+  if (!directiveMatch) {
+    failures.push(`${files.relayShared}: must forward &result.decision.action to resolve_request_error_step`);
     return;
   }
-  const actionMatch = actionMatches[0];
-  if (actionMatch.index <= policyBlockClose) {
-    failures.push(`${files.relayShared}: action match must follow the policy result binding`);
-    return;
-  }
-  const between = sharedBody.slice(policyBlockClose + 1, actionMatch.index);
+  const between = sharedBody.slice(policyBlockClose + 1, policyBlockClose + 1 + directiveMatch.index);
   const forbiddenBindingChange = /\b(?:let|const|var)\b[^;=]*\b(?:result|decision|action)\b[^;=]*=|\bresult\s*(?:\.\s*decision(?:\s*\.\s*action)?)?\s*=(?!=)|(?<![.\w])(?:decision|action)\s*=(?!=)/u;
   if (forbiddenBindingChange.test(between)) {
-    failures.push(`${files.relayShared}: policy result must reach the action match unchanged`);
+    failures.push(`${files.relayShared}: policy result must reach resolve_request_error_step unchanged`);
   }
-
-  const actionBlockOpen = actionMatch.index + actionMatch[0].lastIndexOf('{');
-  const actionBlockClose = findMatchingDelimiter(sharedBody, actionBlockOpen);
-  const actionArms = actionBlockClose < 0
-    ? null
-    : parseRustMatchArms(sharedBody.slice(actionBlockOpen, actionBlockClose + 1));
-  if (!actionArms) {
-    failures.push(`${files.relayShared}: cannot parse the typed action match arms`);
-    return;
+  for (const variant of [
+    'ContinueNextAttempt',
+    'TerminalProjectProvider',
+    'TerminalClientDisconnect',
+    'TerminalRejectNonProvider',
+  ]) {
+    if (!sharedBody.includes(`V3RequestErrorStepDirective::${variant}`)) {
+      failures.push(`${files.relayShared}: directive match must handle V3RequestErrorStepDirective::${variant}`);
+    }
   }
-  const variants = [
+  for (const variant of [
     'ReevaluateTarget',
     'Reselect',
     'WaitThenRetrySame',
     'ProjectTerminal',
     'ClientDisconnected',
     'RejectNonProviderError',
-  ];
-  const allowedPatterns = new Map([
-    ...['ReevaluateTarget', 'Reselect', 'ProjectTerminal'].map((variant) => [
-      `V3Error05ExecutionAction::${variant}`,
-      [variant],
-    ]),
-    ['V3Error05ExecutionAction::WaitThenRetrySame { .. }', ['WaitThenRetrySame']],
-    [
-      'V3Error05ExecutionAction::ClientDisconnected | V3Error05ExecutionAction::RejectNonProviderError',
-      ['ClientDisconnected', 'RejectNonProviderError'],
-    ],
-  ]);
-  const seen = new Set();
-  for (const arm of actionArms) {
-    const declared = allowedPatterns.get(arm.pattern);
-    if (!declared) {
-      failures.push(
-        `${files.relayShared}: typed action match must use only explicit typed action patterns (found ${arm.pattern})`,
-      );
-      continue;
-    }
-    for (const variant of declared) {
-      if (seen.has(variant)) {
-        failures.push(`${files.relayShared}: typed action match repeats ${variant}`);
-      }
-      seen.add(variant);
-    }
-  }
-  for (const variant of variants) {
-    if (!seen.has(variant)) {
-      failures.push(
-        `${files.relayShared}: typed action match must handle V3Error05ExecutionAction::${variant}`,
-      );
+  ]) {
+    if (!text.requestFsm.includes(`V3Error05ExecutionAction::${variant}`)) {
+      failures.push(`${files.requestFsm}: typed action match must handle V3Error05ExecutionAction::${variant}`);
     }
   }
 }
@@ -418,9 +386,9 @@ for (const token of [
   requireText(text.responsesFailures, files.responsesFailures, token);
 }
 const responsesRelayRequestBody = findFunctionBody(
-  text.responses,
-  'execute_v3_responses_relay_runtime_inner_with_refill',
-  files.responses,
+  text.responsesInner,
+  'execute_v3_responses_relay_runtime_inner',
+  files.responsesInner,
 );
 for (const forbidden of [
   'provider_compat_error_is_target_protocol_incompatible',
@@ -428,13 +396,13 @@ for (const forbidden of [
   'last_target_protocol_incompatible_error',
 ]) {
   if (responsesRelayRequestBody.includes(forbidden)) {
-    failures.push(`${files.responses}: ProviderReqCompat06ProviderCompat must not switch provider through ${forbidden}`);
+    failures.push(`${files.responsesInner}: ProviderReqCompat06ProviderCompat must not switch provider through ${forbidden}`);
   }
 }
 assertCallerInvokesCallee({
   step_id: 'v3-provider-action-gate-responses-policy-ingress',
-  caller_symbol: 'handle_v3_responses_relay_provider_failure',
-  caller_file: files.responses,
+  caller_symbol: 'handle_provider_failure_with_response_code_and_active_keys',
+  caller_file: files.relayShared,
   callee_symbol: 'run_v3_relay_provider_failure_policy_with_response_source_and_active_keys',
   callee_file: files.policy,
 });
@@ -448,9 +416,7 @@ for (const token of [
   'self.gate.abandon_admission(&self.key, self.generation)',
   'waiter_queue: VecDeque<u64>',
   'state.admitted_generation.is_some()',
-  '!require_admission && state.admitted_generation.is_some()',
-  'let active_admission_owned = states',
-  'if !active_admission_owned {',
+  'clear_admitted_generation',
   '(!self.admit_action || !exact_has_active_admission)',
   'record_failure_and_commit_terminal_projection',
   'pub async fn wait_for_recovery_ticket(',
@@ -460,6 +426,18 @@ for (const token of [
   'state.next_admission_at = now + Duration::from_millis(sustained_delay_ms());',
 ]) {
   requireText(text.gate, files.gate, token);
+}
+for (const token of [
+  '!c.require_admission && has_admitted_generation',
+  'let active_admission_owned = has_admitted_generation && !c.is_http_429;',
+]) {
+  requireText(text.gateFsm, files.gateFsm, token);
+}
+if (
+  text.policy.includes('V3ProviderActionGate::process_shared()')
+  || text.policyHealth.includes('V3ProviderActionGate::process_shared()')
+) {
+  failures.push(`${files.policy}: runtime must not revive V3ProviderActionGate::process_shared()`);
 }
 requireText(text.gate, files.gate, 'admitted_generation');
 const recordProviderSuccessBody = findFunctionBody(
@@ -568,8 +546,8 @@ if (
 // actions, but must never re-acquire admission or wait for provider recovery.
 for (const [name, source, rel] of [
   ['Direct', text.direct, files.direct],
-  ['Responses Relay', text.responses, files.responses],
-  ['Relay Skeleton', `${text.relayCore}\n${text.relayShared}`, `${files.relayCore} + ${files.relayShared}`],
+  ['Responses Relay', `${text.responses}\n${text.relayShared}\n${text.requestFsm}`, `${files.responses} + ${files.relayShared}`],
+  ['Relay Skeleton', `${text.relayCore}\n${text.relayShared}\n${text.requestFsm}`, `${files.relayCore} + ${files.relayShared}`],
 ]) {
   if (!source.includes('V3Error05ExecutionAction')) {
     failures.push(`${rel}: ${name} must consume typed Error05 actions`);
@@ -625,13 +603,13 @@ requireText(
 requireText(
   text.responsesCodec,
   files.responsesCodec,
-  'V3ResponsesSseTerminalState::Completed',
+  'V3UpstreamSseTerminalKind::Completed',
 );
 requireText(text.responsesCodec, files.responsesCodec, '| "response.done"');
 requireText(
   `${text.providerSseJsonCodec}\n${text.providerResponsesEventClassification}`,
   `${files.providerSseJsonCodec} + ${files.providerResponsesEventClassification}`,
-  'if matches!(event_type, "response.completed" | "response.incomplete") {',
+  'ResponsesProviderEventRule::TerminalCompleted',
 );
 for (const forbidden of [
   'Some("response.completed" | "response.done")',
@@ -677,7 +655,6 @@ for (const forbidden of [
   const source = text.relayCore;
   const rel = files.relayCore;
   requireText(source, rel, 'provider_request_failure');
-  requireText(source, rel, 'handle_provider_request_failure');
   if (/build_provider_req_compat_06_from_v3_hub_req_outbound_07\(req07\)\?/u.test(source)) {
     failures.push(`${rel}: Relay Skeleton provider compat failure bypasses typed Error05`);
   }

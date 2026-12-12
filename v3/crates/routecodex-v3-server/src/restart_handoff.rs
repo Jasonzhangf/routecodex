@@ -917,7 +917,9 @@ impl V3StableFrontConnection {
     pub async fn close(&self) -> Result<(), String> {
         {
             let mut lease = self.lease.lock().expect("stable front lease lock");
-            if let Ok(next) = FRONT_CLOSEOUT_FSM.evaluate(lease.closeout_state, V3FrontCloseoutOp::Close, &()) {
+            if let Ok(next) =
+                FRONT_CLOSEOUT_FSM.evaluate(lease.closeout_state, V3FrontCloseoutOp::Close, &())
+            {
                 lease.closeout_state = FRONT_CLOSEOUT_FSM.apply(lease.closeout_state, &next);
             }
         }

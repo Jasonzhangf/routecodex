@@ -307,7 +307,8 @@ async fn anthropic_relay_mixed_openai_chat_pool_is_served_without_abort() {
 }
 
 #[tokio::test]
-async fn anthropic_relay_provider_concurrency_full_does_not_exclude_declared_candidate() {
+async fn anthropic_relay_provider_concurrency_full_routes_to_next_eligible_candidate_without_waiting(
+) {
     let server_id = "mixed_pool_concurrency_failover";
     let mut manifest = manifest(
         server_id,
@@ -335,13 +336,15 @@ async fn anthropic_relay_provider_concurrency_full_does_not_exclude_declared_can
     .await;
     drop(held);
     assert_eq!(tracker.in_flight("kdns:concurrency-test"), 0);
-    let output = output.expect("request admission must ignore provider capacity");
+    let output = output.expect(
+        "concurrency-saturated candidate must route to next eligible candidate without waiting",
+    );
 
     assert_eq!(output.status, 200, "{output:?}");
-    assert_eq!(transport.provider_ids(), vec!["kdns"]);
+    assert_eq!(transport.provider_ids(), vec!["idle"]);
     assert_eq!(
         transport.url().as_deref(),
-        Some("http://controlled.invalid/kdns/chat/completions")
+        Some("http://controlled.invalid/idle/chat/completions")
     );
     assert_eq!(
         output.client_response["content"][0]["text"],
