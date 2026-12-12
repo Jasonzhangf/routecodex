@@ -761,8 +761,8 @@ targets = [
     std::env::remove_var(AUTH_ENV);
 
     assert!(
-        sibling.contains("sibling-recovery-fail-business-ok"),
-        "the sibling must finish on its independent fast path: {sibling:?}"
+        sibling.contains("sibling-recovery-healthy-business-ok"),
+        "the sibling must be routed to the declared successor while the preferred candidate is held: {sibling:?}"
     );
     assert!(
         recovered.contains("sibling-recovery-healthy-business-ok"),
@@ -1697,14 +1697,18 @@ targets = [{ kind = "provider_model", provider = "only", model = "model", key = 
     stop_peer(peer).await;
     std::env::remove_var(AUTH_ENV);
     assert!(
-        overlapping,
-        "the second business request must reach the same provider before the first is released"
+        !overlapping,
+        "a saturated identity must be skipped as a candidate, never given a second concurrent attempt"
     );
     assert!(holder_outcome.contains("only-business-ok"));
-    let outcome = target_outcome
-        .expect("released capacity must resume the accepted request")
-        .unwrap();
-    assert!(outcome.contains("only-business-ok"), "{outcome:?}");
+    // The only declared candidate is at its concurrency limit, so this request
+    // reaches the real declared-path exhaustion boundary immediately instead of
+    // waiting for the holder's slot to drop.
+    let target_outcome = target_outcome.expect("the saturated request must terminate immediately");
+    assert!(
+        matches!(target_outcome, Ok(ClientOutcome::TransportError(_))),
+        "a request whose declared path is saturated terminates at the real boundary: {target_outcome:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
