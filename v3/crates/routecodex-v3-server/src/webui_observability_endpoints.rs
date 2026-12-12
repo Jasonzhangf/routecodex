@@ -49,10 +49,11 @@ pub(crate) async fn routing_topology(
         return response;
     }
     let now_ms = now_ms();
-    match routecodex_v3_runtime::project_v3_routing_topology(
+    match routecodex_v3_runtime::project_v3_routing_topology_with_active_keys(
         &state.manifest,
         &state.server.id,
         &state.provider_health.runtime_health(),
+        state.active_keys.as_deref(),
         now_ms,
     ) {
         Some(projection) => Json(projection).into_response(),

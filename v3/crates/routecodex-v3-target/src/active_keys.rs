@@ -238,7 +238,7 @@ impl V3ActiveKeySelectionState {
             .collect();
     }
 
-    pub(crate) fn preview_provider_accounts<'a>(
+    pub fn preview_provider_accounts<'a>(
         &self,
         provider_ids: impl Iterator<Item = &'a String>,
         now: std::time::Instant,
@@ -447,6 +447,84 @@ impl V3ActiveKeySelectionState {
         Ok(())
     }
 
+    fn select_available_member(
+        pool: &Pool,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        excluded: &BTreeSet<V3ActiveKeyIdentity>,
+        session_id: Option<&str>,
+    ) -> Option<(V3ActiveKeyIdentity, Option<V3ActiveKeyIdentity>)> {
+        let allowed = |identity: &&V3ActiveKeyIdentity| {
+            eligible.contains(*identity)
+                && !excluded.contains(*identity)
+                && !pool.held.contains(*identity)
+        };
+        let available = pool
+            .order
+            .iter()
+            .filter(allowed)
+            .cloned()
+            .collect::<Vec<_>>();
+        if available.is_empty() {
+            return None;
+        }
+        let session_id = session_id.filter(|session| !session.is_empty());
+        let preferred = if pool.strategy == V3SelectionStrategy::Sticky {
+            session_id
+                .and_then(|session| pool.sessions.get(session))
+                .and_then(|session| session.binding.as_ref())
+                .filter(|identity| available.contains(identity))
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(chosen) = preferred {
+            return Some((chosen, None));
+        }
+        if pool.strategy == V3SelectionStrategy::ActiveQueue {
+            return Some((available[0].clone(), None));
+        }
+        let start = pool
+            .next
+            .as_ref()
+            .and_then(|next| pool.order.iter().position(|identity| identity == next))
+            .unwrap_or(0);
+        let index = (0..pool.order.len())
+            .map(|offset| (start + offset) % pool.order.len())
+            .find(|index| available.contains(&pool.order[*index]))
+            .expect("nonempty eligible active members");
+        let next = Some(pool.order[(index + 1) % pool.order.len()].clone());
+        Some((pool.order[index].clone(), next))
+    }
+
+    /// Read-only preview of `choose`: never mutates `tick`, `pool.next`, or `pool.sessions`.
+    pub fn preview_choose(
+        &self,
+        scope: &V3ActiveKeyScope,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        excluded: &BTreeSet<V3ActiveKeyIdentity>,
+        session_id: Option<&str>,
+    ) -> Result<Option<V3ActiveKeySelection>, V3ActiveKeyStateError> {
+        let store = self.store.lock().expect("active key state lock");
+        let pool = store
+            .pools
+            .get(scope)
+            .ok_or(V3ActiveKeyStateError::UnknownScope)?;
+        let Some((chosen, _)) = Self::select_available_member(pool, eligible, excluded, session_id)
+        else {
+            return Ok(None);
+        };
+        let session_id = session_id.filter(|session| !session.is_empty());
+        Ok(Some(V3ActiveKeySelection {
+            scope: scope.clone(),
+            transition: pool.transitions[&chosen],
+            identity: chosen,
+            session_id: session_id.map(str::to_string),
+            session_revision: store.tick,
+            retries: pool.policy.retries,
+            on_failure: pool.policy.on_failure,
+        }))
+    }
+
     /// `eligible` is one final existing tier/effective-priority bucket. Queue
     /// order and sticky preferences cannot promote a lower-priority candidate.
     pub fn choose(
@@ -463,46 +541,15 @@ impl V3ActiveKeySelectionState {
             .pools
             .get_mut(scope)
             .ok_or(V3ActiveKeyStateError::UnknownScope)?;
-        let allowed = |identity: &&V3ActiveKeyIdentity| {
-            eligible.contains(*identity)
-                && !excluded.contains(*identity)
-                && !pool.held.contains(*identity)
-        };
-        let available = pool
-            .order
-            .iter()
-            .filter(allowed)
-            .cloned()
-            .collect::<Vec<_>>();
-        if available.is_empty() {
+        let Some((chosen, next)) =
+            Self::select_available_member(pool, eligible, excluded, session_id)
+        else {
             return Ok(None);
+        };
+        if let Some(next_member) = next {
+            pool.next = Some(next_member);
         }
         let session_id = session_id.filter(|session| !session.is_empty());
-        let preferred = if pool.strategy == V3SelectionStrategy::Sticky {
-            session_id
-                .and_then(|session| pool.sessions.get(session))
-                .and_then(|session| session.binding.as_ref())
-                .filter(|identity| available.contains(identity))
-                .cloned()
-        } else {
-            None
-        };
-        let chosen = preferred.unwrap_or_else(|| {
-            if pool.strategy == V3SelectionStrategy::ActiveQueue {
-                return available[0].clone();
-            }
-            let start = pool
-                .next
-                .as_ref()
-                .and_then(|next| pool.order.iter().position(|identity| identity == next))
-                .unwrap_or(0);
-            let index = (0..pool.order.len())
-                .map(|offset| (start + offset) % pool.order.len())
-                .find(|index| available.contains(&pool.order[*index]))
-                .expect("nonempty eligible active members");
-            pool.next = Some(pool.order[(index + 1) % pool.order.len()].clone());
-            pool.order[index].clone()
-        });
         if pool.strategy == V3SelectionStrategy::Sticky {
             if let Some(session_id) = session_id {
                 let session =

@@ -47,7 +47,7 @@ fn record_mixed_failures(
 ) -> V3ProviderKeyHealthProjection {
     let statuses = [
         (500, "provider_http_500"),
-        (429, "rate_limit_error"),
+        (503, "provider_http_503"),
         (502, "provider_http_502"),
     ];
     let mut projection = None;
@@ -443,26 +443,33 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     assert_eq!(episode.first_429_at_ms, Some(1_000));
     assert_eq!(episode.last_429_at_ms, Some(136_000));
     let cooldown_end = 196_000;
-    assert_eq!(episode.not_before_ms, Some(cooldown_end));
-    assert!(episode.probe_required);
+    assert_eq!(episode.not_before_ms, None);
+    assert_eq!(episode.short_cooldown_until_ms, Some(cooldown_end));
+    assert!(!episode.probe_required);
 
     let restored =
         V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
     assert!(
-        restored
-            .has_provider_cooldown_probe_pending_for_interface(
-                "p", "default", Some("k"), Some("m"),
-            )
-            .unwrap(),
-        "the restored exclusion keeps a probe schedule without restoring an active permit"
+        !restored
+            .scheduling_projection("p", "k", "m", 1, 1, cooldown_end - 1)
+            .unwrap()
+            .available,
+        "the restored 429 hold blocks until its 60s timer expiry"
     );
-    let probe = restored
-        .acquire_provider_cooldown_probe_for_interface("p", "default", Some("k"), Some("m"))
-        .unwrap()
-        .expect("the restored lock exposes a fresh current probe");
-    restored
-        .complete_provider_cooldown_probe_success_with_permit(&probe, cooldown_end)
-        .unwrap();
+    assert!(
+        restored
+            .acquire_provider_cooldown_probe_for_interface("p", "default", Some("k"), Some("m"))
+            .unwrap()
+            .is_none(),
+        "ordinary 429 is timer-only and never creates a cooldown probe"
+    );
+    assert!(
+        restored
+            .scheduling_projection("p", "k", "m", 1, 1, cooldown_end)
+            .unwrap()
+            .available,
+        "timer-only 429 auto-recovers at cooldown_end without a probe"
+    );
     assert!(
         restored
             .availability_for_interface("p", "default", Some("k"), Some("m"), cooldown_end)
@@ -1382,9 +1389,11 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
         class_code: "invalid_api_key".to_string(),
         failure_fingerprint: None,
     };
-    store
-        .record_provider_failure_action("provider-b", "key-b", "model-b", &irrecoverable, 100)
-        .expect("irrecoverable failure");
+    for step in 0..5 {
+        store
+            .record_provider_failure_action("provider-b", "key-b", "model-b", &irrecoverable, 100 + step)
+            .expect("irrecoverable failure");
+    }
     let globally_blocked = store
         .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 100)
         .expect("global cooldown projection");
@@ -1538,7 +1547,7 @@ fn score_and_cooldown_are_isolated_per_provider_key_and_model() {
 fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
     // Different recoverable fingerprints share one complete-identity streak.
     let store = V3ProviderKeyHealthStore::default();
-    for (offset, status, expected_streak) in [(0, 429_u16, 1), (1, 500, 2), (2, 502, 3)] {
+    for (offset, status, expected_streak) in [(0, 429_u16, 1), (1, 500, 1), (2, 502, 2)] {
         let action = real_http_provider_action(status, "provider_http_error");
         let projection = store
             .record_provider_failure_action(
@@ -1561,17 +1570,17 @@ fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
         assert!(projection.available, "status={status}");
     }
 
-    record_mixed_failures(&store, "provider-a", "default", "key-a", "model-a", 200, 6);
+    record_mixed_failures(&store, "provider-a", "default", "key-a", "model-a", 200, 7);
     let tenth = store
         .record_provider_failure_action(
             "provider-a",
             "key-a",
             "model-a",
             &real_http_429_action(),
-            206,
+            207,
         )
         .unwrap();
-    assert_eq!(tenth.failure_streak, 10);
+    assert_eq!(tenth.failure_streak, 9);
     assert!(tenth.available);
     let committed = store
         .record_provider_failure_action(
@@ -1582,7 +1591,7 @@ fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
             207,
         )
         .unwrap();
-    assert_eq!(committed.failure_streak, 11);
+    assert_eq!(committed.failure_streak, 10);
     assert!(committed.cooldown);
     assert!(!committed.available);
 }
@@ -2000,7 +2009,8 @@ fn a_later_non_rate_limit_failure_does_not_relabel_a_subthreshold_streak() {
     );
     assert_eq!(held.failure_streak, 2);
 
-    // A later 5xx on the same identity keeps the probe-owned cooldown.
+    // A later 5xx on the same identity starts its own recoverable streak at 1
+    // (total 429 episode count stays 2, not 3).
     let mut upstream = V3ProviderFailureAction::recoverable("recoverable_upstream");
     upstream.recovery = V3ProviderRecoveryKind::RecoverableCounted;
     upstream.failure_threshold = 1;
@@ -2011,9 +2021,9 @@ fn a_later_non_rate_limit_failure_does_not_relabel_a_subthreshold_streak() {
         .unwrap();
     assert!(
         later.available,
-        "a third mixed failure is still below the threshold"
+        "a first 5xx failure is still below the threshold"
     );
-    assert_eq!(later.failure_streak, 3);
+    assert_eq!(later.failure_streak, 2);
     assert!(later.cooldown_until_ms.is_none());
 
     // No lock exists, so elapsed time must not create one.
@@ -2030,11 +2040,7 @@ fn a_later_non_rate_limit_failure_does_not_relabel_a_subthreshold_streak() {
 #[test]
 fn committed_shared_episode_agrees_in_every_projection() {
     let store = V3ProviderKeyHealthStore::default();
-    let held = store
-        .record_provider_failure_action("p", "a", "m", &real_http_429_action(), 1_000)
-        .unwrap();
-    assert!(held.available);
-    let held = record_mixed_failures(&store, "p", "default", "a", "m", 1_001, 9);
+    let held = record_mixed_failures(&store, "p", "default", "a", "m", 1_000, 10);
     assert_eq!(
         held.cooldown_until_ms,
         Some(3_601_009),

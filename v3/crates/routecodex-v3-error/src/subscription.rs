@@ -69,14 +69,8 @@ pub fn build_v3_provider_failure_action_from_v3_error_02(
         .external_error
         .as_ref()
         .and_then(|error| error.status);
-    let is_http_403 = classified
-        .source
-        .external_error
-        .as_ref()
-        .and_then(|error| error.provider_http_status())
-        == Some(403);
     let is_irrecoverable_code = is_irrecoverable_provider_failure_code(&classified.source.code);
-    let is_irrecoverable = !is_http_403 && (matches!(status, Some(401..=403)) || is_irrecoverable_code);
+    let is_irrecoverable = matches!(status, Some(401..=403)) || is_irrecoverable_code;
 
     // Pure 2-level lookup table: (source_kind, is_irrecoverable, global_status_policy).
     match (
@@ -396,7 +390,10 @@ mod tests {
                 code,
                 403,
             ));
-            assert_eq!(action.recovery, V3ProviderRecoveryKind::RecoverableCounted);
+            assert_eq!(
+                action.recovery,
+                V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
+            );
             assert_eq!(action.failure_threshold, 5);
             assert_eq!(action.failure_fingerprint.unwrap().http_status, 403);
         }

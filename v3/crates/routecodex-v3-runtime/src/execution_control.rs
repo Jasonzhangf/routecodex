@@ -148,6 +148,8 @@ pub struct V3RequestExecutionControl {
     pub(crate) flight_record: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>,
     pub(crate) wire_dispatch_ordinal: Arc<AtomicU32>,
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
+    dispatched_failed_providers: Arc<Mutex<std::collections::BTreeSet<String>>>,
+    undispatched_skipped_identities: Arc<Mutex<std::collections::BTreeSet<V3ActiveKeyIdentity>>>,
 }
 
 enum V3RequestFailure {
@@ -209,6 +211,10 @@ impl V3RequestExecutionControl {
         self.failure.lock().expect("request failure custody").take();
         self.upstream_stream_rotation_failed
             .store(false, Ordering::Release);
+        self.undispatched_skipped_identities
+            .lock()
+            .expect("undispatched skipped identities custody")
+            .clear();
     }
 
     pub(crate) fn record_upstream_stream_rotation_failure(&self) {
@@ -221,6 +227,36 @@ impl V3RequestExecutionControl {
             .swap(false, Ordering::AcqRel)
     }
 
+    pub(crate) fn record_dispatched_provider_failure(&self, provider_id: &str) {
+        self.dispatched_failed_providers
+            .lock()
+            .expect("dispatched failed providers custody")
+            .insert(provider_id.to_string());
+    }
+
+    pub(crate) fn dispatched_failed_providers(&self) -> std::collections::BTreeSet<String> {
+        self.dispatched_failed_providers
+            .lock()
+            .expect("dispatched failed providers custody")
+            .clone()
+    }
+
+    pub(crate) fn record_undispatched_identity_skip(&self, identity: V3ActiveKeyIdentity) {
+        self.undispatched_skipped_identities
+            .lock()
+            .expect("undispatched skipped identities custody")
+            .insert(identity);
+    }
+
+    pub(crate) fn undispatched_skipped_identities(
+        &self,
+    ) -> std::collections::BTreeSet<V3ActiveKeyIdentity> {
+        self.undispatched_skipped_identities
+            .lock()
+            .expect("undispatched skipped identities custody")
+            .clone()
+    }
+
     pub(crate) fn record_failure(
         &self,
         selected: &V3Target10ConcreteProviderSelected,
@@ -228,6 +264,9 @@ impl V3RequestExecutionControl {
         witness: Option<&V3ExternalHttpWitness>,
         dispatched: bool,
     ) {
+        if dispatched {
+            self.record_dispatched_provider_failure(&selected.candidate.provider_id);
+        }
         *self.failure.lock().expect("request failure custody") = Some(if dispatched {
             V3RequestFailure::Dispatched(
                 selected.candidate.active_key_identity(),
@@ -277,7 +316,29 @@ impl V3RequestExecutionControl {
                 .try_with(Arc::clone)
                 .unwrap_or_default(),
             wire_dispatch_ordinal: Arc::default(),
+            dispatched_failed_providers: Arc::default(),
+            undispatched_skipped_identities: Arc::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_isolated_tests() -> Self {
+        Self {
+            attempt_budget: V3AttemptBudget::process_default(),
+            refill_excluded_candidates: Arc::default(),
+            business_recovery_trial: Arc::new(Mutex::new(None)),
+            failure: Arc::default(),
+            upstream_stream_rotation_failed: Arc::default(),
+            compaction_generation: Arc::default(),
+            image_history: None,
+            recovery_episodes: Arc::default(),
+            flight_record: INGRESS_FLIGHT_RECORD
+                .try_with(Arc::clone)
+                .unwrap_or_default(),
+            wire_dispatch_ordinal: Arc::default(),
+            dispatched_failed_providers: Arc::default(),
+            undispatched_skipped_identities: Arc::default(),
+        }
     }
 
     pub(crate) fn retain_compaction_generation(&self, observed: Option<u64>) -> Option<u64> {

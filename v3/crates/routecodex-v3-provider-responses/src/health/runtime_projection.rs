@@ -103,7 +103,12 @@ fn key_health_projection(
         auth_alias: key.auth_alias.clone().unwrap_or_default(),
         model_id: key.model_id.clone().unwrap_or_default(),
         score_milli: history.map_or(100, |history| history.score_milli),
-        failure_streak: history.map_or(0, |history| history.failure_streak),
+        failure_streak: history.map_or(0, |history| {
+            history
+                .failure_streak
+                .max(history.auth_quota_streak)
+                .max(history.rate_limit_episode.as_ref().map_or(0, |e| e.real_429_count))
+        }),
         success_streak: history.map_or(0, |history| history.success_streak),
         cooldown,
         cooldown_until_ms,
@@ -113,8 +118,8 @@ fn key_health_projection(
 }
 
 fn record_health_delta(history: &mut V3ProviderAdaptiveHistory, delta: i32) {
-    let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
-    let (min_score, max_score) = policy.score_clamp_milli;
+    let [min_score, max_score] =
+        routecodex_v3_config::internal::v3_internal_health_policy().score_clamp_milli;
     history.score_milli = (i64::from(history.score_milli) + i64::from(delta))
         .clamp(i64::from(min_score), i64::from(max_score)) as u32;
 }

@@ -68,11 +68,14 @@ impl V3ProviderFailureRuntimeHealth {
             record.cooldown_until_ms = projection.cooldown_until_ms;
             return Ok(record);
         }
-        if matches!(
-            action.recovery,
-            V3ProviderRecoveryKind::NotProviderHealth
-                | V3ProviderRecoveryKind::HealthNeutralTransient
-        ) {
+        if matched_policy_id.is_none()
+            && policy.is_none()
+            && matches!(
+                action.recovery,
+                V3ProviderRecoveryKind::NotProviderHealth
+                    | V3ProviderRecoveryKind::HealthNeutralTransient
+            )
+        {
             return Ok(record);
         }
         if auth_alias.is_none() || model_id.is_none() {

@@ -299,6 +299,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         &health.session_bound_availability(&failure_session_scope),
         &health,
         &BTreeMap::new(),
+        None,
         20_001,
         0,
         None,

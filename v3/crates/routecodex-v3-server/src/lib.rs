@@ -103,7 +103,7 @@ use routecodex_v3_runtime::{
     project_v3_gemini_relay_runtime_failure, project_v3_http_boundary_error_via_sdk,
     project_v3_openai_chat_relay_runtime_failure, project_v3_protocol_execution_plan_failure,
     project_v3_responses_relay_runtime_failure, project_v3_server_boundary_error_via_sdk,
-    project_v3_virtual_router_dry_run_with_account_state, project_v3_virtual_router_status,
+    project_v3_virtual_router_dry_run_with_scheduling, project_v3_virtual_router_status,
     register_responses_direct_hooks, V3AnthropicRelayClientHeader, V3AnthropicRelayRuntimeInput,
     V3AnthropicRelayRuntimeOutput, V3ChatDirectCodec, V3ClientBody, V3ClientSseStream,
     V3CommittedClientSseStream, V3CommittedSseTerminal, V3Execution11ProtocolDecisionMode,
@@ -1548,11 +1548,11 @@ async fn virtual_router_dry_run(
             );
         }
     };
-    match project_v3_virtual_router_dry_run_with_account_state(
+    match project_v3_virtual_router_dry_run_with_scheduling(
         &state.manifest,
         &state.server.id,
         &payload.value,
-        &state.provider_health.store(),
+        &state.provider_health.runtime_health(),
         current_epoch_ms(),
         state.active_keys.as_deref(),
     ) {

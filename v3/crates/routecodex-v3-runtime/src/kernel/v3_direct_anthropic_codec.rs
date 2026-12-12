@@ -447,6 +447,7 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
 
     fn selected() -> V3Target10ConcreteProviderSelected {
         V3Target10ConcreteProviderSelected {
+            selected_via_auto_cooldown_revival: false,
             route: V3Router07OpaqueTargetHitOnce {
                 server_id: "test".to_string(),
                 routing_group_id: "default".to_string(),

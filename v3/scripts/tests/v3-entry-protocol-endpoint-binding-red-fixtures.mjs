@@ -59,6 +59,13 @@ const cases = [
     ),
     diagnostic: /v3\.entry_protocol\.binding_registry must not enter provider\/client body/u,
   },
+  {
+    name: 'reject dangling pub use without submodule fn definition',
+    path: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+    mutate: () =>
+      'mod direct_kernel_entrypoints;\npub use direct_kernel_entrypoints::execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug;\n',
+    diagnostic: /responses runtime_owner_symbol .* is not defined in/u,
+  },
 ];
 
 const failures = [];

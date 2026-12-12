@@ -141,20 +141,16 @@ async fn routing_topology(
             }
         }
     }
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
-        .unwrap_or(0);
-    match routecodex_v3_runtime::project_v3_routing_topology_from_manifest(
-        &manifest, &server_id, now_ms,
-    ) {
-        Some(projection) => Json(projection).into_response(),
-        None => (
-            axum::http::StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "server routing group not found"})),
-        )
-            .into_response(),
-    }
+    (
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        Json(serde_json::json!({
+            "ok": false,
+            "server_id": server_id,
+            "topology_status": "listener_unreachable",
+            "routable": serde_json::Value::Null,
+        })),
+    )
+        .into_response()
 }
 
 async fn active_keys(

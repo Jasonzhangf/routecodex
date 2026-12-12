@@ -1,11 +1,8 @@
 //! Request-local attempt state shared by Direct and Relay. Target and Error
 //! remain the policy owners; protocol stages remain in their existing callers.
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
-use std::pin::Pin;
-use std::time::Instant;
 
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 #[cfg(test)]
@@ -15,9 +12,7 @@ use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use crate::nodes::{V3AttemptSuccessReceipt, V3RequestExecutionControl};
 #[cfg(test)]
 use crate::provider_failure_runtime_policy::record_candidate_attempt_failure;
-use crate::provider_failure_runtime_policy::{
-    wait_before_candidate_attempt, V3ProviderFailureRuntimeHealth, V3RetryBackoffOutcome,
-};
+use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 
 pub(crate) trait V3WireDialect {
     fn candidate_key(selected: &V3Target10ConcreteProviderSelected) -> String;
@@ -65,7 +60,6 @@ impl V3WireDialect for V3SelectedWireDialect {
 pub(crate) struct V3UnifiedAttemptSkeleton<D: V3WireDialect> {
     failures: BTreeMap<String, u8>,
     pub(crate) busy_candidates: BTreeSet<String>,
-    retry_backoff_step: usize,
     dialect: PhantomData<D>,
 }
 
@@ -74,7 +68,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
         Self {
             failures,
             busy_candidates,
-            retry_backoff_step: 0,
             dialect: PhantomData,
         }
     }
@@ -87,14 +80,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
     #[cfg(test)]
     pub(crate) fn record_failure(&mut self, selected: &V3Target10ConcreteProviderSelected) -> u8 {
         record_candidate_attempt_failure(&mut self.failures, D::candidate_key(selected))
-    }
-
-    pub(crate) fn exclude_candidate(
-        &mut self,
-        selected: &V3Target10ConcreteProviderSelected,
-        attempts: u8,
-    ) {
-        self.failures.insert(D::candidate_key(selected), attempts);
     }
 
     pub(crate) fn remove_failure(&mut self, selected: &V3Target10ConcreteProviderSelected) {
@@ -117,42 +102,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
             busy: D::candidate_is_busy(&key, &self.busy_candidates),
             in_cooldown_pool: D::candidate_is_in_cooldown_pool(selected, health, now_ms),
             key,
-        }
-    }
-
-    pub(crate) async fn prepare_candidate(
-        &mut self,
-        selected: &V3Target10ConcreteProviderSelected,
-        health: &V3ProviderFailureRuntimeHealth,
-        now_ms: u64,
-        residence_deadline: Instant,
-        cancel: Option<Pin<&mut (dyn Future<Output = ()> + Send)>>,
-    ) -> V3RetryBackoffOutcome {
-        let wait = wait_before_candidate_attempt(
-            selected,
-            &self.failures,
-            health,
-            now_ms,
-            &mut self.retry_backoff_step,
-            residence_deadline,
-        );
-        Self::prepare_wait(wait, cancel).await
-    }
-
-    async fn prepare_wait<F>(
-        wait: F,
-        cancel: Option<Pin<&mut (dyn Future<Output = ()> + Send)>>,
-    ) -> V3RetryBackoffOutcome
-    where
-        F: Future<Output = V3RetryBackoffOutcome>,
-    {
-        match cancel {
-            Some(cancel) => tokio::select! {
-                biased;
-                _ = cancel => V3RetryBackoffOutcome::ClientDisconnected,
-                outcome = wait => outcome,
-            },
-            None => wait.await,
         }
     }
 
@@ -243,25 +192,13 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
         failure_session_scope: &V3ProviderFailureSessionScope,
         runtime_timing: &crate::runtime_timing::V3RuntimeTimingState,
         now_ms: u64,
-        check_compact_block: bool,
+        _check_compact_block: bool,
         attempt_timeout: std::time::Duration,
         transport_request: routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
     ) -> Result<V3SharedDispatchOutcome, String>
     where
         T: routecodex_v3_provider_responses::ResponsesTransport + ?Sized,
     {
-        if check_compact_block
-            && provider_health.provider_blocked_until_compact(
-                failure_session_scope,
-                &selected.candidate.provider_id,
-            )
-        {
-            self.exclude_candidate(
-                selected,
-                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-            );
-            return Ok(V3SharedDispatchOutcome::SkipCandidate);
-        }
         if !crate::provider_failure_runtime_policy::prepare_selected_dispatch(
             selected,
             expanded,
@@ -423,6 +360,7 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
     health: &V3ProviderFailureRuntimeHealth,
     active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     failed_candidates: &mut V3UnifiedAttemptSkeleton<D>,
+    request_execution_control: Option<V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
     allow_exhaustion_rescue_probe: bool,
@@ -453,6 +391,7 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
                 active_keys,
                 failed_candidates,
                 &failed_candidates.busy_candidates,
+                request_execution_control,
                 now_ms,
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,

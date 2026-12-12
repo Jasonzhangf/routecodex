@@ -144,6 +144,7 @@ struct PlanExecutionOperator {
     provider_health: V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
     request_local_excluded_candidates: BTreeMap<String, u8>,
+    request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
     preferred_selected: Option<V3PreferredSelection>,
@@ -152,6 +153,7 @@ struct PlanExecutionOperator {
 }
 
 impl PlanExecutionOperator {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         phase: V3PlanExecutionPhase,
         manifest: V3Config05ManifestPublished,
@@ -160,6 +162,7 @@ impl PlanExecutionOperator {
         provider_health: V3ProviderFailureRuntimeHealth,
         active_keys: Option<Arc<V3ActiveKeySelectionState>>,
         request_local_excluded_candidates: BTreeMap<String, u8>,
+        request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
         now_ms: u64,
         deterministic_sample: u64,
         preferred_selected: Option<V3PreferredSelection>,
@@ -174,6 +177,7 @@ impl PlanExecutionOperator {
             provider_health,
             active_keys,
             request_local_excluded_candidates,
+            request_execution_control,
             now_ms,
             deterministic_sample,
             preferred_selected,
@@ -262,17 +266,26 @@ impl PlanExecutionOperator {
             self.mode_policy,
             V3PlanExecutionModePolicy::NativeResponsesCompact { .. }
         ) {
-            expanded.candidates.retain(|candidate| {
-                crate::hub_v1::provider_wire_protocol_for_selected_candidate(candidate).is_ok_and(
-                    |protocol| protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses,
-                ) && candidate.responses_transport
-                    == routecodex_v3_config::V3ResponsesTransportKind::Http
-            });
+            let incompatible: BTreeSet<_> = expanded
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    !(crate::hub_v1::provider_wire_protocol_for_selected_candidate(candidate)
+                        .is_ok_and(|protocol| {
+                            protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
+                        })
+                        && candidate.responses_transport
+                            == routecodex_v3_config::V3ResponsesTransportKind::Http)
+                })
+                .map(|candidate| candidate.active_key_identity())
+                .collect();
+            expanded.protocol_incompatible_identities.extend(incompatible);
         }
         // Selection remains immediate and never waits. Declared candidates are
         // not excluded by local capacity state; a real Provider failure switches
         // to the next declared candidate on the following iteration.
-        let mut exclusions = self.request_local_excluded_candidates.clone();
+        let exclusions = self.request_local_excluded_candidates.clone();
+        let mut local_skipped_identities = BTreeSet::new();
         let mut preferred = self.preferred_selected.clone();
         let selected = loop {
             let failed_retry = matches!(preferred, Some(V3PreferredSelection::FailedRetry(_)));
@@ -282,19 +295,29 @@ impl PlanExecutionOperator {
                 ) => choice,
                 None => {
                     let excluded_active = self.active_keys.as_ref().map(|_| {
-                    expanded
-                        .candidates
-                        .iter()
-                        .filter(|candidate| {
-                            exclusions
-                                .get(&crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(candidate))
-                                .copied()
-                                .unwrap_or(0)
-                                >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                        })
-                        .map(|candidate| candidate.active_key_identity())
-                        .collect()
-                });
+                        let mut excluded: BTreeSet<_> = expanded
+                            .candidates
+                            .iter()
+                            .filter(|candidate| {
+                                exclusions
+                                    .get(&crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(candidate))
+                                    .copied()
+                                    .unwrap_or(0)
+                                    >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
+                                    || self.request_execution_control.as_ref().is_some_and(|control| {
+                                        control
+                                            .dispatched_failed_providers()
+                                            .contains(&candidate.provider_id)
+                                            || control
+                                                .undispatched_skipped_identities()
+                                                .contains(&candidate.active_key_identity())
+                                    })
+                            })
+                            .map(|candidate| candidate.active_key_identity())
+                            .collect();
+                        excluded.extend(local_skipped_identities.iter().cloned());
+                        excluded
+                    });
                     let active_context =
                         match (self.active_keys.as_deref(), excluded_active.as_ref()) {
                             (Some(state), Some(excluded)) => Some(V3ActiveKeySelectionContext {
@@ -308,7 +331,7 @@ impl PlanExecutionOperator {
                             }),
                             _ => None,
                         };
-                    match select_v3_target_with_session_then_global(
+                    match crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
                         &V3TargetInterpreter::default(),
                         expanded.clone(),
                         &self.failure_session_scope,
@@ -317,6 +340,8 @@ impl PlanExecutionOperator {
                             .session_bound_availability(&self.failure_session_scope),
                         &self.provider_health,
                         &exclusions,
+                        self.request_execution_control.as_ref(),
+                        Some(&local_skipped_identities),
                         self.now_ms,
                         self.deterministic_sample,
                         active_context.as_ref(),
@@ -332,12 +357,23 @@ impl PlanExecutionOperator {
                     }
                 }
             };
-            let key = crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                &choice.candidate,
-            );
-            if exclusions.get(&key).copied().unwrap_or(0)
-                >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-            {
+            let identity = choice.candidate.active_key_identity();
+            let candidate_key =
+                crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
+                    &choice.candidate,
+                );
+            let already_excluded = local_skipped_identities.contains(&identity)
+                || exclusions.get(&candidate_key).copied().unwrap_or(0)
+                    >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
+                || self.request_execution_control.as_ref().is_some_and(|control| {
+                    control
+                        .dispatched_failed_providers()
+                        .contains(&choice.candidate.provider_id)
+                        || control
+                            .undispatched_skipped_identities()
+                            .contains(&identity)
+                });
+            if already_excluded {
                 continue;
             }
             if !V3TargetInterpreter::candidate_within_turn_limit(
@@ -345,10 +381,10 @@ impl PlanExecutionOperator {
                 &expanded.route,
                 &choice.candidate,
             ) {
-                exclusions.insert(
-                    key,
-                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-                );
+                if let Some(control) = self.request_execution_control.as_ref() {
+                    control.record_undispatched_identity_skip(identity.clone());
+                }
+                local_skipped_identities.insert(identity);
                 continue;
             }
             let invalidation = crate::provider_failure_runtime_policy::selection_invalidation(
@@ -367,10 +403,10 @@ impl PlanExecutionOperator {
                 || reason
                     == crate::provider_failure_runtime_policy::V3SelectionInvalidation::Unavailable
             {
-                exclusions.insert(
-                    key,
-                    routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-                );
+                if let Some(control) = self.request_execution_control.as_ref() {
+                    control.record_undispatched_identity_skip(identity.clone());
+                }
+                local_skipped_identities.insert(identity);
             }
         };
         let decision = match self.decide_execution_mode(selected) {
@@ -416,6 +452,7 @@ pub(crate) fn run_v3_plan_execution_operator(
         provider_health,
         None,
         request_local_excluded_candidates,
+        None,
         now_ms,
         deterministic_sample,
         preferred_selected.map(V3PreferredSelection::Fresh),
@@ -424,6 +461,7 @@ pub(crate) fn run_v3_plan_execution_operator(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_v3_plan_execution_operator_with_selection_state(
     target_resolved_request: Value,
     manifest: V3Config05ManifestPublished,
@@ -432,6 +470,7 @@ fn run_v3_plan_execution_operator_with_selection_state(
     provider_health: V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
     request_local_excluded_candidates: BTreeMap<String, u8>,
+    request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
     preferred_selected: Option<V3PreferredSelection>,
@@ -446,6 +485,7 @@ fn run_v3_plan_execution_operator_with_selection_state(
         provider_health,
         active_keys,
         request_local_excluded_candidates,
+        request_execution_control,
         now_ms,
         deterministic_sample,
         preferred_selected,
@@ -552,6 +592,7 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
         provider_health,
         active_keys,
         request_local_excluded_candidates,
+        None,
         now_ms,
         deterministic_sample,
         None,
@@ -675,6 +716,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
         None,
         request_local_excluded_candidates,
         request_local_busy_candidates,
+        None,
         now_ms,
         deterministic_sample,
         _allow_exhaustion_rescue_probe,
@@ -684,6 +726,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
     _attempt_budget: crate::execution_control::V3AttemptBudget,
     target_resolved_request: Value,
@@ -694,6 +737,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
     request_local_excluded_candidates: &'a BTreeMap<String, u8>,
     request_local_busy_candidates: &'a BTreeSet<String>,
+    request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
     _allow_exhaustion_rescue_probe: bool,
@@ -720,6 +764,7 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
                 provider_health,
                 active_keys,
                 request_local_excluded_candidates,
+                request_execution_control,
                 now_ms,
                 deterministic_sample,
                 preferred_selected,
@@ -739,6 +784,7 @@ pub(crate) fn prepare_attempt_planning(
     provider_health: &V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
     request_local_excluded_candidates: &BTreeMap<String, u8>,
+    request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
     preferred_selected: Option<V3PreferredSelection>,
@@ -759,6 +805,7 @@ pub(crate) fn prepare_attempt_planning(
             health,
             active_keys,
             exclusions,
+            request_execution_control,
             now_ms,
             deterministic_sample,
             preferred_selected,

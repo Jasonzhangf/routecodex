@@ -29,24 +29,6 @@ provider_error_default_path = [
   { step = "project", reason_code = "provider_failure" },
 ]
 
-[[error.provider_error_action_policy]]
-policy_id = "account_http_401_two_errors"
-match = { http_status = 401 }
-path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
-  { step = "cooldown", scope = "auth_key", duration_ms = 5000 },
-  { step = "project", reason_code = "provider_account_http_401" },
-]
-
-[[error.provider_error_action_policy]]
-policy_id = "account_http_403_two_errors"
-match = { http_status = 403 }
-path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
-  { step = "cooldown", scope = "auth_key", duration_ms = 5000 },
-  { step = "project", reason_code = "provider_account_http_403" },
-]
-
 [route_groups.routecodex_v3_4444]
 compact_route_object = "compact-default"
 route_policies = [
@@ -206,19 +188,11 @@ port = 8777
 
 [error_handling]
   transient_stages = ["provider.sse_decode", "provider.sse_stream", "provider.transport_transient", "V3ProviderResp14Raw", "V3ProviderRespInbound01Raw", "V3ProviderReqOutbound09TransportRequest", "V3Transport13ResponsesHttpRequest"]
-  transient_wait_ms = [1000, 3000, 5000]
   # 503 与其他可恢复失败走共享完整身份策略。
   recoverable_http_statuses = [429, 500, 502, 503]
-  # Recoverable cooldown duration and threshold are owned by typed Error and
-  # the shared provider-health Store.
-  recoverable_cooldown_ms = 5000
-  # Legacy provider-specific health caps are retained only for config
-  # compatibility; the shared Store owns recovery cadence.
   recoverable_probe_interval_ms = 900000
   # 只有 typed irrecoverable 账户/计费类首次即冷却。
   unrecoverable_http_statuses = [401, 402, 403]
-  unrecoverable_failure_threshold = 5
-  unrecoverable_cooldown_ms = 5000
   unrecoverable_probe_interval_ms = 1800000
 
 # WebUI observability persistence guard: one persisted row must stay bounded.
@@ -226,3 +200,14 @@ port = 8777
   max_record_bytes = 104857600
 [chat_process.refill]
 max_consecutive_refills = 1
+
+[health_policy]
+auth_quota_streak_threshold = 5
+auth_quota_cooldown_ms = 3600000
+recoverable_streak_threshold = 10
+recoverable_cooldown_ms = 3600000
+rate_limit_429_score_delta_milli = -30
+success_recovery_delta_milli = 25
+score_clamp_milli = [10, 150]
+rate_limit_short_cooldown_ms = 15000
+rate_limit_cooldown_cap_ms = 60000

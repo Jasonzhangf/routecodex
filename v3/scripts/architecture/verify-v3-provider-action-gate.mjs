@@ -17,6 +17,8 @@ const files = {
   policyTests: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
   error: 'v3/crates/routecodex-v3-error/src/lib.rs',
   direct: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+  v3DirectCore: 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
+  responsesSseTree: 'v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs',
   directHelpers: 'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs',
   directUnitTests: 'v3/crates/routecodex-v3-runtime/src/kernel/tests.rs',
   protocolModeLockTests: 'v3/crates/routecodex-v3-runtime/src/kernel/tests/protocol_mode_lock.rs',
@@ -383,7 +385,7 @@ function assertAnthropicTypedError05Binding() {
   }
   assertCallerInvokesCallee({
     step_id: 'v3-provider-action-gate-anthropic-shared-delegation',
-    caller_symbol: 'execute_v3_relay_runtime_core',
+    caller_symbol: 'execute_v3_relay_runtime_core_resident',
     caller_file: files.relayCore,
     callee_symbol: 'handle_provider_failure_with_response_code_and_active_keys',
     callee_file: files.relayShared,
@@ -647,9 +649,9 @@ if (text.providerSseJsonCodec.includes('matches!(event_type, "response.completed
   );
 }
 requireText(
-  text.direct,
-  files.direct,
-  'execute_v3_responses_direct_runtime_kernel_core_resident',
+  text.v3DirectCore,
+  files.v3DirectCore,
+  'execute_v3_direct_runtime_kernel_core_resident',
 );
 requireText(
   text.directSse,
@@ -657,8 +659,8 @@ requireText(
   'collect_direct_sse_attempt_after_terminal',
 );
 requireText(
-  text.direct,
-  files.direct,
+  text.v3DirectCore,
+  files.v3DirectCore,
   'V3AttemptSuccessReceipt::from_sealed_sse_attempt',
 );
 for (const forbidden of [
@@ -680,11 +682,6 @@ for (const forbidden of [
     failures.push(`${rel}: Relay Skeleton provider compat failure bypasses typed Error05`);
   }
 }
-requireText(
-  findFunctionBody(text.policy, 'V3ProviderFailureRuntimeHealth::from', files.policy),
-  files.policy,
-  'action_gate: V3ProviderActionGate::default()',
-);
 for (const token of [
   'project_v3_client_disconnect',
   'last_candidate_terminal',

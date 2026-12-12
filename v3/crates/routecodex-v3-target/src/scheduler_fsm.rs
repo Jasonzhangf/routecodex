@@ -190,64 +190,186 @@ pub fn apply_target_scheduler_transition(
     TARGET_SCHEDULER_FSM.apply(state, plan)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum V3ScopedFactState {
+    #[default]
+    NotApplicable,
+    Allowed,
+    Blocked,
+    Unknown,
+}
+
+impl V3ScopedFactState {
+    pub const fn is_blocked(self) -> bool {
+        matches!(self, Self::Blocked | Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum V3HealthBlockKind {
+    #[default]
+    None,
+    RevivableAutoCooldown {
+        until_ms: u64,
+    },
+    HardBlocked,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3CandidateEligibilityVerdict {
     Eligible,
+    ProviderDisabled,
+    ProtocolCapabilityIncompatible,
+    ProviderExcludedForRequest,
     ExcludedAttemptOrKey,
+    SessionBlockedUntilCompact,
+    TurnLimitExceeded,
+    AccountRotationNotCurrent,
     ActivePoolUnselectable,
     AvailabilityInactive,
     ConcurrencySaturated,
     HealthBlocked,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct V3CandidateEligibilityContext {
-    pub attempt_exhausted_or_excluded: bool,
-    pub active_pool_unselectable: bool,
-    pub candidate_admitted: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3CandidateLiveFacts {
+    pub provider_enabled: bool,
+    pub interface_enabled: bool,
+    pub supports_request_protocol_constraint: bool,
+    pub request_provider_exclusion: V3ScopedFactState,
+    pub undispatched_identity_or_episode: V3ScopedFactState,
+    pub session_compact_gate: V3ScopedFactState,
+    pub within_estimated_turn_limit: bool,
+    pub account_rotation_current: bool,
+    pub active_pool_selectable: bool,
+    pub within_availability_window: bool,
     pub in_flight: usize,
     pub max_in_flight: u32,
     pub health_available: bool,
+    pub health_block_kind: V3HealthBlockKind,
 }
 
-type CandidateEligibilityRule = (
-    fn(&V3CandidateEligibilityContext) -> bool,
-    V3CandidateEligibilityVerdict,
-);
+impl Default for V3CandidateLiveFacts {
+    fn default() -> Self {
+        Self {
+            provider_enabled: true,
+            interface_enabled: true,
+            supports_request_protocol_constraint: true,
+            request_provider_exclusion: V3ScopedFactState::NotApplicable,
+            undispatched_identity_or_episode: V3ScopedFactState::NotApplicable,
+            session_compact_gate: V3ScopedFactState::NotApplicable,
+            within_estimated_turn_limit: true,
+            account_rotation_current: true,
+            active_pool_selectable: true,
+            within_availability_window: true,
+            in_flight: 0,
+            max_in_flight: 0,
+            health_available: true,
+            health_block_kind: V3HealthBlockKind::None,
+        }
+    }
+}
+
+pub struct CandidateEligibilityRule {
+    #[allow(dead_code)]
+    pub id: &'static str,
+    pub matches: fn(&V3CandidateLiveFacts) -> bool,
+    pub verdict: V3CandidateEligibilityVerdict,
+}
 
 // @table:decisions object=TargetCandidate module=virtual-router-target
-const CANDIDATE_ELIGIBILITY_RULES: &[CandidateEligibilityRule] = &[
-    (
-        |ctx| ctx.attempt_exhausted_or_excluded,
-        V3CandidateEligibilityVerdict::ExcludedAttemptOrKey,
-    ),
-    (
-        |ctx| ctx.active_pool_unselectable,
-        V3CandidateEligibilityVerdict::ActivePoolUnselectable,
-    ),
-    (
-        |ctx| !ctx.candidate_admitted,
-        V3CandidateEligibilityVerdict::AvailabilityInactive,
-    ),
-    (
-        |ctx| ctx.max_in_flight > 0 && ctx.in_flight >= ctx.max_in_flight as usize,
-        V3CandidateEligibilityVerdict::ConcurrencySaturated,
-    ),
-    (
-        |ctx| !ctx.health_available,
-        V3CandidateEligibilityVerdict::HealthBlocked,
-    ),
+pub const CANDIDATE_ELIGIBILITY_RULES: &[CandidateEligibilityRule] = &[
+    CandidateEligibilityRule {
+        id: "provider_or_interface_disabled",
+        matches: |f| !f.provider_enabled || !f.interface_enabled,
+        verdict: V3CandidateEligibilityVerdict::ProviderDisabled,
+    },
+    CandidateEligibilityRule {
+        id: "protocol_capability_incompatible",
+        matches: |f| !f.supports_request_protocol_constraint,
+        verdict: V3CandidateEligibilityVerdict::ProtocolCapabilityIncompatible,
+    },
+    CandidateEligibilityRule {
+        id: "request_provider_excluded",
+        matches: |f| f.request_provider_exclusion.is_blocked(),
+        verdict: V3CandidateEligibilityVerdict::ProviderExcludedForRequest,
+    },
+    CandidateEligibilityRule {
+        id: "undispatched_identity_or_episode_excluded",
+        matches: |f| f.undispatched_identity_or_episode.is_blocked(),
+        verdict: V3CandidateEligibilityVerdict::ExcludedAttemptOrKey,
+    },
+    CandidateEligibilityRule {
+        id: "session_blocked_until_compact",
+        matches: |f| f.session_compact_gate.is_blocked(),
+        verdict: V3CandidateEligibilityVerdict::SessionBlockedUntilCompact,
+    },
+    CandidateEligibilityRule {
+        id: "estimated_turn_limit_exceeded",
+        matches: |f| !f.within_estimated_turn_limit,
+        verdict: V3CandidateEligibilityVerdict::TurnLimitExceeded,
+    },
+    CandidateEligibilityRule {
+        id: "account_rotation_not_current",
+        matches: |f| !f.account_rotation_current,
+        verdict: V3CandidateEligibilityVerdict::AccountRotationNotCurrent,
+    },
+    CandidateEligibilityRule {
+        id: "active_pool_unselectable",
+        matches: |f| !f.active_pool_selectable,
+        verdict: V3CandidateEligibilityVerdict::ActivePoolUnselectable,
+    },
+    CandidateEligibilityRule {
+        id: "availability_window_inactive",
+        matches: |f| !f.within_availability_window,
+        verdict: V3CandidateEligibilityVerdict::AvailabilityInactive,
+    },
+    CandidateEligibilityRule {
+        id: "concurrency_saturated",
+        matches: |f| f.max_in_flight > 0 && f.in_flight >= f.max_in_flight as usize,
+        verdict: V3CandidateEligibilityVerdict::ConcurrencySaturated,
+    },
+    CandidateEligibilityRule {
+        id: "health_blocked",
+        matches: |f| !f.health_available,
+        verdict: V3CandidateEligibilityVerdict::HealthBlocked,
+    },
 ];
 
 pub fn resolve_candidate_eligibility(
-    ctx: &V3CandidateEligibilityContext,
+    facts: &V3CandidateLiveFacts,
 ) -> V3CandidateEligibilityVerdict {
-    for (predicate, verdict) in CANDIDATE_ELIGIBILITY_RULES {
-        if predicate(ctx) {
-            return *verdict;
+    CANDIDATE_ELIGIBILITY_RULES
+        .iter()
+        .find(|rule| (rule.matches)(facts))
+        .map_or(V3CandidateEligibilityVerdict::Eligible, |rule| rule.verdict)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3CooldownRevivalDecision {
+    AdmittedNormal,
+    AdmittedCooldownRevival { cooldown_until_ms: u64 },
+    Rejected(V3CandidateEligibilityVerdict),
+}
+
+pub fn resolve_cooldown_revival_decision(
+    base_verdict: V3CandidateEligibilityVerdict,
+    health_block_kind: V3HealthBlockKind,
+    allow_auto_cooldown_revival: bool,
+) -> V3CooldownRevivalDecision {
+    match (base_verdict, health_block_kind, allow_auto_cooldown_revival) {
+        (V3CandidateEligibilityVerdict::Eligible, _, _) => {
+            V3CooldownRevivalDecision::AdmittedNormal
         }
+        (
+            V3CandidateEligibilityVerdict::HealthBlocked,
+            V3HealthBlockKind::RevivableAutoCooldown { until_ms },
+            true,
+        ) => V3CooldownRevivalDecision::AdmittedCooldownRevival {
+            cooldown_until_ms: until_ms,
+        },
+        (verdict, _, _) => V3CooldownRevivalDecision::Rejected(verdict),
     }
-    V3CandidateEligibilityVerdict::Eligible
 }
 
 pub fn resolve_bucket_selection_action(
@@ -326,31 +448,38 @@ mod tests {
 
     #[test]
     fn candidate_eligibility_table_switches_on_concurrency_saturation_before_health() {
-        let base = V3CandidateEligibilityContext {
-            attempt_exhausted_or_excluded: false,
-            active_pool_unselectable: false,
-            candidate_admitted: true,
+        let base = V3CandidateLiveFacts {
             in_flight: 2,
             max_in_flight: 3,
-            health_available: true,
+            ..V3CandidateLiveFacts::default()
         };
         assert_eq!(
             resolve_candidate_eligibility(&base),
             V3CandidateEligibilityVerdict::Eligible
         );
         assert_eq!(
-            resolve_candidate_eligibility(&V3CandidateEligibilityContext {
+            resolve_candidate_eligibility(&V3CandidateLiveFacts {
                 in_flight: 3,
                 ..base
             }),
             V3CandidateEligibilityVerdict::ConcurrencySaturated
         );
         assert_eq!(
-            resolve_candidate_eligibility(&V3CandidateEligibilityContext {
-                in_flight: 4,
+            resolve_candidate_eligibility(&V3CandidateLiveFacts {
+                request_provider_exclusion: V3ScopedFactState::Unknown,
                 ..base
             }),
-            V3CandidateEligibilityVerdict::ConcurrencySaturated
+            V3CandidateEligibilityVerdict::ProviderExcludedForRequest
+        );
+        assert_eq!(
+            resolve_cooldown_revival_decision(
+                V3CandidateEligibilityVerdict::ActivePoolUnselectable,
+                V3HealthBlockKind::RevivableAutoCooldown { until_ms: 123 },
+                true
+            ),
+            V3CooldownRevivalDecision::Rejected(
+                V3CandidateEligibilityVerdict::ActivePoolUnselectable
+            )
         );
     }
 }

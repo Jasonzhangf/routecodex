@@ -1,13 +1,15 @@
 use crate::operation_runner::V3Err01SourceInput;
+#[cfg(test)]
+use super::v3_relay_provider_candidate_key_parts;
+#[cfg(test)]
 use crate::provider_action_gate::{
     V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
-    V3ProviderActionProviderScope,
 };
 use crate::provider_failure_runtime_policy::{
     apply_v3_internal_provider_failure_policy, complete_v3_provider_health_probe,
     configured_retry_backoff_ms, execute_provider_health_probe,
     provider_failure_policy_from_error_policy_directive, raise_v3_source_via_err01,
-    relay_error_operator_fault, v3_relay_provider_candidate_key_parts,
+    relay_error_operator_fault,
     v3_relay_provider_policy_now_epoch_ms, V3ProviderFailureRuntimeHealth,
     V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault, V3SessionGlobalAvailabilityReader,
     V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
@@ -115,13 +117,7 @@ impl V3ProviderFailureRuntimeHealth {
         if recovery_settlement == Some(false) {
             // The owned trial was superseded by a newer episode. Its result
             // cannot feed ordinary success accounting into that episode.
-            return self.record_provider_action_success_in_failure_scope(
-                failure_session_scope,
-                provider_id,
-                interface_id,
-                auth_alias,
-                model_id,
-            );
+            return Ok(());
         }
         let owned_trial = recovery_settlement == Some(true);
         self.record_provider_success_in_failure_scope_for_interface_inner(
@@ -161,6 +157,7 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest_without_persistence(manifest);
         Self {
             store,
+            #[cfg(test)]
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
@@ -173,6 +170,7 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest_without_persistence(manifest);
         Self {
             store,
+            #[cfg(test)]
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
@@ -194,6 +192,7 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest_for_listener(manifest, listener);
         Self {
             store,
+            #[cfg(test)]
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
@@ -212,6 +211,7 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest(manifest);
         Self {
             store,
+            #[cfg(test)]
             action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
@@ -797,33 +797,7 @@ impl V3ProviderFailureRuntimeHealth {
                 )
                 .map_err(|error| error.to_string())?;
         }
-        self.record_provider_action_success_in_failure_scope(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        )
-    }
-
-    fn record_provider_action_success_in_failure_scope(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<(), String> {
-        let provider_scope = V3ProviderActionProviderScope::new(
-            failure_session_scope,
-            v3_relay_provider_candidate_key_parts(
-                provider_id,
-                Some(interface_id),
-                auth_alias,
-                model_id,
-            ),
-        )?;
-        self.action_gate.record_provider_success(&provider_scope)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -845,6 +819,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_action_failure_in_scope_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -865,6 +840,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_action_failure_in_scope_with_minimum_delay_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -941,14 +917,6 @@ impl V3ProviderFailureRuntimeHealth {
             v3_relay_provider_policy_now_epoch_ms()?,
             &action,
         )?;
-        self.record_provider_action_failure_in_scope_for_interface(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            _error_family,
-        )?;
         Ok(())
     }
 
@@ -1016,14 +984,6 @@ impl V3ProviderFailureRuntimeHealth {
             Some(&source.message),
             now_ms,
             &action,
-        )?;
-        self.record_provider_action_failure_in_scope_for_interface(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            &source.code,
         )?;
         Ok(())
     }

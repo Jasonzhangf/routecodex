@@ -3,10 +3,11 @@ use crate::key_health::V3ProviderRateLimitProbeDisposition;
 
 const RATE_LIMIT_BURST_THRESHOLD: u32 = 10;
 const RATE_LIMIT_WINDOW_MS: u64 = 120_000;
-const RATE_LIMIT_SHORT_COOLDOWN_MS: u64 = 15_000;
 
 impl V3ProviderRateLimitEpisode {
     pub(super) fn observe_http_429(&mut self, now_ms: u64, probe_cooldown_active: bool) -> bool {
+        let short_cooldown_ms =
+            routecodex_v3_config::internal::v3_internal_health_policy().rate_limit_short_cooldown_ms;
         if self.real_429_count == 0 {
             // Older episode files can have elapsed timestamps but no 429 count.
             self.first_429_at_ms = Some(now_ms);
@@ -26,8 +27,7 @@ impl V3ProviderRateLimitEpisode {
             && !probe_cooldown_active
             && self.active_short_cooldown(latest).is_none()
         {
-            self.short_cooldown_until_ms =
-                Some(latest.saturating_add(RATE_LIMIT_SHORT_COOLDOWN_MS));
+            self.short_cooldown_until_ms = Some(latest.saturating_add(short_cooldown_ms));
         }
         false
     }

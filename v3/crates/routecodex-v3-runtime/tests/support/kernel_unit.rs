@@ -942,9 +942,9 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     assert_eq!(plan_a.decision.target.candidate.auth_alias, "key");
     assert_eq!(plan_a.decision.target.candidate.model_id, "test");
     assert_eq!(plan_a.decision.target.unavailable_candidates.len(), 1);
-    assert!(
-        plan_a.decision.target.unavailable_candidates[0]
-            .starts_with("first:default:key:test:availability("),
+    assert_eq!(
+        plan_a.decision.target.unavailable_candidates[0],
+        "first:default:key:test:health_cooldown",
         "{:?}",
         plan_a.decision.target.unavailable_candidates
     );

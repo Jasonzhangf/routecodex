@@ -251,7 +251,7 @@ use direct_runtime_helpers::{
 };
 use direct_runtime_helpers::{
     build_v3_direct_source_raised_external,
-    v3_direct_retired_continuation_error, v3_direct_selected_available_for_send,
+    v3_direct_retired_continuation_error,
 };
 #[cfg(test)]
 pub(crate) use v3_direct_core::bind_direct_sse_stream_observation;

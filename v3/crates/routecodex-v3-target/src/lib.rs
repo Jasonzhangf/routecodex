@@ -23,7 +23,8 @@ mod scheduler_fsm;
 pub use scheduler_fsm::{
     apply_target_scheduler_transition, enabled_target_scheduler_operations,
     evaluate_target_scheduler_transition, resolve_bucket_selection_action,
-    resolve_candidate_eligibility, V3CandidateEligibilityContext, V3CandidateEligibilityVerdict,
+    resolve_candidate_eligibility, resolve_cooldown_revival_decision, V3CandidateEligibilityVerdict,
+    V3CandidateLiveFacts, V3CooldownRevivalDecision, V3HealthBlockKind, V3ScopedFactState,
     V3TargetSchedulerEnabledOp, V3TargetSchedulerOp, V3TargetSchedulerOpContext,
     V3TargetSchedulerState, V3TargetSchedulerTransitionPlan, V3TargetSelectionStrategy,
 };
@@ -104,6 +105,8 @@ pub struct V3Target09CandidateSetExpanded {
     pub route_pool_tier_priorities: BTreeMap<String, Vec<i32>>,
     pub active_pools: BTreeMap<String, V3ActiveKeyPool>,
     pub account_rotation_initial_aliases: BTreeMap<String, String>,
+    pub turn_limit_exceeded_identities: BTreeSet<V3ActiveKeyIdentity>,
+    pub protocol_incompatible_identities: BTreeSet<V3ActiveKeyIdentity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +127,7 @@ pub struct V3Target10ConcreteProviderSelected {
     pub active_selection: Option<V3ActiveKeySelection>,
     pub account_rotation: Option<V3ProviderAccountSelection>,
     pub occurrence: V3TargetOccurrence,
+    pub selected_via_auto_cooldown_revival: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -272,12 +276,300 @@ struct ExpandProviderOptions {
 
 pub const V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST: u8 = 3;
 
+pub struct V3RequestFactScope<'a> {
+    pub excluded_provider_ids: &'a BTreeSet<String>,
+    pub undispatched_skipped_identities: &'a BTreeSet<V3ActiveKeyIdentity>,
+    pub blocked_compact_providers: &'a BTreeSet<String>,
+    pub attempt_counts: &'a BTreeMap<V3ActiveKeyIdentity, u8>,
+}
+
+pub fn classify_health_block_kind(
+    projection: &V3ProviderSchedulingProjection,
+    cooldown_until_ms: Option<u64>,
+) -> V3HealthBlockKind {
+    if projection.available {
+        return V3HealthBlockKind::None;
+    }
+    if !projection.blocked_scopes.is_empty()
+        && projection.blocked_scopes.iter().all(|scope| {
+            matches!(
+                scope.as_str(),
+                "provider_key_health_cooldown" | "provider_cooldown_probe_pending"
+            )
+        })
+    {
+        return V3HealthBlockKind::RevivableAutoCooldown {
+            until_ms: cooldown_until_ms.unwrap_or(0),
+        };
+    }
+    V3HealthBlockKind::HardBlocked
+}
+
+pub struct V3TopologyTargetFactInput<'a> {
+    pub manifest: &'a V3Config05ManifestPublished,
+    pub listener_id: &'a str,
+    pub routing_group_id: &'a str,
+    pub pool_id: &'a str,
+    pub pool_has_active_keys: bool,
+    pub target: &'a routecodex_v3_config::V3RoutePoolTargetManifest,
+}
+
+pub fn collect_v3_topology_target_live_facts<R: V3ProviderSchedulingReader>(
+    input: V3TopologyTargetFactInput<'_>,
+    scheduling: &R,
+    active_keys: Option<&V3ActiveKeySelectionState>,
+    now_ms: u64,
+) -> (V3CandidateLiveFacts, V3CandidateEligibilityVerdict) {
+    let provider_id = input.target.provider.as_deref().unwrap_or("");
+    let model_id = input.target.model.as_deref().unwrap_or("");
+    let interface_id = input.target.interface.as_deref().unwrap_or("default");
+    let provider = input.manifest.providers.get(provider_id);
+    let auth_alias = input
+        .target
+        .key
+        .as_deref()
+        .or_else(|| {
+            provider
+                .and_then(|p| p.auth.entries.first())
+                .map(|entry| entry.alias.as_str())
+        })
+        .unwrap_or("");
+    let interface = provider.and_then(|p| p.interfaces.get(interface_id));
+    let model = provider.and_then(|p| p.models.get(model_id));
+    let provider_enabled = provider.is_some_and(|p| p.enabled);
+    let interface_enabled = interface.is_some_and(|i| i.enabled);
+    let max_in_flight = provider
+        .and_then(|p| p.concurrency.as_ref().map(|c| c.max_in_flight))
+        .unwrap_or(0);
+    let account_allowed = provider
+        .and_then(|p| p.account_rotation.as_ref())
+        .is_none_or(|rot| {
+            if let Some(keys) = active_keys {
+                let rotation = keys.preview_provider_accounts(
+                    std::iter::once(&provider_id.to_string()),
+                    std::time::Instant::now(),
+                );
+                rotation.get(provider_id).map_or_else(
+                    || rot.members.first().is_some_and(|m| m == auth_alias),
+                    |sel| sel.alias() == auth_alias,
+                )
+            } else {
+                rot.members.first().is_some_and(|m| m == auth_alias)
+            }
+        });
+    let active_pool_selectable = active_keys
+        .filter(|_| input.pool_has_active_keys)
+        .is_none_or(|keys| {
+            let scope = V3ActiveKeyScope {
+                listener_id: input.listener_id.to_string(),
+                routing_group_id: input.routing_group_id.to_string(),
+                pool_id: input.pool_id.to_string(),
+            };
+            let identity = V3ActiveKeyIdentity {
+                provider_id: provider_id.to_string(),
+                interface_id: interface_id.to_string(),
+                auth_alias: auth_alias.to_string(),
+                model_id: model_id.to_string(),
+            };
+            keys.selectable(&scope, &identity)
+        });
+    let occurrence = V3TargetOccurrence {
+        pool_id: input.pool_id.to_string(),
+        tier_index: 0,
+        plan_index: 0,
+    };
+    let (mut facts, _, _, _) = collect_v3_candidate_live_facts_core(
+        None,
+        provider_id,
+        interface_id,
+        auth_alias,
+        model_id,
+        model.and_then(|m| m.availability.as_ref()),
+        max_in_flight,
+        input.target.priority.unwrap_or(0),
+        input.target.weight.unwrap_or(1),
+        &occurrence,
+        scheduling,
+        now_ms,
+        account_allowed,
+        None,
+        None,
+    );
+    facts.provider_enabled = provider_enabled;
+    facts.interface_enabled = interface_enabled;
+    facts.active_pool_selectable = active_pool_selectable;
+    let verdict = resolve_candidate_eligibility(&facts);
+    (facts, verdict)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn collect_v3_candidate_live_facts<R: V3ProviderSchedulingReader>(
+    expanded: Option<&V3Target09CandidateSetExpanded>,
+    candidate: &V3TargetCandidate,
+    occurrence: &V3TargetOccurrence,
+    scheduling: &R,
+    now_ms: u64,
+    account_allowed: bool,
+    active: Option<&V3ActiveKeySelectionContext<'_>>,
+    request_scope: Option<&V3RequestFactScope<'_>>,
+) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u8, u64) {
+    collect_v3_candidate_live_facts_core(
+        expanded,
+        &candidate.provider_id,
+        &candidate.interface_id,
+        &candidate.auth_alias,
+        &candidate.model_id,
+        candidate.model_availability.as_ref(),
+        candidate.initial_concurrency_budget,
+        candidate.priority,
+        candidate.weight,
+        occurrence,
+        scheduling,
+        now_ms,
+        account_allowed,
+        active,
+        request_scope,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
+    expanded: Option<&V3Target09CandidateSetExpanded>,
+    provider_id: &str,
+    interface_id: &str,
+    auth_alias: &str,
+    model_id: &str,
+    model_availability: Option<&routecodex_v3_config::V3ProviderModelAvailabilityAuthoringConfig>,
+    initial_concurrency_budget: u32,
+    priority: i32,
+    weight: u32,
+    occurrence: &V3TargetOccurrence,
+    scheduling: &R,
+    now_ms: u64,
+    account_allowed: bool,
+    active: Option<&V3ActiveKeySelectionContext<'_>>,
+    request_scope: Option<&V3RequestFactScope<'_>>,
+) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u8, u64) {
+    let identity = V3ActiveKeyIdentity {
+        provider_id: provider_id.to_string(),
+        interface_id: interface_id.to_string(),
+        auth_alias: auth_alias.to_string(),
+        model_id: model_id.to_string(),
+    };
+    let supports_request_protocol_constraint = !expanded
+        .is_some_and(|e| e.protocol_incompatible_identities.contains(&identity));
+    let within_estimated_turn_limit =
+        !expanded.is_some_and(|e| e.turn_limit_exceeded_identities.contains(&identity));
+
+    let (
+        request_provider_exclusion,
+        undispatched_identity_or_episode,
+        session_compact_gate,
+        attempt_count,
+    ) = match request_scope {
+        Some(scope) => {
+            let attempt_count = scope.attempt_counts.get(&identity).copied().unwrap_or(0);
+            let provider_excluded = if scope.excluded_provider_ids.contains(provider_id) {
+                V3ScopedFactState::Blocked
+            } else {
+                V3ScopedFactState::Allowed
+            };
+            let identity_excluded = if attempt_count >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
+                || scope.undispatched_skipped_identities.contains(&identity)
+                || active.is_some_and(|context| context.excluded.contains(&identity))
+            {
+                V3ScopedFactState::Blocked
+            } else {
+                V3ScopedFactState::Allowed
+            };
+            let compact_blocked = if scope.blocked_compact_providers.contains(provider_id) {
+                V3ScopedFactState::Blocked
+            } else {
+                V3ScopedFactState::Allowed
+            };
+            (
+                provider_excluded,
+                identity_excluded,
+                compact_blocked,
+                attempt_count,
+            )
+        }
+        None => {
+            let identity_excluded = if active.is_some_and(|context| context.excluded.contains(&identity)) {
+                V3ScopedFactState::Blocked
+            } else {
+                V3ScopedFactState::NotApplicable
+            };
+            (
+                V3ScopedFactState::NotApplicable,
+                identity_excluded,
+                V3ScopedFactState::NotApplicable,
+                0,
+            )
+        }
+    };
+
+    let active_pool_selectable = !active
+        .and_then(|context| {
+            let e = expanded?;
+            e.active_pools
+                .contains_key(&occurrence.pool_id)
+                .then_some((context, e.route.routing_group_id.as_str()))
+        })
+        .is_some_and(|(context, routing_group_id)| {
+            let scope = V3ActiveKeyScope {
+                listener_id: context.listener_id.to_string(),
+                routing_group_id: routing_group_id.to_string(),
+                pool_id: occurrence.pool_id.clone(),
+            };
+            !context.state.selectable(&scope, &identity)
+        });
+
+    let within_availability_window =
+        model_availability.is_none_or(|availability| availability.is_available_at(now_ms));
+    let in_flight = scheduling.in_flight_count(provider_id, auth_alias);
+    let key_ref = routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+        provider_id,
+        auth_alias,
+        model_id,
+    );
+    let projection = scheduling.scheduling_projection_for_interface(
+        key_ref,
+        interface_id,
+        priority,
+        weight,
+        now_ms,
+    );
+    let cooldown_until_ms = scheduling
+        .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
+        .unwrap_or(0);
+    let health_block_kind = classify_health_block_kind(&projection, Some(cooldown_until_ms));
+    let facts = V3CandidateLiveFacts {
+        provider_enabled: true,
+        interface_enabled: true,
+        supports_request_protocol_constraint,
+        request_provider_exclusion,
+        undispatched_identity_or_episode,
+        session_compact_gate,
+        within_estimated_turn_limit,
+        account_rotation_current: account_allowed,
+        active_pool_selectable,
+        within_availability_window,
+        in_flight,
+        max_in_flight: initial_concurrency_budget,
+        health_available: projection.available,
+        health_block_kind,
+    };
+    (facts, projection, attempt_count, cooldown_until_ms)
+}
+
 struct EligibleOccurrence<'a> {
     index: usize,
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
     account_rotation: Option<V3ProviderAccountSelection>,
     projection: V3ProviderSchedulingProjection,
+    selected_via_auto_cooldown_revival: bool,
     bucket: (
         std::cmp::Reverse<u8>,
         std::cmp::Reverse<u64>,
@@ -319,15 +611,42 @@ impl V3TargetInterpreter {
         scheduling: &R,
         now_ms: u64,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
+        listener_id: &str,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+    ) -> Vec<V3TargetOccurrenceEligibility> {
+        let empty_providers = BTreeSet::new();
+        let empty_identities = BTreeSet::new();
+        let scope = V3RequestFactScope {
+            excluded_provider_ids: &empty_providers,
+            undispatched_skipped_identities: &empty_identities,
+            blocked_compact_providers: &empty_providers,
+            attempt_counts,
+        };
+        self.observe_eligible_occurrences_with_scope(
+            expanded,
+            scheduling,
+            now_ms,
+            &scope,
+            listener_id,
+            active,
+        )
+    }
+
+    pub fn observe_eligible_occurrences_with_scope<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: &V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        request_scope: &V3RequestFactScope<'_>,
         _listener_id: &str,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
         let mut observed = BTreeMap::<(String, usize, usize), BTreeSet<V3ActiveKeyIdentity>>::new();
-        let (eligible, _) = self.eligible_occurrences(
+        let (eligible, _) = self.eligible_occurrences_with_scope(
             expanded,
             scheduling,
             now_ms,
-            attempt_counts,
+            request_scope,
             active,
             active.map(|context| context.state),
         );
@@ -357,12 +676,12 @@ impl V3TargetInterpreter {
             .collect()
     }
 
-    fn eligible_occurrences<'a, R: V3ProviderSchedulingReader>(
+    fn eligible_occurrences_with_scope<'a, R: V3ProviderSchedulingReader>(
         &self,
         expanded: &'a V3Target09CandidateSetExpanded,
         scheduling: &R,
         now_ms: u64,
-        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
+        request_scope: &V3RequestFactScope<'_>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         account_state: Option<&V3ActiveKeySelectionState>,
     ) -> (Vec<EligibleOccurrence<'a>>, Vec<String>) {
@@ -398,6 +717,7 @@ impl V3TargetInterpreter {
             })
             .count();
         let mut eligible = Vec::new();
+        let mut revivable = Vec::new();
         let mut unavailable = Vec::new();
         let mut record_unavailable = |reason: String| {
             if !unavailable.contains(&reason) {
@@ -417,168 +737,132 @@ impl V3TargetInterpreter {
             let Some(occurrence) = candidate.occurrences.first() else {
                 continue;
             };
-            let attempt_count = attempt_counts.get(&identity).copied().unwrap_or(0);
-            let attempt_exhausted_or_excluded = attempt_count
-                >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                || active.is_some_and(|context| context.excluded.contains(&identity));
-            let active_pool_unselectable = active
-                .filter(|_| expanded.active_pools.contains_key(&occurrence.pool_id))
-                .is_some_and(|context| {
-                    let scope = V3ActiveKeyScope {
-                        listener_id: context.listener_id.to_string(),
-                        routing_group_id: expanded.route.routing_group_id.clone(),
-                        pool_id: occurrence.pool_id.clone(),
-                    };
-                    !context.state.selectable(&scope, &identity)
-                });
-            let candidate_admitted = Self::candidate_admitted(candidate, now_ms);
-            let in_flight =
-                scheduling.in_flight_count(&candidate.provider_id, &candidate.auth_alias);
-            let mut projection = scheduling.scheduling_projection_for_interface(
-                routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                    &candidate.provider_id,
-                    &candidate.auth_alias,
-                    &candidate.model_id,
-                ),
-                &candidate.interface_id,
-                candidate.priority,
-                candidate.weight,
-                now_ms,
-            );
-            if !projection.available
-                && Self::ignores_single_candidate_automatic_cooldown(
-                    admitted_count,
-                    &projection.blocked_scopes,
-                )
-            {
-                projection.available = true;
-                projection.blocked_scopes.clear();
-            }
-            let eligibility = resolve_candidate_eligibility(&V3CandidateEligibilityContext {
-                attempt_exhausted_or_excluded,
-                active_pool_unselectable,
-                candidate_admitted,
-                in_flight,
-                max_in_flight: candidate.initial_concurrency_budget,
-                health_available: projection.available,
-            });
-            match eligibility {
-                V3CandidateEligibilityVerdict::ExcludedAttemptOrKey
-                | V3CandidateEligibilityVerdict::ActivePoolUnselectable => {
-                    record_unavailable(format!(
-                        "{}:{}:{}:{}:active_key_excluded",
-                        candidate.provider_id,
-                        candidate.interface_id,
-                        candidate.auth_alias,
-                        candidate.model_id
-                    ));
-                    continue;
-                }
-                V3CandidateEligibilityVerdict::AvailabilityInactive => {
-                    record_unavailable(format!(
-                        "{}:{}:{}:{}:availability_inactive",
-                        candidate.provider_id,
-                        candidate.interface_id,
-                        candidate.auth_alias,
-                        candidate.model_id
-                    ));
-                    continue;
-                }
-                V3CandidateEligibilityVerdict::ConcurrencySaturated => {
-                    record_unavailable(format!(
-                        "{}:{}:{}:{}:provider_concurrency_saturated",
-                        candidate.provider_id,
-                        candidate.interface_id,
-                        candidate.auth_alias,
-                        candidate.model_id
-                    ));
-                    continue;
-                }
-                V3CandidateEligibilityVerdict::HealthBlocked => {
-                    record_unavailable(format_candidate_scheduling_unavailable(
-                        candidate,
-                        &projection,
-                    ));
-                    continue;
-                }
-                V3CandidateEligibilityVerdict::Eligible => {}
-            }
-            eligible.push(self.build_eligible_occurrence(
-                expanded,
-                index,
-                candidate,
-                occurrence,
-                projection,
-                rotation.get(&candidate.provider_id).cloned(),
-                attempt_count,
-                0,
-                now_ms,
-            ));
-        }
-        // Fallback: if all non-cooled candidates are exhausted or cooled, allow
-        // candidates blocked only by automatic health cooldown / probe_pending
-        // (never manual disables or out-of-window) with attempt_count < 3.
-        if eligible.is_empty() && admitted_count > 1 {
-            for candidate in selection_rows {
-                let identity = candidate.active_key_identity();
-                let Some(index) = indices.get(&identity).copied() else {
-                    continue;
-                };
-                let Some(occurrence) = candidate.occurrences.first() else {
-                    continue;
-                };
-                let attempt_count = attempt_counts.get(&identity).copied().unwrap_or(0);
-                let in_flight =
-                    scheduling.in_flight_count(&candidate.provider_id, &candidate.auth_alias);
-                if attempt_count >= V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                    || active.is_some_and(|context| context.excluded.contains(&identity))
-                    || !Self::candidate_admitted(candidate, now_ms)
-                    || (candidate.initial_concurrency_budget > 0
-                        && in_flight >= candidate.initial_concurrency_budget as usize)
-                {
-                    continue;
-                }
-                let mut projection = scheduling.scheduling_projection_for_interface(
-                    routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                        &candidate.provider_id,
-                        &candidate.auth_alias,
-                        &candidate.model_id,
-                    ),
-                    &candidate.interface_id,
-                    candidate.priority,
-                    candidate.weight,
-                    now_ms,
-                );
-                if projection.available
-                    || !Self::ignores_single_candidate_automatic_cooldown(
-                        1,
-                        &projection.blocked_scopes,
-                    )
-                {
-                    continue;
-                }
-                projection.available = true;
-                projection.blocked_scopes.clear();
-                let cooldown_until_ms = scheduling
-                    .scheduling_cooldown_until_ms_for_interface(
-                        routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                            &candidate.provider_id,
-                            &candidate.auth_alias,
-                            &candidate.model_id,
-                        ),
-                        &candidate.interface_id,
-                    )
-                    .unwrap_or(0);
-                eligible.push(self.build_eligible_occurrence(
-                    expanded,
-                    index,
+            let (facts, mut projection, attempt_count, cooldown_until_ms) =
+                collect_v3_candidate_live_facts(
+                    Some(expanded),
                     candidate,
                     occurrence,
-                    projection,
-                    rotation.get(&candidate.provider_id).cloned(),
-                    attempt_count,
-                    cooldown_until_ms,
+                    scheduling,
                     now_ms,
+                    true,
+                    active,
+                    Some(request_scope),
+                );
+            let base_verdict = resolve_candidate_eligibility(&facts);
+            match resolve_cooldown_revival_decision(
+                base_verdict,
+                facts.health_block_kind,
+                true,
+            ) {
+                V3CooldownRevivalDecision::AdmittedNormal => {
+                    eligible.push(self.build_eligible_occurrence(
+                        expanded,
+                        index,
+                        candidate,
+                        occurrence,
+                        projection,
+                        rotation.get(&candidate.provider_id).cloned(),
+                        attempt_count,
+                        0,
+                        now_ms,
+                        false,
+                    ));
+                }
+                V3CooldownRevivalDecision::AdmittedCooldownRevival {
+                    cooldown_until_ms: until_ms,
+                } => {
+                    projection.available = true;
+                    projection.blocked_scopes.clear();
+                    let occurrence_item = self.build_eligible_occurrence(
+                        expanded,
+                        index,
+                        candidate,
+                        occurrence,
+                        projection,
+                        rotation.get(&candidate.provider_id).cloned(),
+                        attempt_count,
+                        until_ms.max(cooldown_until_ms),
+                        now_ms,
+                        true,
+                    );
+                    if admitted_count == 1 {
+                        eligible.push(occurrence_item);
+                    } else {
+                        revivable.push((candidate, facts, occurrence_item));
+                    }
+                }
+                V3CooldownRevivalDecision::Rejected(verdict) => {
+                    let reason = match verdict {
+                        V3CandidateEligibilityVerdict::ProtocolCapabilityIncompatible => format!(
+                            "{}:{}:{}:{}:protocol_capability_incompatible",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::ProviderExcludedForRequest => format!(
+                            "{}:{}:{}:{}:provider_excluded_for_request",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::ExcludedAttemptOrKey
+                        | V3CandidateEligibilityVerdict::ActivePoolUnselectable => format!(
+                            "{}:{}:{}:{}:active_key_excluded",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::SessionBlockedUntilCompact => format!(
+                            "{}:{}:{}:{}:session_blocked_until_compact",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::TurnLimitExceeded => format!(
+                            "{}:{}:{}:{}:turn_limit_exceeded",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::AvailabilityInactive => format!(
+                            "{}:{}:{}:{}:availability_inactive",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::ConcurrencySaturated => format!(
+                            "{}:{}:{}:{}:provider_concurrency_saturated",
+                            candidate.provider_id,
+                            candidate.interface_id,
+                            candidate.auth_alias,
+                            candidate.model_id
+                        ),
+                        V3CandidateEligibilityVerdict::HealthBlocked
+                        | V3CandidateEligibilityVerdict::ProviderDisabled
+                        | V3CandidateEligibilityVerdict::AccountRotationNotCurrent
+                        | V3CandidateEligibilityVerdict::Eligible => {
+                            format_candidate_scheduling_unavailable(candidate, &projection)
+                        }
+                    };
+                    record_unavailable(reason);
+                }
+            }
+        }
+        if eligible.is_empty() && admitted_count > 1 && !revivable.is_empty() {
+            for (_candidate, _facts, occurrence_item) in revivable {
+                eligible.push(occurrence_item);
+            }
+        } else {
+            for (candidate, _facts, occurrence_item) in revivable {
+                record_unavailable(format_candidate_scheduling_unavailable(
+                    candidate,
+                    &occurrence_item.projection,
                 ));
             }
         }
@@ -597,6 +881,7 @@ impl V3TargetInterpreter {
         attempt_count: u8,
         cooldown_until_ms: u64,
         now_ms: u64,
+        selected_via_auto_cooldown_revival: bool,
     ) -> EligibleOccurrence<'a> {
         let rank = expanded
             .route
@@ -628,6 +913,7 @@ impl V3TargetInterpreter {
             occurrence,
             account_rotation,
             projection,
+            selected_via_auto_cooldown_revival,
             bucket,
         }
     }
@@ -842,10 +1128,12 @@ impl V3TargetInterpreter {
                 (pool_id, priorities)
             })
             .collect();
-        candidates.retain(|candidate| {
-            Self::candidate_within_turn_limit(manifest, &classified.route, candidate)
-        });
-        if candidates.is_empty() {
+        let turn_limit_exceeded_identities: BTreeSet<V3ActiveKeyIdentity> = candidates
+            .iter()
+            .filter(|candidate| !Self::candidate_within_turn_limit(manifest, &classified.route, candidate))
+            .map(V3TargetCandidate::active_key_identity)
+            .collect();
+        if !candidates.is_empty() && turn_limit_exceeded_identities.len() == candidates.len() {
             return Err(V3TargetError::EstimatedTurnLimitReached);
         }
         let account_rotation_initial_aliases = candidates
@@ -864,6 +1152,8 @@ impl V3TargetInterpreter {
             route_pool_tier_priorities,
             active_pools,
             account_rotation_initial_aliases,
+            turn_limit_exceeded_identities,
+            protocol_incompatible_identities: BTreeSet::new(),
         })
     }
 
@@ -1031,7 +1321,7 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        self.select_available_with_health_inner_with_attempts(
+        self.select_available_with_health_inner_with_attempts_mode(
             expanded,
             scheduling,
             now_ms,
@@ -1039,6 +1329,7 @@ impl V3TargetInterpreter {
             active,
             active.map(|context| context.state),
             attempt_counts,
+            false,
         )
     }
 
@@ -1051,7 +1342,7 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
         let attempt_counts = BTreeMap::new();
-        self.select_available_with_health_inner_with_attempts(
+        self.select_available_with_health_inner_with_attempts_mode(
             expanded,
             scheduling,
             now_ms,
@@ -1059,11 +1350,34 @@ impl V3TargetInterpreter {
             active,
             active.map(|context| context.state),
             &attempt_counts,
+            false,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn select_available_with_health_inner_with_attempts<R: V3ProviderSchedulingReader>(
+    pub fn select_available_with_health_and_request_scope<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        deterministic_sample: u64,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+        request_scope: &V3RequestFactScope<'_>,
+    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
+        self.select_available_with_health_inner_with_scope(
+            expanded,
+            scheduling,
+            now_ms,
+            deterministic_sample,
+            active,
+            active.map(|context| context.state),
+            request_scope,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn select_available_with_health_inner_with_attempts_mode<R: V3ProviderSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -1072,6 +1386,39 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         account_state: Option<&V3ActiveKeySelectionState>,
         attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
+        read_only_preview: bool,
+    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
+        let empty_providers = BTreeSet::new();
+        let empty_identities = BTreeSet::new();
+        let request_scope = V3RequestFactScope {
+            excluded_provider_ids: &empty_providers,
+            undispatched_skipped_identities: &empty_identities,
+            blocked_compact_providers: &empty_providers,
+            attempt_counts,
+        };
+        self.select_available_with_health_inner_with_scope(
+            expanded,
+            scheduling,
+            now_ms,
+            deterministic_sample,
+            active,
+            account_state,
+            &request_scope,
+            read_only_preview,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn select_available_with_health_inner_with_scope<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        deterministic_sample: u64,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+        account_state: Option<&V3ActiveKeySelectionState>,
+        request_scope: &V3RequestFactScope<'_>,
+        read_only_preview: bool,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
         if let Some(context) = active {
             for (pool_id, pool) in &expanded.active_pools {
@@ -1090,11 +1437,11 @@ impl V3TargetInterpreter {
                     .expect("compiled active pool policy");
             }
         }
-        let (mut eligible, mut unavailable) = self.eligible_occurrences(
+        let (mut eligible, mut unavailable) = self.eligible_occurrences_with_scope(
             &expanded,
             scheduling,
             now_ms,
-            attempt_counts,
+            request_scope,
             active,
             account_state,
         );
@@ -1126,10 +1473,17 @@ impl V3TargetInterpreter {
                         .iter()
                         .map(|item| item.candidate.active_key_identity())
                         .collect();
-                    context
-                        .state
-                        .choose(&scope, &identities, context.excluded, context.session_id)
-                        .expect("configured active pool")
+                    if read_only_preview {
+                        context
+                            .state
+                            .preview_choose(&scope, &identities, context.excluded, context.session_id)
+                            .expect("configured active pool")
+                    } else {
+                        context
+                            .state
+                            .choose(&scope, &identities, context.excluded, context.session_id)
+                            .expect("configured active pool")
+                    }
                 })
             } else {
                 None
@@ -1141,8 +1495,8 @@ impl V3TargetInterpreter {
             let session_id = active
                 .and_then(|context| context.session_id)
                 .filter(|value| !value.trim().is_empty());
-            let route_affinity_enabled = active
-                .is_some_and(|context| context.state.route_affinity_enabled());
+            let route_affinity_enabled = !read_only_preview
+                && active.is_some_and(|context| context.state.route_affinity_enabled());
             let sticky_position = if !is_active && route_affinity_enabled {
                 if let (Some(context), Some(session_id)) = (active, session_id) {
                     let eligible_identities: BTreeSet<_> = tier
@@ -1249,6 +1603,7 @@ impl V3TargetInterpreter {
                 default_floor_protected: false,
                 active_selection,
                 account_rotation: item.account_rotation.clone(),
+                selected_via_auto_cooldown_revival: item.selected_via_auto_cooldown_revival,
             });
         }
         Err(V3TargetExhaustion {
@@ -1348,7 +1703,7 @@ impl V3TargetInterpreter {
             }
         };
         let deterministic_sample = legacy_selection_sample(&expanded);
-        match self.select_available_with_health_inner_with_attempts(
+        match self.select_available_with_health_inner_with_attempts_mode(
             expanded.clone(),
             &scheduling,
             now_ms,
@@ -1356,6 +1711,7 @@ impl V3TargetInterpreter {
             None,
             account_state,
             &BTreeMap::new(),
+            true,
         ) {
             Ok(mut selected) => {
                 normalize(&mut selected.unavailable_candidates);
@@ -1366,6 +1722,35 @@ impl V3TargetInterpreter {
                 Err(exhausted)
             }
         }
+    }
+
+    pub fn preview_available_with_scheduling<R: V3ProviderSchedulingReader>(
+        &self,
+        expanded: V3Target09CandidateSetExpanded,
+        scheduling: &R,
+        now_ms: u64,
+        listener_id: &str,
+        session_id: Option<&str>,
+        account_state: Option<&V3ActiveKeySelectionState>,
+    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
+        let deterministic_sample = legacy_selection_sample(&expanded);
+        let empty_excluded = BTreeSet::new();
+        let active = account_state.map(|state| V3ActiveKeySelectionContext {
+            listener_id,
+            session_id,
+            state,
+            excluded: &empty_excluded,
+        });
+        self.select_available_with_health_inner_with_attempts_mode(
+            expanded,
+            scheduling,
+            now_ms,
+            deterministic_sample,
+            active.as_ref(),
+            account_state,
+            &BTreeMap::new(),
+            true,
+        )
     }
 
     fn expand_route_target(

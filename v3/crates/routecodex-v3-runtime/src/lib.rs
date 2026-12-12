@@ -30,7 +30,7 @@ pub(crate) use routecodex_v3_protocols::tool_markup;
 
 pub use diagnostics::{
     project_v3_virtual_router_dry_run, project_v3_virtual_router_dry_run_with_account_state,
-    project_v3_virtual_router_status,
+    project_v3_virtual_router_dry_run_with_scheduling, project_v3_virtual_router_status,
 };
 pub use direct_response_hooks::{
     compile_direct_response_compat_plan, V3DirectResponseCompatBlock, V3DirectResponseCompatFacts,
@@ -85,7 +85,7 @@ pub use routecodex_v3_provider_responses::{
 };
 pub mod routing_topology;
 pub use routing_topology::{
-    project_v3_routing_topology, project_v3_routing_topology_from_manifest,
+    project_v3_routing_topology, project_v3_routing_topology_with_active_keys,
     V3RoutingTopologyProjection,
 };
 pub use runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};

@@ -21,7 +21,7 @@ async fn transient_terminal_projection_releases_action_admission() {
     )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -129,7 +129,7 @@ targets = [
     )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
@@ -231,7 +231,7 @@ targets = [
     )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
@@ -400,7 +400,7 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
     )]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-final")
