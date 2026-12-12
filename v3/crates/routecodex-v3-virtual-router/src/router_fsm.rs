@@ -98,7 +98,10 @@ const VIRTUAL_ROUTER_FSM: TableFsmSpec<
                 if matches!(s, V3VirtualRouterState::Classified) && c.is_compaction {
                     Ok(())
                 } else {
-                    Err("compaction pool requires Classified state and compaction classification".into())
+                    Err(
+                        "compaction pool requires Classified state and compaction classification"
+                            .into(),
+                    )
                 }
             },
             plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
@@ -184,10 +187,22 @@ pub fn apply_virtual_router_transition(
 
 pub fn resolve_virtual_router_pool_path(ctx: &V3VirtualRouterOpContext) -> V3VirtualRouterPoolPath {
     const TABLE: [(V3VirtualRouterOp, V3VirtualRouterPoolPath); 4] = [
-        (V3VirtualRouterOp::SelectRoutePolicyPool, V3VirtualRouterPoolPath::RoutePolicyPool),
-        (V3VirtualRouterOp::SelectCompactionPool, V3VirtualRouterPoolPath::CompactionPool),
-        (V3VirtualRouterOp::SelectDirectModelPool, V3VirtualRouterPoolPath::DirectModelPool),
-        (V3VirtualRouterOp::SelectClassifiedPool, V3VirtualRouterPoolPath::ClassifiedPool),
+        (
+            V3VirtualRouterOp::SelectRoutePolicyPool,
+            V3VirtualRouterPoolPath::RoutePolicyPool,
+        ),
+        (
+            V3VirtualRouterOp::SelectCompactionPool,
+            V3VirtualRouterPoolPath::CompactionPool,
+        ),
+        (
+            V3VirtualRouterOp::SelectDirectModelPool,
+            V3VirtualRouterPoolPath::DirectModelPool,
+        ),
+        (
+            V3VirtualRouterOp::SelectClassifiedPool,
+            V3VirtualRouterPoolPath::ClassifiedPool,
+        ),
     ];
     for (op, path) in TABLE {
         if evaluate_virtual_router_transition(V3VirtualRouterState::Classified, op, ctx).is_ok() {

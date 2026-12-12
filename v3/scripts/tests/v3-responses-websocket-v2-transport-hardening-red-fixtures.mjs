@@ -25,7 +25,7 @@ const copied = [
   'v3/package.json',
 ];
 const cases = [
-  ['early drop keeps socket', websocket, '*self.connection = None;', '// mutated: keep socket', /connection/],
+  ['early drop keeps socket', websocket, 'if self.phase != WebSocketSsePhase::Finished {\n            *self.connection = None;\n        }', '// mutated: keep socket', /WebSocketSsePhase::Finished|\*self\.connection = None;/],
   ['JSON missing type keeps socket', transport, 'None => {\n                    *connection = None;\n                    return Err(websocket_protocol_error(', 'None => {\n                    return Err(websocket_protocol_error(', /connection/],
   ['WebSocket event accumulation', transport, '        if connection.is_none() {', '        let mut response_events = Vec::new(); response_events.push(1);\n        if connection.is_none() {', /Vec/],
   ['WebSocket JSON accumulator removed', websocket, 'struct V3ResponsesWebSocketProtocolAggregate', 'struct V3WsProtocolAggregateRemoved', /V3ResponsesWebSocketProtocolAggregate/],

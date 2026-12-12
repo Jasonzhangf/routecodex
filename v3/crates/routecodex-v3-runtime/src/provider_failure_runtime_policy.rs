@@ -120,7 +120,11 @@ pub(crate) fn apply_v3_internal_provider_failure_policy(
     _code: &str,
 ) -> V3ProviderFailureAction {
     let global_policy = build_v3_provider_global_failure_policy(status);
-    match (action.recovery, global_policy, action.failure_threshold == 0) {
+    match (
+        action.recovery,
+        global_policy,
+        action.failure_threshold == 0,
+    ) {
         (
             V3ProviderRecoveryKind::NotProviderHealth
             | V3ProviderRecoveryKind::HealthNeutralTransient,
@@ -138,7 +142,8 @@ pub(crate) fn apply_v3_internal_provider_failure_policy(
                 .auth_quota_streak_threshold;
         }
         (V3ProviderRecoveryKind::RecoverableCounted, None, true) => {
-            action.failure_threshold = routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD;
+            action.failure_threshold =
+                routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD;
         }
         (_, _, false) => {}
     }
@@ -1040,11 +1045,8 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
     if let Some(extra) = extra_skipped_identities {
         undispatched_skipped_identities.extend(extra.iter().cloned());
     }
-    let blocked_compact_providers = blocked_compact_providers_for_target(
-        &expanded,
-        global_availability,
-        failure_session_scope,
-    );
+    let blocked_compact_providers =
+        blocked_compact_providers_for_target(&expanded, global_availability, failure_session_scope);
     let request_scope = routecodex_v3_target::V3RequestFactScope {
         excluded_provider_ids: &excluded_provider_ids,
         undispatched_skipped_identities: &undispatched_skipped_identities,
@@ -1821,9 +1823,8 @@ pub(crate) fn settle_v3_provider_failure_health_precheck(
         .recovery_control
         .filter(|_| !input.cancel_recovery_trial)
     {
-        Some(control) if !matches!(input.source_kind, V3ErrorSourceKind::ClientDisconnect) => input
-            .provider_health
-            .settle_business_recovery_failure(
+        Some(control) if !matches!(input.source_kind, V3ErrorSourceKind::ClientDisconnect) => {
+            input.provider_health.settle_business_recovery_failure(
                 control,
                 &input.selected.candidate.provider_id,
                 &input.selected.candidate.interface_id,
@@ -1831,7 +1832,8 @@ pub(crate) fn settle_v3_provider_failure_health_precheck(
                 &input.selected.candidate.model_id,
                 input.failure_now_ms,
                 input.has_alternative,
-            )?,
+            )?
+        }
         _ => false,
     };
     if input.has_alternative
@@ -1840,15 +1842,12 @@ pub(crate) fn settle_v3_provider_failure_health_precheck(
         && input.is_health_neutral_failure
         && matches!(input.provider_http_status, Some(400..=402 | 404..=599))
     {
-        input
-            .provider_health
-            .store()
-            .interrupt_http_403_streak(
-                &input.selected.candidate.provider_id,
-                &input.selected.candidate.interface_id,
-                &input.selected.candidate.auth_alias,
-                &input.selected.candidate.model_id,
-            )?;
+        input.provider_health.store().interrupt_http_403_streak(
+            &input.selected.candidate.provider_id,
+            &input.selected.candidate.interface_id,
+            &input.selected.candidate.auth_alias,
+            &input.selected.candidate.model_id,
+        )?;
     }
     let fact_kind = if input.session_turn_limit_rejected {
         ProviderHealthDecisionFact::SessionTurnLimitRejected
@@ -1907,7 +1906,10 @@ pub(crate) struct V3DirectHealthAndSuccessorsOutcome {
 /// observation, and health mutation entry.
 pub(crate) fn settle_v3_direct_health_and_successors<R: V3ProviderAvailabilityReader>(
     input: V3DirectHealthAndSuccessorsInput<'_, R>,
-) -> Result<V3DirectHealthAndSuccessorsOutcome, Result<(&'static str, String), V3RelayErrorOperatorFault>> {
+) -> Result<
+    V3DirectHealthAndSuccessorsOutcome,
+    Result<(&'static str, String), V3RelayErrorOperatorFault>,
+> {
     let cancel_recovery_trial = input.session_turn_limit_rejected || input.frame_failure;
     apply_v3_session_turn_limit_and_trial_cancel(
         input.provider_health,
@@ -1947,8 +1949,8 @@ pub(crate) fn settle_v3_direct_health_and_successors<R: V3ProviderAvailabilityRe
     );
     let final_eligible = observed.remaining == 0 && observed.next_provider_key.is_none();
     let reason = (!input.source.message.trim().is_empty()).then_some(input.source.message.as_str());
-    let health_record = match settle_v3_provider_failure_health_precheck(
-        &V3SharedProviderFailureHealthInput {
+    let health_record =
+        match settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
             provider_health: input.provider_health,
             recovery_control: input.recovery_control,
             selected: input.selected,
@@ -1962,27 +1964,26 @@ pub(crate) fn settle_v3_direct_health_and_successors<R: V3ProviderAvailabilityRe
             has_alternative: !final_eligible,
             reason,
             failure_now_ms: input.failure_now_ms,
-        },
-    )
-    .map_err(|error| Ok(("V3ProviderHealthStateMutated", error)))?
-    {
-        Some(record) => record,
-        None => input
-            .provider_health
-            .record_provider_failure_record_from_source_with_policy_for_interface(
-                input.manifest,
-                input.failure_session_scope,
-                &input.selected.candidate.provider_id,
-                &input.selected.candidate.interface_id,
-                Some(&input.selected.candidate.provider_type),
-                Some(&input.selected.candidate.auth_alias),
-                Some(&input.selected.candidate.model_id),
-                input.source,
-                input.status,
-                input.failure_now_ms,
-            )
-            .map_err(|msg| Ok(("V3ProviderHealthStateMutated", msg)))?,
-    };
+        })
+        .map_err(|error| Ok(("V3ProviderHealthStateMutated", error)))?
+        {
+            Some(record) => record,
+            None => input
+                .provider_health
+                .record_provider_failure_record_from_source_with_policy_for_interface(
+                    input.manifest,
+                    input.failure_session_scope,
+                    &input.selected.candidate.provider_id,
+                    &input.selected.candidate.interface_id,
+                    Some(&input.selected.candidate.provider_type),
+                    Some(&input.selected.candidate.auth_alias),
+                    Some(&input.selected.candidate.model_id),
+                    input.source,
+                    input.status,
+                    input.failure_now_ms,
+                )
+                .map_err(|msg| Ok(("V3ProviderHealthStateMutated", msg)))?,
+        };
     Ok(V3DirectHealthAndSuccessorsOutcome {
         observed,
         health_record,
@@ -2132,8 +2133,8 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     // provider failure class.
     let precheck_now_ms =
         v3_relay_provider_policy_now_epoch_ms().map_err(v3_relay_provider_policy_ordinary_error)?;
-    let health_record = match settle_v3_provider_failure_health_precheck(
-        &V3SharedProviderFailureHealthInput {
+    let health_record =
+        match settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
             provider_health: context.provider_health,
             recovery_control: context.recovery_control,
             selected: &selected,
@@ -2147,53 +2148,52 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             has_alternative,
             reason,
             failure_now_ms: precheck_now_ms,
-        },
-    )
-    .map_err(v3_relay_provider_policy_ordinary_error)?
-    {
-        Some(record) => record,
-        None if is_real_http_failure && (400..=599).contains(&status) => {
-            let health_source = V3Error01SourceRaised {
-                code: error_type
-                    .as_deref()
-                    .unwrap_or(&attempt_source.code)
-                    .to_owned(),
-                ..attempt_source.clone()
-            };
-            context
+        })
+        .map_err(v3_relay_provider_policy_ordinary_error)?
+        {
+            Some(record) => record,
+            None if is_real_http_failure && (400..=599).contains(&status) => {
+                let health_source = V3Error01SourceRaised {
+                    code: error_type
+                        .as_deref()
+                        .unwrap_or(&attempt_source.code)
+                        .to_owned(),
+                    ..attempt_source.clone()
+                };
+                context
+                    .provider_health
+                    .record_provider_failure_record_from_source_for_interface(
+                        &context.failure_session_scope,
+                        &selected.candidate.provider_id,
+                        &selected.candidate.interface_id,
+                        Some(&selected.candidate.auth_alias),
+                        Some(&selected.candidate.model_id),
+                        &health_source,
+                        v3_relay_provider_policy_now_epoch_ms()
+                            .map_err(v3_relay_provider_policy_ordinary_error)?,
+                    )
+                    .map_err(v3_relay_provider_policy_ordinary_error)?
+            }
+            None => context
                 .provider_health
-                .record_provider_failure_record_from_source_for_interface(
+                .record_provider_failure_record_with_policy_for_interface(
+                    matched_policy,
+                    context.manifest,
                     &context.failure_session_scope,
                     &selected.candidate.provider_id,
                     &selected.candidate.interface_id,
+                    Some(&selected.candidate.provider_type),
                     Some(&selected.candidate.auth_alias),
                     Some(&selected.candidate.model_id),
-                    &health_source,
+                    reason,
+                    source_stage,
+                    status,
+                    error_type.as_deref(),
+                    &message,
                     v3_relay_provider_policy_now_epoch_ms()
                         .map_err(v3_relay_provider_policy_ordinary_error)?,
-                )
-                .map_err(v3_relay_provider_policy_ordinary_error)?
-        }
-        None => context
-            .provider_health
-            .record_provider_failure_record_with_policy_for_interface(
-                matched_policy,
-                context.manifest,
-                &context.failure_session_scope,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                Some(&selected.candidate.provider_type),
-                Some(&selected.candidate.auth_alias),
-                Some(&selected.candidate.model_id),
-                reason,
-                source_stage,
-                status,
-                error_type.as_deref(),
-                &message,
-                v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(v3_relay_provider_policy_ordinary_error)?,
-            )?,
-    };
+                )?,
+        };
     macro_rules! finish_relay_policy_result {
         (
             remaining: $remaining:expr,
@@ -2483,8 +2483,7 @@ pub(crate) fn provider_failure_policy_from_error_policy_directive(
     };
     let default_threshold = match recovery {
         V3ProviderRecoveryKind::IrrecoverableGlobalCooldown => {
-            routecodex_v3_config::internal::v3_internal_health_policy()
-                .auth_quota_streak_threshold
+            routecodex_v3_config::internal::v3_internal_health_policy().auth_quota_streak_threshold
         }
         _ => build_v3_provider_global_failure_policy(status)
             .map(|policy| policy.failure_threshold)

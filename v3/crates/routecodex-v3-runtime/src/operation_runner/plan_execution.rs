@@ -279,7 +279,9 @@ impl PlanExecutionOperator {
                 })
                 .map(|candidate| candidate.active_key_identity())
                 .collect();
-            expanded.protocol_incompatible_identities.extend(incompatible);
+            expanded
+                .protocol_incompatible_identities
+                .extend(incompatible);
         }
         // Selection remains immediate and never waits. Declared candidates are
         // not excluded by local capacity state; a real Provider failure switches
@@ -365,14 +367,17 @@ impl PlanExecutionOperator {
             let already_excluded = local_skipped_identities.contains(&identity)
                 || exclusions.get(&candidate_key).copied().unwrap_or(0)
                     >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                || self.request_execution_control.as_ref().is_some_and(|control| {
-                    control
-                        .dispatched_failed_providers()
-                        .contains(&choice.candidate.provider_id)
-                        || control
-                            .undispatched_skipped_identities()
-                            .contains(&identity)
-                });
+                || self
+                    .request_execution_control
+                    .as_ref()
+                    .is_some_and(|control| {
+                        control
+                            .dispatched_failed_providers()
+                            .contains(&choice.candidate.provider_id)
+                            || control
+                                .undispatched_skipped_identities()
+                                .contains(&identity)
+                    });
             if already_excluded {
                 continue;
             }

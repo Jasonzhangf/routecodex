@@ -135,7 +135,9 @@ const LIFECYCLE_FSM: TableFsmSpec<
                     Err("managed process is not alive".into())
                 }
                 Some(V3ManagedRunState::Running) => Ok(()),
-                Some(V3ManagedRunState::Starting) => Err("managed instance is still starting".into()),
+                Some(V3ManagedRunState::Starting) => {
+                    Err("managed instance is still starting".into())
+                }
                 Some(V3ManagedRunState::Stopping) => Err("managed instance is stopping".into()),
                 Some(V3ManagedRunState::Stopped | V3ManagedRunState::Failed) | None => {
                     Err("managed instance is not running".into())
@@ -167,7 +169,9 @@ const LIFECYCLE_FSM: TableFsmSpec<
                 {
                     Ok(())
                 }
-                Some(V3ManagedRunState::Stopping) => Err("managed instance is already stopping".into()),
+                Some(V3ManagedRunState::Stopping) => {
+                    Err("managed instance is already stopping".into())
+                }
                 _ => Err("managed instance is not running".into()),
             },
             plan: |_, _| V3ManagedLifecycleTransitionPlan::StopInstance {
@@ -244,14 +248,18 @@ mod tests {
             derive_managed_display_state(stale_running, Some(false)),
             "stopped"
         );
-        assert!(
-            evaluate_lifecycle_transition(stale_running, V3ManagedLifecycleOp::Restart, &dead_ctx)
-                .is_err()
-        );
-        assert!(
-            evaluate_lifecycle_transition(stale_running, V3ManagedLifecycleOp::Stop, &dead_ctx)
-                .is_err()
-        );
+        assert!(evaluate_lifecycle_transition(
+            stale_running,
+            V3ManagedLifecycleOp::Restart,
+            &dead_ctx
+        )
+        .is_err());
+        assert!(evaluate_lifecycle_transition(
+            stale_running,
+            V3ManagedLifecycleOp::Stop,
+            &dead_ctx
+        )
+        .is_err());
         let start =
             evaluate_lifecycle_transition(stale_running, V3ManagedLifecycleOp::Start, &dead_ctx)
                 .expect("dead process must allow start");

@@ -2222,8 +2222,9 @@ impl V3ProviderHealthStore {
             has_model_id: model_id.is_some(),
             duration_ms: None,
         };
-        let Ok(V3CooldownTransitionPlan::ReleaseCooldown { kind: target_kind, .. }) =
-            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
+        let Ok(V3CooldownTransitionPlan::ReleaseCooldown {
+            kind: target_kind, ..
+        }) = evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
         else {
             return Ok(false);
         };
@@ -2550,7 +2551,9 @@ fn global_availability_projection(
     if key_blocks_availability(state, &exact_probe_key, now_ms)
         || key_blocks_availability(state, &key_without_model, now_ms)
     {
-        if state.provider_cooldown_probes.contains_key(&exact_probe_key)
+        if state
+            .provider_cooldown_probes
+            .contains_key(&exact_probe_key)
             || state
                 .provider_cooldown_probes
                 .contains_key(&key_without_model)

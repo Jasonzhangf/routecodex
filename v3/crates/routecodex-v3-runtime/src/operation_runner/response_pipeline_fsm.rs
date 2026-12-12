@@ -73,7 +73,10 @@ impl V3ResponsePipelineRoute {
     }
 
     pub fn defers_frame_to_commit(self) -> bool {
-        matches!(self, Self::FullDeferredFrame | Self::NormalizedDeferredFrame)
+        matches!(
+            self,
+            Self::FullDeferredFrame | Self::NormalizedDeferredFrame
+        )
     }
 }
 
@@ -102,27 +105,34 @@ const RESPONSE_PIPELINE_FSM: TableFsmSpec<
             op: V3ResponsePipelineOp::AdjustCompat,
             guard: |s, c| {
                 if matches!(c.route, V3ResponsePipelineRoute::DirectSingleStage)
-                    || (s == V3ResponsePipelineState::RawReceived && c.route.includes_compat_and_normalize())
+                    || (s == V3ResponsePipelineState::RawReceived
+                        && c.route.includes_compat_and_normalize())
                 {
                     Ok(())
                 } else {
                     Err("compat adjustment requires RawReceived state on a raw route".into())
                 }
             },
-            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance { next_state: V3ResponsePipelineState::CompatAdjusted },
+            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance {
+                next_state: V3ResponsePipelineState::CompatAdjusted,
+            },
         },
         TableFsmOpRule {
             op: V3ResponsePipelineOp::Normalize,
             guard: |s, c| {
                 if matches!(c.route, V3ResponsePipelineRoute::DirectSingleStage) {
                     Err("direct single-stage route does not run relay normalization".into())
-                } else if s == V3ResponsePipelineState::CompatAdjusted && c.route.includes_compat_and_normalize() {
+                } else if s == V3ResponsePipelineState::CompatAdjusted
+                    && c.route.includes_compat_and_normalize()
+                {
                     Ok(())
                 } else {
                     Err("normalization requires CompatAdjusted state on a raw route".into())
                 }
             },
-            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance { next_state: V3ResponsePipelineState::Normalized },
+            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance {
+                next_state: V3ResponsePipelineState::Normalized,
+            },
         },
         TableFsmOpRule {
             op: V3ResponsePipelineOp::Govern,
@@ -135,7 +145,9 @@ const RESPONSE_PIPELINE_FSM: TableFsmSpec<
                     Err("chat governance requires Normalized state".into())
                 }
             },
-            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance { next_state: V3ResponsePipelineState::Governed },
+            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance {
+                next_state: V3ResponsePipelineState::Governed,
+            },
         },
         TableFsmOpRule {
             op: V3ResponsePipelineOp::Project,
@@ -148,25 +160,35 @@ const RESPONSE_PIPELINE_FSM: TableFsmSpec<
                     Err("client semantic projection requires Governed state".into())
                 }
             },
-            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance { next_state: V3ResponsePipelineState::Projected },
+            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance {
+                next_state: V3ResponsePipelineState::Projected,
+            },
         },
         TableFsmOpRule {
             op: V3ResponsePipelineOp::Frame,
             guard: |s, c| {
                 if matches!(c.route, V3ResponsePipelineRoute::DirectSingleStage)
-                    || (s == V3ResponsePipelineState::Projected && !c.route.defers_frame_to_commit())
+                    || (s == V3ResponsePipelineState::Projected
+                        && !c.route.defers_frame_to_commit())
                 {
                     Ok(())
                 } else {
-                    Err("client framing requires Projected state on an immediate-frame route".into())
+                    Err(
+                        "client framing requires Projected state on an immediate-frame route"
+                            .into(),
+                    )
                 }
             },
-            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance { next_state: V3ResponsePipelineState::Framed },
+            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance {
+                next_state: V3ResponsePipelineState::Framed,
+            },
         },
         TableFsmOpRule {
             op: V3ResponsePipelineOp::Fail,
             guard: |_, _| Ok(()),
-            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance { next_state: V3ResponsePipelineState::Failed },
+            plan: |_, _| V3ResponsePipelineTransitionPlan::Advance {
+                next_state: V3ResponsePipelineState::Failed,
+            },
         },
     ],
     apply: |_, plan| match *plan {
@@ -245,11 +267,26 @@ mod tests {
     fn full_json_route_enforces_exact_stage_order() {
         let mut driver = V3ResponsePipelineDriver::new(V3ResponsePipelineRoute::FullJson);
         assert!(driver.advance(V3ResponsePipelineOp::Govern).is_err());
-        assert_eq!(driver.advance(V3ResponsePipelineOp::AdjustCompat).unwrap(), V3ResponsePipelineState::CompatAdjusted);
-        assert_eq!(driver.advance(V3ResponsePipelineOp::Normalize).unwrap(), V3ResponsePipelineState::Normalized);
-        assert_eq!(driver.advance(V3ResponsePipelineOp::Govern).unwrap(), V3ResponsePipelineState::Governed);
-        assert_eq!(driver.advance(V3ResponsePipelineOp::Project).unwrap(), V3ResponsePipelineState::Projected);
-        assert_eq!(driver.advance(V3ResponsePipelineOp::Frame).unwrap(), V3ResponsePipelineState::Framed);
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::AdjustCompat).unwrap(),
+            V3ResponsePipelineState::CompatAdjusted
+        );
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::Normalize).unwrap(),
+            V3ResponsePipelineState::Normalized
+        );
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::Govern).unwrap(),
+            V3ResponsePipelineState::Governed
+        );
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::Project).unwrap(),
+            V3ResponsePipelineState::Projected
+        );
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::Frame).unwrap(),
+            V3ResponsePipelineState::Framed
+        );
         assert!(driver.advance(V3ResponsePipelineOp::Frame).is_err());
         assert_eq!(
             driver.trace(),
@@ -265,10 +302,17 @@ mod tests {
 
     #[test]
     fn normalized_deferred_frame_route_starts_at_normalized_and_blocks_inline_frame() {
-        let mut driver = V3ResponsePipelineDriver::new(V3ResponsePipelineRoute::NormalizedDeferredFrame);
+        let mut driver =
+            V3ResponsePipelineDriver::new(V3ResponsePipelineRoute::NormalizedDeferredFrame);
         assert!(driver.advance(V3ResponsePipelineOp::AdjustCompat).is_err());
-        assert_eq!(driver.advance(V3ResponsePipelineOp::Govern).unwrap(), V3ResponsePipelineState::Governed);
-        assert_eq!(driver.advance(V3ResponsePipelineOp::Project).unwrap(), V3ResponsePipelineState::Projected);
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::Govern).unwrap(),
+            V3ResponsePipelineState::Governed
+        );
+        assert_eq!(
+            driver.advance(V3ResponsePipelineOp::Project).unwrap(),
+            V3ResponsePipelineState::Projected
+        );
         assert!(driver.advance(V3ResponsePipelineOp::Frame).is_err());
     }
 }

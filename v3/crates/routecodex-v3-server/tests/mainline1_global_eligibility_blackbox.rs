@@ -162,7 +162,11 @@ async fn handle_upstream(
         state.hold_a_entered.notify_one();
         state.hold_a_release.notified().await;
     }
-    if let Some(&status) = state.fail_markers.lock().await.get(&format!("{provider_tag}:{marker}"))
+    if let Some(&status) = state
+        .fail_markers
+        .lock()
+        .await
+        .get(&format!("{provider_tag}:{marker}"))
     {
         return err_payload(status, "upstream_failed");
     }
@@ -188,35 +192,45 @@ async fn spawn_controlled_upstreams() -> (
             "/a/v1/responses",
             post({
                 let s = state.clone();
-                move |h: HeaderMap, Json(b): Json<Value>| handle_upstream("a", false, s.clone(), h, b)
+                move |h: HeaderMap, Json(b): Json<Value>| {
+                    handle_upstream("a", false, s.clone(), h, b)
+                }
             }),
         )
         .route(
             "/a/v1/chat/completions",
             post({
                 let s = state.clone();
-                move |h: HeaderMap, Json(b): Json<Value>| handle_upstream("a", true, s.clone(), h, b)
+                move |h: HeaderMap, Json(b): Json<Value>| {
+                    handle_upstream("a", true, s.clone(), h, b)
+                }
             }),
         )
         .route(
             "/b/v1/responses",
             post({
                 let s = state.clone();
-                move |h: HeaderMap, Json(b): Json<Value>| handle_upstream("b", false, s.clone(), h, b)
+                move |h: HeaderMap, Json(b): Json<Value>| {
+                    handle_upstream("b", false, s.clone(), h, b)
+                }
             }),
         )
         .route(
             "/b/v1/chat/completions",
             post({
                 let s = state.clone();
-                move |h: HeaderMap, Json(b): Json<Value>| handle_upstream("b", true, s.clone(), h, b)
+                move |h: HeaderMap, Json(b): Json<Value>| {
+                    handle_upstream("b", true, s.clone(), h, b)
+                }
             }),
         )
         .route(
             "/c/v1/responses",
             post({
                 let s = state.clone();
-                move |h: HeaderMap, Json(b): Json<Value>| handle_upstream("c", false, s.clone(), h, b)
+                move |h: HeaderMap, Json(b): Json<Value>| {
+                    handle_upstream("c", false, s.clone(), h, b)
+                }
             }),
         );
     let handle = tokio::spawn(async move {
@@ -321,7 +335,10 @@ targets = [
         .unwrap();
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.unwrap();
-    assert!(text.contains("b:s03-fail-a"), "must succeed on provider b: {text}");
+    assert!(
+        text.contains("b:s03-fail-a"),
+        "must succeed on provider b: {text}"
+    );
     assert_eq!(
         state.provider_hits.lock().await.get("a:s03-fail-a"),
         Some(&1),
@@ -364,7 +381,11 @@ targets = [
         .await
         .unwrap();
     assert_eq!(resp_s01.status(), 200);
-    assert!(resp_s01.text().await.unwrap().contains("b:s01-while-a-full"));
+    assert!(resp_s01
+        .text()
+        .await
+        .unwrap()
+        .contains("b:s01-while-a-full"));
 
     state.hold_a_release.notify_waiters();
     for holder in holders {
@@ -436,7 +457,9 @@ targets = [{{ kind = "provider_model", provider = "b", model = "m1", priority = 
 
     // Live listener -> 200 OK
     let live_resp = client
-        .get(format!("http://{admin_addr}/api/routes/topology?server_id=gw"))
+        .get(format!(
+            "http://{admin_addr}/api/routes/topology?server_id=gw"
+        ))
         .send()
         .await
         .unwrap();
@@ -449,7 +472,9 @@ targets = [{{ kind = "provider_model", provider = "b", model = "m1", priority = 
 
     // Stopped business listener -> MUST return 503 listener_unreachable, NEVER fake 200!
     let dead_resp = client
-        .get(format!("http://{admin_addr}/api/routes/topology?server_id=gw"))
+        .get(format!(
+            "http://{admin_addr}/api/routes/topology?server_id=gw"
+        ))
         .send()
         .await
         .unwrap();
@@ -581,13 +606,23 @@ targets = [
             .send()
             .await
             .unwrap();
-        assert_eq!(resp.status(), 200, "b 500 switches to c 200 so b is not last-candidate health-neutral");
-        assert!(resp.text().await.unwrap().contains(&format!("c:s02-cool-b-{i}")));
+        assert_eq!(
+            resp.status(),
+            200,
+            "b 500 switches to c 200 so b is not last-candidate health-neutral"
+        );
+        assert!(resp
+            .text()
+            .await
+            .unwrap()
+            .contains(&format!("c:s02-cool-b-{i}")));
     }
 
     // Prove B is in 1h auto-cooldown via Admin topology
     let topo: Value = client
-        .get(format!("http://{admin_addr}/api/routes/topology?server_id=gw"))
+        .get(format!(
+            "http://{admin_addr}/api/routes/topology?server_id=gw"
+        ))
         .send()
         .await
         .unwrap()
@@ -634,7 +669,9 @@ targets = [
 
     // s12: Successful business recovery clears B's cooldown
     let topo_after: Value = client
-        .get(format!("http://{admin_addr}/api/routes/topology?server_id=gw"))
+        .get(format!(
+            "http://{admin_addr}/api/routes/topology?server_id=gw"
+        ))
         .send()
         .await
         .unwrap()

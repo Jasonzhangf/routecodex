@@ -42,19 +42,15 @@ pub(crate) mod direct_runtime_helpers_stream;
 #[cfg(test)]
 pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
 #[cfg(test)]
-pub(crate) use direct_runtime_helpers::{
-    run_v3_direct_provider_failure_policy,
-};
-#[cfg(test)]
 use direct_runtime_helpers::record_v3_direct_provider_failure_record;
+#[cfg(test)]
+pub(crate) use direct_runtime_helpers::run_v3_direct_provider_failure_policy;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use direct_runtime_helpers_stream::v3_test_set_direct_sse_frame_fault;
-#[cfg(test)]
-pub(crate) use direct_runtime_helpers_stream::{
-    candidate_key, error_output,
-};
 pub(crate) use direct_runtime_helpers_stream::wrap_direct_sse_provider_event_json_observation_stream_with_compat as wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook;
+#[cfg(test)]
+pub(crate) use direct_runtime_helpers_stream::{candidate_key, error_output};
 #[cfg(test)]
 pub(crate) use direct_runtime_helpers_stream::{
     collect_direct_sse_attempt_after_terminal, direct_attempt_store_error_source,
@@ -206,8 +202,8 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         observability_accumulator,
         request_execution_control,
     } = state;
-    let provider_health = provider_health
-        .unwrap_or_else(|| V3ProviderFailureRuntimeHealth::from_manifest(manifest));
+    let provider_health =
+        provider_health.unwrap_or_else(|| V3ProviderFailureRuntimeHealth::from_manifest(manifest));
     let request_key_catalog =
         crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog();
     v3_direct_core::execute_v3_direct_runtime_kernel_core_resident::<V3ResponsesDirectCodec, T>(
@@ -244,14 +240,13 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
 
 mod direct_runtime_helpers;
 mod v3_direct_core;
+use direct_runtime_helpers::{
+    build_v3_direct_source_raised_external, v3_direct_retired_continuation_error,
+};
 #[cfg(test)]
 use direct_runtime_helpers::{
     v3_direct_selection_now_ms, V3DirectProviderFailurePolicyContext,
     V3DirectProviderFailurePolicyState,
-};
-use direct_runtime_helpers::{
-    build_v3_direct_source_raised_external,
-    v3_direct_retired_continuation_error,
 };
 #[cfg(test)]
 pub(crate) use v3_direct_core::bind_direct_sse_stream_observation;

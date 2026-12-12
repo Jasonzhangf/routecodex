@@ -904,7 +904,8 @@ where
                     let out = Arc::unwrap_or_clone(std::mem::take(
                         resp03.previous.provider_payload_mut(),
                     ));
-                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Govern)?;
+                    g.fsm
+                        .advance(crate::operation_runner::V3ResponsePipelineOp::Govern)?;
                     Ok(out)
                 },
             ),
@@ -924,7 +925,8 @@ where
                             return Err(msg);
                         }
                     };
-                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Project)?;
+                    g.fsm
+                        .advance(crate::operation_runner::V3ResponsePipelineOp::Project)?;
                     Ok(projected)
                 },
             ),
@@ -1075,11 +1077,13 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         server_id: &str,
         _payload: &Value,
     ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        Ok(if v3_tool_thinking_enabled_for_server(manifest, server_id) {
-            V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
-        } else {
-            V3HubRequestHookProfile::disabled()
-        })
+        Ok(
+            if v3_tool_thinking_enabled_for_server(manifest, server_id) {
+                V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
+            } else {
+                V3HubRequestHookProfile::disabled()
+            },
+        )
     }
 
     /// ReqInbound02 归一化（anthropic 特化：responses 语义轴断言 + anthropic 请求
@@ -1627,17 +1631,18 @@ where
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
-    let (
-        handoff_timing,
-        mut initial_excluded,
-        mut initial_busy,
-        mut retry_selected,
-    ) = relay_handoff_entry_state(initial_handoff.as_ref());
+    let (handoff_timing, mut initial_excluded, mut initial_busy, mut retry_selected) =
+        relay_handoff_entry_state(initial_handoff.as_ref());
     for (key, count) in &options.initial_request_local_excluded_candidates {
         let entry = initial_excluded.entry(key.clone()).or_insert(0);
         *entry = (*entry).max(*count);
     }
-    initial_busy.extend(options.initial_request_local_busy_candidates.iter().cloned());
+    initial_busy.extend(
+        options
+            .initial_request_local_busy_candidates
+            .iter()
+            .cloned(),
+    );
     let observability_accumulator = options
         .observability_accumulator
         .clone()
@@ -1685,14 +1690,8 @@ where
     // stage-3 丢弃上下文：ReqInbound02 会用 canonical 覆盖 `payload`，此处先保留
     // 客户端原始 payload 的 Arc 句柄。
     let raw = std::sync::Arc::clone(&req01.payload.0);
-    let mut request_state = C::init_request_state(
-        manifest,
-        server_id,
-        &raw,
-        &raw,
-        invocation_source,
-        &options,
-    )?;
+    let mut request_state =
+        C::init_request_state(manifest, server_id, &raw, &raw, invocation_source, &options)?;
     let source_estimated_turns = if options.initial_expanded.is_some() {
         None
     } else {
@@ -1836,7 +1835,12 @@ where
                 .attempt_budget()
                 .residence_deadline(),
             async move {
-                plan_and_govern_relay_request(req02, request_hook_profile, govern_image_history, plan)
+                plan_and_govern_relay_request(
+                    req02,
+                    request_hook_profile,
+                    govern_image_history,
+                    plan,
+                )
             },
         )
         .await
@@ -1992,7 +1996,9 @@ where
             let expanded_source = V3PlanExecutionTargetSource::Expanded(retained_expanded.clone());
             let target_resolution = super::skeleton::unified_attempt::plan_next_candidate_attempt(
                 &attempt_budget,
-                Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
+                Arc::unwrap_or_clone(std::mem::take(
+                    &mut req05.previous.previous.previous.payload.0,
+                )),
                 manifest,
                 &expanded_source,
                 &failure_session_scope,
@@ -2270,23 +2276,22 @@ where
             } => (result, dispatched, attempt_deadline),
         };
         active_attempt_dispatched = dispatched;
-        let transport_attempt =
-            super::skeleton::unified_attempt::admit_dispatched_attempt(
-                active_attempt_dispatched,
-                &mut last_external_http,
-                &attempt_budget,
-                fsm_driver.as_deref_mut(),
-                "relay",
-            )
-            .map_err(|error| {
-                if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
-                    V3RelayCoreError::ExecutionControl(error.to_string())
-                } else {
-                    V3RelayCoreError::Target(format!(
-                        "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
-                    ))
-                }
-            })?;
+        let transport_attempt = super::skeleton::unified_attempt::admit_dispatched_attempt(
+            active_attempt_dispatched,
+            &mut last_external_http,
+            &attempt_budget,
+            fsm_driver.as_deref_mut(),
+            "relay",
+        )
+        .map_err(|error| {
+            if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
+                V3RelayCoreError::ExecutionControl(error.to_string())
+            } else {
+                V3RelayCoreError::Target(format!(
+                    "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
+                ))
+            }
+        })?;
         provider_send_attempts = transport_attempt;
         let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
             transport_result,
@@ -2912,12 +2917,13 @@ where
                     };
                     let projection = match provider_value {
                         Ok(value) => {
-                            let snapshot = super::skeleton::unified_attempt::should_capture_provider_snapshot(
-                                manifest,
-                                &request_execution_control,
-                                "provider-response",
-                            )
-                            .then(|| value.clone());
+                            let snapshot =
+                                super::skeleton::unified_attempt::should_capture_provider_snapshot(
+                                    manifest,
+                                    &request_execution_control,
+                                    "provider-response",
+                                )
+                                .then(|| value.clone());
                             refill.round = None;
                             match C::project_json_response(
                                 request_id,
@@ -3441,7 +3447,12 @@ where
             &mut carrier.accumulated_usage,
             &mut carrier.request_origin_kind,
         )
-        .map_err(|error| (V3RelayCoreError::StaticRegistry(error), failure_events.clone()))?;
+        .map_err(|error| {
+            (
+                V3RelayCoreError::StaticRegistry(error),
+                failure_events.clone(),
+            )
+        })?;
         if !continued {
             return Ok((output, rounds));
         }

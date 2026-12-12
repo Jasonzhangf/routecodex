@@ -23,10 +23,11 @@ mod scheduler_fsm;
 pub use scheduler_fsm::{
     apply_target_scheduler_transition, enabled_target_scheduler_operations,
     evaluate_target_scheduler_transition, resolve_bucket_selection_action,
-    resolve_candidate_eligibility, resolve_cooldown_revival_decision, V3CandidateEligibilityVerdict,
-    V3CandidateLiveFacts, V3CooldownRevivalDecision, V3HealthBlockKind, V3ScopedFactState,
-    V3TargetSchedulerEnabledOp, V3TargetSchedulerOp, V3TargetSchedulerOpContext,
-    V3TargetSchedulerState, V3TargetSchedulerTransitionPlan, V3TargetSelectionStrategy,
+    resolve_candidate_eligibility, resolve_cooldown_revival_decision,
+    V3CandidateEligibilityVerdict, V3CandidateLiveFacts, V3CooldownRevivalDecision,
+    V3HealthBlockKind, V3ScopedFactState, V3TargetSchedulerEnabledOp, V3TargetSchedulerOp,
+    V3TargetSchedulerOpContext, V3TargetSchedulerState, V3TargetSchedulerTransitionPlan,
+    V3TargetSelectionStrategy,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,7 +413,12 @@ pub fn collect_v3_candidate_live_facts<R: V3ProviderSchedulingReader>(
     account_allowed: bool,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
-) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u8, u64) {
+) -> (
+    V3CandidateLiveFacts,
+    V3ProviderSchedulingProjection,
+    u8,
+    u64,
+) {
     collect_v3_candidate_live_facts_core(
         expanded,
         &candidate.provider_id,
@@ -449,15 +455,20 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     account_allowed: bool,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
-) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u8, u64) {
+) -> (
+    V3CandidateLiveFacts,
+    V3ProviderSchedulingProjection,
+    u8,
+    u64,
+) {
     let identity = V3ActiveKeyIdentity {
         provider_id: provider_id.to_string(),
         interface_id: interface_id.to_string(),
         auth_alias: auth_alias.to_string(),
         model_id: model_id.to_string(),
     };
-    let supports_request_protocol_constraint = !expanded
-        .is_some_and(|e| e.protocol_incompatible_identities.contains(&identity));
+    let supports_request_protocol_constraint =
+        !expanded.is_some_and(|e| e.protocol_incompatible_identities.contains(&identity));
     let within_estimated_turn_limit =
         !expanded.is_some_and(|e| e.turn_limit_exceeded_identities.contains(&identity));
 
@@ -495,11 +506,12 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
             )
         }
         None => {
-            let identity_excluded = if active.is_some_and(|context| context.excluded.contains(&identity)) {
-                V3ScopedFactState::Blocked
-            } else {
-                V3ScopedFactState::NotApplicable
-            };
+            let identity_excluded =
+                if active.is_some_and(|context| context.excluded.contains(&identity)) {
+                    V3ScopedFactState::Blocked
+                } else {
+                    V3ScopedFactState::NotApplicable
+                };
             (
                 V3ScopedFactState::NotApplicable,
                 identity_excluded,
@@ -528,11 +540,8 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     let within_availability_window =
         model_availability.is_none_or(|availability| availability.is_available_at(now_ms));
     let in_flight = scheduling.in_flight_count(provider_id, auth_alias);
-    let key_ref = routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-        provider_id,
-        auth_alias,
-        model_id,
-    );
+    let key_ref =
+        routecodex_v3_provider_responses::V3ProviderKeyRef::new(provider_id, auth_alias, model_id);
     let projection = scheduling.scheduling_projection_for_interface(
         key_ref,
         interface_id,
@@ -749,11 +758,7 @@ impl V3TargetInterpreter {
                     Some(request_scope),
                 );
             let base_verdict = resolve_candidate_eligibility(&facts);
-            match resolve_cooldown_revival_decision(
-                base_verdict,
-                facts.health_block_kind,
-                true,
-            ) {
+            match resolve_cooldown_revival_decision(base_verdict, facts.health_block_kind, true) {
                 V3CooldownRevivalDecision::AdmittedNormal => {
                     eligible.push(self.build_eligible_occurrence(
                         expanded,
@@ -1130,7 +1135,9 @@ impl V3TargetInterpreter {
             .collect();
         let turn_limit_exceeded_identities: BTreeSet<V3ActiveKeyIdentity> = candidates
             .iter()
-            .filter(|candidate| !Self::candidate_within_turn_limit(manifest, &classified.route, candidate))
+            .filter(|candidate| {
+                !Self::candidate_within_turn_limit(manifest, &classified.route, candidate)
+            })
             .map(V3TargetCandidate::active_key_identity)
             .collect();
         if !candidates.is_empty() && turn_limit_exceeded_identities.len() == candidates.len() {
@@ -1476,7 +1483,12 @@ impl V3TargetInterpreter {
                     if read_only_preview {
                         context
                             .state
-                            .preview_choose(&scope, &identities, context.excluded, context.session_id)
+                            .preview_choose(
+                                &scope,
+                                &identities,
+                                context.excluded,
+                                context.session_id,
+                            )
                             .expect("configured active pool")
                     } else {
                         context

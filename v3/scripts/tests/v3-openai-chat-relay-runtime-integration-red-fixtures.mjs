@@ -10,17 +10,18 @@ const runtime = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/o
 const relayCore = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
 const cases = [
   ['missing Req06', relayCore, '        trace.push("V3HubReqTarget06Resolved");', '', /V3HubReqTarget06Resolved/],
-  ['transport skipped', relayCore, 'crate::attempt_recovery::send_with_recovery(', 'crate::attempt_recovery::skip_with_recovery(', /send_with_recovery/],
+  ['transport skipped', 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs', 'crate::attempt_recovery::send_with_recovery(', 'crate::attempt_recovery::skip_with_recovery(', /send_with_recovery/],
   ['fallback added', relayCore, 'let mut trace = Vec::with_capacity(17);', 'let fallback = true; let mut trace = Vec::with_capacity(17);', /fallback/],
   ['Responses Direct re-entry', relayCore, 'let mut trace = Vec::with_capacity(17);', 'let _ = "ResponsesDirect11Policy"; let mut trace = Vec::with_capacity(17);', /ResponsesDirect/],
   ['dynamic hooks', relayCore, 'compile_v3_hub_v1_static_registry()', 'std::fs::read_dir(".").unwrap(); compile_v3_hub_v1_static_registry()', /read_dir|dynamic/],
-  ['raw SSE materialization', runtime, 'routecodex_v3_sse::SseIncrementalDecoder::new(', 'let sse_frames = Vec::new(); routecodex_v3_sse::SseIncrementalDecoder::new(', /sse_frames/],
+  ['raw SSE materialization', runtime, 'super::relay_runtime_shared::drive_v3_relay_sse_stream(', 'let sse_frames = Vec::new(); super::relay_runtime_shared::drive_v3_relay_sse_stream(', /sse_frames/],
   ['internal metadata leak', runtime, '    provider_value: Value,', '    "metadata_center": Value,\n    provider_value: Value,', /metadata_center/],
 ];
 const copied = [
   runtime,
   relayCore,
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1.rs',
   'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs',

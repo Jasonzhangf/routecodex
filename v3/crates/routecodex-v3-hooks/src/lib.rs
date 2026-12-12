@@ -591,7 +591,10 @@ const PERSISTED_INTENT_PHASE_FSM: routecodex_v3_fsm::TableFsmSpec<
         routecodex_v3_fsm::TableFsmOpRule {
             op: PersistedIntentPhase::Deferred,
             guard: |p, _| {
-                if matches!(p, PersistedIntentPhase::Pending | PersistedIntentPhase::Deferred) {
+                if matches!(
+                    p,
+                    PersistedIntentPhase::Pending | PersistedIntentPhase::Deferred
+                ) {
                     Ok(())
                 } else {
                     Err("cannot defer an already settled intent".into())
@@ -1112,11 +1115,9 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
 
     fn record_sent_attempt(&mut self, intent_id: &str, attempt: SendAttemptEvidence) {
         if let Some(record) = self.intents.get_mut(intent_id) {
-            if let Ok(next) = PERSISTED_INTENT_PHASE_FSM.evaluate(
-                record.phase,
-                PersistedIntentPhase::Sent,
-                &(),
-            ) {
+            if let Ok(next) =
+                PERSISTED_INTENT_PHASE_FSM.evaluate(record.phase, PersistedIntentPhase::Sent, &())
+            {
                 record.phase = PERSISTED_INTENT_PHASE_FSM.apply(record.phase, &next);
             }
             record.baseline = attempt.baseline;
