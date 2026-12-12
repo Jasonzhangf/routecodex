@@ -45,19 +45,19 @@ edges:
     to: V3Error05ExecutionDecision
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_responses_relay_runtime_inner_with_refill
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-    callee_symbol: handle_v3_responses_relay_provider_failure
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core_resident
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: handle_provider_failure_with_response_code_and_active_keys
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs
   - step_id: v3-provider-action-gate-02
     from: V3ProviderReqOutbound08WirePayload
     to: V3Error05ExecutionDecision
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_responses_relay_runtime_inner_with_refill
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-    callee_symbol: handle_v3_responses_relay_provider_failure
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+    caller_symbol: execute_v3_relay_runtime_core_resident
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
+    callee_symbol: handle_provider_failure_with_response_code_and_active_keys
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs
   - step_id: v3-provider-action-gate-05
     from: V3Error05ExecutionDecision
     to: V3Error06ClientProjected
@@ -81,17 +81,17 @@ edges:
     to: V3Error05ExecutionDecision
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_responses_direct_runtime_kernel_core_resident
-    caller_file: v3/crates/routecodex-v3-runtime/src/kernel.rs
-    callee_symbol: run_v3_direct_provider_failure_policy_with_active_keys
+    caller_symbol: execute_v3_direct_runtime_kernel_core_resident
+    caller_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+    callee_symbol: run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch
     callee_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
   - step_id: v3-provider-action-gate-15
     from: V3Error01SourceRaised
     to: V3Error05ExecutionDecision
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: handle_v3_responses_relay_provider_failure
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+    caller_symbol: handle_provider_failure_with_response_code_and_active_keys
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs
     callee_symbol: run_v3_relay_provider_failure_policy_with_response_source_and_active_keys
     callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - step_id: v3-provider-action-gate-16
@@ -108,19 +108,19 @@ edges:
     to: V3ProviderActionSuccessObserved
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_responses_direct_runtime_kernel_core_resident
-    caller_file: v3/crates/routecodex-v3-runtime/src/kernel.rs
-    callee_symbol: record_v3_direct_provider_success
-    callee_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
+    caller_symbol: execute_v3_direct_runtime_kernel_core_resident
+    caller_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
+    callee_symbol: V3UnifiedAttemptSkeleton::settle_attempt_success_full
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - step_id: v3-provider-action-gate-34
     from: V3ProviderActionSuccessObserved
     to: V3ProviderActionSuccessRecorded
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: record_v3_direct_provider_success
-    caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs
+    caller_symbol: V3UnifiedAttemptSkeleton::settle_attempt_success_full
+    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
+    callee_symbol: V3UnifiedAttemptSkeleton::settle_success
+    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - step_id: v3-provider-action-gate-36
     from: V3ProviderActionFailureObserved
     to: V3ProviderActionFailureRecorded
@@ -128,16 +128,16 @@ edges:
     owner_feature_id: v3.provider_action_gate
     caller_symbol: run_v3_direct_provider_failure_policy_inner
     caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
-    callee_symbol: record_v3_direct_provider_failure_record
-    callee_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
+    callee_symbol: settle_v3_direct_health_and_successors
+    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - step_id: v3-provider-action-gate-37
     from: V3ProviderRespInbound01Raw
     to: V3ProviderActionSuccessObserved
     status: anchored
     owner_feature_id: v3.provider_action_gate
-    caller_symbol: execute_v3_relay_runtime_core
+    caller_symbol: execute_v3_relay_runtime_core_resident
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-    callee_symbol: V3UnifiedAttemptSkeleton::settle_success
+    callee_symbol: V3UnifiedAttemptSkeleton::settle_attempt_success_full
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
   - step_id: v3-provider-action-gate-38
     from: V3ProviderActionSuccessObserved
@@ -192,7 +192,7 @@ edges:
     caller_symbol: apply_v3_typed_responses_event
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
     callee_symbol: V3ResponsesSseReducerState::apply_event
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/responses_sse_tree.rs
+    callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
 resources:
   - v3.error.execution_decision
   - v3.error.provider_action_gate

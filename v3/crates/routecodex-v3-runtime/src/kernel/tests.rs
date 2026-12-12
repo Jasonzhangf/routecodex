@@ -54,7 +54,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
             manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
-            recovery_control: None,
+            recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
             availability: &availability,
             expanded: Some(&plan.expanded),
         },
@@ -113,6 +113,7 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
         occurrence: plan.expanded.candidates[0].occurrences[0].clone(),
         active_selection: None,
         account_rotation: None,
+        selected_via_auto_cooldown_revival: false,
     };
     let selected_key = candidate_key(&selected.candidate);
     let sibling_key = candidate_key(&plan.expanded.candidates[1]);
@@ -146,12 +147,13 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
     .expect("typed first-byte timeout source");
     let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
             manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
-            recovery_control: None,
+            recovery_control: Some(&control),
             availability: &availability,
             expanded: Some(&plan.expanded),
         },
@@ -185,9 +187,15 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
         retry_key, other_provider_key,
         "{code} must select another Provider before any sibling auth key"
     );
-    let excluded = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
-    assert_eq!(failed_candidates.get(&selected_key), Some(&excluded));
-    assert_eq!(failed_candidates.get(&sibling_key), Some(&excluded));
+    let _ = (&selected_key, &sibling_key);
+    assert!(
+        control.dispatched_failed_providers().contains("hang_sibling_a"),
+        "failed provider must be excluded in RequestExecutionControl"
+    );
+    assert!(
+        !control.dispatched_failed_providers().contains("hang_sibling_b"),
+        "another provider stays eligible for this request"
+    );
     assert!(
         !failed_candidates.contains_key(&other_provider_key),
         "another provider stays eligible for this request"
@@ -242,6 +250,7 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
         occurrence: plan.expanded.candidates[0].occurrences[0].clone(),
         active_selection: None,
         account_rotation: None,
+        selected_via_auto_cooldown_revival: false,
     };
     let key = candidate_key(&selected.candidate);
     let before: Vec<_> = plan
@@ -261,16 +270,17 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
     let mut failed = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let mut last = None;
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let result = run_v3_relay_provider_failure_policy_with_response_source(
         &V3RelayProviderFailurePolicyContext {
-            recovery_control: None,
+            recovery_control: Some(&control),
             manifest: &manifest,
             captured_target_09: Some(&plan.expanded),
             failure_session_scope: scope.clone(),
             provider_health: &health,
             deterministic_sample: 0,
         },
-        selected,
+        selected.clone(),
         "V3HubRespChatProcess03Governed",
         502,
         Some("relay_unharvestable_tool_markup".into()),
@@ -291,13 +301,11 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
     let V3Error05ExecutionAction::Reselect = result.decision.action else {
         panic!("expected reselection")
     };
-    assert_eq!(
-        failed,
-        std::collections::BTreeMap::from([(
-            key,
-            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        )])
-    );
+    assert!(control
+        .dispatched_failed_providers()
+        .contains(&selected.candidate.provider_id));
+    let _ = key;
+    let _ = failed;
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     assert_eq!(
         result.event.diagnostic_source.source_kind,
@@ -355,6 +363,7 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
         occurrence: plan.expanded.candidates[0].occurrences[0].clone(),
         active_selection: None,
         account_rotation: None,
+        selected_via_auto_cooldown_revival: false,
     };
     let availability = health.session_bound_availability(&scope);
     let before: Vec<_> = plan
@@ -378,12 +387,13 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     assert_eq!(source.source_kind, V3ErrorSourceKind::RuntimeFailure);
     let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = vec![];
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
             manifest: Some(&manifest),
             failure_session_scope: &scope,
             provider_health: &health,
-            recovery_control: None,
+            recovery_control: Some(&control),
             availability: &availability,
             expanded: Some(&plan.expanded),
         },
@@ -404,13 +414,10 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
             result.decision.action
         );
     };
-    assert_eq!(
-        failed_candidates,
-        std::collections::BTreeMap::from([(
-            candidate_key(&selected.candidate),
-            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        )])
-    );
+    assert!(control
+        .dispatched_failed_providers()
+        .contains(&selected.candidate.provider_id));
+    let _ = failed_candidates;
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));
     let event = result.event.expect("typed failure observation");

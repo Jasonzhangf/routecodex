@@ -1819,6 +1819,7 @@ where
         &provider_health,
         active_keys.clone(),
         &failed_candidates,
+        Some(request_execution_control.clone()),
         v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
         deterministic_sample,
         retry_selected
@@ -1998,6 +1999,7 @@ where
                 &provider_health,
                 active_keys.clone(),
                 &mut failed_candidates,
+                Some(request_execution_control.clone()),
                 v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,
@@ -2037,52 +2039,6 @@ where
         };
         super::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
         active_attempt_dispatched = false;
-        if !matches!(
-            failed_candidates
-                .prepare_candidate(
-                    &selected,
-                    &provider_health,
-                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
-                    attempt_budget.residence_deadline(),
-                    None,
-                )
-                .await,
-            crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
-        ) {
-            if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
-                let (_, deadline_source) =
-                    crate::operation_runner::run_v3_err01_source_raised_operator(
-                        routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
-                        "V3AttemptBudget",
-                        "residence_deadline_exceeded",
-                        "residence deadline exceeded during retry backoff",
-                        crate::operation_runner::V3Err01SourceInput::Plain,
-                    )
-                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                let (failure, failure_obs) = map_relay_plan_stop_to_failure::<C>(
-                    V3PlanExecutionStop::Failed(deadline_source),
-                    &mut request_execution_control,
-                    last_external_http.as_ref(),
-                    transport_intent,
-                    attempt_budget.transport_attempts(),
-                )?;
-                let failure_obs = failure_obs.map(|mut obs| {
-                    obs.provider_failure_events = failure_events.clone();
-                    obs
-                });
-                return Ok(C::assemble_failure_output_with_context(
-                    failure,
-                    trace,
-                    std::mem::take(failure_events),
-                    failure_obs,
-                    None,
-                ));
-            }
-            return Err(V3RelayCoreError::Target(
-                "residence_deadline_exceeded: residence deadline exceeded during retry backoff"
-                    .to_string(),
-            ));
-        }
         if options.allow_direct_handoff
             && matches!(
                 protocol_decision.mode,

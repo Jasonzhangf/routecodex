@@ -716,6 +716,7 @@ where
                 &provider_health,
                 active_keys.clone(),
                 &mut failed_candidates,
+                Some(request_execution_control.clone()),
                 now_epoch_ms,
                 0,
                 allow_exhaustion_rescue_probe,
@@ -860,57 +861,6 @@ where
             );
             observability.attempts = Some(total_attempts(&accumulator, send_attempts));
             sink(&observability);
-        }
-        if C::ENTRY_PROTOCOL == "responses"
-            && !crate::kernel::v3_direct_selected_available_for_send(
-                &selected,
-                expanded.as_ref(),
-                &availability,
-                &provider_health,
-                &failed_candidates,
-                now_epoch_ms,
-            )
-        {
-            failed_candidates.exclude_candidate(
-                &selected,
-                routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-            );
-            retry_selected = None;
-            continue;
-        }
-        if !matches!(
-            failed_candidates
-                .prepare_candidate(
-                    &selected,
-                    &provider_health,
-                    now_epoch_ms,
-                    attempt_budget.residence_deadline(),
-                    None,
-                )
-                .await,
-            crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
-        ) {
-            let mut observability = build_v3_direct_runtime_observability(
-                &selected,
-                C::ENTRY_PROTOCOL,
-                "json",
-                last_external_http.as_ref().map(|w| w.status()),
-                "failed",
-                provider_failure_events,
-            );
-            observability.attempts = Some(total_attempts(&accumulator, send_attempts));
-            if let Ok(summary) = runtime_timing.finish_runtime() {
-                observability.timing = Some(summary);
-            }
-            return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
-                runtime_source("V3AttemptBudget", "residence_deadline_exceeded"),
-                last_external_http,
-                trace,
-                &hook_registry,
-                Some(observability),
-                None,
-                None,
-            );
         }
         let decision = match planned_decision.map(Ok).unwrap_or_else(|| {
             build_v3_execution_11_protocol_decision_from_v3_target_10(

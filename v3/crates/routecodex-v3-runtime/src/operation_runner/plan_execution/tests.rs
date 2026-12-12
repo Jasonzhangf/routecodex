@@ -450,8 +450,11 @@ fn cooldown_only_exhaustion_returns_without_waiting_for_probes() {
         "cooldown-only exhaustion must return immediately instead of awaiting rescue probes",
     );
     assert!(
-        matches!(selection, Err(V3PlanExecutionStop::Exhausted { .. })),
-        "providers with a cooldown still in effect must produce a typed exhaustion"
+        matches!(
+            selection,
+            Ok((_, ref plan)) if plan.selected.selected_via_auto_cooldown_revival
+        ),
+        "cooldown-only auto-revival must revive immediately without waiting for probes"
     );
 }
 
@@ -597,6 +600,7 @@ fn preplan_uses_the_request_derived_nonzero_selection_sample() {
             &health.session_bound_availability(&scope),
             &health,
             &BTreeMap::new(),
+            None,
             now_ms,
             sample,
             None,

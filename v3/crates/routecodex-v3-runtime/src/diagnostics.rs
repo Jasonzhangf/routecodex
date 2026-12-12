@@ -75,6 +75,51 @@ pub fn project_v3_virtual_router_dry_run_with_account_state<R: V3ProviderAvailab
     now_ms: u64,
     account_state: Option<&V3ActiveKeySelectionState>,
 ) -> Result<Value, String> {
+    let scheduling = routecodex_v3_target::V3AvailabilitySchedulingAdapter::new(availability);
+    project_v3_virtual_router_dry_run_with_scheduling_and_availability(
+        manifest,
+        server_id,
+        input,
+        &scheduling,
+        availability,
+        now_ms,
+        account_state,
+    )
+}
+
+pub fn project_v3_virtual_router_dry_run_with_scheduling<
+    R: V3ProviderAvailabilityReader + routecodex_v3_provider_responses::key_health::V3ProviderSchedulingReader,
+>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    input: &Value,
+    scheduling: &R,
+    now_ms: u64,
+    account_state: Option<&V3ActiveKeySelectionState>,
+) -> Result<Value, String> {
+    project_v3_virtual_router_dry_run_with_scheduling_and_availability(
+        manifest,
+        server_id,
+        input,
+        scheduling,
+        scheduling,
+        now_ms,
+        account_state,
+    )
+}
+
+fn project_v3_virtual_router_dry_run_with_scheduling_and_availability<
+    S: routecodex_v3_provider_responses::key_health::V3ProviderSchedulingReader,
+    A: V3ProviderAvailabilityReader,
+>(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    input: &Value,
+    scheduling: &S,
+    availability: &A,
+    now_ms: u64,
+    account_state: Option<&V3ActiveKeySelectionState>,
+) -> Result<Value, String> {
     let request = input.get("request").unwrap_or(input);
     let metadata = input.get("metadata").unwrap_or(&Value::Null);
     let endpoint = read_dry_run_endpoint(input, metadata).unwrap_or("/v1/responses");
@@ -126,7 +171,18 @@ pub fn project_v3_virtual_router_dry_run_with_account_state<R: V3ProviderAvailab
             })
         })
         .collect::<Vec<Value>>();
-    let selection = target.preview_available(expanded, availability, now_ms, account_state);
+    let session_id = metadata
+        .get("sessionId")
+        .or_else(|| metadata.get("session_id"))
+        .and_then(Value::as_str);
+    let selection = target.preview_available_with_scheduling(
+        expanded,
+        scheduling,
+        now_ms,
+        server_id,
+        session_id,
+        account_state,
+    );
     let decision = match selection {
         Ok(selected) => {
             let reasoning = if selected.route.pool_id == "direct" {

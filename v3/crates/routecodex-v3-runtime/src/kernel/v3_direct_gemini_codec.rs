@@ -469,6 +469,7 @@ mod tests {
     fn policy(requested_stream: bool) -> V3GeminiDirect11Policy {
         V3GeminiDirect11Policy {
             target: V3Target10ConcreteProviderSelected {
+                selected_via_auto_cooldown_revival: false,
                 route: V3Router07OpaqueTargetHitOnce {
                     server_id: "gemini-direct".to_string(),
                     routing_group_id: "gemini-direct".to_string(),

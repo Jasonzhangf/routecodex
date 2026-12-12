@@ -537,14 +537,15 @@ fn assert_persisted_429_recovery(advisory: bool) {
         .record_provider_failure_action("p", "k", "m", &action, 120_102)
         .unwrap();
     assert!(committed.cooldown);
-    // An active physical acquisition is deliberately abandoned across restart.
-    let abandoned = store
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .unwrap();
+    assert!(
+        store
+            .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
+            .unwrap()
+            .is_none(),
+        "ordinary 429 is timer-only and never creates a cooldown probe"
+    );
     store.flush_persistence().unwrap();
     drop(store);
-    drop(abandoned);
     let restored =
         V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
     assert!(
@@ -570,8 +571,9 @@ fn assert_persisted_429_recovery(advisory: bool) {
     assert_eq!(entries[0].1.failure_count, 11);
     assert_eq!(entries[0].1.real_429_count, 11);
     assert_eq!(entries[0].1.last_failure_at_ms, Some(120_102));
-    assert!(entries[0].1.probe_required);
-    assert_eq!(entries[0].1.not_before_ms, Some(now));
+    assert!(!entries[0].1.probe_required);
+    assert_eq!(entries[0].1.short_cooldown_until_ms, Some(now));
+    assert_eq!(entries[0].1.not_before_ms, None);
     assert!(
         restored
             .cooldown_entries(now)

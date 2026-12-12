@@ -138,6 +138,22 @@ function isAllowed(relFile, lineText, ruleId) {
   );
 }
 
+function isControlledActiveKeyFsmStateVariant(relFile, lineText, ruleId) {
+  if (ruleId !== 'degrade-keyword') return false;
+  const normalized = normalizeRel(relFile);
+  if (
+    normalized !== 'v3/crates/routecodex-v3-target/src/active_keys_fsm.rs' &&
+    normalized !== 'v3/crates/routecodex-v3-target/src/active_keys.rs'
+  ) {
+    return false;
+  }
+  const trimmed = lineText.trim();
+  return (
+    /^Degraded\s*\{/.test(trimmed) ||
+    /\b(?:V3ActiveKeyMemberState|Self)::Degraded\b/.test(trimmed)
+  );
+}
+
 function hasRecentCatch(lines, lineIndex, lookbackLines) {
   const start = Math.max(0, lineIndex - lookbackLines);
   for (let idx = lineIndex - 1; idx >= start; idx -= 1) {
@@ -174,6 +190,7 @@ function scanAddedLines(added) {
       for (const rule of linePatterns) {
         if (!rule.regex.test(lineText)) continue;
         if (isAllowed(relFile, lineText, rule.id)) continue;
+        if (isControlledActiveKeyFsmStateVariant(relFile, lineText, rule.id)) continue;
         failures.push({
           relFile,
           lineNo,

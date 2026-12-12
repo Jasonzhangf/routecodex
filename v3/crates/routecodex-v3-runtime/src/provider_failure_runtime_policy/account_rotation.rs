@@ -6,10 +6,7 @@ use routecodex_v3_provider_responses::transport_handoff::{
 use routecodex_v3_provider_responses::{
     V3ProviderError, V3ProviderResp14Raw, V3Transport13ResponsesRequest,
 };
-use routecodex_v3_target::{
-    V3ActiveKeySelectionState, V3Target10ConcreteProviderSelected,
-    V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-};
+use routecodex_v3_target::{V3ActiveKeySelectionState, V3Target10ConcreteProviderSelected};
 use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -87,10 +84,8 @@ pub(crate) fn observe_dispatch_result(
                 }
                 Err(error) => error,
             };
-            failures.insert(
-                super::v3_relay_provider_candidate_key(&selected.candidate),
-                V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-            );
+            control.record_dispatched_provider_failure(&selected.candidate.provider_id);
+            let _ = failures;
             if should_rotate(error) {
                 keys.advance_provider_account_after_failure(selection);
             }
@@ -133,10 +128,8 @@ pub(crate) fn observe_upstream_stream_failure(
         )
         && source.code != "provider_response_empty"
     {
-        failures.insert(
-            super::v3_relay_provider_candidate_key(&selected.candidate),
-            V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        );
+        control.record_dispatched_provider_failure(&selected.candidate.provider_id);
+        let _ = failures;
         keys.advance_provider_account_after_failure(selection);
     }
 }

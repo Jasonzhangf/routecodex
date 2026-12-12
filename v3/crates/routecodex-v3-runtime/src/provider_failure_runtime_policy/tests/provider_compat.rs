@@ -64,7 +64,7 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
         BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), 2)]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -128,8 +128,9 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         .expect("capture Target09 before execution");
     let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: Some(&captured_target_09),
         failure_session_scope: test_provider_failure_scope(
@@ -165,11 +166,11 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
     assert_eq!(reselected.candidate.provider_id, "second");
     assert_eq!(reselected.candidate.auth_alias, "key");
     assert_eq!(reselected.candidate.model_id, "test");
-    assert_eq!(
-        failed_candidates,
-        excluded_first_provider(),
+    assert!(
+        control.dispatched_failed_providers().contains("first"),
         "compat failure excludes the failed Provider for this request"
     );
+    let _ = failed_candidates;
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -223,8 +224,9 @@ async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_id
         .expect("capture Target09 before execution");
     let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: Some(&captured_target_09),
         failure_session_scope: test_provider_failure_scope(
@@ -254,7 +256,8 @@ async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_id
     .await
     .expect("generic provider HTTP 400 must follow provider-scoped health handling");
 
-    assert_eq!(failed_candidates, excluded_first_provider());
+    assert!(control.dispatched_failed_providers().contains("first"));
+    let _ = failed_candidates;
     assert_ne!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -319,8 +322,9 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         .expect("capture Target09 before execution");
     let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: Some(&captured_target_09),
         failure_session_scope: test_provider_failure_scope(
@@ -356,11 +360,11 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
     assert_eq!(reselected.candidate.provider_id, "second");
     assert_eq!(reselected.candidate.auth_alias, "key");
     assert_eq!(reselected.candidate.model_id, "test");
-    assert_eq!(
-        failed_candidates,
-        excluded_first_provider(),
+    assert!(
+        control.dispatched_failed_providers().contains("first"),
         "invalid_request_error excludes the failed Provider for this request"
     );
+    let _ = failed_candidates;
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -389,7 +393,7 @@ async fn relay_provider_failure_projects_target_expansion_error() {
     let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(

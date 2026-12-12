@@ -239,9 +239,8 @@ pub fn apply_cooldown_transition(
 pub(crate) enum V3HealthFailureStreakMode<'a> {
     None,
     PolicyRule(&'a str),
-    Http403Isolated,
-    GenericNon403,
-    FingerprintReset,
+    AuthQuotaShared,
+    GenericRecoverable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,27 +256,36 @@ pub(crate) struct V3HealthFailureRule<'a> {
 
 /// Pure multi-level lookup table for provider failure health rules:
 /// Level 1: recovery kind × scope
-/// Level 2: matched policy rule vs HTTP status class (429 / 403 / generic)
-#[allow(clippy::too_many_arguments)]
+/// Level 2: matched policy rule vs HTTP status class (429 / 401-403 / generic)
 pub(crate) fn resolve_provider_failure_health_rule<'a>(
     recovery: super::V3ProviderRecoveryKind,
     scope: super::V3ProviderHealthScope,
     http_status: Option<u16>,
-    action_failure_threshold: u32,
     action_score_delta_milli: i32,
     matched_policy: Option<super::V3ProviderMatchedPolicyRule<'a>>,
-    default_recoverable_threshold: u32,
     default_cooldown_ms: u64,
 ) -> V3HealthFailureRule<'a> {
-    let policy = routecodex_v3_error::CompiledHealthAndQueuePolicy::default();
+    let policy = routecodex_v3_config::internal::v3_internal_health_policy();
     let global_recoverable = recovery == super::V3ProviderRecoveryKind::RecoverableCounted
         && scope == super::V3ProviderHealthScope::GlobalProviderKey;
-    let active_policy_rule = matched_policy.filter(|_| global_recoverable);
+    let active_policy_rule = matched_policy.filter(|_| {
+        scope == super::V3ProviderHealthScope::GlobalProviderKey
+            || recovery == super::V3ProviderRecoveryKind::NotProviderHealth
+    });
     match (recovery, active_policy_rule, http_status) {
+        (_, Some(rule), _) => V3HealthFailureRule {
+            is_http_403: false,
+            is_http_429: false,
+            failure_threshold: rule.failure_threshold,
+            cooldown_duration_ms: rule.cooldown_ms.max(1),
+            score_delta_milli: action_score_delta_milli,
+            streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
+            updates_history: true,
+        },
         (
             super::V3ProviderRecoveryKind::NotProviderHealth
             | super::V3ProviderRecoveryKind::HealthNeutralTransient,
-            _,
+            None,
             _,
         ) => V3HealthFailureRule {
             is_http_403: false,
@@ -292,21 +300,10 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
             V3HealthFailureRule {
                 is_http_403: status == Some(403),
                 is_http_429: false,
-                failure_threshold: action_failure_threshold.max(1),
-                cooldown_duration_ms: default_cooldown_ms,
+                failure_threshold: policy.auth_quota_streak_threshold,
+                cooldown_duration_ms: policy.auth_quota_cooldown_ms,
                 score_delta_milli: action_score_delta_milli,
-                streak_mode: V3HealthFailureStreakMode::FingerprintReset,
-                updates_history: true,
-            }
-        }
-        (super::V3ProviderRecoveryKind::RecoverableCounted, Some(rule), _) => {
-            V3HealthFailureRule {
-                is_http_403: false,
-                is_http_429: false,
-                failure_threshold: rule.failure_threshold,
-                cooldown_duration_ms: rule.cooldown_ms.max(1),
-                score_delta_milli: action_score_delta_milli,
-                streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
+                streak_mode: V3HealthFailureStreakMode::AuthQuotaShared,
                 updates_history: true,
             }
         }
@@ -314,15 +311,11 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
             V3HealthFailureRule {
                 is_http_403: false,
                 is_http_429: true,
-                failure_threshold: default_recoverable_threshold,
+                failure_threshold: policy.recoverable_streak_threshold,
                 cooldown_duration_ms: policy.rate_limit_cooldown_cap_ms,
                 score_delta_milli: action_score_delta_milli
                     .min(policy.rate_limit_429_score_delta_milli),
-                streak_mode: if global_recoverable {
-                    V3HealthFailureStreakMode::GenericNon403
-                } else {
-                    V3HealthFailureStreakMode::None
-                },
+                streak_mode: V3HealthFailureStreakMode::None,
                 updates_history: true,
             }
         }
@@ -330,11 +323,11 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
             V3HealthFailureRule {
                 is_http_403: true,
                 is_http_429: false,
-                failure_threshold: u32::from(policy.auth_quota_401_402_403_streak_threshold),
-                cooldown_duration_ms: default_cooldown_ms,
+                failure_threshold: policy.auth_quota_streak_threshold,
+                cooldown_duration_ms: policy.auth_quota_cooldown_ms,
                 score_delta_milli: action_score_delta_milli,
                 streak_mode: if global_recoverable {
-                    V3HealthFailureStreakMode::Http403Isolated
+                    V3HealthFailureStreakMode::AuthQuotaShared
                 } else {
                     V3HealthFailureStreakMode::None
                 },
@@ -344,11 +337,11 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
         (super::V3ProviderRecoveryKind::RecoverableCounted, None, _) => V3HealthFailureRule {
             is_http_403: false,
             is_http_429: false,
-            failure_threshold: default_recoverable_threshold,
-            cooldown_duration_ms: default_cooldown_ms,
+            failure_threshold: policy.recoverable_streak_threshold,
+            cooldown_duration_ms: policy.recoverable_cooldown_ms,
             score_delta_milli: action_score_delta_milli,
             streak_mode: if global_recoverable {
-                V3HealthFailureStreakMode::GenericNon403
+                V3HealthFailureStreakMode::GenericRecoverable
             } else {
                 V3HealthFailureStreakMode::None
             },
@@ -458,5 +451,124 @@ mod tests {
             apply_cooldown_transition(V3CooldownLifecycleState::Routable, &plan),
             V3CooldownLifecycleState::Blocked
         );
+    }
+
+    fn test_action(status: u16, code: &str) -> routecodex_v3_error::V3ProviderFailureAction {
+        let irrecoverable = matches!(status, 401..=403);
+        let mut action = if irrecoverable {
+            routecodex_v3_error::V3ProviderFailureAction {
+                class_code: code.to_string(),
+                failure_fingerprint: None,
+                recovery: routecodex_v3_error::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
+                scope: routecodex_v3_error::V3ProviderHealthScope::GlobalProviderKey,
+                score_delta_milli: -20,
+                failure_threshold: 5,
+                cooldown_ms: 3_600_000,
+                long_probe_backoff: true,
+                advisory_probe: false,
+            }
+        } else {
+            let mut act = routecodex_v3_error::V3ProviderFailureAction::recoverable(code);
+            act.failure_threshold = 10;
+            act.cooldown_ms = 3_600_000;
+            act
+        };
+        action.failure_fingerprint =
+            routecodex_v3_error::build_v3_provider_global_error_fingerprint(status)
+                .unwrap();
+        action
+    }
+
+    use crate::health::V3ProviderAvailabilityReader;
+    #[test]
+    fn b3_ordinary_429_caps_at_60s_timer_auto_recovers_and_never_pollutes_5xx_streak() {
+        let store = crate::V3ProviderHealthStore::default();
+        let base_ms = 1_700_000_000_000u64;
+        // 11 ordinary 429s spanning > 120s trigger the 60s cap (never 1h, never probe_pending).
+        for idx in 0..11u64 {
+            let now = base_ms + idx * 15_000;
+            let action = test_action(429, "rate_limit_error");
+            let _ = store
+                .record_provider_failure_action_for_interface(
+                    "p1", "resp", "k1", "m1", &action, now,
+                )
+                .unwrap();
+        }
+        let end_ms = base_ms + 10 * 15_000;
+        let blocked = store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 1_000);
+        assert!(!blocked.available, "429 must be in <= 60s timer cooldown");
+        assert!(
+            !blocked.blocked_scopes.iter().any(|s| s == "provider_cooldown_probe_pending"),
+            "ordinary 429 must never enter probe_pending: {:?}",
+            blocked.blocked_scopes
+        );
+        // After 60_001ms it auto-recovers without probing!
+        let recovered = store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 60_001);
+        assert!(recovered.available, "ordinary 429 must auto-recover after 60s");
+
+        // 9 ordinary 429s followed by 1 HTTP 500 must NOT trigger 1h 5xx cooldown.
+        let store2 = crate::V3ProviderHealthStore::default();
+        for idx in 0..9u64 {
+            let action = test_action(429, "rate_limit_error");
+            let _ = store2
+                .record_provider_failure_action_for_interface(
+                    "p2", "resp", "k1", "m1", &action, base_ms + idx * 1_000,
+                )
+                .unwrap();
+        }
+        let action_500 = test_action(500, "internal_server_error");
+        let _ = store2
+            .record_provider_failure_action_for_interface(
+                "p2", "resp", "k1", "m1", &action_500, base_ms + 10_000,
+            )
+            .unwrap();
+        let still_ok = store2.availability_for_interface("p2", "resp", Some("k1"), Some("m1"), base_ms + 10_001);
+        assert!(still_ok.available, "9x 429 + 1x 500 must not trigger 5xx 1h cooldown");
+    }
+
+    #[test]
+    fn b1_b2_mixed_401_402_403_share_five_streak_for_one_hour_cooldown() {
+        let store = crate::V3ProviderHealthStore::default();
+        let base_ms = 1_700_000_000_000u64;
+        let sequence = [
+            (401, "provider_http_401"),
+            (403, "provider_http_403"),
+            (402, "provider_http_402"),
+            (403, "permission_error"),
+        ];
+        for (idx, (status, code)) in sequence.iter().enumerate() {
+            let action = test_action(*status, code);
+            let _ = store
+                .record_provider_failure_action_for_interface(
+                    "p3",
+                    "resp",
+                    "k1",
+                    "m1",
+                    &action,
+                    base_ms + (idx as u64) * 1_000,
+                )
+                .unwrap();
+            let avail = store.availability_for_interface(
+                "p3",
+                "resp",
+                Some("k1"),
+                Some("m1"),
+                base_ms + (idx as u64) * 1_000 + 1,
+            );
+            assert!(avail.available, "first 4 auth/quota failures must not cool");
+        }
+        let fifth = test_action(401, "provider_http_401");
+        let _ = store
+            .record_provider_failure_action_for_interface(
+                "p3",
+                "resp",
+                "k1",
+                "m1",
+                &fifth,
+                base_ms + 5_000,
+            )
+            .unwrap();
+        let cooled = store.availability_for_interface("p3", "resp", Some("k1"), Some("m1"), base_ms + 6_000);
+        assert!(!cooled.available, "5th consecutive 401/402/403 must enter 1h cooldown");
     }
 }
