@@ -258,6 +258,7 @@ pub(super) fn merge_v3_obs_request_meta(
     incoming: V3ObsRequestMeta,
     incoming_establishes_completed_terminal: bool,
     established_result_is_success: bool,
+    incoming_is_provider_attempt: bool,
 ) -> V3ObsRequestMeta {
     let route = incoming
         .route
@@ -273,37 +274,52 @@ pub(super) fn merge_v3_obs_request_meta(
     // incoming-or-previous behavior. A row that already established success has
     // delivered its real provider status: a later post-commit failure may add
     // error truth but must not erase that status.
-    let provider_status =
-        if established_result_is_success && !incoming_establishes_completed_terminal {
-            previous.provider_status
-        } else if incoming.terminal_typed_status_cleared && !established_result_is_success {
-            None
-        } else {
-            incoming.provider_status.or(previous.provider_status)
-        };
-    let (finish_reason, error_category, error_detail, observed_error) =
-        if incoming_establishes_completed_terminal {
-            (
-                incoming.finish_reason,
-                incoming.error_category,
-                incoming.error_detail,
-                incoming.observed_error,
-            )
-        } else if established_result_is_success {
-            (
-                previous.finish_reason,
-                incoming.error_category.or(previous.error_category),
-                incoming.error_detail.or(previous.error_detail),
-                merge_v3_obs_error_truth(previous.observed_error, incoming.observed_error),
-            )
-        } else {
-            (
-                incoming.finish_reason.or(previous.finish_reason),
-                incoming.error_category.or(previous.error_category),
-                incoming.error_detail.or(previous.error_detail),
-                merge_v3_obs_error_truth(previous.observed_error, incoming.observed_error),
-            )
-        };
+    //
+    // A provider attempt owns its own upstream head: candidate B's attempt
+    // failure has no relationship to candidate A's response, so inheriting the
+    // previous attempt's status would make a response-less transport failure
+    // claim an HTTP status it never received.
+    let provider_status = if incoming_is_provider_attempt {
+        incoming.provider_status
+    } else if established_result_is_success && !incoming_establishes_completed_terminal {
+        previous.provider_status
+    } else if incoming.terminal_typed_status_cleared && !established_result_is_success {
+        None
+    } else {
+        incoming.provider_status.or(previous.provider_status)
+    };
+    // A provider-attempt snapshot is attempt-scoped: candidate B's failure has
+    // no relationship to candidate A's observation, so it replaces the previous
+    // snapshot instead of inheriting its status, code and health facts. Merging
+    // them field-by-field would fabricate a hybrid observation that never
+    // existed and would let a response-less transport failure claim an upstream
+    // HTTP status it never received. A completed terminal owns the row's clean
+    // outcome for the same reason.
+    let observed_error = if incoming_establishes_completed_terminal || incoming_is_provider_attempt
+    {
+        incoming.observed_error
+    } else {
+        merge_v3_obs_error_truth(previous.observed_error, incoming.observed_error)
+    };
+    let (finish_reason, error_category, error_detail) = if incoming_establishes_completed_terminal {
+        (
+            incoming.finish_reason,
+            incoming.error_category,
+            incoming.error_detail,
+        )
+    } else if established_result_is_success {
+        (
+            previous.finish_reason,
+            incoming.error_category.or(previous.error_category),
+            incoming.error_detail.or(previous.error_detail),
+        )
+    } else {
+        (
+            incoming.finish_reason.or(previous.finish_reason),
+            incoming.error_category.or(previous.error_category),
+            incoming.error_detail.or(previous.error_detail),
+        )
+    };
     V3ObsRequestMeta {
         request_id: if incoming.request_id.is_empty() {
             previous.request_id

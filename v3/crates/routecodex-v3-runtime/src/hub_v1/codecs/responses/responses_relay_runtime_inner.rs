@@ -106,7 +106,9 @@ pub(super) fn relay_failure_to_responses_failure(
     responses_failure
 }
 
-pub(crate) fn map_responses_relay_core_error(error: V3RelayCoreError) -> V3ResponsesRelayRuntimeError {
+pub(crate) fn map_responses_relay_core_error(
+    error: V3RelayCoreError,
+) -> V3ResponsesRelayRuntimeError {
     match error {
         V3RelayCoreError::StaticRegistry(msg) => V3ResponsesRelayRuntimeError::StaticRegistry(msg),
         V3RelayCoreError::Request(err) => V3ResponsesRelayRuntimeError::Request(err),
@@ -164,12 +166,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         body: &[u8],
         provider_id: &str,
     ) -> V3RelayProviderFailure {
-        let failure = super::responses_relay_failures::provider_http_failure(
-            status,
-            body,
-            provider_id,
-            None,
-        );
+        let failure =
+            super::responses_relay_failures::provider_http_failure(status, body, provider_id, None);
         responses_failure_to_relay_failure(failure).0
     }
 
@@ -206,14 +204,13 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         invocation_source: V3HubInvocationSource,
         _options: &V3RelayExecutionOptions,
     ) -> Result<Self::RequestState, V3RelayCoreError> {
-        let _local_tool_output_ids = find_responses_tool_output_ids(payload).map_err(|error| {
-            match error {
+        let _local_tool_output_ids =
+            find_responses_tool_output_ids(payload).map_err(|error| match error {
                 V3ResponsesRelayRuntimeError::ClientInboundCanonical(msg) => {
                     V3RelayCoreError::ClientInboundCanonical(msg)
                 }
                 other => V3RelayCoreError::Target(other.to_string()),
-            }
-        })?;
+            })?;
         if payload
             .get("previous_response_id")
             .is_some_and(|value| !value.is_null())
@@ -244,12 +241,11 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         allowed_execution_modes: &[String],
     ) -> Result<(), V3RelayCoreError> {
         let provider_semantic_body = Arc::clone(request_outcome.payload_arc());
-        let anthropic_ctx =
-            V3AnthropicResponsesProjectionContext::from_chat_canonical_request(
-                &provider_semantic_body,
-            )
-            .map_err(|error| V3RelayCoreError::ProviderWireEncoding(error.to_string()))?
-            .with_projection_drop_context(drop_ctx.clone());
+        let anthropic_ctx = V3AnthropicResponsesProjectionContext::from_chat_canonical_request(
+            &provider_semantic_body,
+        )
+        .map_err(|error| V3RelayCoreError::ProviderWireEncoding(error.to_string()))?
+        .with_projection_drop_context(drop_ctx.clone());
         state.provider_semantic_body = provider_semantic_body;
         state.anthropic_response_projection_context = Some(anthropic_ctx);
         state.request_tool_thinking_turn_context =
@@ -284,8 +280,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             expected_intent,
             request.stream_intent(),
         ) {
-            let failure = provider_request_relay_failure(error, provider_id, None)
-                .unwrap_or_else(|err| {
+            let failure =
+                provider_request_relay_failure(error, provider_id, None).unwrap_or_else(|err| {
                     super::responses_relay_failures::provider_runtime_failure(
                         V3ProviderError::Transport {
                             request_id: String::new(),
@@ -392,6 +388,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     fn materialize_sse_stream<'a>(
         state: &'a Self::RequestState,
         provider_wire_protocol: V3HubProviderWireProtocol,
+        provider_status: u16,
         stream: routecodex_v3_provider_responses::V3ProviderSseStream,
         stream_observation: &'a V3RuntimeStreamObservation,
         attempt_drop_context: crate::projection_drop_log::V3ProjectionDropContext,
@@ -412,20 +409,34 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             )
             .await
             .map_err(|error| {
-                let failure =
+                let preserve_http_head = matches!(
+                    error,
+                    V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure { .. }
+                        | V3ResponsesRelayRuntimeError::ProviderJson(_)
+                        | V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(_)
+                        | V3ResponsesRelayRuntimeError::ProviderResponseProjection(_)
+                        | V3ResponsesRelayRuntimeError::ProviderResponseEmpty { .. }
+                );
+                let (mut relay_failure, response_processing_code) =
                     provider_response_stream_relay_failure(error, request_id, provider_id, None)
+                        .map(responses_failure_to_relay_failure)
                         .unwrap_or_else(|err| {
-                            super::responses_relay_failures::provider_runtime_failure(
-                                V3ProviderError::ResponseBody {
-                                    request_id: request_id.to_string(),
-                                    provider_id: provider_id.to_string(),
-                                    reason: err.to_string(),
-                                },
-                                provider_id,
-                                None,
+                            responses_failure_to_relay_failure(
+                                super::responses_relay_failures::provider_runtime_failure(
+                                    V3ProviderError::ResponseBody {
+                                        request_id: request_id.to_string(),
+                                        provider_id: provider_id.to_string(),
+                                        reason: err.to_string(),
+                                    },
+                                    provider_id,
+                                    None,
+                                ),
                             )
                         });
-                responses_failure_to_relay_failure(failure).0
+                if preserve_http_head {
+                    relay_failure.provider_status = Some(provider_status);
+                }
+                (relay_failure, response_processing_code)
             })
         })
     }
@@ -644,8 +655,8 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
 
 #[cfg(test)]
 mod planning_timeout_tests {
-    use super::*;
     use super::relay_runtime_core::map_relay_plan_stop_to_failure;
+    use super::*;
     use crate::operation_runner::plan_execution::{
         await_v3_plan_execution_with_deadline, tests::test_manifest, V3PlanExecutionStop,
     };
@@ -724,11 +735,12 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     Box::pin(async move {
         let request_execution_control = match initial_relay_seeds.request_execution_control {
             Some(control) => control,
-            None => crate::nodes::V3RequestExecutionControl::from_manifest(
-                manifest,
-                &input.server_id,
-            )
-            .map_err(|error| V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string()))?,
+            None => {
+                crate::nodes::V3RequestExecutionControl::from_manifest(manifest, &input.server_id)
+                    .map_err(|error| {
+                    V3ResponsesRelayRuntimeError::ExecutionControl(error.to_string())
+                })?
+            }
         };
         let mut refill = V3RelayRefillCarrier {
             request_origin_kind: initial_relay_seeds

@@ -15,10 +15,10 @@ use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeMap, BTreeSet,
     ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec,
-    V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind,
-    V3ExternalErrorLink, V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody,
-    V3ProviderError, V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope,
-    V3RuntimeObservability, V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
+    V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
+    V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
+    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
+    V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
     V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
     V3RuntimeStreamObservation,
 };
@@ -89,8 +89,7 @@ pub(crate) struct V3DirectExecutionOptions<S> {
     pub(crate) initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
     pub(crate) initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     pub(crate) initial_route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
-    pub(crate) initial_route_policy_pending:
-        Option<crate::route_policy::V3RoutePolicyPendingGuard>,
+    pub(crate) initial_route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub(crate) observability_accumulator: Option<V3RuntimeObservabilityAccumulator>,
     pub(crate) request_execution_control: Option<crate::nodes::V3RequestExecutionControl>,
     pub(crate) initial_plan_trace: Option<Vec<&'static str>>,
@@ -151,10 +150,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_v3_direct_runtime_kernel_core_with_fsm<
-    C,
-    T: ResponsesTransport + ?Sized,
->(
+async fn execute_v3_direct_runtime_kernel_core_with_fsm<C, T: ResponsesTransport + ?Sized>(
     control: C::Control,
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -333,12 +329,14 @@ where
         || initial_expanded.is_some()
         || initial_protocol_decision.is_some();
     let prepare_ingress_state = move |control: &C::Control,
-                                 standardized: &C::Standardized,
-                                 initial_control: Option<crate::nodes::V3RequestExecutionControl>,
-                                 manifest_ref: &V3Config05ManifestPublished,
-                                 health_ref: &V3ProviderFailureRuntimeHealth,
-                                 check_continuation: bool|
-     -> Result<
+                                      standardized: &C::Standardized,
+                                      initial_control: Option<
+        crate::nodes::V3RequestExecutionControl,
+    >,
+                                      manifest_ref: &V3Config05ManifestPublished,
+                                      health_ref: &V3ProviderFailureRuntimeHealth,
+                                      check_continuation: bool|
+          -> Result<
         (
             crate::nodes::V3RequestExecutionControl,
             V3ProviderFailureSessionScope,
@@ -350,12 +348,11 @@ where
             crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
         >,
     > {
-        let request_execution_control =
-            crate::kernel::resolve_v3_direct_request_execution_control(
-                initial_control,
-                manifest_ref,
-                C::server_id(standardized),
-            )?;
+        let request_execution_control = crate::kernel::resolve_v3_direct_request_execution_control(
+            initial_control,
+            manifest_ref,
+            C::server_id(standardized),
+        )?;
         if check_continuation {
             if let Some(source) = C::check_retired_continuation(C::body(standardized)) {
                 return Err(source);
@@ -507,11 +504,10 @@ where
                     session_id: prepared.failure_session_scope.session_id().to_string(),
                     conversation_id: prepared.failure_session_scope.session_id().to_string(),
                     port: C::server_id(standardized).to_string(),
-                    longcontext_threshold_tokens:
-                        crate::configured_v3_longcontext_threshold_tokens(
-                            &planned_manifest,
-                            C::server_id(standardized),
-                        ),
+                    longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
+                        &planned_manifest,
+                        C::server_id(standardized),
+                    ),
                     is_compaction: prepared.request_is_compaction,
                     now_epoch_ms,
                 }
@@ -707,31 +703,38 @@ where
                     allowed_modes: allowed_modes.clone(),
                 }
             };
-            let (planned_request, plan) = match crate::hub_v1::skeleton::unified_attempt::plan_next_candidate_attempt(
-                &attempt_budget,
-                std::mem::take(C::body_mut(&mut standardized)),
-                manifest,
-                source,
-                &direct_failure_session_scope,
-                &provider_health,
-                active_keys.clone(),
-                &mut failed_candidates,
-                now_epoch_ms,
-                0,
-                allow_exhaustion_rescue_probe,
-                preferred,
-                active_episode.as_ref(),
-                mode_policy,
-                transport.is_offline(),
-            )
-            .await
-            {
-                Ok(value) => value,
-                Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Failed(source)) => {
-                    return error_output(source, trace, &hook_registry);
-                }
-                Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::OperatorFault(fault)) => {
-                    return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+            let (planned_request, plan) =
+                match crate::hub_v1::skeleton::unified_attempt::plan_next_candidate_attempt(
+                    &attempt_budget,
+                    std::mem::take(C::body_mut(&mut standardized)),
+                    manifest,
+                    source,
+                    &direct_failure_session_scope,
+                    &provider_health,
+                    active_keys.clone(),
+                    &mut failed_candidates,
+                    now_epoch_ms,
+                    0,
+                    allow_exhaustion_rescue_probe,
+                    preferred,
+                    active_episode.as_ref(),
+                    mode_policy,
+                    transport.is_offline(),
+                )
+                .await
+                {
+                    Ok(value) => value,
+                    Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Failed(
+                        source,
+                    )) => {
+                        return error_output(source, trace, &hook_registry);
+                    }
+                    Err(
+                        crate::operation_runner::plan_execution::V3PlanExecutionStop::OperatorFault(
+                            fault,
+                        ),
+                    ) => {
+                        return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                         Err(fault),
                         last_external_http,
                         trace,
@@ -740,28 +743,37 @@ where
                         None,
                         None,
                     );
-                }
-                Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Exhausted { exhaustion: error, source, .. }) => {
-                    let detail = if error.attempted_candidates.is_empty() {
-                        "no candidates".to_string()
-                    } else {
-                        error.attempted_candidates.join(", ")
-                    };
-                    let exhausted_observability = V3RuntimeObservability {
-                        entry_protocol: C::ENTRY_PROTOCOL.to_string(),
-                        routing_group_id: Some(error.route.routing_group_id.clone()),
-                        pool_id: Some(error.route.pool_id.clone()),
-                        attempts: Some(total_attempts(&accumulator, send_attempts)),
-                        provider_failure_events: provider_failure_events.clone(),
-                        timing: runtime_timing
-                            .finish_runtime_nonfatal(C::request_id(&standardized), "direct_exhausted"),
-                        provider_status: None,
-                        response_status: Some("error".to_string()),
-                        unavailable_candidates: error.attempted_candidates.clone(),
-                        ..V3RuntimeObservability::default()
-                    };
-                    let (_, source, witness) = request_execution_control.take_failure_for_exhaustion(source);
-                    return direct_runtime_helpers_stream::target_exhausted_output_with_observability(
+                    }
+                    Err(
+                        crate::operation_runner::plan_execution::V3PlanExecutionStop::Exhausted {
+                            exhaustion: error,
+                            source,
+                            ..
+                        },
+                    ) => {
+                        let detail = if error.attempted_candidates.is_empty() {
+                            "no candidates".to_string()
+                        } else {
+                            error.attempted_candidates.join(", ")
+                        };
+                        let exhausted_observability = V3RuntimeObservability {
+                            entry_protocol: C::ENTRY_PROTOCOL.to_string(),
+                            routing_group_id: Some(error.route.routing_group_id.clone()),
+                            pool_id: Some(error.route.pool_id.clone()),
+                            attempts: Some(total_attempts(&accumulator, send_attempts)),
+                            provider_failure_events: provider_failure_events.clone(),
+                            timing: runtime_timing.finish_runtime_nonfatal(
+                                C::request_id(&standardized),
+                                "direct_exhausted",
+                            ),
+                            provider_status: None,
+                            response_status: Some("error".to_string()),
+                            unavailable_candidates: error.attempted_candidates.clone(),
+                            ..V3RuntimeObservability::default()
+                        };
+                        let (_, source, witness) =
+                            request_execution_control.take_failure_for_exhaustion(source);
+                        return direct_runtime_helpers_stream::target_exhausted_output_with_observability(
                         source.map_or_else(
                             || {
                                 crate::shared_parts::direct_plain_error(
@@ -781,8 +793,8 @@ where
                         &hook_registry,
                         Some(exhausted_observability),
                     );
-                }
-            };
+                    }
+                };
             *C::body_mut(&mut standardized) = planned_request;
             expanded = Some(plan.expanded.clone());
             target_source = Some(
@@ -838,7 +850,10 @@ where
                 &hook_registry,
             );
         };
-        crate::hub_v1::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
+        crate::hub_v1::skeleton::unified_attempt::sync_active_episode(
+            &mut active_episode,
+            &selected,
+        );
         trace.push("V3Target10ConcreteProviderSelected");
         if let Some(sink) = route_selection_event_sink.as_ref() {
             let transport_label = if C::body(&standardized)
@@ -1432,7 +1447,9 @@ where
             )
             .await
         {
-            Ok(crate::hub_v1::skeleton::unified_attempt::V3SharedDispatchOutcome::SkipCandidate) => {
+            Ok(
+                crate::hub_v1::skeleton::unified_attempt::V3SharedDispatchOutcome::SkipCandidate,
+            ) => {
                 continue;
             }
             Ok(crate::hub_v1::skeleton::unified_attempt::V3SharedDispatchOutcome::Completed {
@@ -1482,53 +1499,55 @@ where
                 }
             };
         }
-        let provider_raw = match crate::hub_v1::skeleton::unified_attempt::settle_transport_result_witness(
-            transport_result,
-            total_attempts(&accumulator, send_attempts),
-            provider_request_snapshot.value(),
-            &mut last_external_http,
-            &runtime_timing,
-            C::request_id(&standardized),
-            None,
-            Some("direct_transport_error"),
-        ) {
-            Ok(raw) => raw,
-            Err(settled_err) => {
-                let (error, failed_attempt_evidence) =
-                    settled_err.into_provider_error_and_evidence();
-                let hang = C::ENTRY_PROTOCOL == "responses"
-                    && matches!(
-                        &error,
-                        V3ProviderError::Transport { reason, .. }
-                            if reason == crate::kernel::default_transport::V3_DIRECT_TRANSPORT_HANG_REASON
-                                || routecodex_v3_error::is_v3_provider_response_header_timeout_reason(
-                                    reason,
-                                )
-                    );
-                let source = match build_v3_provider_error_source(
-                    "V3Transport13ResponsesHttpRequest",
-                    error,
-                ) {
-                    Ok(source) => source,
-                    Err(fault) => {
-                        let mut observability = build_v3_direct_runtime_observability(
-                            C::policy_target(&policy),
-                            C::ENTRY_PROTOCOL,
-                            if C::body(&standardized)
-                                .get("stream")
-                                .and_then(serde_json::Value::as_bool)
-                                .unwrap_or(false)
-                            {
-                                "sse"
-                            } else {
-                                "json"
-                            },
-                            None,
-                            "failed",
-                            provider_failure_events.clone(),
+        let provider_raw =
+            match crate::hub_v1::skeleton::unified_attempt::settle_transport_result_witness(
+                transport_result,
+                total_attempts(&accumulator, send_attempts),
+                provider_request_snapshot.value(),
+                &mut last_external_http,
+                &runtime_timing,
+                C::request_id(&standardized),
+                None,
+                Some("direct_transport_error"),
+            ) {
+                Ok(raw) => raw,
+                Err(settled_err) => {
+                    let (error, failed_attempt_evidence) =
+                        settled_err.into_provider_error_and_evidence();
+                    let hang = C::ENTRY_PROTOCOL == "responses"
+                        && matches!(
+                            &error,
+                            V3ProviderError::Transport { reason, .. }
+                                if reason == crate::kernel::default_transport::V3_DIRECT_TRANSPORT_HANG_REASON
+                                    || routecodex_v3_error::is_v3_provider_response_header_timeout_reason(
+                                        reason,
+                                    )
                         );
-                        observability.attempts = Some(total_attempts(&accumulator, send_attempts));
-                        return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
+                    let source = match build_v3_provider_error_source(
+                        "V3Transport13ResponsesHttpRequest",
+                        error,
+                    ) {
+                        Ok(source) => source,
+                        Err(fault) => {
+                            let mut observability = build_v3_direct_runtime_observability(
+                                C::policy_target(&policy),
+                                C::ENTRY_PROTOCOL,
+                                if C::body(&standardized)
+                                    .get("stream")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false)
+                                {
+                                    "sse"
+                                } else {
+                                    "json"
+                                },
+                                None,
+                                "failed",
+                                provider_failure_events.clone(),
+                            );
+                            observability.attempts =
+                                Some(total_attempts(&accumulator, send_attempts));
+                            return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                                 Err(fault),
                                 last_external_http,
                                 trace,
@@ -1537,36 +1556,38 @@ where
                                 Some(provider_request_snapshot.value()),
                                 None,
                             );
+                        }
+                    };
+                    if source.source_kind != V3ErrorSourceKind::ProviderFailure
+                        && !routecodex_v3_error::is_v3_recoverable_response_processing_source(
+                            &source,
+                        )
+                    {
+                        return error_output(source, trace, &hook_registry);
                     }
-                };
-                if source.source_kind != V3ErrorSourceKind::ProviderFailure
-                    && !routecodex_v3_error::is_v3_recoverable_response_processing_source(&source)
-                {
-                    return error_output(source, trace, &hook_registry);
+                    let source = if hang {
+                        let mut source = source;
+                        source.code = crate::kernel::V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string();
+                        source
+                    } else {
+                        source
+                    };
+                    run_direct_core_failure_policy!(
+                        settle:
+                        source: source,
+                        status: 502,
+                        transport: "json",
+                        witness: last_external_http.as_ref().filter(|_| dispatched),
+                        dispatched: dispatched,
+                        evidence: failed_attempt_evidence,
+                        check_residence: false,
+                        req_snapshot: provider_request_snapshot,
+                        resp_snapshot: provider_response_snapshot,
+                        observability_status: None::<u16>,
+                        record_timing: true,
+                    );
                 }
-                let source = if hang {
-                    let mut source = source;
-                    source.code = crate::kernel::V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string();
-                    source
-                } else {
-                    source
-                };
-                run_direct_core_failure_policy!(
-                    settle:
-                    source: source,
-                    status: 502,
-                    transport: "json",
-                    witness: last_external_http.as_ref().filter(|_| dispatched),
-                    dispatched: dispatched,
-                    evidence: failed_attempt_evidence,
-                    check_residence: false,
-                    req_snapshot: provider_request_snapshot,
-                    resp_snapshot: provider_response_snapshot,
-                    observability_status: None::<u16>,
-                    record_timing: true,
-                );
-            }
-        };
+            };
         let provider_response_is_stream = provider_raw.body_kind()
             == routecodex_v3_provider_responses::V3ProviderResponseBodyKind::Sse;
         if C::ENTRY_PROTOCOL == "responses" && !provider_response_is_stream {
@@ -1746,11 +1767,12 @@ where
         } else {
             502
         };
-        let projection_transport = if C::ENTRY_PROTOCOL == "responses" && provider_response_is_stream {
-            "sse"
-        } else {
-            "json"
-        };
+        let projection_transport =
+            if C::ENTRY_PROTOCOL == "responses" && provider_response_is_stream {
+                "sse"
+            } else {
+                "json"
+            };
         let mut response_projection = run_direct_core_failure_policy!(
             @source_or_settle
             result: C::run_response_projection_with_control(

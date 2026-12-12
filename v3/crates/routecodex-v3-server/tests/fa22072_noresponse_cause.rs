@@ -28,7 +28,8 @@ use routecodex_v3_config::{
 };
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, V3ErrorActionScope, V3ErrorHandlingCenter,
-    V3ErrorHandlingCenterInput, V3ErrorSourceKind, V3ProviderFailureSessionScope,
+    V3ErrorHandlingCenterInput, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ProviderFailureSessionScope,
 };
 use routecodex_v3_runtime::{
     execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_execution_mode,
@@ -484,10 +485,12 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
                     .is_some_and(|attempts| attempts.len() == 1)
                 && source["source_kind"] == "provider_failure"
                 && source["source_stage"] == "V3ProviderReqOutbound09TransportRequest"
-                && source["code"] == "provider_error"
+                && source["code"] == "provider_transport_error"
                 && source["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("error sending request"))
+                && source["external_error"]["kind"] == "transport"
+                && source["external_error"].get("status").is_none()
         });
     let terminal_evidence = wait_for_terminal_evidence(&samples_port_dir(listener_port)).await;
 
@@ -522,8 +525,8 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
         sse_good_again.len()
     );
     eprintln!(
-        "fa22072-e1 server diagnostic: request_ids={:?} error06_events={} server_retains_cause={} terminal_evidence={:?}",
-        request_ids, server_chain_events.len(), server_retains_error_chain, terminal_evidence
+        "fa22072-e1 server diagnostic: request_ids={:?} error06_events={} server_retains_cause={} terminal_evidence={:?} terminal_sources={:?}",
+        request_ids, server_chain_events.len(), server_retains_error_chain, terminal_evidence, terminal_sources
     );
 
     // Causal controls. Every observation is recorded before the diagnostic
@@ -608,11 +611,18 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
                 output.diagnostic_source.as_ref().is_some_and(|source| {
                     source.source_kind == V3ErrorSourceKind::ProviderFailure
                         && source.source_stage == "V3ProviderReqOutbound09TransportRequest"
-                        && source.code == "provider_error"
+                        && source.code == "provider_transport_error"
                         && source.message.contains("error sending request")
+                        && source.external_error.as_deref().is_some_and(|link| {
+                            link.kind == V3ExternalErrorKind::Transport && link.status.is_none()
+                        })
                 })
             }),
-        "typed original transport cause, not a generic reason code".to_string(),
+        format!(
+            "typed original transport cause, not a generic reason code; json diagnostic_source={:?}; sse diagnostic_source={:?}",
+            runtime_json_drop.diagnostic_source.as_ref(),
+            runtime_sse_drop.diagnostic_source.as_ref(),
+        ),
     );
     record(
         "runtime_classification_present",

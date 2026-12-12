@@ -1704,6 +1704,41 @@
       "ruleId": "fallback-keyword",
       "pathContains": "src/utils/local-connect-host.ts",
       "textContains": "no-fallback policy"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "Degraded { consecutive_failures: u32 },"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "Self::Degraded { .. } => \"degraded\","
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "Self::Degraded {"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "V3ActiveKeyMemberState::Degraded {"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => Ok(()),"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => {"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/active_keys_fsm.rs",
+      "textContains": "V3ActiveKeyMemberState::Degraded {"
     }
   ]
 }

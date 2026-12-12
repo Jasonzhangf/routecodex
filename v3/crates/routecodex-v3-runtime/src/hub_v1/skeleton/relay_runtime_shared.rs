@@ -23,9 +23,9 @@ use crate::provider_failure_runtime_policy::{
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
-    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter,
-    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
-    V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
+    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
+    V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness, V3_ERROR_CHAIN_NODE_IDS,
+    V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
     v3_provider_auth_handle_from_manifest_entry, V3ProviderError, V3ProviderHttpFailure,
@@ -215,7 +215,7 @@ pub struct V3RelayProviderFailure {
     pub provider_body_read_failure: Option<String>,
     pub client_response: Value,
     pub source_stage: &'static str,
-    /// Original typed runtime cause, used only by an explicit active episode.
+    /// Original typed attempt cause retained for recovery and local terminalization.
     pub attempt_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
     pub terminal_projection: Option<V3Error06ClientProjected>,
     pub terminal_disposition: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
@@ -520,12 +520,16 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
             };
             Ok(None)
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. } => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+            ..
+        } => {
             failure.terminal_projection = result.terminal_projection;
             failure.terminal_disposition = result.terminal_disposition;
             Ok(Some(failure))
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+            ..
+        }
         | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
             ..
         } => Err("provider failure entered a non-provider Error05 lane".to_string()),
@@ -1081,6 +1085,13 @@ pub fn provider_runtime_failure(
         // 保留下游，健康策略才能把它和 transport hang 区分开。不能降成通用
         // provider_error，否则 relay 会按 transient 同 provider 重试后直接投影给客户端。
         V3ProviderError::MalformedSse { .. } => "provider_response_sse_event_invalid".to_string(),
+        // 截断的 HTTP 200（真实 head 已收到、body 读失败）在 typed 分类中就是
+        // provider_transport_error，必须保留该语义，健康策略才能命中既有的中性
+        // 分类；而已经投递部分业务内容后的未类型化 Transport 仍需按真实失败
+        // 记入健康（openai_chat 反例用例），因此只展开该变体，不泛指整个普通臂。
+        V3ProviderError::ResponseBodyUnreadable { .. } | V3ProviderError::ResponseBody { .. } => {
+            crate::hooks::source_code_for_external_provider_error(&error)
+        }
         _ => "provider_error".to_string(),
     };
     let (terminal_projection, error_operator_fault) =
@@ -1162,9 +1173,6 @@ pub fn terminalize_provider_failure_with_source(
     source: Option<routecodex_v3_error::V3Error01SourceRaised>,
     last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
 ) -> V3RelayProviderFailure {
-    let Some(source) = source else {
-        return terminalize_provider_failure(failure, last_external_http);
-    };
     if failure.terminal_projection.is_some() {
         return failure;
     }
@@ -1177,12 +1185,61 @@ pub fn terminalize_provider_failure_with_source(
         );
         return failure;
     }
-    failure.client_response = json!({
-        "error": {
-            "code": source.code.clone(),
-            "message": source.message.clone(),
-        }
+    let explicit_source = source.is_some();
+    let source = source.or_else(|| {
+        failure
+            .attempt_source
+            .as_ref()
+            .filter(|attempt| attempt.source_kind == V3ErrorSourceKind::RuntimeFailure)
+            .cloned()
     });
+    let inferred_runtime_source = !explicit_source && source.is_some();
+    let source = match source {
+        Some(source) => Ok(source),
+        None => {
+            let (external_code, external_link_code) = failure_external_classification(&failure);
+            crate::shared_parts::direct_source_error(
+                V3ErrorSourceKind::ProviderFailure,
+                failure.source_stage,
+                external_code.as_deref().unwrap_or("provider_error"),
+                provider_failure_message(&failure),
+                match failure.provider_status {
+                    Some(status) => {
+                        crate::operation_runner::V3Err01SourceInput::External(V3ExternalErrorLink {
+                            kind: V3ExternalErrorKind::Provider,
+                            status: Some(status),
+                            code: external_link_code,
+                            provider_id: None,
+                            upstream_request_id: None,
+                            message: Some(provider_failure_message(&failure)),
+                        })
+                    }
+                    None => crate::operation_runner::V3Err01SourceInput::Plain,
+                },
+            )
+        }
+    };
+    let source = match source {
+        Ok(source) => source,
+        Err(fault) => {
+            failure.error_operator_fault = Some(fault);
+            failure.terminal_disposition = Some(
+                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                    failure.terminal_disposition.take(),
+                    last_external_http,
+                ),
+            );
+            return failure;
+        }
+    };
+    if explicit_source {
+        failure.client_response = json!({
+            "error": {
+                "code": source.code.clone(),
+                "message": source.message.clone(),
+            }
+        });
+    }
     match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
         source.clone(),
         V3ErrorActionScope::None,
@@ -1191,13 +1248,15 @@ pub fn terminalize_provider_failure_with_source(
     ) {
         Ok(projected) => {
             failure.terminal_projection = Some(projected);
-            failure.terminal_disposition.get_or_insert_with(|| {
-                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                    &source,
-                    true,
-                    last_external_http,
-                )
-            });
+            if !inferred_runtime_source || last_external_http.is_some() {
+                failure.terminal_disposition.get_or_insert_with(|| {
+                    V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
+                        &source,
+                        true,
+                        last_external_http,
+                    )
+                });
+            }
         }
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
@@ -1213,81 +1272,10 @@ pub fn terminalize_provider_failure_with_source(
 }
 
 pub fn terminalize_provider_failure(
-    mut failure: V3RelayProviderFailure,
+    failure: V3RelayProviderFailure,
     last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
 ) -> V3RelayProviderFailure {
-    if failure.terminal_projection.is_some() {
-        return failure;
-    }
-    if failure.error_operator_fault.is_some() {
-        failure.terminal_disposition = Some(
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(),
-                last_external_http,
-            ),
-        );
-        return failure;
-    }
-    let (external_code, external_link_code) = failure_external_classification(&failure);
-    let source = crate::shared_parts::direct_source_error(
-        V3ErrorSourceKind::ProviderFailure,
-        failure.source_stage,
-        external_code.as_deref().unwrap_or("provider_error"),
-        provider_failure_message(&failure),
-        match failure.provider_status {
-            Some(status) => {
-                crate::operation_runner::V3Err01SourceInput::External(V3ExternalErrorLink {
-                    kind: V3ExternalErrorKind::Provider,
-                    status: Some(status),
-                    code: external_link_code,
-                    provider_id: None,
-                    upstream_request_id: None,
-                    message: Some(provider_failure_message(&failure)),
-                })
-            }
-            None => crate::operation_runner::V3Err01SourceInput::Plain,
-        },
-    );
-    let source = match source {
-        Ok(source) => source,
-        Err(fault) => {
-            failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
-            return failure;
-        }
-    };
-    match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source.clone(),
-        V3ErrorActionScope::None,
-        0,
-        None,
-    ) {
-        Ok(projected) => {
-            failure.terminal_projection = Some(projected);
-            failure.terminal_disposition.get_or_insert_with(|| {
-                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                    &source,
-                    true,
-                    last_external_http,
-                )
-            });
-        }
-        Err(fault) => {
-            failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
-        }
-    }
-    failure
+    terminalize_provider_failure_with_source(failure, None, last_external_http)
 }
 
 /// SSE 响应链 trace 节点（共享版；替代各 runtime 的本地副本）。
@@ -1591,7 +1579,8 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
 
 pub(crate) struct V3RelaySseProviderOutcome {
     pub(crate) response_control: V3RuntimeStreamObservation,
-    pub(crate) provider_health: crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+    pub(crate) provider_health:
+        crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
     pub(crate) failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope,
     pub(crate) provider_id: String,
     pub(crate) interface_id: String,
@@ -1703,7 +1692,10 @@ pub(crate) fn project_v3_relay_failure_source(
     );
     let source = match classification {
         V3RelayFailureClassification::ProviderPoolExhausted(attempted_candidates) => {
-            provider_pool_exhausted_source("V3Target10ConcreteProviderSelected", attempted_candidates)
+            provider_pool_exhausted_source(
+                "V3Target10ConcreteProviderSelected",
+                attempted_candidates,
+            )
         }
         V3RelayFailureClassification::ProviderCompat(error) => {
             classify_v3_relay_provider_compat_error(error, error_code)
@@ -1737,7 +1729,10 @@ pub(crate) fn project_v3_relay_json_response_via_graph<E, FNorm, FProj>(
     map_target: fn(String) -> E,
 ) -> Result<Value, E>
 where
-    E: std::fmt::Display + Send + 'static + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
+    E: std::fmt::Display
+        + Send
+        + 'static
+        + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
     FNorm: FnOnce(
             super::ProviderRespCompat02ProviderCompat,
         ) -> Result<(super::V3HubRespInbound02Normalized, bool), E>
@@ -1898,44 +1893,46 @@ where
         on_frames,
         on_eof_after_terminal,
     };
-    Box::pin(futures_util::stream::unfold(state, |mut state| async move {
-        loop {
-            if let Some(item) = state.pending.pop_front() {
-                return Some((item, state));
-            }
-            if state.done {
-                return None;
-            }
-            let Some(chunk) = state.provider.next().await else {
-                state.done = true;
-                let decoder = std::mem::replace(
-                    &mut state.decoder,
-                    SseIncrementalDecoder::new(SseTransportLimits::default()),
-                );
-                if let Err(error) = decoder.finish() {
-                    let error = error.to_string();
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error)
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
+    Box::pin(futures_util::stream::unfold(
+        state,
+        |mut state| async move {
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
                 }
-                if !state.terminal {
-                    let error = state.missing_terminal_error.to_string();
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error)
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
+                if state.done {
+                    return None;
                 }
-                (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
-                return state.pending.pop_front().map(|item| (item, state));
-            };
-            let result = match chunk {
+                let Some(chunk) = state.provider.next().await else {
+                    state.done = true;
+                    let decoder = std::mem::replace(
+                        &mut state.decoder,
+                        SseIncrementalDecoder::new(SseTransportLimits::default()),
+                    );
+                    if let Err(error) = decoder.finish() {
+                        let error = error.to_string();
+                        let result = state
+                            .provider_outcome
+                            .record_failure(&error)
+                            .await
+                            .map(|()| error)
+                            .and_then(Err);
+                        return Some((result, state));
+                    }
+                    if !state.terminal {
+                        let error = state.missing_terminal_error.to_string();
+                        let result = state
+                            .provider_outcome
+                            .record_failure(&error)
+                            .await
+                            .map(|()| error)
+                            .and_then(Err);
+                        return Some((result, state));
+                    }
+                    (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
+                    return state.pending.pop_front().map(|item| (item, state));
+                };
+                let result = match chunk {
                 Err(error @ routecodex_v3_provider_responses::V3ProviderError::ClientDisconnect { .. }) => {
                     if let Err(observation_error) = state
                         .provider_outcome
@@ -1963,18 +1960,19 @@ where
                     frames,
                 )
             });
-            if let Err(error) = result {
-                state.done = true;
-                let result = state
-                    .provider_outcome
-                    .record_failure(&error)
-                    .await
-                    .map(|()| error)
-                    .and_then(Err);
-                return Some((result, state));
+                if let Err(error) = result {
+                    state.done = true;
+                    let result = state
+                        .provider_outcome
+                        .record_failure(&error)
+                        .await
+                        .map(|()| error)
+                        .and_then(Err);
+                    return Some((result, state));
+                }
             }
-        }
-    }))
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -2064,12 +2062,24 @@ mod tests {
             },
             "provider-a",
         );
+        let attempt_source = failure
+            .attempt_source
+            .clone()
+            .expect("InternalTransport must retain the complete Error01 source");
         let terminal = terminalize_provider_failure(failure, None);
         assert_eq!(
             terminal.terminal_projection.as_ref().map(|p| p.status),
             Some(598)
         );
         assert!(terminal.terminal_disposition.is_none());
+        assert_eq!(
+            terminal
+                .terminal_projection
+                .as_ref()
+                .expect("terminalization must produce Error06")
+                .diagnostic_source,
+            attempt_source
+        );
     }
 
     #[test]
@@ -2088,6 +2098,7 @@ mod tests {
                 599,
             ),
         ] {
+            let err01_before = crate::operation_runner::err01_execution_count_for_test();
             let failure = provider_runtime_failure(
                 V3ProviderError::InternalTransport {
                     request_id: format!("req-internal-{expected_status}"),
@@ -2102,8 +2113,32 @@ mod tests {
             assert_eq!(failure.provider_status, None);
             assert!(failure.terminal_disposition.is_none());
             assert!(failure.error_operator_fault.is_none());
-            let projection = failure
+            assert!(failure.terminal_projection.is_none());
+            let attempt_source = failure
+                .attempt_source
+                .clone()
+                .expect("InternalTransport must retain the complete Error01 source");
+            assert_eq!(
+                attempt_source.source_kind,
+                V3ErrorSourceKind::RuntimeFailure
+            );
+            assert_eq!(attempt_source.source_stage, sdk_source_stage);
+            assert_eq!(attempt_source.code, "provider_internal_transport_error");
+            assert!(attempt_source.internal_error.is_some());
+            assert!(attempt_source.external_error.is_none());
+            let client_response = failure.client_response.clone();
+            let err01_after_construction =
+                crate::operation_runner::err01_execution_count_for_test();
+            assert_eq!(err01_after_construction - err01_before, 1);
+
+            let terminal = terminalize_provider_failure(failure.clone(), None);
+            assert_eq!(
+                crate::operation_runner::err01_execution_count_for_test(),
+                err01_after_construction
+            );
+            let projection = terminal
                 .terminal_projection
+                .as_ref()
                 .expect("InternalTransport must retain the SDK Error06 projection");
             assert_eq!(projection.status, expected_status);
             assert_eq!(projection.chain, V3_ERROR_CHAIN_NODE_IDS);
@@ -2121,6 +2156,61 @@ mod tests {
                 failure.client_response["error"]["message"],
                 projection.error_detail
             );
+            assert_eq!(projection.diagnostic_source, attempt_source);
+            assert!(projection.health_action.is_none());
+            assert!(terminal.error_operator_fault.is_none());
+            assert!(terminal.terminal_disposition.is_none());
+            assert_eq!(terminal.attempt_source.as_ref(), Some(&attempt_source));
+            assert_eq!(terminal.client_response, client_response);
+
+            for status in [429, 200] {
+                let witness = V3ExternalHttpWitness::new(
+                    status,
+                    vec![("x-provider-trace".to_string(), b"trace-internal".to_vec())],
+                    b"provider-private-body".to_vec(),
+                );
+                let witnessed =
+                    terminalize_provider_failure(failure.clone(), Some(witness.clone()));
+                assert_eq!(
+                    witnessed.terminal_disposition,
+                    Some(
+                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(
+                            witness.clone()
+                        )
+                    )
+                );
+                assert_eq!(witnessed.terminal_projection, terminal.terminal_projection);
+                assert_eq!(witnessed.client_response, client_response);
+                assert_eq!(witnessed.attempt_source.as_ref(), Some(&attempt_source));
+                assert!(witnessed
+                    .terminal_projection
+                    .as_ref()
+                    .expect("a private witness must retain the typed projection")
+                    .health_action
+                    .is_none());
+                assert!(witnessed.error_operator_fault.is_none());
+                assert_eq!(
+                    crate::operation_runner::err01_execution_count_for_test(),
+                    err01_after_construction
+                );
+
+                for projected in [&terminal, &witnessed] {
+                    let repeated =
+                        terminalize_provider_failure((*projected).clone(), Some(witness.clone()));
+                    assert_eq!(repeated.terminal_projection, projected.terminal_projection);
+                    assert_eq!(repeated.client_response, projected.client_response);
+                    assert_eq!(
+                        repeated.terminal_disposition,
+                        projected.terminal_disposition
+                    );
+                    assert_eq!(repeated.attempt_source, projected.attempt_source);
+                    assert!(repeated.error_operator_fault.is_none());
+                    assert_eq!(
+                        crate::operation_runner::err01_execution_count_for_test(),
+                        err01_after_construction
+                    );
+                }
+            }
         }
     }
 

@@ -100,48 +100,130 @@ const REQUEST_PIPELINE_FSM: TableFsmSpec<
     rules: &[
         TableFsmOpRule {
             op: V3RequestPipelineOp::Normalize,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Ingress, V3RequestPipelineState::Captured, V3RequestPipelineOp::Normalize),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Normalized },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Ingress,
+                    V3RequestPipelineState::Captured,
+                    V3RequestPipelineOp::Normalize,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::Normalized,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::ResolveTarget,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Ingress, V3RequestPipelineState::Normalized, V3RequestPipelineOp::ResolveTarget),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::TargetResolved },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Ingress,
+                    V3RequestPipelineState::Normalized,
+                    V3RequestPipelineOp::ResolveTarget,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::TargetResolved,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::PlanExecution,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Planning, V3RequestPipelineState::TargetResolved, V3RequestPipelineOp::PlanExecution),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Planned },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Planning,
+                    V3RequestPipelineState::TargetResolved,
+                    V3RequestPipelineOp::PlanExecution,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::Planned,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::GovernChatRequest,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Planning, V3RequestPipelineState::Planned, V3RequestPipelineOp::GovernChatRequest),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Governed },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Planning,
+                    V3RequestPipelineState::Planned,
+                    V3RequestPipelineOp::GovernChatRequest,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::Governed,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::ProjectOutbound,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::Governed, V3RequestPipelineOp::ProjectOutbound),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Projected },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Outbound,
+                    V3RequestPipelineState::Governed,
+                    V3RequestPipelineOp::ProjectOutbound,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::Projected,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::AdjustCompat,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::Projected, V3RequestPipelineOp::AdjustCompat),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::CompatAdjusted },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Outbound,
+                    V3RequestPipelineState::Projected,
+                    V3RequestPipelineOp::AdjustCompat,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::CompatAdjusted,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::EncodeWire,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::CompatAdjusted, V3RequestPipelineOp::EncodeWire),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::WireEncoded },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Outbound,
+                    V3RequestPipelineState::CompatAdjusted,
+                    V3RequestPipelineOp::EncodeWire,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::WireEncoded,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::ConstructTransport,
-            guard: |s, c| require_slice_state(s, c, V3RequestPipelineSlice::Outbound, V3RequestPipelineState::WireEncoded, V3RequestPipelineOp::ConstructTransport),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::TransportConstructed },
+            guard: |s, c| {
+                require_slice_state(
+                    s,
+                    c,
+                    V3RequestPipelineSlice::Outbound,
+                    V3RequestPipelineState::WireEncoded,
+                    V3RequestPipelineOp::ConstructTransport,
+                )
+            },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::TransportConstructed,
+            },
         },
         TableFsmOpRule {
             op: V3RequestPipelineOp::Fail,
             guard: |_, _| Ok(()),
-            plan: |_, _| V3RequestPipelineTransitionPlan::Advance { next_state: V3RequestPipelineState::Failed },
+            plan: |_, _| V3RequestPipelineTransitionPlan::Advance {
+                next_state: V3RequestPipelineState::Failed,
+            },
         },
     ],
     apply: |_, plan| match *plan {
@@ -216,21 +298,57 @@ mod tests {
     fn ingress_planning_and_outbound_slices_enforce_exact_stage_order() {
         let mut ingress = V3RequestPipelineDriver::new(V3RequestPipelineSlice::Ingress);
         assert!(ingress.advance(V3RequestPipelineOp::ResolveTarget).is_err());
-        assert_eq!(ingress.advance(V3RequestPipelineOp::Normalize).unwrap(), V3RequestPipelineState::Normalized);
-        assert_eq!(ingress.advance(V3RequestPipelineOp::ResolveTarget).unwrap(), V3RequestPipelineState::TargetResolved);
+        assert_eq!(
+            ingress.advance(V3RequestPipelineOp::Normalize).unwrap(),
+            V3RequestPipelineState::Normalized
+        );
+        assert_eq!(
+            ingress.advance(V3RequestPipelineOp::ResolveTarget).unwrap(),
+            V3RequestPipelineState::TargetResolved
+        );
         assert!(ingress.advance(V3RequestPipelineOp::PlanExecution).is_err());
 
         let mut planning = V3RequestPipelineDriver::new(V3RequestPipelineSlice::Planning);
-        assert!(planning.advance(V3RequestPipelineOp::GovernChatRequest).is_err());
-        assert_eq!(planning.advance(V3RequestPipelineOp::PlanExecution).unwrap(), V3RequestPipelineState::Planned);
-        assert_eq!(planning.advance(V3RequestPipelineOp::GovernChatRequest).unwrap(), V3RequestPipelineState::Governed);
+        assert!(planning
+            .advance(V3RequestPipelineOp::GovernChatRequest)
+            .is_err());
+        assert_eq!(
+            planning
+                .advance(V3RequestPipelineOp::PlanExecution)
+                .unwrap(),
+            V3RequestPipelineState::Planned
+        );
+        assert_eq!(
+            planning
+                .advance(V3RequestPipelineOp::GovernChatRequest)
+                .unwrap(),
+            V3RequestPipelineState::Governed
+        );
 
         let mut outbound = V3RequestPipelineDriver::new(V3RequestPipelineSlice::Outbound);
         assert!(outbound.advance(V3RequestPipelineOp::EncodeWire).is_err());
-        assert_eq!(outbound.advance(V3RequestPipelineOp::ProjectOutbound).unwrap(), V3RequestPipelineState::Projected);
-        assert_eq!(outbound.advance(V3RequestPipelineOp::AdjustCompat).unwrap(), V3RequestPipelineState::CompatAdjusted);
-        assert_eq!(outbound.advance(V3RequestPipelineOp::EncodeWire).unwrap(), V3RequestPipelineState::WireEncoded);
-        assert_eq!(outbound.advance(V3RequestPipelineOp::ConstructTransport).unwrap(), V3RequestPipelineState::TransportConstructed);
-        assert!(outbound.advance(V3RequestPipelineOp::ConstructTransport).is_err());
+        assert_eq!(
+            outbound
+                .advance(V3RequestPipelineOp::ProjectOutbound)
+                .unwrap(),
+            V3RequestPipelineState::Projected
+        );
+        assert_eq!(
+            outbound.advance(V3RequestPipelineOp::AdjustCompat).unwrap(),
+            V3RequestPipelineState::CompatAdjusted
+        );
+        assert_eq!(
+            outbound.advance(V3RequestPipelineOp::EncodeWire).unwrap(),
+            V3RequestPipelineState::WireEncoded
+        );
+        assert_eq!(
+            outbound
+                .advance(V3RequestPipelineOp::ConstructTransport)
+                .unwrap(),
+            V3RequestPipelineState::TransportConstructed
+        );
+        assert!(outbound
+            .advance(V3RequestPipelineOp::ConstructTransport)
+            .is_err());
     }
 }

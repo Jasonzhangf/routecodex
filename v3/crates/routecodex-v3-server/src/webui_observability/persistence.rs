@@ -895,8 +895,13 @@ impl V3WebuiObservability {
             // satisfied by one branch while another violates it.
             row = inner.requests.get(request_key).cloned().unwrap_or_default();
             row.request_key = request_key.to_string();
-            row.meta =
-                merge_v3_obs_request_meta(row.meta, meta, false, established_result_is_success);
+            row.meta = merge_v3_obs_request_meta(
+                row.meta,
+                meta,
+                false,
+                established_result_is_success,
+                event_type == V3ObsEventType::ProviderAttemptFailed,
+            );
             // A terminal replay must not move an ordinary lifecycle row to the
             // front of the bounded startup fold. The durable fact file already
             // owns replay idempotency.
@@ -932,6 +937,7 @@ impl V3WebuiObservability {
                 meta,
                 incoming_establishes_completed_terminal,
                 false,
+                event_type == V3ObsEventType::ProviderAttemptFailed,
             );
             row.scope.port = scope.port;
             if scope.workdir.is_some() {

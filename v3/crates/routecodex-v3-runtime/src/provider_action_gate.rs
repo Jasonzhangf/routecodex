@@ -363,13 +363,14 @@ impl V3ProviderActionGate {
             let Some(existing) = states.get(key) else {
                 return Ok(());
             };
-            let lane_state = crate::provider_action_gate_fsm::V3ProviderActionGateLaneState::Active {
-                generation: existing.generation,
-                mode: existing.mode,
-                consecutive_failures: existing.consecutive_failures,
-                has_admitted_generation: existing.admitted_generation.is_some(),
-                has_waiters: !existing.waiter_queue.is_empty(),
-            };
+            let lane_state =
+                crate::provider_action_gate_fsm::V3ProviderActionGateLaneState::Active {
+                    generation: existing.generation,
+                    mode: existing.mode,
+                    consecutive_failures: existing.consecutive_failures,
+                    has_admitted_generation: existing.admitted_generation.is_some(),
+                    has_waiters: !existing.waiter_queue.is_empty(),
+                };
             let op_ctx = crate::provider_action_gate_fsm::V3ProviderActionGateOpContext {
                 is_http_429: key.normalized_error_family == "provider_http_429",
                 isolated_delay_ms: mode_delay_ms(V3ProviderActionGateMode::Isolated),
@@ -565,16 +566,19 @@ impl V3ProviderActionGate {
             require_admission,
             configured_minimum_delay_ms: 0,
         };
-        let Ok(crate::provider_action_gate_fsm::V3ProviderActionGateTransitionPlan::CommitTerminal {
-            next_generation,
-            next_mode,
-            delay_ms,
-            preserve_exact_key_permit,
-        }) = crate::provider_action_gate_fsm::evaluate_provider_action_gate_transition(
+        let Ok(
+            crate::provider_action_gate_fsm::V3ProviderActionGateTransitionPlan::CommitTerminal {
+                next_generation,
+                next_mode,
+                delay_ms,
+                preserve_exact_key_permit,
+            },
+        ) = crate::provider_action_gate_fsm::evaluate_provider_action_gate_transition(
             lane_state,
             crate::provider_action_gate_fsm::V3ProviderActionGateOp::CommitTerminal,
             &op_ctx,
-        ) else {
+        )
+        else {
             return Ok(false);
         };
         let state = states
@@ -632,13 +636,15 @@ impl V3ProviderActionGate {
             states.remove(key);
         }
         let lane_state = match states.get(key) {
-            Some(existing) => crate::provider_action_gate_fsm::V3ProviderActionGateLaneState::Active {
-                generation: existing.generation,
-                mode: existing.mode,
-                consecutive_failures: existing.consecutive_failures,
-                has_admitted_generation: existing.admitted_generation.is_some(),
-                has_waiters: !existing.waiter_queue.is_empty(),
-            },
+            Some(existing) => {
+                crate::provider_action_gate_fsm::V3ProviderActionGateLaneState::Active {
+                    generation: existing.generation,
+                    mode: existing.mode,
+                    consecutive_failures: existing.consecutive_failures,
+                    has_admitted_generation: existing.admitted_generation.is_some(),
+                    has_waiters: !existing.waiter_queue.is_empty(),
+                }
+            }
             None => crate::provider_action_gate_fsm::V3ProviderActionGateLaneState::Idle,
         };
         let op_ctx = crate::provider_action_gate_fsm::V3ProviderActionGateOpContext {

@@ -106,8 +106,7 @@ pub(crate) async fn remove_cooldown(
     if let Some(response) = loopback_guard(&state, "/_routecodex/health/cooldown-pool", remote) {
         return response;
     }
-    let parsed_kind =
-        routecodex_v3_runtime::V3CooldownEntryKind::parse(request.kind.as_str());
+    let parsed_kind = routecodex_v3_runtime::V3CooldownEntryKind::parse(request.kind.as_str());
     let release_ctx = routecodex_v3_runtime::V3CooldownOpContext {
         kind: parsed_kind,
         has_auth_alias: request.auth_alias.is_some(),

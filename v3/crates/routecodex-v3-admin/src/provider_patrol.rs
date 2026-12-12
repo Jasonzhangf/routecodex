@@ -569,7 +569,9 @@ pub fn spawn_patrol_loop(state: Arc<AppState>) {
         );
         return;
     }
-    state.patrol.transition_lifecycle(PatrolLifecycleOp::StartLoop);
+    state
+        .patrol
+        .transition_lifecycle(PatrolLifecycleOp::StartLoop);
     runtime.spawn(async move {
         loop {
             // The due check and the wake interval are separate concerns: wake no

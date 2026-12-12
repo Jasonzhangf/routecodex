@@ -18,7 +18,10 @@ const GEMINI_FUNCTION_CALLING_MODE_TABLE: &[(&str, V3GeminiChatToolChoicePolicy)
     ("ANY", V3GeminiChatToolChoicePolicy::Required),
     ("NONE", V3GeminiChatToolChoicePolicy::None),
     ("VALIDATED", V3GeminiChatToolChoicePolicy::ProviderValidated),
-    ("MODE_UNSPECIFIED", V3GeminiChatToolChoicePolicy::Unspecified),
+    (
+        "MODE_UNSPECIFIED",
+        V3GeminiChatToolChoicePolicy::Unspecified,
+    ),
 ];
 
 #[derive(Clone, Copy)]
