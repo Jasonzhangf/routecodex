@@ -463,42 +463,49 @@ pub(super) fn merge_v3_obs_error_truth(
         (None, None) => None,
         (Some(previous), None) => Some(previous),
         (None, Some(incoming)) => Some(incoming),
-        (Some(previous), Some(incoming)) => Some(V3ObsErrorTruth {
-            source: if v3_obs_error_source_rank(&incoming.source)
-                >= v3_obs_error_source_rank(&previous.source)
+        (Some(previous), Some(incoming)) => {
+            if previous.source == "provider_attempt_failure"
+                && incoming.source == "provider_attempt_failure"
             {
-                incoming.source
-            } else {
-                previous.source
-            },
-            error_class: incoming.error_class.or(previous.error_class),
-            chain: if incoming.chain.is_empty() {
-                previous.chain
-            } else {
-                incoming.chain
-            },
-            internal_code: incoming.internal_code.or(previous.internal_code),
-            external_error_kind: incoming
-                .external_error_kind
-                .or(previous.external_error_kind),
-            external_error_code: incoming
-                .external_error_code
-                .or(previous.external_error_code),
-            external_error_status: incoming
-                .external_error_status
-                .or(previous.external_error_status),
-            upstream_request_id: incoming
-                .upstream_request_id
-                .or(previous.upstream_request_id),
-            health_action: incoming.health_action.or(previous.health_action),
-            health_state: incoming.health_state.or(previous.health_state),
-            action: incoming.action.or(previous.action),
-            failure_count: incoming.failure_count.or(previous.failure_count),
-            cooldown_until_ms: incoming.cooldown_until_ms.or(previous.cooldown_until_ms),
-            next_provider_key: incoming.next_provider_key.or(previous.next_provider_key),
-            wait_ms: incoming.wait_ms.or(previous.wait_ms),
-            attempt_index: incoming.attempt_index.or(previous.attempt_index),
-        }),
+                return Some(incoming);
+            }
+            Some(V3ObsErrorTruth {
+                source: if v3_obs_error_source_rank(&incoming.source)
+                    >= v3_obs_error_source_rank(&previous.source)
+                {
+                    incoming.source
+                } else {
+                    previous.source
+                },
+                error_class: incoming.error_class.or(previous.error_class),
+                chain: if incoming.chain.is_empty() {
+                    previous.chain
+                } else {
+                    incoming.chain
+                },
+                internal_code: incoming.internal_code.or(previous.internal_code),
+                external_error_kind: incoming
+                    .external_error_kind
+                    .or(previous.external_error_kind),
+                external_error_code: incoming
+                    .external_error_code
+                    .or(previous.external_error_code),
+                external_error_status: incoming
+                    .external_error_status
+                    .or(previous.external_error_status),
+                upstream_request_id: incoming
+                    .upstream_request_id
+                    .or(previous.upstream_request_id),
+                health_action: incoming.health_action.or(previous.health_action),
+                health_state: incoming.health_state.or(previous.health_state),
+                action: incoming.action.or(previous.action),
+                failure_count: incoming.failure_count.or(previous.failure_count),
+                cooldown_until_ms: incoming.cooldown_until_ms.or(previous.cooldown_until_ms),
+                next_provider_key: incoming.next_provider_key.or(previous.next_provider_key),
+                wait_ms: incoming.wait_ms.or(previous.wait_ms),
+                attempt_index: incoming.attempt_index.or(previous.attempt_index),
+            })
+        }
     }
 }
 

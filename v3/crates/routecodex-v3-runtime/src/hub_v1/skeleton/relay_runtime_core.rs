@@ -2418,7 +2418,7 @@ where
                 ) {
                     Ok(out) => out,
                     Err(V3RelayMaterializedResponseError::Retryable(mut failure, code)) => {
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, code);
                     }
                     Err(V3RelayMaterializedResponseError::Fatal(error)) => return Err(error),
@@ -2543,7 +2543,7 @@ where
                             },
                             &selected_target_provider_id,
                         );
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure);
                     }
                 };
@@ -2614,7 +2614,7 @@ where
                                 &selected_target_provider_id,
                             )
                         };
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
@@ -2675,7 +2675,7 @@ where
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
                     Err(mut failure) => {
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, observation: stream_observation);
                     }
                 };
@@ -2771,7 +2771,7 @@ where
                                 provider_wire_protocol,
                             )
                             .await;
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
@@ -2857,7 +2857,7 @@ where
                         );
                         let mut failure =
                             provider_runtime_failure(error, &selected_target_provider_id);
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure, None, residence_deadline_error);
                     }
                 };
@@ -2953,7 +2953,10 @@ where
                     let (client_response, provider_response_snapshot) = match projection {
                         Ok(projected) => projected,
                         Err((mut failure, response_processing_code)) => {
-                            failure.provider_status = Some(provider_status);
+                            attach_stream_provider_status_if_applicable(
+                                &mut failure,
+                                provider_status,
+                            );
                             fail_or_continue_relay!(selected, failure, response_processing_code);
                         }
                     };
@@ -3005,7 +3008,7 @@ where
                             },
                             &selected_target_provider_id,
                         );
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure);
                     }
                 };
@@ -3226,7 +3229,7 @@ where
                                 "client disconnect must be returned before provider failure policy"
                             ),
                         };
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure, response_processing_code, false);
                     }
                 };
@@ -3529,6 +3532,35 @@ pub(crate) fn try_advance_chat_process_refill_round(
     )
     .map_err(|error| error.to_string())?;
     Ok(true)
+}
+
+fn attach_stream_provider_status_if_applicable(
+    failure: &mut V3RelayProviderFailure,
+    provider_status: u16,
+) {
+    let is_transport_code = |code: Option<&str>| {
+        matches!(
+            code,
+            Some(
+                "provider_transport_error"
+                    | "provider_response_header_timeout"
+                    | "provider_request_budget_exhausted"
+            )
+        ) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
+    };
+    let error_type = (failure.error_type_fn)(&failure.client_response);
+    let source_code = failure.attempt_source.as_ref().map(|s| s.code.as_str());
+    let external_code = failure
+        .attempt_source
+        .as_ref()
+        .and_then(|s| s.external_error.as_ref())
+        .and_then(|e| e.code.as_deref());
+    if !is_transport_code(error_type.as_deref())
+        && !is_transport_code(source_code)
+        && !is_transport_code(external_code)
+    {
+        failure.provider_status = Some(provider_status);
+    }
 }
 
 #[cfg(test)]
