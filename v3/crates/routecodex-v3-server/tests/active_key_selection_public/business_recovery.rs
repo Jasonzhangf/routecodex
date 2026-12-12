@@ -142,21 +142,22 @@ targets = [
     },);
     let calls = entry.calls();
     entry.stop().await;
-    assert_eq!(early_calls, ["A"; 10]);
+    let expected_early_calls: Vec<&str> = std::iter::repeat_n(["A", "C"], 10).flatten().collect();
+    assert_eq!(early_calls, expected_early_calls);
     assert!(responses.into_iter().all(|response| {
         let (status, body) = response.unwrap();
-        status == StatusCode::INTERNAL_SERVER_ERROR && body.contains("alias=A")
+        status == StatusCode::OK && text(&body) == "C"
     }));
     let cooldown_entries = pool["entries"].as_array().unwrap();
     assert_eq!(cooldown_entries.len(), 1, "{pool}");
-    assert_eq!(cooldown_entries[0]["provider_id"], "fallback");
-    assert_eq!(calls[10..], ["A", "C", "A"]);
+    assert_eq!(cooldown_entries[0]["provider_id"], "controlled");
+    assert_eq!(calls[20..], ["A", "C", "B"]);
     let (status, body) = owner.unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(text(&body), "C");
     let (status, body) = contended.unwrap();
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(body.contains("alias=A"));
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(text(&body), "B");
 }
 
 #[derive(Debug)]
