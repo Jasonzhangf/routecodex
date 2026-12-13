@@ -1522,6 +1522,15 @@ features:
     forbidden_claim: Do not claim P5 Router/Target selection, P6 Responses Provider request, P7 relay/protocol support, real ~/.rcc mutation, or global install from P3/P4 evidence.
 - feature_id: v3.virtual_router_target_interpreter
   status: p5_source_and_live_verified
+  candidate_test_bindings:
+  - node: routing_facts
+    level: whitebox
+    cargo_package: routecodex-v3-runtime
+    tests: [nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history]
+  - node: context_admission
+    level: whitebox
+    cargo_package: routecodex-v3-target
+    tests: [tests::context_admission_estimate_is_advisory_ordering]
   provider_account_rotation_blackbox:
     command: npm run test:v3-active-key-selection
     test_design: docs/design/v3-active-key-selection.md
@@ -1873,10 +1882,10 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract provider_health_cooldown_is_isolated_between_interfaces -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture
-  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime nodes::tests:': -- --nocapture
+  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib nodes::tests:: -- --nocapture'
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime direct_generic_provider_http_400_exhausts_provider_family -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime direct_generic_provider_http_400_exhaustion_records_exact_identity_without_wait -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime transport_error_switches_provider_family -- --nocapture
@@ -3444,6 +3453,13 @@ features:
   - exec_preparation_waits_for_real_provider_timeout_without_fabricated_terminal proves the ordinary provider timeout ends an unsuccessful attempt without projected errors or fabricated completion.
   - borrowed_exec_preparation_cancellation_resumes_queued_dispatch_and_pending_sse proves borrowed-preflight cancellation restores queued provider dispatch after keepalive reuse and preserves complete pending SSE.
   - p0_restart_interrupts_backpressured_json_transport and p0_restart_interrupts_backpressured_sse_transport enter public HTTP and official CLI with twelve MiB responses; restart completes while the client pauses reading, interruption stays detectable without a fabricated terminal, and client retries receive complete output.
+  candidate_test_bindings:
+  - node: client_cancel_terminal_public
+    level: public_blackbox
+    cargo_package: routecodex-v3-server
+    tests:
+    - client_cancel_terminal_public::client_cancel_before_business_records_one_cancel_and_session_recovers
+    - client_cancel_terminal_public::normal_completion_body_drop_does_not_add_cancel
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test client_cancel_terminal_public -- --nocapture --test-threads=1
   - npm run test:v3-client-sse-head-commit
@@ -3718,10 +3734,15 @@ features:
   owner_kind: rust_project_v3_protocol_table_source
   owner_scope: JSON table infrastructure for inbound/outbound protocol conversion; tables are the source of truth; protocol_tables.rs loads, validates fail-fast and executes transforms via a Rust registry.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/protocol_tables.rs
+  - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
   - v3/crates/routecodex-v3-runtime/tables
+  candidate_test_bindings:
+  - node: protocol_tables
+    level: whitebox
+    cargo_package: routecodex-v3-protocols
+    tests: [protocol_tables::tests::all_tables_load]
   required_gates:
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib protocol_tables
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables
   - npm run verify:v3-architecture-ci
   completion_rule:
     source: protocol_tables unit tests and architecture CI pass; tables fail-fast on schema violation and never enter provider/client payload.
@@ -4729,12 +4750,28 @@ features:
     expects: actual SDK body changed; namespace/custom identity retained; actual first provider attempt and client tool follow-up
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
-  - case: provider_failure_and_stream_cut
-    fixtures: [provider-error-exhaustion, provider-fault-stream-cut]
-    expects: the complete final HTTP 429 preserves its status and error details, and an incomplete stream remains a detectable transport failure
+  - case: provider_http_exhaustion
+    level: installed_consumer
+    fixtures: [provider-error-exhaustion]
+    expects: the only Provider returns a complete HTTP 429 and the client receives that status and exact error body
+    matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
+    manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
+  - case: provider_stream_cut_recovery
+    level: installed_consumer
+    fixtures: [provider-fault-stream-cut]
+    expects: the first Provider stream breaks and the second succeeds in two attempts with complete HTTP 200, ok and one stop, without leaking failed frames
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
   candidate_test_bindings:
+  - node: provider_stream_cut_exhaustion
+    level: public_blackbox
+    cargo_package: routecodex-v3-server
+    tests: [no_response_adjudication_blackbox::chat_sse_provider_stream_cut_exhaustion_public]
+    expects: all streams break or the last stream breaks after an earlier HTTP error, ending the client transport detectably without projecting an earlier error or a normal completion
+  - node: tool_roundtrip
+    level: public_blackbox
+    cargo_package: routecodex-v3-server
+    tests: [t09_four_protocol_tool_roundtrip_public::four_protocol_tool_roundtrip_preserves_identity_arguments_and_paired_history]
   - node: capture_client_json
     tests:
     - multi_listener_server::issue4aeb668_refill_recovery_keeps_ordered_observations
@@ -4807,6 +4844,8 @@ features:
   - npm run verify:v3-operation-runner-dagpipe
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox refill_ -- --test-threads=1 --nocapture
   - npm run test:v3-last-provider-policy
+  - cargo test --locked --manifest-path v3/Cargo.toml -p routecodex-v3-server --test no_response_adjudication_blackbox chat_sse_provider_stream_cut_exhaustion_public -- --exact --nocapture --test-threads=1
+  - cargo test --locked --manifest-path v3/Cargo.toml -p routecodex-v3-server --test t09_four_protocol_tool_roundtrip_public -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib typed_planning_failure_is_sdk_error_and_keeps_original_source -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib protocol_candidate_keys_raise_only_actual_failures -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server error01_protocol_decision_normal_http_failure_no_client_error -- --nocapture

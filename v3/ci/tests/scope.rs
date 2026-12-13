@@ -7,18 +7,21 @@ use std::process::Stdio;
 
 use support::{combined, require, Repo, NEW_REF, SOURCE, VERIFIER};
 
-fn workflow_scope(repo: &Repo, base: &str, head: &str, event: &str) -> BTreeMap<String, String> {
-    let output = repo.path().join("outputs");
-    let result = repo
-        .command(VERIFIER)
+fn scope_command(repo: &Repo, base: &str, head: &str, event: &str) -> std::process::Output {
+    repo.command(VERIFIER)
         .env("ROUTECODEX_GATE_DIFF_BASE", base)
         .env("ROUTECODEX_GATE_DIFF_HEAD", head)
         .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
         .env("ROUTECODEX_GATE_EVENT_NAME", event)
-        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", repo.path().join("outputs"))
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn workflow_scope(repo: &Repo, base: &str, head: &str, event: &str) -> BTreeMap<String, String> {
+    let result = scope_command(repo, base, head, event);
     require(&result, true);
+    let output = repo.path().join("outputs");
     let scopes = fs::read_to_string(&output).unwrap();
     fs::remove_file(output).unwrap();
     scopes
@@ -38,6 +41,7 @@ const GATES: &[&str] = &[
     "v3_debug",
     "v3_router",
     "v3_tool",
+    "v3_protocol_matrix",
 ];
 
 #[test]
@@ -149,12 +153,12 @@ fn v3_path_decisions_use_the_public_gate() {
         (
             "v3/crates/routecodex-v3-provider-responses/src/lib.rs",
             true,
-            &["v3_build", "v3_provider"],
+            &["v3_build", "v3_provider", "v3_protocol_matrix"],
         ),
         (
             "v3/crates/routecodex-v3-runtime/src/session_admission.rs",
             true,
-            &["v3_build", "v3_session"],
+            &["v3_build", "v3_session", "v3_protocol_matrix"],
         ),
         (
             "v3/crates/routecodex-v3-debug/src/lib.rs",
@@ -169,6 +173,7 @@ fn v3_path_decisions_use_the_public_gate() {
         ("v3/ci/src/main.rs", true, &[]),
     ];
     let repo = Repo::new();
+    cargo_workspace(&repo);
     let base = repo.commit();
     for &(path, v3, gates) in rows {
         repo.git(&["reset", "--hard", &base]);
@@ -190,6 +195,307 @@ fn v3_path_decisions_use_the_public_gate() {
             );
         }
     }
+}
+
+#[test]
+fn matrix_scope_uses_both_sides_of_the_pr_diff() {
+    const ASSERTIONS: &str = "v3/scripts/tests/protocol-live-mock/assertions.mjs";
+    const CASE: &str = "v3/fixtures/protocol-live-mock-matrix/cases/anthropic-to-chat-sse.json";
+    const PROTOCOLS: &str = "v3/crates/routecodex-v3-protocols/src/protocol_tables.rs";
+    const RUNTIME: &str = "v3/crates/routecodex-v3-runtime/src/lib.rs";
+    // Old paths, new paths, expected (build, matrix). Identical contents model a rename.
+    let rows: &[(&str, &[&str], &[&str], (bool, bool))] = &[
+        ("scope-runtime-control", &[], &[RUNTIME], (true, true)),
+        ("scope-protocols", &[], &[PROTOCOLS], (true, true)),
+        (
+            "scope-sse",
+            &[],
+            &["v3/crates/routecodex-v3-sse/src/lib.rs"],
+            (true, true),
+        ),
+        (
+            "scope-matrix-entry",
+            &[],
+            &["v3/scripts/tests/v3-protocol-live-mock-matrix.mjs"],
+            (false, true),
+        ),
+        ("scope-matrix-assertion", &[], &[ASSERTIONS], (false, true)),
+        ("scope-matrix-case", &[], &[CASE], (false, true)),
+        (
+            "scope-matrix-manifest",
+            &[],
+            &["v3/fixtures/protocol-live-mock-matrix/manifest.json"],
+            (false, true),
+        ),
+        (
+            "scope-protocol-data",
+            &[],
+            &["v3/crates/routecodex-v3-runtime/tables/field_map.json"],
+            (true, true),
+        ),
+        (
+            "scope-doc-only",
+            &[],
+            &["v3/fixtures/protocol-live-mock-matrix/README.md"],
+            (false, false),
+        ),
+        (
+            "scope-mixed",
+            &[],
+            &["v3/crates/routecodex-v3-debug/src/lib.rs", ASSERTIONS, CASE],
+            (true, true),
+        ),
+        ("scope-matrix-delete", &[CASE], &[], (false, true)),
+        (
+            "scope-matrix-rename",
+            &[ASSERTIONS],
+            &["moved.mjs"],
+            (false, true),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for &(id, before, after, expected) in rows {
+        let repo = Repo::new();
+        cargo_workspace(&repo);
+        for path in before {
+            repo.write(path, "{}\n");
+        }
+        repo.git(&["add", "."]);
+        let base = repo.commit();
+        for path in before {
+            repo.git(&["rm", "-q", path]);
+        }
+        for path in after {
+            repo.write(path, "{}\n");
+        }
+        repo.git(&["add", "."]);
+        let head = repo.commit();
+        let result = scope_command(&repo, &base, &head, "pull_request");
+        assert!(result.status.success(), "{id}: {}", combined(&result));
+        let output = fs::read_to_string(repo.path().join("outputs")).unwrap();
+        for (gate, value) in [("v3_build", expected.0), ("v3_protocol_matrix", expected.1)] {
+            let actual: Vec<_> = output
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .filter_map(|(key, value)| (key == gate).then_some(value))
+                .collect();
+            if actual != [value.to_string()] {
+                failures.push(format!("{id}: {gate} expected {value}, got {actual:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn requirements_scope_compares_committed_effective_results() {
+    use serde_json::json;
+    const PATH: &str = ".appsdk/requirements.json";
+    const ERROR: &str = "routecodex-client-provider-error-decoupling";
+    let active = |id, version, text| {
+        json!({"result": {
+            "requirement_id": id, "version": version, "status": "active", "text": text
+        }})
+    };
+    let old = active(ERROR, 1, "previous");
+    let current = active(ERROR, 2, "current");
+    let same = active(ERROR, 3, "current");
+    let revoked = json!({"result":{"requirement_id":ERROR,"version":3,"status":"revoked"}});
+    let governance = active("routecodex-governance-unification", 1, "scope");
+    let unknown = active("routecodex-unbound", 1, "new");
+    let project: serde_json::Value =
+        serde_json::from_slice(&fs::read(format!("{SOURCE}/{PATH}")).unwrap()).unwrap();
+    let project_changes = project["changes"].as_array().unwrap().iter().collect();
+    let provider = &["v3_architecture", "v3_provider", "v3_protocol_matrix"][..];
+    // Each row creates two commits. A first push compares the final state to an empty ref.
+    let rows = [
+        (
+            "pull_request",
+            "scope-effective-requirement",
+            Some(vec![&old]),
+            Some(vec![&old, &current]),
+            Ok((provider, "v3.provider_response_error_policy_closeout")),
+        ),
+        (
+            "pull_request",
+            "scope-requirement-history",
+            Some(vec![&old, &current]),
+            Some(vec![&current, &old]),
+            Ok((&[][..], "no effective")),
+        ),
+        (
+            "pull_request",
+            "scope-requirement-same-text",
+            Some(vec![&current]),
+            Some(vec![&current, &same]),
+            Ok((&[][..], "no effective")),
+        ),
+        (
+            "pull_request",
+            "scope-requirement-revoked",
+            Some(vec![&current]),
+            Some(vec![&current, &revoked]),
+            Ok((provider, "v3.provider_response_error_policy_closeout")),
+        ),
+        (
+            "pull_request",
+            "scope-requirement-governance",
+            Some(vec![]),
+            Some(vec![&governance]),
+            Ok((
+                &["v3_architecture"][..],
+                "routecodex-governance-unification",
+            )),
+        ),
+        (
+            "pull_request",
+            "scope-requirement-unknown",
+            Some(vec![&old]),
+            Some(vec![&current, &unknown]),
+            Err("routecodex-unbound: unresolved requirement"),
+        ),
+        (
+            "pull_request",
+            "scope-requirement-project",
+            Some(vec![]),
+            Some(project_changes),
+            Ok((
+                &[
+                    "v3_architecture",
+                    "v3_build",
+                    "v3_provider",
+                    "v3_session",
+                    "v3_router",
+                    "v3_tool",
+                    "v3_rust",
+                    "v3_lifecycle_install",
+                    "v3_protocol_matrix",
+                ][..],
+                "v3.virtual_router_target_interpreter",
+            )),
+        ),
+        (
+            "push",
+            "scope-first-push-requirement",
+            Some(vec![&governance]),
+            Some(vec![&current]),
+            Ok((provider, "v3.provider_response_error_policy_closeout")),
+        ),
+        (
+            "push",
+            "scope-first-push-requirement-removed",
+            Some(vec![&current]),
+            None,
+            Ok((&[][..], "no effective")),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (event, id, before, after, expected) in rows {
+        let repo = Repo::new();
+        let [base, head] = [before, after].map(|state| {
+            if let Some(changes) = state {
+                repo.write(PATH, json!({"changes":changes}).to_string());
+                repo.git(&["add", PATH]);
+            } else {
+                repo.git(&["rm", "-q", PATH]);
+            }
+            repo.commit()
+        });
+        let base = if event == "push" { NEW_REF } else { &base };
+        repo.write(PATH, "invalid unstaged content");
+        let result = scope_command(&repo, base, &head, event);
+        let output = fs::read_to_string(repo.path().join("outputs")).unwrap();
+        let log = combined(&result);
+        match expected {
+            Ok((gates, reason)) => {
+                let actual: Vec<_> = output
+                    .lines()
+                    .filter_map(|line| line.strip_suffix("=true"))
+                    .filter(|key| key.starts_with("v3_") && *key != "v3_test_run_host")
+                    .collect();
+                if !result.status.success()
+                    || actual != gates
+                    || !log.contains(reason)
+                    || !output
+                        .lines()
+                        .any(|line| line == format!("v3={}", !gates.is_empty()))
+                {
+                    failures.push(format!(
+                        "{id}: expected {gates:?} ({reason}), got {output}{log}"
+                    ));
+                }
+            }
+            Err(reason) => {
+                if result.status.success() || !output.is_empty() || !log.contains(reason) {
+                    failures.push(format!(
+                        "{id}: expected failure ({reason}) with no output, got {output}{log}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn requirement_only_scripts_are_scoped_and_run_by_the_workflow() {
+    use serde_json::json;
+    const PATH: &str = ".appsdk/requirements.json";
+    let active = |id: &str| {
+        json!({"result": {
+            "requirement_id": id, "version": 1, "status": "active", "text": "changed"
+        }})
+    };
+    let rows: &[(&str, &[&str], &[&str])] = &[
+        (
+            "scope-requirement-protocol-field-parity",
+            &["routecodex-protocol-compatibility-normalization"],
+            &["test:v3-protocol-conversion-field-parity"],
+        ),
+        (
+            "scope-requirement-stage-protocol-shapes",
+            &["routecodex-no-implicit-fallback-bypass-payload-tunneling"],
+            &["verify:v3-stage-protocol-shapes"],
+        ),
+        (
+            "scope-requirement-combined-scripts-deduplicate",
+            &[
+                "routecodex-protocol-compatibility-normalization",
+                "routecodex-no-implicit-fallback-bypass-payload-tunneling",
+            ],
+            &[
+                "test:v3-protocol-conversion-field-parity",
+                "verify:v3-stage-protocol-shapes",
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case_id, requirements, expected_scripts) in rows {
+        let repo = Repo::new();
+        repo.write(PATH, json!({"changes": []}).to_string());
+        repo.git(&["add", PATH]);
+        let base = repo.commit();
+        let changes: Vec<_> = requirements.iter().map(|id| active(id)).collect();
+        repo.write(PATH, json!({"changes": changes}).to_string());
+        repo.git(&["add", PATH]);
+        let head = repo.commit();
+        let output = workflow_scope(&repo, &base, &head, "pull_request");
+        let scripts = output
+            .get("v3_requirement_scripts")
+            .expect("scope must publish the plan");
+        let actual: Vec<_> = scripts.split_whitespace().collect();
+        if !output.get("v3").is_some_and(|value| value == "true") || actual != *expected_scripts {
+            failures.push(format!(
+                "{case_id}: expected {expected_scripts:?}, got {actual:?}"
+            ));
+        }
+    }
+    let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
+    let step = step(&workflow, "Requirement scoped scripts");
+    if !step.contains("v3_requirement_scripts") || !step.contains("npm run \"$script\"") {
+        failures.push("workflow does not execute the v3-fast-gates closed script list".into());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -224,23 +530,47 @@ fn package_and_workflow_changes_select_their_own_gates() {
     }
 }
 
+#[path = "scope/cargo.rs"]
+mod cargo;
+use cargo::cargo_workspace;
+
 #[test]
 fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     let workspace_phase =
         "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
     let repo = Repo::new();
+    cargo_workspace(&repo);
     let base = repo.commit();
-    for (name, expected, expected_host) in [
-        ("routecodex-v3-cli", "", true),
-        ("routecodex-v3-lifecycle", "", true),
-        ("provider-compat-core", "-p provider-compat-core", true),
-        ("routecodex-v3-server", "-p routecodex-v3-server", true),
+    for (id, name, expected, expected_host) in [
+        ("cargo-cli", "routecodex-v3-cli", "host-only", true),
+        ("cargo-lifecycle", "routecodex-v3-lifecycle", "host-only", true),
         (
+            "cargo-sse",
+            "routecodex-v3-sse",
+            "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-server -p routecodex-v3-sse -p routecodex-v3-target",
+            true,
+        ),
+        (
+            "cargo-compat",
+            "provider-compat-core",
+            "-p provider-compat-core -p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-server -p routecodex-v3-target",
+            true,
+        ),
+        (
+            "cargo-protocols",
+            "routecodex-v3-protocols",
+            "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-runtime -p routecodex-v3-server",
+            true,
+        ),
+        ("cargo-server", "routecodex-v3-server", "-p routecodex-v3-server", true),
+        (
+            "cargo-admin",
             "routecodex-v3-admin",
             "-p routecodex-v3-admin -p routecodex-v3-server",
             true,
         ),
         (
+            "cargo-runtime",
             "routecodex-v3-runtime",
             "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server",
             true,
@@ -252,52 +582,116 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
         repo.git(&["add", &path]);
         let head = repo.commit();
         let push_scope = workflow_scope(&repo, &base, &head, "push");
-        assert_eq!(push_scope["v3_test_args"], workspace_phase);
-        assert_eq!(push_scope["v3_test_run_host"], "true");
+        assert_eq!(push_scope["v3_test_args"], workspace_phase, "{id}");
+        assert_eq!(push_scope["v3_test_run_host"], "true", "{id}");
         let pull_scope = workflow_scope(&repo, &base, &head, "pull_request");
-        assert_eq!(pull_scope["v3_test_args"], expected);
+        assert_eq!(pull_scope["v3_test_args"], expected, "{id}");
         assert_eq!(
             pull_scope["v3_test_run_host"],
             expected_host.to_string(),
-            "host flag for {name}"
+            "{id}: host flag for {name}"
         );
     }
 }
 
 #[test]
-fn deletions_select_scope_in_index_range_and_new_ref() {
+fn mixed_requirement_and_cli_preserve_both_plans() {
     let repo = Repo::new();
-    let path = "v3/crates/routecodex-v3-server/src/old frame.rs";
-    repo.write(path, "\n");
-    repo.git(&["add", path]);
+    cargo_workspace(&repo);
     let base = repo.commit();
-    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    repo.git(&["rm", "-q", path]);
-    let output = repo.path().join("staged-scope");
-    let result = repo
-        .command(VERIFIER)
-        .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
-        .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
-        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
-        .output()
-        .unwrap();
-    require(&result, true);
-    assert!(combined(&result).contains(path));
-    assert!(fs::read_to_string(output)
-        .unwrap()
-        .contains("v3_build=true"));
-    let head = repo.commit();
-    let scope = workflow_scope(&repo, &base, &head, "pull_request");
-    assert_eq!(scope["v3_test_args"], "-p routecodex-v3-server");
-    assert_eq!(scope["v3_test_run_host"], "true");
-    assert_eq!(
-        workflow_scope(&repo, NEW_REF, &head, "push")["v3_build"],
-        "true"
-    );
-    assert_eq!(
-        workflow_scope(&repo, &base, &base, "push")["changed"],
-        "false"
-    );
+    for (id, requirement, expected) in [
+        ("cli-only", None, "host-only"),
+        (
+            "cli-active-key",
+            Some("routecodex-active-key-queue"),
+            "-p routecodex-v3-runtime -p routecodex-v3-server",
+        ),
+        (
+            "cli-health",
+            Some("routecodex-port-local-provider-health"),
+            "-p routecodex-v3-provider-responses",
+        ),
+        (
+            "cli-restart",
+            Some("routecodex-managed-restart-live-continuity"),
+            "-p routecodex-v3-config",
+        ),
+    ] {
+        let changes: Vec<_> = requirement
+            .into_iter()
+            .map(|key| {
+                serde_json::json!({"result": {
+                    "requirement_id": key, "version": 1, "status": "active", "text": "changed"
+                }})
+            })
+            .collect();
+        repo.write(
+            ".appsdk/requirements.json",
+            serde_json::json!({"changes": changes}).to_string(),
+        );
+        repo.write(
+            "v3/crates/routecodex-v3-cli/src/change.rs",
+            format!("// {id}\n"),
+        );
+        repo.git(&["add", ".appsdk", "v3"]);
+        let head = repo.commit();
+        let plan = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(plan["v3_test_run_host"], "true", "{id}");
+        assert_eq!(plan["v3_test_args"], expected, "{id}");
+        assert_eq!(plan["v3_requirement_scripts"], "none", "{id}");
+    }
+}
+
+#[test]
+fn deletions_select_scope_in_index_range_and_new_ref() {
+    for (id, path, expected_args, expected_host) in [(
+        "cargo-server-delete",
+        "v3/crates/routecodex-v3-server/src/old frame.rs",
+        "-p routecodex-v3-server",
+        "true",
+    )] {
+        let repo = Repo::new();
+        cargo_workspace(&repo);
+        repo.write(path, "\n");
+        repo.git(&["add", path]);
+        let base = repo.commit();
+        repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+        repo.git(&["rm", "-q", path]);
+        let output = repo.path().join("staged-scope");
+        let result = repo
+            .command(VERIFIER)
+            .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
+            .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
+            .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+            .output()
+            .unwrap();
+        require(&result, true);
+        assert!(
+            combined(&result).contains(path),
+            "{id}: expected {path}, got {}",
+            combined(&result)
+        );
+        assert!(
+            fs::read_to_string(output)
+                .unwrap()
+                .contains("v3_build=true"),
+            "{id}: staged build"
+        );
+        let head = repo.commit();
+        let scope = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(scope["v3_test_args"], expected_args, "{id}");
+        assert_eq!(scope["v3_test_run_host"], expected_host, "{id}");
+        assert_eq!(
+            workflow_scope(&repo, NEW_REF, &head, "push")["v3_build"],
+            "true",
+            "{id}"
+        );
+        assert_eq!(
+            workflow_scope(&repo, &base, &base, "push")["changed"],
+            "false",
+            "{id}"
+        );
+    }
 }
 
 #[test]
