@@ -1062,24 +1062,35 @@ sleep
         .unwrap();
     let attempt =
         HooksSidecarBindAttempt::new(&instance_dir, process_group_id, &leader_start_token);
-    let child = TokioCommand::new("/usr/bin/ruby")
+    let stderr_path = root.path().join("bind-on-termination.stderr");
+    let mut child = TokioCommand::new("/usr/bin/ruby")
         .arg(&bind_on_termination_script)
         .arg(&control_socket)
         .env(CONTROL_BIND_RECEIPT_ENV, &attempt.receipt_path)
         .env(CONTROL_BIND_ATTEMPT_ENV, &attempt.attempt_id)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(File::create(&stderr_path).unwrap())
         .process_group(process_group_id)
         .spawn()
         .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_secs(2);
+    let socket_bytes = control_socket.as_os_str().len();
     while !control_socket.exists() {
+        let status = child.try_wait().unwrap();
         assert!(
-            tokio::time::Instant::now() < deadline,
-            "fixture did not bind"
+            status.is_none() && tokio::time::Instant::now() < deadline,
+            "fixture did not bind at {control_socket:?} ({socket_bytes} bytes), ruby status={status:?}, stderr={:?}",
+            fs::read_to_string(&stderr_path).unwrap()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    eprintln!(
+        "fixture bound {control_socket:?} ({socket_bytes} bytes) in {:?}, ruby status={:?}, stderr={:?}",
+        started.elapsed(),
+        child.try_wait().unwrap(),
+        fs::read_to_string(&stderr_path).unwrap()
+    );
     assert!(
         !attempt.receipt_path.exists(),
         "fixture must publish only from its termination trap"

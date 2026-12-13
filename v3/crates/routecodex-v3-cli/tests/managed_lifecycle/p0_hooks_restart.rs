@@ -755,6 +755,18 @@ fn p0_restart_preparation_deadline_retains_owner_and_resumes_dispatch() {
     );
     let owner = active_instance(&state);
     wait_for_hooksd_marker(&owner, &marker, "deadline fixture hooks must start");
+    // The marker precedes readiness processing and the atomic socket-identity
+    // update. Snapshot only the fully published owner record, using the same
+    // bounded wait as the configured-hooks fixture above.
+    let identity_deadline = Instant::now() + HOOKS_MARKER_TIMEOUT;
+    while hooks_record(&owner)["control_socket_identity"].is_null() {
+        assert!(
+            Instant::now() < identity_deadline,
+            "hooks control socket identity was not published: {}",
+            hooks_record(&owner)
+        );
+        sleep(Duration::from_millis(10));
+    }
     let cache: Value = serde_json::from_slice(&fs::read(owner.join("pid.cache")).unwrap()).unwrap();
     let process = P0ManagedProcess {
         pid: cache["pid"].as_u64().unwrap() as u32,

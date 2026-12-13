@@ -636,46 +636,34 @@ async fn next_control_frame(
     }
 }
 
+#[cfg(unix)]
+pub(crate) struct ManagedStopSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl ManagedStopSignals {
+    pub(crate) fn register() -> std::io::Result<Self> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+}
+
 pub(crate) async fn run_managed_control_loop(
     instance_dir: &Path,
     declaration: &V3ManagedInstanceDeclaration,
     socket_path: &Path,
     start_nonce: String,
     listener: UnixListener,
+    mut signals: ManagedStopSignals,
     handle: Option<V3ServerAggregateHandle>,
     hooks_sidecar: V3HooksSidecarSupervisor,
     force_console: bool,
 ) -> Result<(), V3LifecycleError> {
-    #[cfg(unix)]
-    let mut interrupt_signal =
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
-            Ok(signal) => signal,
-            Err(error) => {
-                return fail_managed_runtime_with_hooks_cleanup(
-                    instance_dir,
-                    &declaration.instance_id,
-                    handle,
-                    hooks_sidecar,
-                    error.into(),
-                )
-                .await;
-            }
-        };
-    #[cfg(unix)]
-    let mut terminate_signal =
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(signal) => signal,
-            Err(error) => {
-                return fail_managed_runtime_with_hooks_cleanup(
-                    instance_dir,
-                    &declaration.instance_id,
-                    handle,
-                    hooks_sidecar,
-                    error.into(),
-                )
-                .await;
-            }
-        };
     #[cfg(not(unix))]
     let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
     #[cfg(unix)]
@@ -731,7 +719,7 @@ pub(crate) async fn run_managed_control_loop(
                 };
                 return shutdown(handle, hooks_sidecar).await;
             }
-            _ = interrupt_signal.recv() => {
+            _ = signals.interrupt.recv() => {
                 let Some(handle) = handle.take() else {
                     return fail_managed_runtime_with_hooks_cleanup(
                         instance_dir,
@@ -746,7 +734,7 @@ pub(crate) async fn run_managed_control_loop(
                 };
                 return shutdown(handle, hooks_sidecar).await;
             }
-            _ = terminate_signal.recv() => {
+            _ = signals.terminate.recv() => {
                 let Some(handle) = handle.take() else {
                     return fail_managed_runtime_with_hooks_cleanup(
                         instance_dir,

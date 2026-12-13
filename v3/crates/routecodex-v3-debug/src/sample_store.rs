@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::SystemTime;
 
@@ -90,6 +91,7 @@ pub struct V3CodexSampleStore {
     /// 与 `--snap` 运行时授权（full_codex_sampling）组合传入。
     error_samples_only: bool,
     enqueue: RwLock<V3CodexSamplePersistAdmission>,
+    submitted_write: AtomicBool,
     queued_payload_bytes: Arc<tokio::sync::Semaphore>,
     persist_failures: Mutex<V3CodexSamplePersistFailureLedger>,
 }
@@ -188,6 +190,12 @@ impl V3CodexSamplePersistHandle {
                 store: Arc::clone(&self.store),
             }
         };
+        // Both producers mark the store under the admission read lock. After
+        // cutoff an unused worker has nothing to drain, even if its task has
+        // not been scheduled. Keep the barrier after any write submission.
+        if !self.store.submitted_write.load(Ordering::Relaxed) {
+            return Ok(guard);
+        }
         self.wait_for_drain().await?;
         Ok(guard)
     }
@@ -254,6 +262,7 @@ impl V3CodexSampleStore {
             retention,
             error_samples_only,
             enqueue: RwLock::new(V3CodexSamplePersistAdmission::default()),
+            submitted_write: AtomicBool::new(false),
             queued_payload_bytes: Arc::new(tokio::sync::Semaphore::new(
                 V3_CODEX_SAMPLE_PERSIST_QUEUE_BYTE_BUDGET as usize,
             )),
@@ -287,6 +296,7 @@ impl V3CodexSampleStore {
             .filter(|a| !a.quiesced)
             .and_then(|a| a.sender.as_ref());
         if let (Some(sender), Some(permit)) = (sender, permit) {
+            self.submitted_write.store(true, Ordering::Relaxed);
             let message = V3CodexSamplePersistQueueMessage::FlightRecord {
                 root,
                 bundle,
@@ -628,6 +638,7 @@ impl V3CodexSampleStore {
                     return Ok(());
                 }
             };
+        self.submitted_write.store(true, Ordering::Relaxed);
         let message = V3CodexSamplePersistQueueMessage::Persist {
             job,
             _payload_permit: payload_permit,

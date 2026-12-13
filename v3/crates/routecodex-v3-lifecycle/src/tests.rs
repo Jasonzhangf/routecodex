@@ -2343,6 +2343,7 @@ async fn status_finds_live_instance_after_config_content_changes() {
                 &socket_path,
                 nonce,
                 listener,
+                ManagedStopSignals::register().unwrap(),
                 None,
                 supervisor,
                 false,
@@ -2456,6 +2457,7 @@ async fn status_prefers_live_drifted_instance_over_persisted_terminal_state() {
                 &socket_path,
                 nonce,
                 listener,
+                ManagedStopSignals::register().unwrap(),
                 None,
                 supervisor,
                 false,
@@ -3067,4 +3069,63 @@ fn start_foreground_prunes_aged_stopped_generations_for_same_config() {
         other_dir.exists(),
         "stopped dir for unrelated config must stay"
     );
+}
+
+#[cfg(unix)]
+const EARLY_TERM_CHILD: &str = "RCC_TEST_TERM_AFTER_AGGREGATE_START";
+
+#[cfg(unix)]
+pub(super) fn signal_after_aggregate_start() {
+    if std::env::var_os(EARLY_TERM_CHILD).is_some() {
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn term_after_aggregate_start_drains_managed_child() {
+    if std::env::var_os(EARLY_TERM_CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::term_after_aggregate_start_drains_managed_child",
+                "--nocapture",
+            ])
+            .env(EARLY_TERM_CHILD, "1")
+            .env("V3_LIFECYCLE_TEST_KEY", "controlled-secret")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (config, executable, state) = fixture_with_port(&root, port);
+    let lifecycle = V3ManagedLifecycle::with_state_root(config, state);
+    let (declaration, _) = lifecycle.declaration(&executable).unwrap();
+    let dir = lifecycle.instance_dir(&declaration.instance_id);
+    ensure_private_dir(&dir).unwrap();
+    V3ManagedLifecycle::prepare_fresh_launch(&dir, &declaration).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            lifecycle.run_managed_child(&executable),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+    let status: V3ManagedStatusRecord = read_json(&dir.join("status.json")).unwrap();
+    assert_eq!(status.state, V3ManagedRunState::Stopped);
+    assert!(!dir.join("pid.cache").exists());
+    assert!(!managed_control_socket_path(&declaration.instance_id).exists());
 }
