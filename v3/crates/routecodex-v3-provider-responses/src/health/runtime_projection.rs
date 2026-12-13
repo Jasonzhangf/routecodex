@@ -52,6 +52,14 @@ impl V3ProviderSchedulingReader for V3ProviderHealthStore {
         self.is_manual_cooldown_hold_for_interface(key_ref, interface_id, now_ms)
     }
 
+    fn scheduling_has_manual_hold_entry_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> bool {
+        self.has_manual_cooldown_hold_entry_for_interface(key_ref, interface_id)
+    }
+
     fn scheduling_projection(
         &self,
         provider_id: &str,

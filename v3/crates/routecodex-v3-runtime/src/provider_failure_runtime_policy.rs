@@ -1211,6 +1211,15 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
             .scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms)
     }
 
+    fn scheduling_has_manual_hold_entry_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> bool {
+        self.global
+            .scheduling_has_manual_hold_entry_for_interface(key_ref, interface_id)
+    }
+
     fn scheduling_projection(
         &self,
         provider_id: &str,
@@ -1405,6 +1414,15 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
     ) -> bool {
         self.store
             .scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms)
+    }
+
+    fn scheduling_has_manual_hold_entry_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> bool {
+        self.store
+            .scheduling_has_manual_hold_entry_for_interface(key_ref, interface_id)
     }
 
     fn scheduling_projection(

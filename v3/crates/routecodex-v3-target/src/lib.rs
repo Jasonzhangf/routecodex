@@ -784,6 +784,16 @@ impl V3TargetInterpreter {
                 } => {
                     projection.available = true;
                     projection.blocked_scopes.clear();
+                    let key_ref = routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                        &candidate.provider_id,
+                        &candidate.auth_alias,
+                        &candidate.model_id,
+                    );
+                    let has_manual_hold = scheduling
+                        .scheduling_has_manual_hold_entry_for_interface(
+                            key_ref,
+                            &candidate.interface_id,
+                        );
                     let occurrence_item = self.build_eligible_occurrence(
                         expanded,
                         index,
@@ -794,7 +804,7 @@ impl V3TargetInterpreter {
                         attempt_count,
                         until_ms.max(cooldown_until_ms),
                         now_ms,
-                        admitted_count > 1,
+                        admitted_count > 1 && !has_manual_hold,
                     );
                     if admitted_count == 1 {
                         eligible.push(occurrence_item);

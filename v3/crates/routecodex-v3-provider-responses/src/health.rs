@@ -2066,6 +2066,35 @@ impl V3ProviderHealthStore {
         is_manual
     }
 
+    pub fn has_manual_cooldown_hold_entry_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> bool {
+        let Ok(state) = self.state.read() else {
+            return false;
+        };
+        let key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            Some(key_ref.model_id),
+        );
+        let auth_key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            None,
+        );
+        let has_manual = [&key, &auth_key].into_iter().any(|probe_key| {
+            state
+                .provider_cooldown_probes
+                .get(probe_key)
+                .is_some_and(|probe| probe.manual_hold)
+        });
+        has_manual
+    }
+
     pub fn scheduling_projection(
         &self,
         provider_id: &str,
