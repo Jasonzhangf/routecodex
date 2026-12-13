@@ -1527,6 +1527,10 @@ features:
     level: whitebox
     cargo_package: routecodex-v3-runtime
     tests: [nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history]
+  - node: context_admission
+    level: whitebox
+    cargo_package: routecodex-v3-target
+    tests: [tests::context_admission_estimate_is_advisory_ordering]
   provider_account_rotation_blackbox:
     command: npm run test:v3-active-key-selection
     test_design: docs/design/v3-active-key-selection.md
@@ -1878,7 +1882,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract provider_health_cooldown_is_isolated_between_interfaces -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture
   - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib nodes::tests:: -- --nocapture'

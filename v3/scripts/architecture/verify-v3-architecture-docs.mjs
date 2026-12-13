@@ -155,7 +155,7 @@ for (const [label, map] of [['function', functionMap], ['verification', verifica
   for (const [id, gate] of [
     [tableId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables'],
     [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib nodes::tests:: -- --nocapture'],
-    [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture'],
+    [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture'],
   ]) {
     if (!array(feature(map, id)?.required_gates).includes(gate)) fail(`${label} ${id}: missing ${gate}`);
   }
@@ -182,6 +182,7 @@ for (const [scenario, id] of [
 const bindings = [
   [tableId, 'protocol_tables', 'whitebox', ['protocol_tables::tests::all_tables_load']],
   [routerId, 'routing_facts', 'whitebox', ['nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history']],
+  [routerId, 'context_admission', 'whitebox', ['tests::context_admission_estimate_is_advisory_ordering']],
   [cancelId, 'client_cancel_terminal_public', 'public_blackbox', [
     'client_cancel_terminal_public::client_cancel_before_business_records_one_cancel_and_session_recovers',
     'client_cancel_terminal_public::normal_completion_body_drop_does_not_add_cancel',
@@ -229,14 +230,36 @@ export function cargoReportFailure(report, tests, scoped = false) {
     count += Number(result[1]);
   }
   if (!count) return 'zero tests';
+  // Cargo lists artifacts on stdout and executions on stderr. Join by the
+  // executable actually run, regardless of the order the two streams arrived.
+  const artifacts = new Map();
+  if (scoped) {
+    for (const [, json] of report.matchAll(/^\[cargo-test-target\] (.+)$/gm)) {
+      const { manifest, target, executable } = JSON.parse(json);
+      const identity = target === null ? manifest : `${manifest}::${target}`;
+      if (artifacts.has(executable) && artifacts.get(executable) !== identity) {
+        return `ambiguous Cargo target for ${executable}`;
+      }
+      artifacts.set(executable, identity);
+    }
+  }
   const passed = new Set();
   let pending;
+  let target;
   for (const line of report.slice(0, report.lastIndexOf('test result:')).split(/\r?\n/u)) {
+    // libtest emits bare function names. Keep the Cargo target that owns each pass.
+    if (/^\s*(?:Running |Doc-tests |test result:)/u.test(line)) {
+      pending = undefined;
+      const running = /^\s*Running .*?\((.+)\)$/u.exec(line);
+      target = running && artifacts.get(path.basename(running[1]));
+      continue;
+    }
     const match = /^test (\S+) \.\.\. (.*)$/u.exec(line);
     if (match) pending = match[1];
     // Serial --nocapture inserts the test's output before its own "ok".
     if (pending && (match?.[2] === 'ok' || (!scoped && line === 'ok'))) {
-      passed.add(pending);
+      if (!scoped) passed.add(pending);
+      else if (target) passed.add(`${target}::${pending}`);
       pending = undefined;
     }
   }
@@ -261,7 +284,8 @@ if (flag === '--cargo-report' || flag === '--cargo-scope') {
       if (!args.includes('--workspace') && !args.some((arg, i) => arg === '-p' && args[i + 1] === pkg)) continue;
     } else if (key !== node) continue;
     for (const name of array(entry.tests)) {
-      tests.push(level === 'public_blackbox' ? name.split('::').slice(1).join('::') : name);
+      if (scoped) tests.push(`crates/${entry.cargo_package}/Cargo.toml::${name}`);
+      else tests.push(level === 'public_blackbox' ? name.split('::').slice(1).join('::') : name);
     }
   }
   if (!file || !fs.existsSync(file)) fail(`${node}: missing Cargo report`);

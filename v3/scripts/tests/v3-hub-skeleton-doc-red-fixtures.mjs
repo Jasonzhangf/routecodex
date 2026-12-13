@@ -20,9 +20,41 @@ const verification = 'docs/architecture/v3-verification-map.yml';
 const protocolGate = 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables';
 const protocolTest = 'protocol_tables::tests::all_tables_load';
 const passed = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out';
-const oneTarget = `test ${protocolTest} ... ok\n${passed}`;
+function targetReport(crate, target, name, suffix = '123abc') {
+  const executable = `${target ?? 'routecodex_v3_' + crate}-${suffix}`;
+  const source = target ? `tests/${target}.rs` : 'unittests src/lib.rs';
+  const record = { manifest: `crates/routecodex-v3-${crate}/Cargo.toml`, target, executable };
+  return `[cargo-test-target] ${JSON.stringify(record)}\nRunning ${source} (target/debug/deps/${executable})\ntest ${name} ... ok\n${passed}`;
+}
+const lib = (crate, name) => targetReport(crate, null, name);
+const oneTarget = lib('protocols', protocolTest);
+const targetTest = 'tests::context_admission_estimate_is_advisory_ordering';
+const targetPlan = '-p routecodex-v3-target';
+const integration = (target, name) => targetReport('server', target, name);
+const cut = 'chat_sse_provider_stream_cut_exhaustion_public';
+const otherServer = [
+  integration('client_cancel_terminal_public', 'client_cancel_before_business_records_one_cancel_and_session_recovers'),
+  integration('client_cancel_terminal_public', 'normal_completion_body_drop_does_not_add_cancel'),
+  integration('t09_four_protocol_tool_roundtrip_public', 'four_protocol_tool_roundtrip_preserves_identity_arguments_and_paired_history'),
+].join('\n');
+const completeServer = otherServer + '\n' + integration('no_response_adjudication_blackbox', cut);
+const foreignCut = targetReport('runtime', 'no_response_adjudication_blackbox', cut, '456def');
+const missingTarget = [oneTarget, completeServer,
+  lib('runtime', 'nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history'),
+  lib('target', 'tests::another')].join('\n');
 const protocols = '-p routecodex-v3-protocols';
 const scopeReports = [
+  ['selected-target', targetPlan, lib('target', targetTest), null],
+  ['target-absent', targetPlan, lib('target', 'tests::another'), targetTest],
+  ['target-ignored', targetPlan, lib('target', 'tests::another').replace('test result:', `test ${targetTest} ... ignored\ntest result:`), targetTest],
+  ['target-other-package', targetPlan, lib('runtime', targetTest), targetTest],
+  ['workspace-target-absent', '--workspace', missingTarget, targetTest],
+  ['server-actual-target', '-p routecodex-v3-server', completeServer, null],
+  ['server-also-foreign', '-p routecodex-v3-server', completeServer + '\n' + foreignCut, null],
+  ['server-only-foreign', '-p routecodex-v3-server', otherServer + '\n' + foreignCut, cut],
+  ['server-ignored-foreign-pass', '-p routecodex-v3-server', completeServer.replace(`${cut} ... ok`, `${cut} ... ignored`) + '\n' + foreignCut, cut],
+  ['server-wrong-target', '-p routecodex-v3-server', otherServer + '\n' + integration('sibling', cut), cut],
+  ['server-ignored-with-sibling', '-p routecodex-v3-server', completeServer.replace(`${cut} ... ok`, `${cut} ... ignored`) + '\n' + integration('sibling', cut), cut],
   ['selected', protocols, oneTarget, null],
   ['also-doc-tests', protocols, `${oneTarget}\ntest result: ok. 0 passed; 0 failed; 0 ignored`, null],
   ['unrelated', '-p routecodex-v3-config', `test other ... ok\n${passed}`, null],
@@ -81,7 +113,7 @@ const fixtures = [
     to: 'chat_sse_provider_stream_cut_exhaustion_public -- --exact --list',
     diagnostic: /missing.*no_response_adjudication_blackbox/ },
   { name: 'context-old-filter', file: functions,
-    from: 'routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture',
+    from: 'routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture',
     to: 'routecodex-v3-target context_admission_filters_over_limit_candidates -- --nocapture',
     diagnostic: /missing.*context_admission_estimate_is_advisory_ordering/ },
   { name: 'stream-cut-recovery-as-exhaustion', file: verification,

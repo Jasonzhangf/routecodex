@@ -87,6 +87,17 @@ function parseCargoMessage(line, executables) {
       throw new Error(`test executable escaped V3 debug deps: ${executable}`);
     }
     executables.add(executable);
+    if (process.env.ROUTECODEX_CARGO_TEST_EVIDENCE === '1') {
+      const integration = message.target.kind.includes('test');
+      if (integration || message.target.kind.includes('lib')) {
+        const record = {
+          manifest: relative(v3Root, message.manifest_path).split(sep).join('/'),
+          target: integration ? message.target.name : null,
+          executable: basename(executable),
+        };
+        process.stdout.write(`[cargo-test-target] ${JSON.stringify(record)}\n`);
+      }
+    }
   }
 }
 

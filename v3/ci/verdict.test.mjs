@@ -19,6 +19,7 @@ const defaults = {
   v3: 'false', v3_build: 'false', v3_protocol_matrix: 'false', v3_lifecycle_install: 'false',
   full_ci: 'false', v3_test_args: '--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle',
   v3_test_run_host: 'false',
+  v3_requirement_scripts: 'none',
 };
 const matrixOnly = { v3: 'true', v3_protocol_matrix: 'true', v3_test_run_host: 'true' };
 const build = { v3: 'true', v3_build: 'true' };
@@ -114,7 +115,12 @@ const failed = { case_id: first, status: 'failed', diagnostic: 'wire mismatch' }
 for (const [id, flags, results, evidence, expected, detail, attempts] of [
   ['docs', {}, docs, null, 'PASS', 'SKIPPED_OUT_OF_SCOPE'],
   ['build-no-matrix', build, {}, null, 'PASS', 'v3_build'],
-  ['host-only', { ...build, v3_test_run_host: 'true', v3_test_args: undefined }, {}, null, 'PASS', 'v3_build'],
+  ['host-only', { ...build, v3_test_run_host: 'true', v3_test_args: 'host-only' }, {}, null, 'PASS', 'v3_build'],
+  ['host-and-cargo', { ...build, v3_test_run_host: 'true' }, {}, null, 'PASS', 'v3_build'],
+  ['missing-with-host', { ...build, v3_test_run_host: 'true', v3_test_args: undefined }, {}, null, 'FAIL', 'v3_test_args'],
+  ['host-disabled', { ...build, v3_test_args: 'host-only' }, {}, null, 'FAIL', 'v3_test_args'],
+  ['missing-script-plan', { ...build, v3_requirement_scripts: undefined }, {}, null, 'FAIL', 'v3_requirement_scripts'],
+  ['planned-script', { ...build, v3_requirement_scripts: 'verify:v3-stage-protocol-shapes' }, {}, null, 'PASS', 'verify:v3-stage-protocol-shapes'],
   ['cargo-unplanned', { ...build, v3_test_args: '' }, {}, null, 'FAIL', 'v3_test_args'],
   ['fast-failure', build, { 'v3-fast-gates': 'failure' }, null, 'FAIL', 'failure'],
   ['sanity-failure', build, { 'repo-sanity': 'failure' }, null, 'FAIL', 'failure'],

@@ -1245,7 +1245,7 @@ features:
   - npm run test:v3-p5-router-target
   - npm run test:v3-active-key-selection
   - npm run verify:webui-smoke
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture
   - npm run test:v3-p5-server-blackbox
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-config --test user_config_contract --locked
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib --locked

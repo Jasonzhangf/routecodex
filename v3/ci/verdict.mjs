@@ -77,10 +77,13 @@ function readMatrix(path) {
 function summarize(needs, path) {
   const outputs = needs?.scope?.outputs ?? {};
   const invalid = flags.filter(key => !['true', 'false'].includes(outputs[key]));
-  // Actions can omit an empty output. A CLI/lifecycle-only selection runs just the host suite.
-  const hostOnly = outputs.v3_test_run_host === 'true' && outputs.full_ci === 'false';
-  if (!hostOnly && (typeof outputs.v3_test_args !== 'string' || !outputs.v3_test_args.trim())) {
+  // Both empty plans have explicit values. An omitted Actions output loses evidence.
+  if (typeof outputs.v3_test_args !== 'string' || !outputs.v3_test_args.trim() ||
+      (outputs.v3_test_args === 'host-only' && (outputs.v3_test_run_host !== 'true' || outputs.full_ci === 'true'))) {
     invalid.push('v3_test_args');
+  }
+  if (typeof outputs.v3_requirement_scripts !== 'string' || !outputs.v3_requirement_scripts.trim()) {
+    invalid.push('v3_requirement_scripts');
   }
   const selected = keys => keys.filter(key => outputs[key] === 'true');
   const jobs = {};

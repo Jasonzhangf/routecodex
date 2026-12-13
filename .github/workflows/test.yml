@@ -115,7 +115,7 @@ jobs:
         if: ${{ !cancelled() && (needs.scope.outputs.v3 == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: npm run verify:fallback-hardcode
       - name: Requirement scoped scripts
-        if: ${{ !cancelled() && needs.scope.outputs.v3_requirement_scripts != '' }}
+        if: ${{ !cancelled() && needs.scope.outputs.v3_requirement_scripts != '' && needs.scope.outputs.v3_requirement_scripts != 'none' }}
         env:
           REQUIREMENT_SCRIPTS: ${{ needs.scope.outputs.v3_requirement_scripts }}
         run: |
@@ -258,15 +258,17 @@ jobs:
           path: ${{ runner.temp }}/v3-installed-protocol-matrix
           if-no-files-found: error
       - name: Run scoped tests after install
-        if: env.RUN_INSTALL_TESTS == 'true' && needs.scope.outputs.v3_test_args != ''
+        if: env.RUN_INSTALL_TESTS == 'true' && needs.scope.outputs.v3_test_args != '' && needs.scope.outputs.v3_test_args != 'host-only'
         shell: bash
         env:
           V3_TEST_ARGS: ${{ needs.scope.outputs.v3_test_args }}
+          CARGO_TERM_COLOR: never
+          ROUTECODEX_CARGO_TEST_EVIDENCE: '1'
         run: |
           read -r -a test_args <<< "$V3_TEST_ARGS"
           # Captured libtest output keeps each test name and outcome on one line.
           report="$RUNNER_TEMP/scoped-cargo.log"
-          node v3/scripts/run-v3-cargo-test.mjs "${test_args[@]}" | tee "$report"
+          node v3/scripts/run-v3-cargo-test.mjs "${test_args[@]}" 2>&1 | tee "$report"
           node v3/scripts/architecture/verify-v3-architecture-docs.mjs --cargo-scope "$V3_TEST_ARGS" "$report"
       - name: Run host tests after install
         if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')

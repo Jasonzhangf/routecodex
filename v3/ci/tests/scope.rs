@@ -542,8 +542,8 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     cargo_workspace(&repo);
     let base = repo.commit();
     for (id, name, expected, expected_host) in [
-        ("cargo-cli", "routecodex-v3-cli", "", true),
-        ("cargo-lifecycle", "routecodex-v3-lifecycle", "", true),
+        ("cargo-cli", "routecodex-v3-cli", "host-only", true),
+        ("cargo-lifecycle", "routecodex-v3-lifecycle", "host-only", true),
         (
             "cargo-sse",
             "routecodex-v3-sse",
@@ -591,6 +591,54 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
             expected_host.to_string(),
             "{id}: host flag for {name}"
         );
+    }
+}
+
+#[test]
+fn mixed_requirement_and_cli_preserve_both_plans() {
+    let repo = Repo::new();
+    cargo_workspace(&repo);
+    let base = repo.commit();
+    for (id, requirement, expected) in [
+        ("cli-only", None, "host-only"),
+        (
+            "cli-active-key",
+            Some("routecodex-active-key-queue"),
+            "-p routecodex-v3-runtime -p routecodex-v3-server",
+        ),
+        (
+            "cli-health",
+            Some("routecodex-port-local-provider-health"),
+            "-p routecodex-v3-provider-responses",
+        ),
+        (
+            "cli-restart",
+            Some("routecodex-managed-restart-live-continuity"),
+            "-p routecodex-v3-config",
+        ),
+    ] {
+        let changes: Vec<_> = requirement
+            .into_iter()
+            .map(|key| {
+                serde_json::json!({"result": {
+                    "requirement_id": key, "version": 1, "status": "active", "text": "changed"
+                }})
+            })
+            .collect();
+        repo.write(
+            ".appsdk/requirements.json",
+            serde_json::json!({"changes": changes}).to_string(),
+        );
+        repo.write(
+            "v3/crates/routecodex-v3-cli/src/change.rs",
+            format!("// {id}\n"),
+        );
+        repo.git(&["add", ".appsdk", "v3"]);
+        let head = repo.commit();
+        let plan = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(plan["v3_test_run_host"], "true", "{id}");
+        assert_eq!(plan["v3_test_args"], expected, "{id}");
+        assert_eq!(plan["v3_requirement_scripts"], "none", "{id}");
     }
 }
 
