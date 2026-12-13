@@ -10,12 +10,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::hub_v1_fixture as fixture;
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Bind both business listeners inside the process that will serve them and
+/// hold them until the aggregate adopts them. A "pick a free port now, bind
+/// later" helper loses the reservation between the two steps, so a concurrent
+/// test process can take the address first.
+async fn manifest_with_prebound_listeners(
+    home: &std::path::Path,
+    upstream: std::net::SocketAddr,
+) -> (
+    V3Config05ManifestPublished,
+    BTreeMap<String, tokio::net::TcpListener>,
+) {
+    let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port_a = listener_a.local_addr().unwrap().port();
+    let port_b = listener_b.local_addr().unwrap().port();
+    let prebound = BTreeMap::from([("a".to_owned(), listener_a), ("b".to_owned(), listener_b)]);
+    (manifest(home, upstream, port_a, port_b), prebound)
 }
 
 fn manifest(
@@ -243,16 +254,24 @@ async fn run_exact_health_child_case(
     let mut assertion_failure = None;
     let mut cleanup_failure_errors = Vec::new();
     for populated in [false, true] {
-        let published = manifest(home, upstream_addr, free_port(), free_port());
+        let (published, prebound) = manifest_with_prebound_listeners(home, upstream_addr).await;
         let interface_id = compiled_provider_interface_id(&published);
         record_exact_health(
             directory,
             "provider_identity",
             format!("provider=test interface={interface_id} key=key model=test"),
         );
-        let handle = spawn_v3_server_aggregate(published)
-            .await
-            .expect("start the exact-health aggregate");
+        let handle = spawn_v3_server_aggregate_with_health_dependencies(
+            published,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(prebound),
+        )
+        .await
+        .expect("start the exact-health aggregate");
         let listener_addresses = handle
             .listeners
             .iter()
@@ -530,26 +549,23 @@ async fn run_exact_health_child_case(
     }
 }
 
+fn raw_json_request(addr: std::net::SocketAddr) -> String {
+    let body = json!({"model":"client-test","input":"hello"}).to_string();
+    format!(
+        "POST /v1/responses HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 async fn bounded_raw_json_request(addr: std::net::SocketAddr) -> Vec<u8> {
-    let body = serde_json::to_vec(&json!({"model":"client-test","input":"hello"})).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut socket = tokio::net::TcpStream::connect(addr)
             .await
             .expect("raw JSON client must connect");
         socket
-            .write_all(
-                format!(
-                    "POST /v1/responses HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .as_bytes(),
-            )
+            .write_all(raw_json_request(addr).as_bytes())
             .await
-            .expect("raw JSON client must write the request head");
-        socket
-            .write_all(&body)
-            .await
-            .expect("raw JSON client must write the request body");
+            .expect("raw JSON client must write the complete request");
         let mut wire = Vec::new();
         socket
             .read_to_end(&mut wire)
@@ -1294,12 +1310,11 @@ async fn partial_http_head_fails_zero_byte_wire_assertion() {
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0; 1024];
-        let bytes_read = socket.read(&mut request).await.unwrap();
-        assert!(
-            bytes_read > 0,
-            "partial-head upstream must receive request bytes"
-        );
+        // Closing with unread request bytes can reset TCP before the partial head arrives.
+        let expected = raw_json_request(address);
+        let mut request = vec![0; expected.len()];
+        socket.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, expected.as_bytes());
         socket.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
         socket.shutdown().await.unwrap();
     });
@@ -1659,10 +1674,18 @@ async fn exact_health_cleanup_failure_preserves_assertion_and_restores_environme
         shutdown_rx,
         Arc::new(AtomicUsize::new(0)),
     ));
-    let handle =
-        spawn_v3_server_aggregate(manifest(&home, upstream_address, free_port(), free_port()))
-            .await
-            .unwrap();
+    let (published, prebound) = manifest_with_prebound_listeners(&home, upstream_address).await;
+    let handle = spawn_v3_server_aggregate_with_health_dependencies(
+        published,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(prebound),
+    )
+    .await
+    .unwrap();
     let addresses = handle
         .listeners
         .iter()
