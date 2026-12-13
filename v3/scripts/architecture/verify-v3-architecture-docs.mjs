@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { ciRequest } from '../../ci/consumer.mjs';
 
 const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   ? path.resolve(process.env.ROUTECODEX_V3_SOURCE_ROOT)
@@ -167,16 +168,10 @@ const manifest = 'v3/fixtures/protocol-live-mock-matrix/manifest.json';
 const cases = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).cases;
 if (!array(runner?.required_gates).includes('npm run run:v3-protocol-live-mock-matrix')
     || scripts['run:v3-protocol-live-mock-matrix'] !== `node ${matrix}`) fail(`${runnerId}: missing installed matrix gate`);
-for (const [scenario, id] of [
+const scenarios = [
   ['provider_http_exhaustion', 'provider-error-exhaustion'],
   ['provider_stream_cut_recovery', 'provider-fault-stream-cut'],
-]) {
-  const evidence = array(runner?.behavior_evidence).find((row) => row.case === scenario);
-  if (evidence?.level !== 'installed_consumer' || evidence.matrix !== matrix || evidence.manifest !== manifest
-      || evidence.fixtures?.length !== 1 || evidence.fixtures[0] !== id || !array(cases).includes(id)) {
-    fail(`${scenario}: missing installed_consumer fixture ${id}`);
-  }
-}
+];
 
 // One required anchor per branch keeps deletion of a binding observable.
 const bindings = [
@@ -190,15 +185,23 @@ const bindings = [
   [runnerId, 'tool_roundtrip', 'public_blackbox', ['t09_four_protocol_tool_roundtrip_public::four_protocol_tool_roundtrip_preserves_identity_arguments_and_paired_history']],
   [runnerId, 'provider_stream_cut_exhaustion', 'public_blackbox', ['no_response_adjudication_blackbox::chat_sse_provider_stream_cut_exhaustion_public']],
 ];
-for (const [id, node, level, tests] of bindings) {
-  const row = feature(verificationMap, id);
-  const binding = array(row?.candidate_test_bindings).find((entry) => entry.node === node);
+const [flag, node, file] = process.argv.slice(2);
+const plan = ciRequest('bindings', {
+  verification: verificationMap.features, runner: runnerId, scenarios, anchors: bindings, flag, node,
+});
+for (const [scenario, id, evidence] of plan.scenarios) {
+  if (evidence?.level !== 'installed_consumer' || evidence.matrix !== matrix || evidence.manifest !== manifest
+      || evidence.fixtures?.length !== 1 || evidence.fixtures[0] !== id || !array(cases).includes(id)) {
+    fail(`${scenario}: missing installed_consumer fixture ${id}`);
+  }
+}
+for (const [[id, node, level, tests], binding, gates] of plan.bindings) {
   if (binding?.level !== level || !tests.every((name) => array(binding.tests).includes(name))) {
     fail(`${id}: missing ${node} ${level} binding for ${tests.join(', ')}`);
   }
   if (level === 'whitebox') {
     const module = tests[0].split('::')[0];
-    if (!array(row?.required_gates).some((gate) => typeof gate === 'string'
+    if (!array(gates).some((gate) => typeof gate === 'string'
       && gate.includes(` -p ${binding?.cargo_package} --lib ${module}`))) {
       fail(`${id}: missing Cargo package binding for ${module}`);
     }
@@ -207,7 +210,7 @@ for (const [id, node, level, tests] of bindings) {
   if (binding?.cargo_package !== 'routecodex-v3-server') fail(`${id}: wrong Server package for ${node}`);
   const [target, test] = tests[0].split('::');
   const selector = `-p routecodex-v3-server --test ${target}`;
-  const selected = array(row?.required_gates).some((gate) => {
+  const selected = array(gates).some((gate) => {
     if (typeof gate !== 'string') return false;
     const [command, options] = gate.split(' -- ');
     if (!options || !options.split(' ').every((arg) => ['--exact', '--nocapture', '--test-threads=1'].includes(arg))) return false;
@@ -269,25 +272,9 @@ export function cargoReportFailure(report, tests, scoped = false) {
 
 // The installation job supplies the same -p/--workspace plan it passed to Cargo.
 // Reconcile the mapped tests against that one run, including all selected targets.
-const [flag, node, file] = process.argv.slice(2);
 if (flag === '--cargo-report' || flag === '--cargo-scope') {
   const scoped = flag === '--cargo-scope';
-  const args = (node ?? '').split(/\s+/);
-  const tests = [];
-  if (!scoped && !bindings.some((entry) => entry[1] === node)) fail(`unknown Cargo binding ${node}`);
-  if (scoped && !args.includes('--workspace') && !args.includes('-p')) fail('missing Cargo package selection');
-  for (const [id, key, level] of bindings) {
-    const entry = array(feature(verificationMap, id)?.candidate_test_bindings).find((row) => row.node === key);
-    if (!entry) continue;
-    if (scoped) {
-      const pkg = entry.cargo_package;
-      if (!args.includes('--workspace') && !args.some((arg, i) => arg === '-p' && args[i + 1] === pkg)) continue;
-    } else if (key !== node) continue;
-    for (const name of array(entry.tests)) {
-      if (scoped) tests.push(`crates/${entry.cargo_package}/Cargo.toml::${name}`);
-      else tests.push(level === 'public_blackbox' ? name.split('::').slice(1).join('::') : name);
-    }
-  }
+  const { tests } = plan;
   if (!file || !fs.existsSync(file)) fail(`${node}: missing Cargo report`);
   else {
     const reason = cargoReportFailure(fs.readFileSync(file, 'utf8'), tests, scoped);

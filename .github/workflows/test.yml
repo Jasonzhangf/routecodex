@@ -82,7 +82,7 @@ jobs:
       - name: Repo sanity (no root junk)
         run: npm run verify:repo-sanity
       - name: CI scheduling and verdict regressions
-        run: node --test v3/ci/verdict.test.mjs
+        run: node --test v3/ci/consumer.test.mjs v3/ci/verdict.test.mjs
 
   v3-fast-gates:
     needs: scope

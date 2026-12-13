@@ -28,6 +28,10 @@
 
 接入前追溯权威实现、构建来源和实际绑定。Rust 和 Node 都要使用该实现的正式入口。共享项目内 crate、共用表名或测试全绿均不足以证明接管。缺少绑定时，记录受影响入口、引擎维护方和恢复条件，禁止在项目内补写匹配器或备用实现。
 
+本仓维护 [AppSDK Table Engine v1](../../v3/crates/routecodex-v3-fsm/README.md)。CI 的唯一依赖入口是 [v3/ci/Cargo.toml](../../v3/ci/Cargo.toml) 的 `table_engine`，它是 `appsdk-table-engine` 的依赖别名。Rust 直接调用该依赖。Node 测试将完整用例标识和可选目标交给同一 Rust 消费者，保留夹具和独立断言。Server 测试沿用 Config 对同一核心的重导出。不得按环境自动切换实现。
+
+验证外部引用时，只将 CI 依赖的 `path` 换成同一实现的 `git` 与固定 `rev`，保留依赖别名，按 Cargo 正常流程刷新 `v3/ci/Cargo.lock`。在两种来源下分别运行 `sh v3/ci/cargo.sh test --locked`、`node --test v3/ci/consumer.test.mjs v3/ci/verdict.test.mjs` 和 `npm run test:v3-hub-skeleton-doc-red-fixtures`。核对相同输入的执行顺序、重复键拒绝、缺失证据与禁止副作用。仓库内开发保留相对路径。
+
 规则表声明条件、动作和预期。引擎决定适用行、执行计划和拒绝结果。测试框架只执行计划，负责真实调用、独立断言、报告与清理。禁止直接遍历原表驱动执行、调用前预选或返回后重新裁决。验收时固定事实，只改一条规则，核对真实入口的执行动作随之变化。再验证引擎拒绝时没有业务副作用，无关场景保持不变。
 
 | 受影响的行为 | 白盒行 | 黑盒行 |

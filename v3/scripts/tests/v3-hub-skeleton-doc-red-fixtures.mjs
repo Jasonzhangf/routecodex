@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { caseRows } from '../../ci/consumer.mjs';
 import { cargoReportFailure } from '../architecture/verify-v3-architecture-docs.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -78,6 +79,14 @@ const reports = [
   ['failed-run', `test ${protocolTest} ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored`, 'failed'],
 ];
 const fixtures = [
+  { name: 'conflicting-recovery-evidence', file: verification,
+    from: '  - case: provider_stream_cut_recovery\n',
+    to: '  - case: provider_stream_cut_recovery\n  - case: provider_stream_cut_recovery\n',
+    diagnostic: /behavior_evidence.*TABLE_RULE_AMBIGUOUS/ },
+  { name: 'conflicting-cargo-binding', file: verification,
+    from: '  - node: provider_stream_cut_exhaustion\n',
+    to: '  - node: provider_stream_cut_exhaustion\n  - node: provider_stream_cut_exhaustion\n',
+    diagnostic: /candidate_test_bindings.*TABLE_RULE_AMBIGUOUS/ },
   { name: 'stale-compiled-package', file: verification, from: 'cargo_package: routecodex-v3-protocols',
     to: 'cargo_package: routecodex-v3-runtime', diagnostic: /missing Cargo package binding for protocol_tables/ },
   ...[functions, verification].flatMap((file) => [
@@ -156,7 +165,7 @@ try {
   }
   const baseline = run();
   if (baseline.status !== 0) throw new Error(`baseline failed: ${baseline.stdout}\n${baseline.stderr}`);
-  for (const fixture of fixtures) {
+  for (const fixture of caseRows(fixtures, row => row.name)) {
     const source = originals.get(fixture.file);
     if (!source.includes(fixture.from)) throw new Error(`${fixture.name}: mutation input missing`);
     writeFileSync(join(root, fixture.file), source.replace(fixture.from, fixture.to));
@@ -167,7 +176,7 @@ try {
     }
     writeFileSync(join(root, fixture.file), source);
   }
-  for (const [id, plan, report, expected] of scopeReports) {
+  for (const [id, plan, report, expected] of caseRows(scopeReports, row => row[0])) {
     const file = join(root, 'scope-' + id + '.log');
     writeFileSync(file, report);
     const result = run('--cargo-scope', plan, file);
@@ -175,7 +184,7 @@ try {
       failures.push(`scope-${id}: expected ${expected ?? 'pass'}, got ${result.status} ${result.stderr}`);
     }
   }
-  for (const [id, report, expected] of reports) {
+  for (const [id, report, expected] of caseRows(reports, row => row[0])) {
     if (report !== null) {
       const actual = cargoReportFailure(report, [protocolTest]);
       if (expected === null ? actual !== null : !actual?.includes(expected)) {
