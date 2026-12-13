@@ -195,7 +195,15 @@ for (const [id, node, level, tests] of bindings) {
   if (binding?.level !== level || !tests.every((name) => array(binding.tests).includes(name))) {
     fail(`${id}: missing ${node} ${level} binding for ${tests.join(', ')}`);
   }
-  if (level !== 'public_blackbox') continue;
+  if (level === 'whitebox') {
+    const module = tests[0].split('::')[0];
+    if (!array(row?.required_gates).some((gate) => typeof gate === 'string'
+      && gate.includes(` -p ${binding?.cargo_package} --lib ${module}`))) {
+      fail(`${id}: missing Cargo package binding for ${module}`);
+    }
+    continue;
+  }
+  if (binding?.cargo_package !== 'routecodex-v3-server') fail(`${id}: wrong Server package for ${node}`);
   const [target, test] = tests[0].split('::');
   const selector = `-p routecodex-v3-server --test ${target}`;
   const selected = array(row?.required_gates).some((gate) => {
@@ -210,21 +218,24 @@ for (const [id, node, level, tests] of bindings) {
   }
 }
 
-export function cargoReportFailure(report, tests) {
+export function cargoReportFailure(report, tests, scoped = false) {
   const summaries = report.match(/^test result: .+$/gm) ?? [];
-  if (summaries.length !== 1) return 'missing libtest result or multiple targets';
-  const result = /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored\b/.exec(summaries[0]);
-  if (!result) return 'failed or invalid libtest result';
-  if (Number(result[2])) return 'ignored tests';
-  if (!Number(result[1])) return 'zero tests';
+  if (!summaries.length || (!scoped && summaries.length !== 1)) return 'missing libtest result or multiple targets';
+  let count = 0;
+  for (const summary of summaries) {
+    const result = /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored\b/.exec(summary);
+    if (!result) return 'failed or invalid libtest result';
+    if (!scoped && Number(result[2])) return 'ignored tests';
+    count += Number(result[1]);
+  }
+  if (!count) return 'zero tests';
   const passed = new Set();
   let pending;
-  for (const line of report.split(/\r?\n/u)) {
-    if (line.startsWith('test result:')) break;
+  for (const line of report.slice(0, report.lastIndexOf('test result:')).split(/\r?\n/u)) {
     const match = /^test (\S+) \.\.\. (.*)$/u.exec(line);
     if (match) pending = match[1];
     // Serial --nocapture inserts the test's output before its own "ok".
-    if (pending && (match?.[2] === 'ok' || line === 'ok')) {
+    if (pending && (match?.[2] === 'ok' || (!scoped && line === 'ok'))) {
       passed.add(pending);
       pending = undefined;
     }
@@ -233,19 +244,31 @@ export function cargoReportFailure(report, tests) {
   return null;
 }
 
-// The default check is static. A supplied single-target libtest report must
-// contain the actual passes, including when Cargo itself exited successfully.
+// The installation job supplies the same -p/--workspace plan it passed to Cargo.
+// Reconcile the mapped tests against that one run, including all selected targets.
 const [flag, node, file] = process.argv.slice(2);
-if (flag === '--cargo-report') {
-  const binding = bindings.find((entry) => entry[1] === node);
-  if (!binding) fail(`unknown Cargo binding ${node}`);
-  else if (!file || !fs.existsSync(file)) fail(`${node}: missing Cargo report`);
+if (flag === '--cargo-report' || flag === '--cargo-scope') {
+  const scoped = flag === '--cargo-scope';
+  const args = (node ?? '').split(/\s+/);
+  const tests = [];
+  if (!scoped && !bindings.some((entry) => entry[1] === node)) fail(`unknown Cargo binding ${node}`);
+  if (scoped && !args.includes('--workspace') && !args.includes('-p')) fail('missing Cargo package selection');
+  for (const [id, key, level] of bindings) {
+    const entry = array(feature(verificationMap, id)?.candidate_test_bindings).find((row) => row.node === key);
+    if (!entry) continue;
+    if (scoped) {
+      const pkg = entry.cargo_package;
+      if (!args.includes('--workspace') && !args.some((arg, i) => arg === '-p' && args[i + 1] === pkg)) continue;
+    } else if (key !== node) continue;
+    for (const name of array(entry.tests)) {
+      tests.push(level === 'public_blackbox' ? name.split('::').slice(1).join('::') : name);
+    }
+  }
+  if (!file || !fs.existsSync(file)) fail(`${node}: missing Cargo report`);
   else {
-    const [id, , level] = binding;
-    const names = feature(verificationMap, id)?.candidate_test_bindings?.find((entry) => entry.node === node)?.tests;
-    const tests = array(names).map((name) => level === 'public_blackbox' ? name.split('::').slice(1).join('::') : name);
-    const reason = cargoReportFailure(fs.readFileSync(file, 'utf8'), tests);
+    const reason = cargoReportFailure(fs.readFileSync(file, 'utf8'), tests, scoped);
     if (reason) fail(`${node}: ${reason}`);
+    else console.log(`[cargo-evidence] ${node}: ${tests.join(', ')}`);
   }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

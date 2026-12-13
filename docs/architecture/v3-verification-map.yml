@@ -1525,6 +1525,7 @@ features:
   candidate_test_bindings:
   - node: routing_facts
     level: whitebox
+    cargo_package: routecodex-v3-runtime
     tests: [nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history]
   provider_account_rotation_blackbox:
     command: npm run test:v3-active-key-selection
@@ -3451,6 +3452,7 @@ features:
   candidate_test_bindings:
   - node: client_cancel_terminal_public
     level: public_blackbox
+    cargo_package: routecodex-v3-server
     tests:
     - client_cancel_terminal_public::client_cancel_before_business_records_one_cancel_and_session_recovers
     - client_cancel_terminal_public::normal_completion_body_drop_does_not_add_cancel
@@ -3733,6 +3735,7 @@ features:
   candidate_test_bindings:
   - node: protocol_tables
     level: whitebox
+    cargo_package: routecodex-v3-protocols
     tests: [protocol_tables::tests::all_tables_load]
   required_gates:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables
@@ -4758,10 +4761,12 @@ features:
   candidate_test_bindings:
   - node: provider_stream_cut_exhaustion
     level: public_blackbox
+    cargo_package: routecodex-v3-server
     tests: [no_response_adjudication_blackbox::chat_sse_provider_stream_cut_exhaustion_public]
     expects: all streams break or the last stream breaks after an earlier HTTP error, ending the client transport detectably without projecting an earlier error or a normal completion
   - node: tool_roundtrip
     level: public_blackbox
+    cargo_package: routecodex-v3-server
     tests: [t09_four_protocol_tool_roundtrip_public::four_protocol_tool_roundtrip_preserves_identity_arguments_and_paired_history]
   - node: capture_client_json
     tests:

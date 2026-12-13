@@ -20,6 +20,17 @@ const verification = 'docs/architecture/v3-verification-map.yml';
 const protocolGate = 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables';
 const protocolTest = 'protocol_tables::tests::all_tables_load';
 const passed = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out';
+const oneTarget = `test ${protocolTest} ... ok\n${passed}`;
+const protocols = '-p routecodex-v3-protocols';
+const scopeReports = [
+  ['selected', protocols, oneTarget, null],
+  ['also-doc-tests', protocols, `${oneTarget}\ntest result: ok. 0 passed; 0 failed; 0 ignored`, null],
+  ['unrelated', '-p routecodex-v3-config', `test other ... ok\n${passed}`, null],
+  ['missing-in-selected', protocols, `test other ... ok\n${passed}`, 'missing pass'],
+  ['missing-in-workspace', '--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle', oneTarget, 'missing pass'],
+  ['ignored-in-selected', protocols, `test ${protocolTest} ... ignored\ntest other ... ok\ntest result: ok. 1 passed; 0 failed; 1 ignored`, 'missing pass'],
+  ['failed-sibling', protocols, `${oneTarget}\ntest result: FAILED. 0 passed; 1 failed; 0 ignored`, 'failed'],
+];
 const reports = [
   ['executed', `test ${protocolTest} ... ok\n${passed}`, null],
   ['serial-nocapture', `test ${protocolTest} ... fixture output\ncleanup done\nok\n\n${passed}`, null],
@@ -35,6 +46,8 @@ const reports = [
   ['failed-run', `test ${protocolTest} ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored`, 'failed'],
 ];
 const fixtures = [
+  { name: 'stale-compiled-package', file: verification, from: 'cargo_package: routecodex-v3-protocols',
+    to: 'cargo_package: routecodex-v3-runtime', diagnostic: /missing Cargo package binding for protocol_tables/ },
   ...[functions, verification].flatMap((file) => [
     {
       name: `${file} rejects a YAML object as a gate`, file,
@@ -121,6 +134,14 @@ try {
       failures.push(`${fixture.name}: wrong exit/diagnostic (${result.status}): ${output.slice(-800)}`);
     }
     writeFileSync(join(root, fixture.file), source);
+  }
+  for (const [id, plan, report, expected] of scopeReports) {
+    const file = join(root, 'scope-' + id + '.log');
+    writeFileSync(file, report);
+    const result = run('--cargo-scope', plan, file);
+    if (result.status !== (expected ? 1 : 0) || !result.stderr.includes(expected ?? '')) {
+      failures.push(`scope-${id}: expected ${expected ?? 'pass'}, got ${result.status} ${result.stderr}`);
+    }
   }
   for (const [id, report, expected] of reports) {
     if (report !== null) {
