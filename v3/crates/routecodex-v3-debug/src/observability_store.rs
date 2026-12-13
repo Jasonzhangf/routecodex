@@ -206,10 +206,12 @@ pub struct V3ProviderUsagePersistenceLimits {
 
 impl Default for V3ProviderUsagePersistenceLimits {
     fn default() -> Self {
+        let latest_encoded_fact_bytes = 640 * 1024 * 1024;
         Self {
-            latest_encoded_fact_bytes: 32 * 1024 * 1024,
-            max_facts: 100_000,
-            physical_fact_log_bytes: 64 * 1024 * 1024,
+            latest_encoded_fact_bytes,
+            // The smallest encoded fact and its newline occupy 111 bytes.
+            max_facts: 6_100_000,
+            physical_fact_log_bytes: 2 * latest_encoded_fact_bytes,
             complete_fact_bytes: 64 * 1024,
             companion_state_bytes: 64 * 1024,
         }
