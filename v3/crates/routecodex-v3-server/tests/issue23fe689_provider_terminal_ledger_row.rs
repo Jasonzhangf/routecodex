@@ -1015,7 +1015,7 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
             );
             assert_eq!(
                 b_attempt["meta"]["observed_error"]["external_error_code"],
-                "provider_response_body_error",
+                "PROVIDER_RESPONSE_BODY",
                 "candidate B's typed cause must be its body decode failure, not candidate A's 429: {rows:#?}"
             );
             assert_eq!(

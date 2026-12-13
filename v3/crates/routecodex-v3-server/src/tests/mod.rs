@@ -5888,6 +5888,7 @@ fn error_projection_appends_human_console_failure_line() {
             health_action: None,
             diagnostic_source: None,
             terminal_disposition: None,
+            terminal_attempt_provider_status: None,
             upstream_request_id: None,
         },
     );
@@ -5983,6 +5984,7 @@ fn relay_terminal_projection_uses_typed_http200_body_failure_source() {
             error_class: None,
             health_action: None,
             terminal_disposition: None,
+            terminal_attempt_provider_status: None,
             upstream_request_id: None,
         },
     );
@@ -6017,6 +6019,253 @@ fn relay_terminal_projection_uses_typed_http200_body_failure_source() {
     );
     assert_eq!(observed.chain.len(), 6);
     let _ = std::fs::remove_file(&log_file);
+}
+
+fn project_relay_terminal_for_witness_test(
+    request_id: &str,
+    client_status: u16,
+    provider_status: Option<u16>,
+    terminal_disposition: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
+    source_code: &str,
+    previous_attempt: bool,
+) -> V3ObsRequestMeta {
+    let log_file = test_v3_console_log_file(request_id);
+    let state = test_v3_listener_state(&log_file, 5557);
+    let trace = state
+        .debug
+        .start_trace("server", request_id, request_id)
+        .unwrap();
+    let key = build_v3_obs_request_key(state.server.port, request_id);
+    if previous_attempt {
+        record_v3_observability_event(
+            &state.webui_observability,
+            V3ObsEventType::ProviderAttemptFailed,
+            &key,
+            V3ObsScope {
+                port: state.server.port,
+                workdir: None,
+                session: None,
+            },
+            V3ObsRequestMeta {
+                request_id: request_id.to_string(),
+                endpoint: "/v1/responses".to_string(),
+                provider_id: Some("provider-a".to_string()),
+                provider_status: Some(200),
+                error_category: Some("provider_response_body_error".to_string()),
+                error_detail: Some("provider A earlier decode failed".to_string()),
+                ..Default::default()
+            },
+            &V3RuntimeObservability::default(),
+        )
+        .unwrap();
+    }
+    let source = routecodex_v3_error::build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderResp14Raw",
+        source_code,
+        "provider B JSON decode failed",
+        routecodex_v3_error::V3ExternalErrorLink {
+            kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+            status: None,
+            code: Some("PROVIDER_RESPONSE_BODY".to_string()),
+            provider_id: Some("provider-b".to_string()),
+            upstream_request_id: None,
+            message: None,
+        },
+    );
+    let output = V3ResponsesRelayRuntimeOutput {
+        status: client_status,
+        terminal_disposition,
+        client_body: V3ResponsesRelayClientBody::Json(json!({
+            "error": {"code": "network_error", "message": "network error"}
+        })),
+        node_trace: vec!["V3ProviderRespInbound01Raw"],
+        error_chain: Some(routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS.to_vec()),
+        observability: Some(V3RuntimeObservability {
+            execution_mode: "relay".to_string(),
+            provider_id: Some("provider-b".to_string()),
+            provider_status,
+            ..Default::default()
+        }),
+        diagnostic_source: Some(source),
+        diagnostic_cause: None,
+        stream_observation: None,
+        finalized_response: None,
+        provider_snapshots: None,
+        protocol_direct_handoff: None,
+        request_execution_control: None,
+    };
+    assert!(
+        crate::live_snapshot::project_v3_responses_relay_error_chain(
+            &state,
+            &trace,
+            "responses",
+            "/v1/responses",
+            request_id,
+            None,
+            None,
+            &output,
+        )
+        .is_none()
+    );
+    let row = state
+        .webui_observability
+        .rows()
+        .unwrap()
+        .remove(&key)
+        .unwrap();
+    assert_eq!(row.result.as_deref(), Some("error"));
+    if log_file.exists() {
+        fs::remove_file(log_file).unwrap();
+    }
+    row.meta
+}
+
+#[test]
+fn relay_terminal_projection_uses_same_attempt_2xx_witness() {
+    use routecodex_v3_error::{V3ExternalHttpWitness, V3ProviderTerminalDisposition::ExternalHttp};
+
+    for status in [200, 201] {
+        let meta = project_relay_terminal_for_witness_test(
+            &format!("relay-same-attempt-{status}"),
+            502,
+            Some(status),
+            Some(ExternalHttp(V3ExternalHttpWitness::new(
+                status,
+                vec![],
+                vec![],
+            ))),
+            "provider_response_body_error",
+            false,
+        );
+        assert_eq!(
+            meta.error_category.as_deref().unwrap(),
+            "provider_response_body_error"
+        );
+        assert_eq!(
+            meta.error_detail.as_deref(),
+            Some("provider B JSON decode failed")
+        );
+        assert_eq!(meta.provider_status, Some(status));
+        let observed = meta.observed_error.unwrap();
+        assert_eq!(
+            observed.external_error_code.as_deref(),
+            Some("PROVIDER_RESPONSE_BODY")
+        );
+        assert_eq!(observed.external_error_status, None);
+        assert_eq!(observed.source, "error06_projection_not_exposed");
+        assert!(observed
+            .chain
+            .iter()
+            .map(|node| node.node.as_str())
+            .eq(routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS));
+        assert_eq!(observed.chain[5].code.as_deref(), Some("502"));
+    }
+}
+
+#[test]
+fn relay_terminal_projection_rejects_unbound_body_witness() {
+    use routecodex_v3_error::{V3ExternalHttpWitness, V3ProviderTerminalDisposition::*};
+
+    let witness = |status| V3ExternalHttpWitness::new(status, vec![], vec![]);
+    let body = "provider_response_body_error";
+    for (id, client, current, disposition, cause, previous, displayed) in [
+        (
+            "no-response",
+            200,
+            None,
+            Some(NoResponse),
+            body,
+            false,
+            None,
+        ),
+        (
+            "stale-observation",
+            502,
+            Some(200),
+            Some(NoResponse),
+            body,
+            false,
+            None,
+        ),
+        // Without typed terminal facts the existing lane displays the client status.
+        (
+            "no-disposition",
+            502,
+            Some(200),
+            None,
+            body,
+            false,
+            Some(502),
+        ),
+        (
+            "prior-attempt",
+            502,
+            None,
+            Some(ExternalHttp(witness(200))),
+            body,
+            true,
+            Some(200),
+        ),
+        (
+            "mismatched",
+            502,
+            Some(201),
+            Some(ExternalHttp(witness(200))),
+            body,
+            false,
+            Some(200),
+        ),
+        (
+            "other-cause",
+            502,
+            Some(200),
+            Some(ExternalHttp(witness(200))),
+            "provider_malformed_sse",
+            false,
+            Some(200),
+        ),
+    ] {
+        let meta = project_relay_terminal_for_witness_test(
+            id,
+            client,
+            current,
+            disposition,
+            cause,
+            previous,
+        );
+        assert_eq!(
+            meta.error_category.as_deref(),
+            Some("network_error"),
+            "{id}"
+        );
+        assert_eq!(meta.error_detail.as_deref(), Some("network error"), "{id}");
+        assert_eq!(meta.provider_status, displayed, "{id}");
+    }
+    for (id, disposition, category) in [
+        ("private-429", ExternalHttp(witness(429)), "http_429"),
+        (
+            "project-429",
+            ProjectExternalHttp(witness(429)),
+            "provider_http_429",
+        ),
+    ] {
+        let meta = project_relay_terminal_for_witness_test(
+            id,
+            502,
+            Some(429),
+            Some(disposition),
+            body,
+            false,
+        );
+        assert_eq!(meta.error_category.as_deref(), Some(category), "{id}");
+        assert_eq!(
+            meta.error_detail.as_deref(),
+            Some("HTTP status 429"),
+            "{id}"
+        );
+        assert_eq!(meta.provider_status, Some(429), "{id}");
+    }
 }
 
 /// `raw_artifact_ref` is a real reference, not a convention: the store assigns

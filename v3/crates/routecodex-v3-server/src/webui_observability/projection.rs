@@ -83,13 +83,33 @@ pub(crate) fn record_v3_webui_error_projection(
         } else {
             Some(status)
         };
+    // A typed body-decode failure is a 2xx body failure only when this same
+    // attempt really returned that 2xx status. The typed external link may carry
+    // it; when it does not, the current attempt's own observation must confirm
+    // the terminal witness status. A witness alone proves no attempt ownership.
     let typed_http200_body_failure = typed.diagnostic_source.filter(|source| {
-        source.code == "provider_response_body_error"
-            && source
-                .external_error
-                .as_ref()
-                .and_then(|external| external.status)
-                .is_some_and(|status| (200..300).contains(&status))
+        if source.code != "provider_response_body_error" {
+            return false;
+        }
+        let linked_status = source
+            .external_error
+            .as_ref()
+            .and_then(|external| external.status);
+        match (typed.terminal_disposition, linked_status) {
+            (None, Some(status)) => (200..300).contains(&status),
+            (
+                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
+                Some(status),
+            ) => status == witness.status() && (200..300).contains(&status),
+            (
+                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
+                None,
+            ) => {
+                typed.terminal_attempt_provider_status == Some(witness.status())
+                    && (200..300).contains(&witness.status())
+            }
+            _ => false,
+        }
     });
     let (error_category, error_detail) = match typed_http200_body_failure {
         // The projected client body is an internal response-processing error in

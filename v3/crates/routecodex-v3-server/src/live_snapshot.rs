@@ -1296,6 +1296,10 @@ pub(crate) fn project_v3_responses_relay_error_chain(
             health_action: None,
             diagnostic_source,
             terminal_disposition,
+            terminal_attempt_provider_status: output
+                .observability
+                .as_ref()
+                .and_then(|observability| observability.provider_status),
             upstream_request_id: None,
         },
     )
