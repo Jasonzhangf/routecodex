@@ -259,7 +259,7 @@ jobs:
           node v3/scripts/run-v3-cargo-test.mjs "${test_args[@]}" | tee "$report"
           node v3/scripts/architecture/verify-v3-architecture-docs.mjs --cargo-scope "$V3_TEST_ARGS" "$report"
       - name: Run host tests after install
-        if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
+        if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
         run: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli -p routecodex-v3-lifecycle -- --test-threads=1 --nocapture
       - name: V3 cargo test stack environment regression
         if: needs.scope.outputs.v3_build == 'true'

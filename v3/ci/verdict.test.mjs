@@ -52,6 +52,25 @@ for (const [id, flags, fast, install, matrix] of [
   });
 }
 
+for (const [id, flags, host] of [
+  ['host-lifecycle-requirement', { ...build, v3_lifecycle_install: 'true' }, true],
+  ['host-scoped', { ...build, v3_test_run_host: 'true' }, true],
+  ['host-fast-only', build, false],
+  ['host-matrix-only', matrixOnly, false],
+  ['host-full', { full_ci: 'true' }, true],
+]) {
+  test(id, () => {
+    const outputs = { ...defaults, ...flags };
+    const installed = selected(jobs.test.env.RUN_INSTALL_TESTS.slice(4, -3), outputs);
+    for (const name of ['Cache native previous-release migration fixture', 'Run host tests after install']) {
+      const step = jobs.test.steps.find(step => step.name === name);
+      const clause = /^env\.RUN_INSTALL_TESTS == 'true' && \((.+)\)$/.exec(step.if);
+      assert.ok(clause, step.if);
+      assert.equal(installed && selected(clause[1], outputs), host, name);
+    }
+  });
+}
+
 for (const [id, dependencies] of [
   ['verdict-always', ['scope', 'repo-sanity', 'v3-fast-gates', 'test']],
 ]) {
