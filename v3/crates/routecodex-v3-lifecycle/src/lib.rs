@@ -1420,7 +1420,6 @@ impl V3ManagedLifecycle {
             }
             // The aggregate can serve requests before readiness publication finishes.
             // Keep the same receivers alive until the control loop consumes pending stops.
-            #[cfg(unix)]
             let signals = ManagedStopSignals::register()?;
             aggregate = Some(
                 spawn_v3_server_aggregate_for_managed_startup(

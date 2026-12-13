@@ -659,7 +659,7 @@ pub(crate) async fn run_managed_control_loop(
     socket_path: &Path,
     start_nonce: String,
     listener: UnixListener,
-    #[cfg(unix)] mut signals: ManagedStopSignals,
+    mut signals: ManagedStopSignals,
     handle: Option<V3ServerAggregateHandle>,
     hooks_sidecar: V3HooksSidecarSupervisor,
     force_console: bool,
