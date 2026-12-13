@@ -457,10 +457,7 @@ pub fn run_resp_inbound_stage3_compat(
 
     if is_lmstudio_profile(profile_id) {
         return Ok(CompatResult {
-            payload: apply_lmstudio_response_compat(
-                input.payload,
-                input.adapter_context.request_id.as_ref(),
-            ),
+            payload: apply_lmstudio_response_compat(input.payload),
             applied_profile: Some(profile_id.to_string()),
             native_applied: true,
         });
@@ -1100,82 +1097,6 @@ fn apply_lmstudio_response_defaults(root: &mut Map<String, Value>) {
     ensure_default_field(root, "model", Value::String("unknown".to_string()));
 }
 
-fn find_balanced_json_end(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if start >= bytes.len() || bytes[start] != b'{' {
-        return None;
-    }
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut escape = false;
-    for (offset, ch) in text[start..].char_indices() {
-        if in_string {
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(start + offset + ch.len_utf8());
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn recover_qwen_style_tool_tokens_from_text(text: &str) -> Vec<Value> {
-    if !text.contains("<|tool_calls_section_begin|>") {
-        return Vec::new();
-    }
-    let Ok(call_re) = Regex::new(
-        r"(?is)<\|tool_call_begin\|>\s*(?:functions\.)?([A-Za-z_][A-Za-z0-9_.-]*)(?::\d+)?\s*<\|tool_call_argument_begin\|>",
-    ) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for caps in call_re.captures_iter(text) {
-        let Some(full) = caps.get(0) else {
-            continue;
-        };
-        let Some(name) = caps
-            .get(1)
-            .map(|value| value.as_str().trim())
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
-        let mut args_start = full.end();
-        while args_start < text.len() && text.as_bytes()[args_start].is_ascii_whitespace() {
-            args_start += 1;
-        }
-        let Some(args_end) = find_balanced_json_end(text, args_start) else {
-            continue;
-        };
-        let args = text[args_start..args_end].trim();
-        let args_value = serde_json::from_str::<Value>(args).unwrap_or_else(|_| json!({}));
-        out.push(json!({
-            "id": format!("call_{}", out.len() + 1),
-            "type": "function",
-            "function": {
-                "name": name,
-                "arguments": serde_json::to_string(&args_value).unwrap_or_else(|_| "{}".to_string())
-            }
-        }));
-    }
-    out
-}
-
 fn normalize_lmstudio_tool_call_ids(root: &mut Map<String, Value>) {
     let Some(choices) = root.get_mut("choices").and_then(Value::as_array_mut) else {
         return;
@@ -1202,149 +1123,16 @@ fn normalize_lmstudio_tool_call_ids(root: &mut Map<String, Value>) {
     }
 }
 
-fn harvest_lmstudio_chat_tool_calls(root: &mut Map<String, Value>) {
-    let Some(choices) = root.get_mut("choices").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for choice in choices {
-        let Some(choice_obj) = choice.as_object_mut() else {
-            continue;
-        };
-        let text = choice_obj
-            .get("message")
-            .and_then(Value::as_object)
-            .and_then(|message| read_trimmed_string(message.get("content")))
-            .unwrap_or_default();
-        if text.is_empty() {
-            continue;
-        }
-        let mut calls = recover_qwen_style_tool_tokens_from_text(&text);
-        if calls.is_empty() {
-            calls = parse_text_tool_calls(&text)
-                .into_iter()
-                .enumerate()
-                .map(|(idx, call)| chat_tool_call_from_parsed(call, idx + 1))
-                .collect();
-        }
-        if calls.is_empty() {
-            continue;
-        }
-        if let Some(message) = choice_obj.get_mut("message").and_then(Value::as_object_mut) {
-            message.insert("tool_calls".to_string(), Value::Array(calls));
-            message.insert("content".to_string(), Value::Null);
-        }
-        choice_obj.insert(
-            "finish_reason".to_string(),
-            Value::String("tool_calls".to_string()),
-        );
-    }
-}
-
-fn apply_lmstudio_response_compat(payload: Value, request_id: Option<&String>) -> Value {
-    let request_id_value = request_id
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "req_lmstudio_compat".to_string());
+fn apply_lmstudio_response_compat(payload: Value) -> Value {
     let mut payload = payload;
     let Some(root) = payload.as_object_mut() else {
         return payload;
     };
-    if root.get("output").and_then(Value::as_array).is_some() {
-        harvest_responses_output_tool_calls(root, &request_id_value);
-    } else {
-        harvest_lmstudio_chat_tool_calls(root);
+    if root.get("choices").and_then(Value::as_array).is_some() {
         normalize_lmstudio_tool_call_ids(root);
+        apply_lmstudio_response_defaults(root);
     }
-    apply_lmstudio_response_defaults(root);
     payload
-}
-
-fn convert_tool_call_to_responses_function_call(
-    call: &Value,
-    fallback_index: usize,
-) -> Option<Value> {
-    let call_obj = call.as_object()?;
-    let fn_obj = call_obj.get("function").and_then(Value::as_object)?;
-    let name = fn_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-    let call_id = call_obj
-        .get("call_id")
-        .or_else(|| call_obj.get("id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("call_{}", fallback_index));
-    let arguments = match fn_obj.get("arguments") {
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => serde_json::to_string(other).unwrap_or_else(|_| "{}".to_string()),
-        None => "{}".to_string(),
-    };
-    Some(json!({
-        "type": "function_call",
-        "id": normalize_function_call_id(Some(call_id.as_str()), "fc_auto"),
-        "call_id": call_id,
-        "name": name,
-        "arguments": arguments
-    }))
-}
-
-fn harvest_responses_output_tool_calls(root: &mut Map<String, Value>, _request_id: &str) {
-    let Some(entries) = root.get("output").and_then(Value::as_array) else {
-        return;
-    };
-    if entries.is_empty() {
-        return;
-    }
-    let mut changed = false;
-    let mut call_counter = 0usize;
-    let mut next_output = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let Some(entry_obj) = entry.as_object() else {
-            next_output.push(entry.clone());
-            continue;
-        };
-        let item_type = entry_obj
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        let role = entry_obj
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("assistant")
-            .trim()
-            .to_ascii_lowercase();
-        if item_type != "message" || role != "assistant" {
-            next_output.push(entry.clone());
-            continue;
-        }
-        let text = extract_responses_message_text(entry_obj);
-        if text.is_empty() {
-            next_output.push(entry.clone());
-            continue;
-        }
-        let recovered = recover_qwen_style_tool_tokens_from_text(&text);
-        if recovered.is_empty() {
-            next_output.push(entry.clone());
-            continue;
-        }
-        changed = true;
-        for call in recovered {
-            call_counter += 1;
-            if let Some(item) = convert_tool_call_to_responses_function_call(&call, call_counter) {
-                next_output.push(item);
-            }
-        }
-    }
-    if changed {
-        root.insert("output".to_string(), Value::Array(next_output));
-    }
 }
 
 fn read_trimmed_string(value: Option<&Value>) -> Option<String> {

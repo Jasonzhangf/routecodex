@@ -28,6 +28,11 @@ pub const TOOL_CALL_OPEN: &str = "<tool_call>";
 pub const TOOL_CALL_CLOSE: &str = "</tool_call>";
 pub const ARG_KEY_OPEN: &str = "<arg_key>";
 pub const ARG_KEY_CLOSE: &str = "</arg_key>";
+pub const QWEN_SECTION_BEGIN: &str = "<|tool_calls_section_begin|>";
+pub const QWEN_SECTION_END: &str = "<|tool_calls_section_end|>";
+pub const QWEN_CALL_BEGIN: &str = "<|tool_call_begin|>";
+pub const QWEN_ARG_BEGIN: &str = "<|tool_call_argument_begin|>";
+pub const QWEN_CALL_END: &str = "<|tool_call_end|>";
 pub const ARG_VALUE_OPEN: &str = "<arg_value>";
 pub const ARG_VALUE_CLOSE: &str = "</arg_value>";
 const MINIMAX_PREFIX: &str = "]<]minimax[>[";
@@ -182,7 +187,11 @@ impl ToolMarkupDeclarations {
         self.tools.remove(wire_name);
     }
 
-    fn get(&self, wire_name: &str) -> Option<&ToolMarkupIdentity> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+
+    pub(super) fn get(&self, wire_name: &str) -> Option<&ToolMarkupIdentity> {
         self.tools.get(wire_name)
     }
 }
@@ -584,6 +593,118 @@ fn declared_function_tool_call_start(
         .is_some_and(|identity| identity.kind == ToolMarkupKind::Function)
 }
 
+fn starts_with_qwen_other_boundary(text: &str) -> bool {
+    text.starts_with(QWEN_CALL_BEGIN)
+        || text.starts_with(QWEN_ARG_BEGIN)
+        || text.starts_with(QWEN_SECTION_BEGIN)
+        || text.starts_with(QWEN_SECTION_END)
+}
+
+fn find_qwen_call_end(text: &str, start: usize) -> Option<usize> {
+    let mut in_string = false;
+    let mut escape = false;
+    let mut first_in_string_call_end: Option<usize> = None;
+    for (offset, ch) in text[start..].char_indices() {
+        let abs = start + offset;
+        if !in_string {
+            if text[abs..].starts_with(QWEN_CALL_END) {
+                return Some(offset);
+            }
+            if starts_with_qwen_other_boundary(&text[abs..]) {
+                return None;
+            }
+        } else {
+            if first_in_string_call_end.is_none() && text[abs..].starts_with(QWEN_CALL_END) {
+                let before = &text[start..abs];
+                if !before.contains(QWEN_CALL_BEGIN)
+                    && !before.contains(QWEN_ARG_BEGIN)
+                    && !before.contains(QWEN_SECTION_BEGIN)
+                    && !before.contains(QWEN_SECTION_END)
+                {
+                    first_in_string_call_end = Some(offset);
+                } else {
+                    return None;
+                }
+            } else if first_in_string_call_end.is_some()
+                && starts_with_qwen_other_boundary(&text[abs..])
+            {
+                return first_in_string_call_end;
+            }
+        }
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+        }
+    }
+    first_in_string_call_end
+}
+
+fn qwen_tool_section<'a>(
+    text: &'a str,
+    start: usize,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<(Vec<ParsedToolCall<'a>>, usize), bool> {
+    let mut cursor = start + QWEN_SECTION_BEGIN.len();
+    let mut calls = Vec::new();
+    let mut saw_declared = false;
+    let mut saw_undeclared = false;
+    loop {
+        let rest = &text[cursor..];
+        let ws = rest.len() - rest.trim_start().len();
+        cursor += ws;
+        let rest = &text[cursor..];
+        if let Some(_after_section) = rest.strip_prefix(QWEN_SECTION_END) {
+            if saw_undeclared || calls.is_empty() {
+                return Err(false);
+            }
+            return Ok((calls, cursor + QWEN_SECTION_END.len()));
+        }
+        if !rest.starts_with(QWEN_CALL_BEGIN) {
+            return Err(saw_declared
+                || !calls.is_empty()
+                || rest.contains(QWEN_CALL_BEGIN)
+                || rest.is_empty());
+        }
+        let call_start = cursor;
+        cursor += QWEN_CALL_BEGIN.len();
+        let Some(arg_rel) = text[cursor..].find(QWEN_ARG_BEGIN) else {
+            return Err(true);
+        };
+        let raw_name = text[cursor..cursor + arg_rel].trim();
+        let clean_name = raw_name.strip_prefix("functions.").unwrap_or(raw_name);
+        let clean_name = clean_name
+            .rsplit_once(':')
+            .filter(|(_, idx)| !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()))
+            .map(|(base, _)| base)
+            .unwrap_or(clean_name);
+        cursor += arg_rel + QWEN_ARG_BEGIN.len();
+        let Some(end_rel) = find_qwen_call_end(text, cursor) else {
+            return Err(true);
+        };
+        let raw_args = &text[cursor..cursor + end_rel];
+        let call_end = cursor + end_rel + QWEN_CALL_END.len();
+        if declarations.get(clean_name).is_some() {
+            saw_declared = true;
+            calls.push(ParsedToolCall {
+                wire_name: clean_name,
+                call_id: None,
+                arguments: raw_args.to_string(),
+                envelope: &text[call_start..call_end],
+            });
+        } else {
+            saw_undeclared = true;
+        }
+        cursor = call_end;
+    }
+}
+
 pub fn scan_tool_markup<'a>(
     text: &'a str,
     declarations: &ToolMarkupDeclarations,
@@ -788,6 +909,32 @@ pub fn scan_tool_markup<'a>(
                         skip_until = tail
                             .find(close)
                             .map(|end| cursor + end + close.len())
+                            .unwrap_or(text.len());
+                        cursor = skip_until.min(line_end);
+                    }
+                }
+                continue;
+            }
+            if inline.is_none()
+                && quote.is_none()
+                && !blockquote
+                && tail.starts_with(QWEN_SECTION_BEGIN)
+            {
+                match qwen_tool_section(text, cursor, declarations) {
+                    Ok((calls, end)) => {
+                        if cursor > consumed {
+                            segments.push(ToolMarkupSegment::Text(&text[consumed..cursor]));
+                        }
+                        segments.push(ToolMarkupSegment::Calls(calls));
+                        consumed = end;
+                        cursor = end.min(line_end);
+                    }
+                    Err(incomplete) => {
+                        incomplete_tool_invocation |= incomplete;
+                        opaque_invocation = true;
+                        skip_until = tail
+                            .find(QWEN_SECTION_END)
+                            .map(|end| cursor + end + QWEN_SECTION_END.len())
                             .unwrap_or(text.len());
                         cursor = skip_until.min(line_end);
                     }
@@ -1132,5 +1279,76 @@ mod tests {
                 "opaque text must not be classified incomplete: {opaque}"
             );
         }
+    }
+
+    #[test]
+    fn tool_markup_parser_qwen_section_preserves_text_and_raw_args_and_rejects_partial() {
+        let mixed = "Before\n<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{file_path: invalid}<|tool_call_end|><|tool_calls_section_end|>\nAfter";
+        let scan = scan_tool_markup(mixed, &declarations());
+        assert!(!scan.incomplete_tool_invocation);
+        assert_eq!(scan.segments.len(), 3);
+        assert_eq!(scan.segments[0], ToolMarkupSegment::Text("Before\n"));
+        match &scan.segments[1] {
+            ToolMarkupSegment::Calls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].wire_name, "read_image");
+                assert_eq!(calls[0].arguments, "{file_path: invalid}");
+            }
+            other => panic!("expected Calls, got {other:?}"),
+        }
+        assert_eq!(scan.segments[2], ToolMarkupSegment::Text("\nAfter"));
+
+        let partial = "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{\"file_path\":\"a\"}<|tool_call_end|><|tool_call_begin|>functions.read_image:1<|tool_call_argument_begin|>{\"file_path\":\"x";
+        let scan = scan_tool_markup(partial, &declarations());
+        assert!(scan.incomplete_tool_invocation);
+
+        // String literal containing <|tool_call_end|> and escaped quotes + nested objects.
+        let literal_end = "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{\"file_path\":\"a \\\"<|tool_call_end|>\\\"\",\"meta\":{\"k\":1}}<|tool_call_end|><|tool_calls_section_end|>";
+        let scan = scan_tool_markup(literal_end, &declarations());
+        assert!(!scan.incomplete_tool_invocation);
+        match &scan.segments[0] {
+            ToolMarkupSegment::Calls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(
+                    calls[0].arguments,
+                    "{\"file_path\":\"a \\\"<|tool_call_end|>\\\"\",\"meta\":{\"k\":1}}"
+                );
+            }
+            other => panic!("expected Calls, got {other:?}"),
+        }
+
+        // Literal examples in code blocks, inline code, quotes, and blockquotes remain text.
+        for literal in [
+            "`<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>`",
+            "```text\n<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>\n```",
+            "> <|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>",
+            "\"<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>\"",
+        ] {
+            let scan = scan_tool_markup(literal, &declarations());
+            assert!(!scan.incomplete_tool_invocation);
+            assert_eq!(scan.segments, vec![ToolMarkupSegment::Text(literal)]);
+        }
+
+        // Mixed declared + undeclared stays opaque; undeclared + truncated declared is incomplete.
+        let mixed_undeclared = "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_call_begin|>functions.unknown:1<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_calls_section_end|>";
+        let scan = scan_tool_markup(mixed_undeclared, &declarations());
+        assert!(!scan.incomplete_tool_invocation);
+        assert_eq!(
+            scan.segments,
+            vec![ToolMarkupSegment::Text(mixed_undeclared)]
+        );
+
+        let undeclared_plus_truncated = "<|tool_calls_section_begin|><|tool_call_begin|>functions.unknown:0<|tool_call_argument_begin|>{}<|tool_call_end|><|tool_call_begin|>functions.read_image:1<|tool_call_argument_begin|>{\"a\":";
+        let scan = scan_tool_markup(undeclared_plus_truncated, &declarations());
+        assert!(scan.incomplete_tool_invocation);
+
+        // Multiple sections in one response preserve order and all calls.
+        let multi = "P1\n<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{\"a\":1}<|tool_call_end|><|tool_calls_section_end|>\nP2\n<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:1<|tool_call_argument_begin|><|tool_call_end|><|tool_calls_section_end|>\nP3";
+        let scan = scan_tool_markup(multi, &declarations());
+        assert!(!scan.incomplete_tool_invocation);
+        assert_eq!(scan.segments.len(), 5);
+        assert_eq!(scan.segments[0], ToolMarkupSegment::Text("P1\n"));
+        assert_eq!(scan.segments[2], ToolMarkupSegment::Text("\nP2\n"));
+        assert_eq!(scan.segments[4], ToolMarkupSegment::Text("\nP3"));
     }
 }
