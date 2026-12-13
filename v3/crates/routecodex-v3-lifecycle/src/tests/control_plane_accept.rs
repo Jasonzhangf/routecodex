@@ -146,6 +146,7 @@ async fn transient_control_accept_error_keeps_managed_runtime_serving_child() {
                 &socket_path,
                 start_nonce,
                 listener,
+                ManagedStopSignals::register().unwrap(),
                 None,
                 supervisor,
                 false,

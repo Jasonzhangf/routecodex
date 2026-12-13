@@ -1418,6 +1418,10 @@ impl V3ManagedLifecycle {
                     .into_startup(handoff_path.clone()),
                 );
             }
+            // The aggregate can serve requests before readiness publication finishes.
+            // Keep the same receivers alive until the control loop consumes pending stops.
+            #[cfg(unix)]
+            let signals = ManagedStopSignals::register()?;
             aggregate = Some(
                 spawn_v3_server_aggregate_for_managed_startup(
                     manifest,
@@ -1428,6 +1432,8 @@ impl V3ManagedLifecycle {
                 )
                 .await?,
             );
+            #[cfg(all(test, unix))]
+            tests::signal_after_aggregate_start();
             let provider_handoff_path = instance_dir.join(PROVIDER_HANDOFF_FILE);
             if provider_handoff_path.exists() {
                 let checkpoints: Vec<
@@ -1439,10 +1445,10 @@ impl V3ManagedLifecycle {
                 .map_err(V3LifecycleError::Validation)?;
                 fs::remove_file(provider_handoff_path)?;
             }
-            Ok::<_, V3LifecycleError>((listener, startup_detail))
+            Ok::<_, V3LifecycleError>((listener, startup_detail, signals))
         }
         .await;
-        let (listener, startup_detail) = match started {
+        let (listener, startup_detail, signals) = match started {
             Ok(started) => started,
             Err(error) => {
                 if let Some(handle) = aggregate.take() {
@@ -1570,6 +1576,7 @@ impl V3ManagedLifecycle {
             &socket_path,
             start_nonce,
             listener,
+            signals,
             handle,
             hooks_sidecar,
             self.force_console,
