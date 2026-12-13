@@ -43,6 +43,7 @@ async fn responses_websocket_upgrade(
                 V3HttpBoundaryErrorKind::EndpointNotEnabled,
                 "endpoint path /v1/responses has no entry protocol binding",
             ),
+            None,
         );
     };
     let entry_protocol = binding.entry_protocol.clone();
@@ -70,6 +71,7 @@ async fn responses_websocket_upgrade(
                     state.server.id
                 ),
             ),
+            None,
         );
     }
     let Some(ws) = ws else {
@@ -85,6 +87,7 @@ async fn responses_websocket_upgrade(
                 V3HttpBoundaryErrorKind::WebSocketUpgradeRequired,
                 "WebSocket upgrade is required for GET /v1/responses",
             ),
+            None,
         );
     };
     if !has_responses_websocket_beta(&headers) {
@@ -100,6 +103,7 @@ async fn responses_websocket_upgrade(
                 V3HttpBoundaryErrorKind::WebSocketBetaRequired,
                 "OpenAI-Beta: responses_websockets=2026-02-06 is required for /v1/responses WebSocket",
             ),
+            None,
         );
     }
     ws.on_upgrade(move |socket| {

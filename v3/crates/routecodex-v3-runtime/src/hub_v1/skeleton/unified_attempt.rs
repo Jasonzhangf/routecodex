@@ -513,5 +513,4 @@ impl<D: V3WireDialect> DerefMut for V3UnifiedAttemptSkeleton<D> {
 }
 
 #[cfg(test)]
-#[path = "unified_attempt/tests.rs"]
 mod tests;

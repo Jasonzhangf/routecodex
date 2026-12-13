@@ -1,7 +1,7 @@
 use super::*;
 use crate::sse_object_pipeline::SseObjectConsumerAction;
 use routecodex_v3_sse::{
-    build_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
+    build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
 };
 
 struct PassConsumer;
@@ -18,7 +18,7 @@ impl SseObjectConsumer for PassConsumer {
 fn frame(input: &'static [u8]) -> SseTransportIn03ValidatedFrameStream {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let mut frames = decoder
-        .push(build_sse_transport_in_01_raw_chunk(input))
+        .push(build_v3_sse_transport_in_01_raw_chunk(input))
         .expect("decode frame");
     frames.remove(0)
 }
@@ -55,7 +55,7 @@ fn p5_ws1_sse_same_wire_retains_original_bytes_allocation() {
 fn p5_ws1_sse_transport_keepalive_is_filtered_for_each_protocol_family() {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     let frames = decoder
-        .push(build_sse_transport_in_01_raw_chunk(
+        .push(build_v3_sse_transport_in_01_raw_chunk(
             b"data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"output\":[]}}\n\n",
         ))
         .expect("decode");
