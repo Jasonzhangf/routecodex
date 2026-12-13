@@ -4,13 +4,12 @@ use super::direct_runtime_helpers_stream::{candidate_key, runtime_source};
 use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    direct_runtime_helpers_stream, BTreeMap, V3ActiveKeyEpisode,
-    V3Config05ManifestPublished, V3Error01SourceRaised, V3Error05ExecutionAction,
-    V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind,
-    V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
-    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
-    V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation, Value,
-    V3_ERROR_CHAIN_NODE_IDS,
+    direct_runtime_helpers_stream, BTreeMap, V3ActiveKeyEpisode, V3Config05ManifestPublished,
+    V3Error01SourceRaised, V3Error05ExecutionAction, V3Error05ExecutionDecision,
+    V3ErrorActionScope, V3ErrorSourceKind, V3ExternalHttpWitness, V3HookRegistry,
+    V3ProviderAvailabilityReader, V3ProviderFailureRecord, V3ProviderFailureRuntimeHealth,
+    V3ProviderFailureSessionScope, V3RuntimeObservability, V3RuntimeProviderFailureEventSink,
+    V3RuntimeProviderFailureObservation, Value, V3_ERROR_CHAIN_NODE_IDS,
 };
 #[cfg(test)]
 use super::{
@@ -695,11 +694,9 @@ pub(crate) async fn run_v3_direct_provider_failure_policy_with_active_keys_and_d
         active_keys,
         episode,
     ) {
-        Ok(
-            crate::provider_failure_runtime_policy::V3ActiveKeyDeliverySettlement::Recorded {
-                durability_diagnostic,
-            },
-        ) => {
+        Ok(crate::provider_failure_runtime_policy::V3ActiveKeyDeliverySettlement::Recorded {
+            durability_diagnostic,
+        }) => {
             result.durability_diagnostic = durability_diagnostic;
             // Target must make the next active selection with its typed context.
             result.retry_selected = None;
@@ -993,9 +990,7 @@ fn build_v3_direct_provider_failure_observation(
         external_error_kind: source
             .external_error
             .as_ref()
-            .map(|external| {
-                crate::hub_v1::relay_external_kind_label(&external.kind).to_string()
-            }),
+            .map(|external| crate::hub_v1::relay_external_kind_label(&external.kind).to_string()),
         external_error_code: source
             .external_error
             .as_ref()
@@ -1161,13 +1156,17 @@ pub(crate) fn apply_v3_direct_policy_result(
     .unwrap_or_else(|_| {
         if options.strict_non_provider {
             crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                cleanup_reason:
+                    crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                finalize_reason:
+                    crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
             }
         } else {
             crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                cleanup_reason: crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                finalize_reason: crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
+                cleanup_reason:
+                    crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
+                finalize_reason:
+                    crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
             }
         }
     });
@@ -1184,20 +1183,18 @@ pub(crate) fn apply_v3_direct_policy_result(
                 V3DirectPolicyStepOutcome::Retry(None)
             }
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
-            if options.strict_non_provider =>
-        {
-            V3DirectPolicyStepOutcome::Return(
-                direct_runtime_helpers_stream::client_disconnect_terminal_output(
-                    policy_result.decision,
-                    trace.clone(),
-                    None,
-                ),
-            )
-        }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider { .. }
-            if options.strict_non_provider =>
-        {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+            ..
+        } if options.strict_non_provider => V3DirectPolicyStepOutcome::Return(
+            direct_runtime_helpers_stream::client_disconnect_terminal_output(
+                policy_result.decision,
+                trace.clone(),
+                None,
+            ),
+        ),
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
+            ..
+        } if options.strict_non_provider => {
             V3DirectPolicyStepOutcome::Return(direct_runtime_helpers_stream::source_failure_output(
                 non_provider_source,
                 last_external_http,

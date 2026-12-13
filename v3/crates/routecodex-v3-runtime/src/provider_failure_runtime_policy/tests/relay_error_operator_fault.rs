@@ -141,7 +141,9 @@ async fn relay_http_policy_fault_keeps_the_witness_on_its_direct_terminal_exit()
         captured_target_09: Some(&expanded),
         failure_session_scope: failure_scope,
         provider_health: &health,
-        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
+        recovery_control: Some(
+            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
+        ),
         deterministic_sample: 0,
     };
     let output = crate::hub_v1::handle_provider_failure_with_response_code_and_active_keys(

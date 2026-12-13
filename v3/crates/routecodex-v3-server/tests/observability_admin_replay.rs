@@ -652,8 +652,8 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     );
     assert_eq!(
         upstream_calls.load(Ordering::SeqCst),
-        upstream_calls_after_cooldown,
-        "the cooled Provider must wait for its business recovery trial"
+        upstream_calls_after_cooldown + 1,
+        "when normal eligible candidates are exhausted, revivable auto-cooldown candidate serves one revival attempt"
     );
     assert_eq!(
         fallback_calls.load(Ordering::SeqCst),

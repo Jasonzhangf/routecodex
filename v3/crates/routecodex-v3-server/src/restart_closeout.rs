@@ -189,7 +189,8 @@ impl V3FrontTransportCloseoutState {
     }
 
     pub(crate) fn suppress_restart_closeout_frame(&self) -> bool {
-        self.step(V3FrontCloseoutCycleOp::SuppressRestartFrame).is_ok()
+        self.step(V3FrontCloseoutCycleOp::SuppressRestartFrame)
+            .is_ok()
     }
 
     pub(crate) fn close(&self) {

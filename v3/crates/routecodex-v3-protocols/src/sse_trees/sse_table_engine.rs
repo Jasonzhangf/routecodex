@@ -58,18 +58,14 @@ pub fn lookup_str_table<T: Copy + 'static>(
     table: &'static [(&'static str, T)],
     key: &str,
 ) -> Option<T> {
-    table
-        .iter()
-        .find_map(|(k, v)| (*k == key).then_some(*v))
+    table.iter().find_map(|(k, v)| (*k == key).then_some(*v))
 }
 
 pub fn lookup_key_by_val<T: PartialEq + Copy + 'static>(
     table: &'static [(&'static str, T)],
     target: T,
 ) -> Option<&'static str> {
-    table
-        .iter()
-        .find_map(|(k, v)| (*v == target).then_some(*k))
+    table.iter().find_map(|(k, v)| (*v == target).then_some(*k))
 }
 
 /// Evaluates and applies a single `UPSTREAM_SSE_FSM` transition in-place.
@@ -117,10 +113,7 @@ pub fn collect_extensions_from_map(
         .collect()
 }
 
-pub fn collect_extensions_from_value(
-    value: &Value,
-    known: &[&str],
-) -> Vec<V3SseExtension> {
+pub fn collect_extensions_from_value(value: &Value, known: &[&str]) -> Vec<V3SseExtension> {
     value
         .as_object()
         .map(|object| collect_extensions_from_map(object, known))

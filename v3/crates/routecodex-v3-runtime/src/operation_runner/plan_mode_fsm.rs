@@ -47,15 +47,33 @@ pub struct V3ExecutionModeRejection {
 }
 
 const SELECT_DIRECT_DENY_GUARDS: &[(fn(&V3ExecutionModePlanContext) -> bool, &'static str)] = &[
-    (|c| c.native_compact && !c.direct_allowed, "native Responses compact requires the Direct execution mode"),
-    (|c| !c.native_compact && c.responses_process_requires_relay, "responses provider process=chat requires relay mode"),
-    (|c| !c.native_compact && c.entry_protocol != c.selected_provider_protocol, "cross-protocol target cannot run in direct mode"),
-    (|c| !c.direct_allowed, "direct execution mode is not allowed by policy"),
+    (
+        |c| c.native_compact && !c.direct_allowed,
+        "native Responses compact requires the Direct execution mode",
+    ),
+    (
+        |c| !c.native_compact && c.responses_process_requires_relay,
+        "responses provider process=chat requires relay mode",
+    ),
+    (
+        |c| !c.native_compact && c.entry_protocol != c.selected_provider_protocol,
+        "cross-protocol target cannot run in direct mode",
+    ),
+    (
+        |c| !c.direct_allowed,
+        "direct execution mode is not allowed by policy",
+    ),
 ];
 
 const SELECT_RELAY_DENY_GUARDS: &[(fn(&V3ExecutionModePlanContext) -> bool, &'static str)] = &[
-    (|c| c.native_compact, "native Responses compact does not support relay mode"),
-    (|c| !c.relay_allowed, "relay execution mode is not allowed by policy"),
+    (
+        |c| c.native_compact,
+        "native Responses compact does not support relay mode",
+    ),
+    (
+        |c| !c.relay_allowed,
+        "relay execution mode is not allowed by policy",
+    ),
 ];
 
 const PLAN_MODE_FSM: TableFsmSpec<
@@ -109,7 +127,8 @@ pub fn apply_execution_mode_transition(
 pub fn resolve_execution_mode_plan(
     ctx: &V3ExecutionModePlanContext,
 ) -> Result<V3Execution11ProtocolDecisionMode, V3ExecutionModeRejection> {
-    let try_op = |op| evaluate_execution_mode_transition(V3ExecutionModePlanState::Unplanned, op, ctx);
+    let try_op =
+        |op| evaluate_execution_mode_transition(V3ExecutionModePlanState::Unplanned, op, ctx);
     if ctx.native_compact {
         return try_op(V3ExecutionModePlanOp::SelectDirect)
             .map(|_| V3Execution11ProtocolDecisionMode::SameProtocolDirect)
@@ -123,7 +142,9 @@ pub fn resolve_execution_mode_plan(
             .map(|_| V3Execution11ProtocolDecisionMode::HubRelay)
             .map_err(|_| V3ExecutionModeRejection {
                 code: "responses_process_chat_relay_not_allowed",
-                message: "responses provider process=chat requires relay mode but relay is not allowed".to_string(),
+                message:
+                    "responses provider process=chat requires relay mode but relay is not allowed"
+                        .to_string(),
             });
     }
     if ctx.entry_protocol == ctx.selected_provider_protocol {
@@ -135,7 +156,9 @@ pub fn resolve_execution_mode_plan(
         }
         return Err(V3ExecutionModeRejection {
             code: "protocol_same_execution_mode_not_allowed",
-            message: "same protocol selected target requires direct or relay mode but neither is allowed".to_string(),
+            message:
+                "same protocol selected target requires direct or relay mode but neither is allowed"
+                    .to_string(),
         });
     }
     try_op(V3ExecutionModePlanOp::SelectRelay)
@@ -163,9 +186,18 @@ mod tests {
             responses_process_requires_relay: false,
             native_compact: false,
         };
-        assert_eq!(resolve_execution_mode_plan(&direct_ctx).unwrap(), V3Execution11ProtocolDecisionMode::SameProtocolDirect);
-        let relay_only_ctx = V3ExecutionModePlanContext { direct_allowed: false, ..direct_ctx };
-        assert_eq!(resolve_execution_mode_plan(&relay_only_ctx).unwrap(), V3Execution11ProtocolDecisionMode::HubRelay);
+        assert_eq!(
+            resolve_execution_mode_plan(&direct_ctx).unwrap(),
+            V3Execution11ProtocolDecisionMode::SameProtocolDirect
+        );
+        let relay_only_ctx = V3ExecutionModePlanContext {
+            direct_allowed: false,
+            ..direct_ctx
+        };
+        assert_eq!(
+            resolve_execution_mode_plan(&relay_only_ctx).unwrap(),
+            V3Execution11ProtocolDecisionMode::HubRelay
+        );
     }
 
     #[test]
@@ -178,7 +210,10 @@ mod tests {
             responses_process_requires_relay: true,
             native_compact: false,
         };
-        assert_eq!(resolve_execution_mode_plan(&chat_ctx).unwrap_err().code, "responses_process_chat_relay_not_allowed");
+        assert_eq!(
+            resolve_execution_mode_plan(&chat_ctx).unwrap_err().code,
+            "responses_process_chat_relay_not_allowed"
+        );
         let compact_ctx = V3ExecutionModePlanContext {
             entry_protocol: V3HubProviderWireProtocol::Responses,
             selected_provider_protocol: V3HubProviderWireProtocol::Responses,
@@ -187,6 +222,9 @@ mod tests {
             responses_process_requires_relay: false,
             native_compact: true,
         };
-        assert_eq!(resolve_execution_mode_plan(&compact_ctx).unwrap_err().code, "native_compact_direct_not_allowed");
+        assert_eq!(
+            resolve_execution_mode_plan(&compact_ctx).unwrap_err().code,
+            "native_compact_direct_not_allowed"
+        );
     }
 }

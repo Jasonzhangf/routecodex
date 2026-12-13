@@ -287,10 +287,9 @@ where
     E: Send + 'static,
 {
     let (project, projected) = bind_request_stage(RequestStage::Project, fsm, failure, project);
-    let (compat, adjusted) =
-        bind_request_stage(RequestStage::Compat, fsm, failure, move |body| {
-            compat(body, take_stage_output(projected, runner_error)?)
-        });
+    let (compat, adjusted) = bind_request_stage(RequestStage::Compat, fsm, failure, move |body| {
+        compat(body, take_stage_output(projected, runner_error)?)
+    });
     let (encode, encoded) = bind_request_stage(RequestStage::Wire, fsm, failure, move |body| {
         encode(body, take_stage_output(adjusted, runner_error)?)
     });
@@ -343,9 +342,7 @@ where
     let op = stage.pipeline_op();
     let (_, operator) = stage.bind(Box::new(move |input| match operation(input) {
         Ok((body, typed)) => {
-            fsm.lock()
-                .map_err(|error| error.to_string())?
-                .advance(op)?;
+            fsm.lock().map_err(|error| error.to_string())?.advance(op)?;
             *slot.lock().map_err(|error| error.to_string())? = Some(typed);
             Ok(body)
         }

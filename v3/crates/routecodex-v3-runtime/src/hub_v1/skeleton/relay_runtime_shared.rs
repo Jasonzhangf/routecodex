@@ -23,9 +23,9 @@ use crate::provider_failure_runtime_policy::{
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
-    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter,
-    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
-    V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
+    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
+    V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness, V3_ERROR_CHAIN_NODE_IDS,
+    V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
     v3_provider_auth_handle_from_manifest_entry, V3ProviderError, V3ProviderHttpFailure,
@@ -520,12 +520,16 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
             };
             Ok(None)
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider { .. } => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+            ..
+        } => {
             failure.terminal_projection = result.terminal_projection;
             failure.terminal_disposition = result.terminal_disposition;
             Ok(Some(failure))
         }
-        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect { .. }
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
+            ..
+        }
         | crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
             ..
         } => Err("provider failure entered a non-provider Error05 lane".to_string()),
@@ -1081,6 +1085,7 @@ pub fn provider_runtime_failure(
         // 保留下游，健康策略才能把它和 transport hang 区分开。不能降成通用
         // provider_error，否则 relay 会按 transient 同 provider 重试后直接投影给客户端。
         V3ProviderError::MalformedSse { .. } => "provider_response_sse_event_invalid".to_string(),
+        V3ProviderError::ResponseBody { .. } => "provider_response_body_error".to_string(),
         _ => "provider_error".to_string(),
     };
     let (terminal_projection, error_operator_fault) =
@@ -1218,6 +1223,9 @@ pub fn terminalize_provider_failure(
 ) -> V3RelayProviderFailure {
     if failure.terminal_projection.is_some() {
         return failure;
+    }
+    if let Some(source) = failure.attempt_source.clone() {
+        return terminalize_provider_failure_with_source(failure, Some(source), last_external_http);
     }
     if failure.error_operator_fault.is_some() {
         failure.terminal_disposition = Some(
@@ -1551,7 +1559,12 @@ pub(crate) trait V3RelaySseOutcome {
         auth_alias: String,
         model_id: String,
         recorded: bool,
+        response_control: super::responses_relay_runtime::V3RuntimeStreamObservation,
     ) -> Self;
+
+    fn record_codec_failure(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl V3RelaySseOutcome for () {
@@ -1563,6 +1576,7 @@ impl V3RelaySseOutcome for () {
         _: String,
         _: String,
         _: bool,
+        _: super::responses_relay_runtime::V3RuntimeStreamObservation,
     ) -> Self {
     }
 }
@@ -1576,6 +1590,7 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
         auth_alias: String,
         model_id: String,
         recorded: bool,
+        response_control: super::responses_relay_runtime::V3RuntimeStreamObservation,
     ) -> Self {
         Self::from_parts(
             provider_health,
@@ -1585,13 +1600,19 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
             auth_alias,
             model_id,
             recorded,
+            response_control,
         )
+    }
+
+    fn record_codec_failure(&mut self) -> Result<(), String> {
+        self.response_control.record_codec_failure()
     }
 }
 
 pub(crate) struct V3RelaySseProviderOutcome {
     pub(crate) response_control: V3RuntimeStreamObservation,
-    pub(crate) provider_health: crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+    pub(crate) provider_health:
+        crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
     pub(crate) failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope,
     pub(crate) provider_id: String,
     pub(crate) interface_id: String,
@@ -1609,9 +1630,10 @@ impl V3RelaySseProviderOutcome {
         auth_alias: String,
         model_id: String,
         recorded: bool,
+        response_control: V3RuntimeStreamObservation,
     ) -> Self {
         Self {
-            response_control: V3RuntimeStreamObservation::default(),
+            response_control,
             provider_health: provider_health.clone(),
             failure_session_scope: failure_session_scope.clone(),
             provider_id,
@@ -1703,7 +1725,10 @@ pub(crate) fn project_v3_relay_failure_source(
     );
     let source = match classification {
         V3RelayFailureClassification::ProviderPoolExhausted(attempted_candidates) => {
-            provider_pool_exhausted_source("V3Target10ConcreteProviderSelected", attempted_candidates)
+            provider_pool_exhausted_source(
+                "V3Target10ConcreteProviderSelected",
+                attempted_candidates,
+            )
         }
         V3RelayFailureClassification::ProviderCompat(error) => {
             classify_v3_relay_provider_compat_error(error, error_code)
@@ -1737,7 +1762,10 @@ pub(crate) fn project_v3_relay_json_response_via_graph<E, FNorm, FProj>(
     map_target: fn(String) -> E,
 ) -> Result<Value, E>
 where
-    E: std::fmt::Display + Send + 'static + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
+    E: std::fmt::Display
+        + Send
+        + 'static
+        + From<super::resp_chat_process_03_governed::V3HubRelayResponseError>,
     FNorm: FnOnce(
             super::ProviderRespCompat02ProviderCompat,
         ) -> Result<(super::V3HubRespInbound02Normalized, bool), E>
@@ -1898,44 +1926,46 @@ where
         on_frames,
         on_eof_after_terminal,
     };
-    Box::pin(futures_util::stream::unfold(state, |mut state| async move {
-        loop {
-            if let Some(item) = state.pending.pop_front() {
-                return Some((item, state));
-            }
-            if state.done {
-                return None;
-            }
-            let Some(chunk) = state.provider.next().await else {
-                state.done = true;
-                let decoder = std::mem::replace(
-                    &mut state.decoder,
-                    SseIncrementalDecoder::new(SseTransportLimits::default()),
-                );
-                if let Err(error) = decoder.finish() {
-                    let error = error.to_string();
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error)
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
+    Box::pin(futures_util::stream::unfold(
+        state,
+        |mut state| async move {
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
                 }
-                if !state.terminal {
-                    let error = state.missing_terminal_error.to_string();
-                    let result = state
-                        .provider_outcome
-                        .record_failure(&error)
-                        .await
-                        .map(|()| error)
-                        .and_then(Err);
-                    return Some((result, state));
+                if state.done {
+                    return None;
                 }
-                (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
-                return state.pending.pop_front().map(|item| (item, state));
-            };
-            let result = match chunk {
+                let Some(chunk) = state.provider.next().await else {
+                    state.done = true;
+                    let decoder = std::mem::replace(
+                        &mut state.decoder,
+                        SseIncrementalDecoder::new(SseTransportLimits::default()),
+                    );
+                    if let Err(error) = decoder.finish() {
+                        let error = error.to_string();
+                        let result = state
+                            .provider_outcome
+                            .record_failure(&error)
+                            .await
+                            .map(|()| error)
+                            .and_then(Err);
+                        return Some((result, state));
+                    }
+                    if !state.terminal {
+                        let error = state.missing_terminal_error.to_string();
+                        let result = state
+                            .provider_outcome
+                            .record_failure(&error)
+                            .await
+                            .map(|()| error)
+                            .and_then(Err);
+                        return Some((result, state));
+                    }
+                    (state.on_eof_after_terminal)(&mut state.user_state, &mut state.pending);
+                    return state.pending.pop_front().map(|item| (item, state));
+                };
+                let result = match chunk {
                 Err(error @ routecodex_v3_provider_responses::V3ProviderError::ClientDisconnect { .. }) => {
                     if let Err(observation_error) = state
                         .provider_outcome
@@ -1955,26 +1985,33 @@ where
                 }
             }
             .and_then(|frames| {
-                (state.on_frames)(
+                let res = (state.on_frames)(
                     &mut state.user_state,
                     &state.provider_outcome,
                     &mut state.pending,
                     &mut state.terminal,
                     frames,
-                )
+                );
+                if res.is_err() {
+                    if let Err(observation_error) = state.provider_outcome.record_codec_failure() {
+                        return Err(observation_error);
+                    }
+                }
+                res
             });
-            if let Err(error) = result {
-                state.done = true;
-                let result = state
-                    .provider_outcome
-                    .record_failure(&error)
-                    .await
-                    .map(|()| error)
-                    .and_then(Err);
-                return Some((result, state));
+                if let Err(error) = result {
+                    state.done = true;
+                    let result = state
+                        .provider_outcome
+                        .record_failure(&error)
+                        .await
+                        .map(|()| error)
+                        .and_then(Err);
+                    return Some((result, state));
+                }
             }
-        }
-    }))
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -2069,7 +2106,10 @@ mod tests {
             terminal.terminal_projection.as_ref().map(|p| p.status),
             Some(598)
         );
-        assert!(terminal.terminal_disposition.is_none());
+        assert_eq!(
+            terminal.terminal_disposition,
+            Some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse)
+        );
     }
 
     #[test]
@@ -2102,7 +2142,10 @@ mod tests {
             assert_eq!(failure.provider_status, None);
             assert!(failure.terminal_disposition.is_none());
             assert!(failure.error_operator_fault.is_none());
-            let projection = failure
+            assert!(failure.attempt_source.is_some());
+            assert!(failure.terminal_projection.is_none());
+            let terminal = terminalize_provider_failure(failure, None);
+            let projection = terminal
                 .terminal_projection
                 .expect("InternalTransport must retain the SDK Error06 projection");
             assert_eq!(projection.status, expected_status);
@@ -2118,7 +2161,7 @@ mod tests {
             );
             assert_eq!(projection.error_class, "runtime_failure");
             assert_eq!(
-                failure.client_response["error"]["message"],
+                terminal.client_response["error"]["message"],
                 projection.error_detail
             );
         }

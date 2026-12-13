@@ -185,16 +185,12 @@ pub struct V3ClientSseOutcomeContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3ClientSseCommitTransitionPlan {
-    EmitKeepalive {
-        next_phase: V3ClientSseCommitPhase,
-    },
+    EmitKeepalive { next_phase: V3ClientSseCommitPhase },
     CommitDrainSse,
     CommitFrameNonSsePayload,
     EmitProtocolErrorAndFinish,
     CloseWithTransportError,
-    EmitBusinessChunk {
-        next_phase: V3ClientSseCommitPhase,
-    },
+    EmitBusinessChunk { next_phase: V3ClientSseCommitPhase },
     FinishClean,
     AbortTransport,
 }
@@ -212,7 +208,9 @@ const CLIENT_SSE_COMMIT_FSM: TableFsmSpec<
             op: V3ClientSseCommitOp::SendKeepalive,
             guard: |p, _| match p {
                 V3ClientSseCommitPhase::AwaitOutcome { .. } => Ok(()),
-                _ => Err("transport keepalives are only permitted before business outcome commit".into()),
+                _ => Err(
+                    "transport keepalives are only permitted before business outcome commit".into(),
+                ),
             },
             plan: |_, _| V3ClientSseCommitTransitionPlan::EmitKeepalive {
                 next_phase: V3ClientSseCommitPhase::AwaitOutcome {
@@ -405,11 +403,9 @@ mod tests {
     #[test]
     fn sse_transport_lifecycle_pauses_resumes_and_refuses_post_close() {
         let mut state = SseTransportLifecycleState::Flowing;
-        let pause = evaluate_sse_transport_event(
-            state,
-            SseTransportLifecycleEvent::DownstreamWriteBlocked,
-        )
-        .unwrap();
+        let pause =
+            evaluate_sse_transport_event(state, SseTransportLifecycleEvent::DownstreamWriteBlocked)
+                .unwrap();
         state = apply_sse_transport_transition(state, &pause);
         assert_eq!(state, SseTransportLifecycleState::Paused);
 

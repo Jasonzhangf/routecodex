@@ -294,8 +294,10 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                     )
                 {
                     if control.try_admit_refill(max_refills) {
-                        refill_state =
-                            crate::operation_runner::apply_refill_transition(refill_state, &refill_plan);
+                        refill_state = crate::operation_runner::apply_refill_transition(
+                            refill_state,
+                            &refill_plan,
+                        );
                         control.begin_refill_execution();
                         crate::hub_v1::accumulate_v3_chat_process_refill_usage(
                             &mut accumulated_usage,

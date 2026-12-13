@@ -156,7 +156,9 @@ const PROVIDER_ACTION_GATE_FSM: TableFsmSpec<
         TableFsmOpRule {
             op: V3ProviderActionGateOp::RecordSuccess,
             guard: |s, _| match s {
-                V3ProviderActionGateLaneState::Idle => Err("provider action gate lane is idle".into()),
+                V3ProviderActionGateLaneState::Idle => {
+                    Err("provider action gate lane is idle".into())
+                }
                 V3ProviderActionGateLaneState::Active { .. } => Ok(()),
             },
             plan: |s, c| match s {
@@ -177,16 +179,23 @@ const PROVIDER_ACTION_GATE_FSM: TableFsmSpec<
         TableFsmOpRule {
             op: V3ProviderActionGateOp::CommitTerminal,
             guard: |s, c| match s {
-                V3ProviderActionGateLaneState::Idle => Err("provider action gate lane is idle".into()),
+                V3ProviderActionGateLaneState::Idle => {
+                    Err("provider action gate lane is idle".into())
+                }
                 V3ProviderActionGateLaneState::Active {
                     generation,
                     has_admitted_generation,
                     ..
                 } => {
-                    if c.expected_generation.is_some_and(|expected| expected != generation) {
+                    if c.expected_generation
+                        .is_some_and(|expected| expected != generation)
+                    {
                         Err("provider action terminal generation changed before commit".into())
                     } else if c.require_admission && !has_admitted_generation {
-                        Err("provider action terminal commit requires an active admission permit".into())
+                        Err(
+                            "provider action terminal commit requires an active admission permit"
+                                .into(),
+                        )
                     } else {
                         Ok(())
                     }
@@ -209,7 +218,9 @@ const PROVIDER_ACTION_GATE_FSM: TableFsmSpec<
         TableFsmOpRule {
             op: V3ProviderActionGateOp::AbandonAdmission,
             guard: |s, _| match s {
-                V3ProviderActionGateLaneState::Idle => Err("provider action gate lane is idle".into()),
+                V3ProviderActionGateLaneState::Idle => {
+                    Err("provider action gate lane is idle".into())
+                }
                 V3ProviderActionGateLaneState::Active { .. } => Ok(()),
             },
             plan: |s, c| match s {
@@ -245,7 +256,11 @@ const PROVIDER_ACTION_GATE_FSM: TableFsmSpec<
                 generation: next_generation,
                 mode: next_mode,
                 consecutive_failures: next_consecutive_failures,
-                has_admitted_generation: if clear_admitted_generation { false } else { prev_admitted },
+                has_admitted_generation: if clear_admitted_generation {
+                    false
+                } else {
+                    prev_admitted
+                },
                 has_waiters: prev_waiters,
             },
             V3ProviderActionGateTransitionPlan::RetainSuccessForWaiters {

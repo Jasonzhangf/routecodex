@@ -91,37 +91,79 @@ const ERROR_PIPELINE_FSM: TableFsmSpec<
         TableFsmOpRule {
             op: V3ErrorPipelineOp::RaiseSource,
             guard: |s, c| require_error_step(s, c, None, V3ErrorPipelineOp::RaiseSource),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::SourceRaised },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::SourceRaised,
+            },
         },
         TableFsmOpRule {
             op: V3ErrorPipelineOp::Classify,
-            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::SourceRaised), V3ErrorPipelineOp::Classify),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::Classified },
+            guard: |s, c| {
+                require_error_step(
+                    s,
+                    c,
+                    Some(V3ErrorPipelineState::SourceRaised),
+                    V3ErrorPipelineOp::Classify,
+                )
+            },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::Classified,
+            },
         },
         TableFsmOpRule {
             op: V3ErrorPipelineOp::ResolveLocalAction,
-            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::Classified), V3ErrorPipelineOp::ResolveLocalAction),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::LocalActionResolved },
+            guard: |s, c| {
+                require_error_step(
+                    s,
+                    c,
+                    Some(V3ErrorPipelineState::Classified),
+                    V3ErrorPipelineOp::ResolveLocalAction,
+                )
+            },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::LocalActionResolved,
+            },
         },
         TableFsmOpRule {
             op: V3ErrorPipelineOp::EvaluateExhaustion,
-            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::LocalActionResolved), V3ErrorPipelineOp::EvaluateExhaustion),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::ExhaustionEvaluated },
+            guard: |s, c| {
+                require_error_step(
+                    s,
+                    c,
+                    Some(V3ErrorPipelineState::LocalActionResolved),
+                    V3ErrorPipelineOp::EvaluateExhaustion,
+                )
+            },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::ExhaustionEvaluated,
+            },
         },
         TableFsmOpRule {
             op: V3ErrorPipelineOp::EmitDecision,
-            guard: |s, c| require_error_step(s, c, Some(V3ErrorPipelineState::ExhaustionEvaluated), V3ErrorPipelineOp::EmitDecision),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::DecisionEmitted },
+            guard: |s, c| {
+                require_error_step(
+                    s,
+                    c,
+                    Some(V3ErrorPipelineState::ExhaustionEvaluated),
+                    V3ErrorPipelineOp::EmitDecision,
+                )
+            },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::DecisionEmitted,
+            },
         },
         TableFsmOpRule {
             op: V3ErrorPipelineOp::ProjectTerminal,
             guard: |s, c| require_error_step(s, c, None, V3ErrorPipelineOp::ProjectTerminal),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::TerminalProjected },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::TerminalProjected,
+            },
         },
         TableFsmOpRule {
             op: V3ErrorPipelineOp::Fault,
             guard: |_, _| Ok(()),
-            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance { next_state: V3ErrorPipelineState::Faulted },
+            plan: |_, _| V3ErrorPipelineTransitionPlan::Advance {
+                next_state: V3ErrorPipelineState::Faulted,
+            },
         },
     ],
     apply: |_, plan| match *plan {
@@ -192,10 +234,26 @@ mod tests {
     fn decision_02_to_05_slice_enforces_exact_stage_order() {
         let mut driver = V3ErrorPipelineDriver::new(V3ErrorPipelineSlice::Decision02To05);
         assert!(driver.advance(V3ErrorPipelineOp::EmitDecision).is_err());
-        assert_eq!(driver.advance(V3ErrorPipelineOp::Classify).unwrap(), V3ErrorPipelineState::Classified);
-        assert_eq!(driver.advance(V3ErrorPipelineOp::ResolveLocalAction).unwrap(), V3ErrorPipelineState::LocalActionResolved);
-        assert_eq!(driver.advance(V3ErrorPipelineOp::EvaluateExhaustion).unwrap(), V3ErrorPipelineState::ExhaustionEvaluated);
-        assert_eq!(driver.advance(V3ErrorPipelineOp::EmitDecision).unwrap(), V3ErrorPipelineState::DecisionEmitted);
+        assert_eq!(
+            driver.advance(V3ErrorPipelineOp::Classify).unwrap(),
+            V3ErrorPipelineState::Classified
+        );
+        assert_eq!(
+            driver
+                .advance(V3ErrorPipelineOp::ResolveLocalAction)
+                .unwrap(),
+            V3ErrorPipelineState::LocalActionResolved
+        );
+        assert_eq!(
+            driver
+                .advance(V3ErrorPipelineOp::EvaluateExhaustion)
+                .unwrap(),
+            V3ErrorPipelineState::ExhaustionEvaluated
+        );
+        assert_eq!(
+            driver.advance(V3ErrorPipelineOp::EmitDecision).unwrap(),
+            V3ErrorPipelineState::DecisionEmitted
+        );
         assert!(driver.advance(V3ErrorPipelineOp::EmitDecision).is_err());
     }
 }

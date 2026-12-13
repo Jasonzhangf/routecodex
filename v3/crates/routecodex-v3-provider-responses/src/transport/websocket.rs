@@ -309,7 +309,11 @@ impl WebSocketSseState {
         }
     }
 
-    fn finish_with_error(mut self, drop_conn: bool, error: V3ProviderError) -> Option<(Result<bytes::Bytes, V3ProviderError>, Self)> {
+    fn finish_with_error(
+        mut self,
+        drop_conn: bool,
+        error: V3ProviderError,
+    ) -> Option<(Result<bytes::Bytes, V3ProviderError>, Self)> {
         if drop_conn {
             *self.connection = None;
         }
@@ -419,7 +423,8 @@ pub(super) fn websocket_sse_stream(
             let server_event: Value = match serde_json::from_slice(&bytes) {
                 Ok(event) => event,
                 Err(error) => {
-                    let err = websocket_protocol_error(&state.request_id, &state.provider_id, error);
+                    let err =
+                        websocket_protocol_error(&state.request_id, &state.provider_id, error);
                     return state.finish_with_error(true, err);
                 }
             };

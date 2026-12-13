@@ -640,6 +640,7 @@ impl V3ProviderHealthStore {
                             .failure_policies
                             .get(&key.provider_id)
                             .is_some_and(|policy| policy.advisory_probe),
+                        manual_hold: false,
                     },
                 );
             }
@@ -2031,6 +2032,71 @@ impl V3ProviderHealthStore {
         [probe_until, auth_until].into_iter().flatten().max()
     }
 
+    pub fn is_manual_cooldown_hold_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+        now_ms: u64,
+    ) -> bool {
+        let Ok(state) = self.state.read() else {
+            return false;
+        };
+        let key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            Some(key_ref.model_id),
+        );
+        let auth_key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            None,
+        );
+        let is_manual = [&key, &auth_key].into_iter().any(|probe_key| {
+            state
+                .provider_cooldown_probes
+                .get(probe_key)
+                .is_some_and(|probe| {
+                    probe.manual_hold
+                        && probe
+                            .next_probe_at_ms
+                            .or(probe.blocked_until_ms)
+                            .is_some_and(|until| until > now_ms)
+                })
+        });
+        is_manual
+    }
+
+    pub fn has_manual_cooldown_hold_entry_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+    ) -> bool {
+        let Ok(state) = self.state.read() else {
+            return false;
+        };
+        let key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            Some(key_ref.model_id),
+        );
+        let auth_key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            None,
+        );
+        let has_manual = [&key, &auth_key].into_iter().any(|probe_key| {
+            state
+                .provider_cooldown_probes
+                .get(probe_key)
+                .is_some_and(|probe| probe.manual_hold)
+        });
+        has_manual
+    }
+
     pub fn scheduling_projection(
         &self,
         provider_id: &str,
@@ -2222,8 +2288,9 @@ impl V3ProviderHealthStore {
             has_model_id: model_id.is_some(),
             duration_ms: None,
         };
-        let Ok(V3CooldownTransitionPlan::ReleaseCooldown { kind: target_kind, .. }) =
-            evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
+        let Ok(V3CooldownTransitionPlan::ReleaseCooldown {
+            kind: target_kind, ..
+        }) = evaluate_cooldown_transition(lifecycle_state, V3CooldownOp::Release, &op_ctx)
         else {
             return Ok(false);
         };
@@ -2550,7 +2617,9 @@ fn global_availability_projection(
     if key_blocks_availability(state, &exact_probe_key, now_ms)
         || key_blocks_availability(state, &key_without_model, now_ms)
     {
-        if state.provider_cooldown_probes.contains_key(&exact_probe_key)
+        if state
+            .provider_cooldown_probes
+            .contains_key(&exact_probe_key)
             || state
                 .provider_cooldown_probes
                 .contains_key(&key_without_model)

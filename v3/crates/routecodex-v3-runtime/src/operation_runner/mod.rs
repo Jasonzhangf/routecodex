@@ -48,10 +48,10 @@ mod request_fsm;
 pub use request_fsm::{
     apply_request_execution_transition, attempt_cleanup_reason_for_finalize,
     derive_request_finalize_reason, enabled_request_execution_operations,
-    evaluate_request_error_step, evaluate_request_execution_transition,
-    resolve_request_error_step, V3RequestErrorStepDirective, V3RequestExecutionDriver,
-    V3RequestExecutionEnabledOp, V3RequestExecutionOp, V3RequestExecutionOpContext,
-    V3RequestExecutionState, V3RequestExecutionTransitionPlan,
+    evaluate_request_error_step, evaluate_request_execution_transition, resolve_request_error_step,
+    V3RequestErrorStepDirective, V3RequestExecutionDriver, V3RequestExecutionEnabledOp,
+    V3RequestExecutionOp, V3RequestExecutionOpContext, V3RequestExecutionState,
+    V3RequestExecutionTransitionPlan,
 };
 mod request_ingress;
 pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
@@ -65,12 +65,6 @@ pub use request_pipeline_fsm::{
 mod resolve_target;
 pub(crate) mod response;
 mod response_pipeline_fsm;
-pub use response_pipeline_fsm::{
-    apply_response_pipeline_transition, enabled_response_pipeline_operations,
-    evaluate_response_pipeline_transition, V3ResponsePipelineDriver, V3ResponsePipelineEnabledOp,
-    V3ResponsePipelineOp, V3ResponsePipelineOpContext, V3ResponsePipelineRoute,
-    V3ResponsePipelineState, V3ResponsePipelineTransitionPlan,
-};
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators,
     run_v3_error_02_to_05_decision_operators_with_target_recovery,
@@ -81,6 +75,12 @@ pub(crate) use operators::{
     execute_v3_operation_runner_error_err05_execution_decision,
     run_v3_err01_source_raised_operator, run_v3_err02_classified_operator,
     run_v3_error_04_target_exhaustion_operator, V3Err01SourceInput,
+};
+pub use response_pipeline_fsm::{
+    apply_response_pipeline_transition, enabled_response_pipeline_operations,
+    evaluate_response_pipeline_transition, V3ResponsePipelineDriver, V3ResponsePipelineEnabledOp,
+    V3ResponsePipelineOp, V3ResponsePipelineOpContext, V3ResponsePipelineRoute,
+    V3ResponsePipelineState, V3ResponsePipelineTransitionPlan,
 };
 macro_rules! define_graph_callback_operator {
     ($name:ident, $operator_name:expr) => {

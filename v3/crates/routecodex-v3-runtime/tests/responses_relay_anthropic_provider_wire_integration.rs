@@ -1624,6 +1624,12 @@ async fn responses_relay_anthropic_provider_sse_malformed_reasoning_is_internal_
         failure.error_type.as_deref(),
         Some("provider_response_event_codec_failure")
     );
+    assert_eq!(
+        output.terminal_disposition,
+        Some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
+        "HTTP 200 local response-processing RuntimeFailure must terminate transport detectably without projecting HTTP 200 to client: {:?}",
+        output.terminal_disposition
+    );
 }
 
 fn manifest() -> routecodex_v3_config::V3Config05ManifestPublished {

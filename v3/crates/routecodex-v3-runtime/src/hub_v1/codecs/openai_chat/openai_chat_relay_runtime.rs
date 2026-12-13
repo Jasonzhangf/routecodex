@@ -791,8 +791,7 @@ fn project_responses_sse_as_openai_chat_stream(
                                 ),
                             );
                         }
-                        if event_type == "response.completed"
-                            || event_type == "response.incomplete"
+                        if event_type == "response.completed" || event_type == "response.incomplete"
                         {
                             s.pending.push_back(
                                 crate::hub_v1::FrameCommittedClientResponseJsonOperator::seal_done_sentinel(),

@@ -1229,8 +1229,16 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
                 &response.body,
             ),
         ),
-        V3ProviderError::Transport { provider_id, reason, .. }
-        | V3ProviderError::WebSocketTransport { provider_id, reason, .. } => make_external_link(
+        V3ProviderError::Transport {
+            provider_id,
+            reason,
+            ..
+        }
+        | V3ProviderError::WebSocketTransport {
+            provider_id,
+            reason,
+            ..
+        } => make_external_link(
             V3ExternalErrorKind::Transport,
             None,
             Some("TRANSPORT_ERROR".to_string()),
@@ -1251,7 +1259,11 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             upstream_request_id_from_headers(headers),
             reason.clone(),
         ),
-        V3ProviderError::WebSocketProtocol { provider_id, reason, .. } => make_external_link(
+        V3ProviderError::WebSocketProtocol {
+            provider_id,
+            reason,
+            ..
+        } => make_external_link(
             V3ExternalErrorKind::Provider,
             None,
             Some("WEBSOCKET_PROTOCOL_ERROR".to_string()),
@@ -1287,7 +1299,11 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             None,
             format!("expected {expected} content-type, got {:?}", content_type),
         ),
-        V3ProviderError::ResponseBody { provider_id, reason, .. } => make_external_link(
+        V3ProviderError::ResponseBody {
+            provider_id,
+            reason,
+            ..
+        } => make_external_link(
             V3ExternalErrorKind::Provider,
             None,
             Some("PROVIDER_RESPONSE_BODY".to_string()),
@@ -1295,7 +1311,11 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             None,
             reason.clone(),
         ),
-        V3ProviderError::MalformedSse { provider_id, reason, .. } => make_external_link(
+        V3ProviderError::MalformedSse {
+            provider_id,
+            reason,
+            ..
+        } => make_external_link(
             V3ExternalErrorKind::Provider,
             None,
             Some("PROVIDER_MALFORMED_SSE".to_string()),
@@ -1303,7 +1323,11 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             None,
             reason.clone(),
         ),
-        V3ProviderError::OAuthCredential { provider_id, reason, .. } => make_external_link(
+        V3ProviderError::OAuthCredential {
+            provider_id,
+            reason,
+            ..
+        } => make_external_link(
             V3ExternalErrorKind::Provider,
             None,
             Some("PROVIDER_OAUTH_CREDENTIAL".to_string()),

@@ -2706,7 +2706,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         Some("HTTP_503"),
         "the real upstream HTTP status owns the external link code; the body remains diagnostic evidence",
     );
-    assert_eq!(external.provider_id.as_deref(), Some(secondary.as_str()));
+    assert_eq!(external.provider_id.as_deref(), Some(primary.as_str()));
     assert!(
         external
             .message
@@ -2728,8 +2728,8 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         let first_captures = transport.captures.lock().unwrap();
         assert_eq!(
             first_captures.len(),
-            1,
-            "the primary trial is still pending"
+            2,
+            "cooled primary is revived as last-resort candidate after secondary fails"
         );
         assert_eq!(first_captures[0].0, secondary);
         assert_eq!(
@@ -2737,6 +2737,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
             "http://secondary.invalid/v1/chat/completions"
         );
         assert_eq!(first_captures[0].2["model"], "chat-wire-model");
+        assert_eq!(first_captures[1].0, primary);
     }
 
     let deadline = provider_health
@@ -2833,10 +2834,10 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     .expect("a restored provider must not hang a fresh request")
     .expect("a restored provider must serve the fresh request");
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 2);
-    assert_eq!(captures[1].0, primary);
-    assert_eq!(captures[1].1, format!("{base_url}/chat/completions"));
-    assert_eq!(captures[1].2["model"], "chat-wire-model");
+    assert_eq!(captures.len(), 3);
+    assert_eq!(captures[2].0, primary);
+    assert_eq!(captures[2].1, format!("{base_url}/chat/completions"));
+    assert_eq!(captures[2].2["model"], "chat-wire-model");
     drop(captures);
     assert_eq!(recovered.status, 200);
     assert!(recovered.error_chain.is_none());

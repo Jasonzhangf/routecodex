@@ -390,19 +390,19 @@ async fn issue127_disabled_health_persistence_direct_public_blackbox() {
         ) && entry["model_id"] == json!("main")),
         "health-enabled control must load the seeded cooldown projection: {control_entries:?}"
     );
-    let response = issue127_send(&client, &control_base, "main", "issue127-control-blocked").await;
-    let error = match response {
-        Ok(response) => response
-            .bytes()
-            .await
-            .expect_err("all candidates are cooling and the transport must close"),
-        Err(error) => error,
-    };
-    assert!(!error.is_timeout(), "expected transport closure: {error}");
+    let response = issue127_send(&client, &control_base, "main", "issue127-control-blocked")
+        .await
+        .expect("multi-candidate auto-cooldown revives when all candidates are cooling");
+    assert_eq!(response.status(), StatusCode::OK);
+    let control_body = response.text().await.unwrap();
+    assert!(
+        control_body.contains("issue127-control-blocked"),
+        "{control_body}"
+    );
     assert_eq!(
         issue127_receipts(&upstream, "issue127-control-blocked").await,
-        0,
-        "ineligible cooled candidates must not receive the business request"
+        1,
+        "auto-cooldown revival dispatches one recovery attempt when all candidates are cooling"
     );
     // The control's isolated identity still succeeds with health enabled.
     let response = issue127_send(

@@ -282,12 +282,9 @@ mod tests {
             );
             state = apply_active_key_transition(state, &plan);
         }
-        let fourth = evaluate_active_key_transition(
-            state,
-            V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            &ctx,
-        )
-        .expect("fourth failure must transition to held");
+        let fourth =
+            evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordDeliveryFailure, &ctx)
+                .expect("fourth failure must transition to held");
         assert_eq!(
             fourth,
             V3ActiveKeyTransitionPlan::ThresholdTransition {
@@ -304,7 +301,8 @@ mod tests {
         // Held member cannot be selected or accept stale success, but can be released.
         assert!(evaluate_active_key_transition(state, V3ActiveKeyMemberOp::Select, &ctx).is_err());
         assert!(
-            evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordSuccess, &ctx).is_err()
+            evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordSuccess, &ctx)
+                .is_err()
         );
         let release = evaluate_active_key_transition(state, V3ActiveKeyMemberOp::Release, &ctx)
             .expect("held member must allow release");
@@ -318,12 +316,9 @@ mod tests {
     fn tail_action_resets_to_active_without_hold_persistence() {
         let state = derive_active_key_member_state(true, false, 3);
         let ctx = dispatch_ctx(V3ActiveKeyFailureAction::Tail);
-        let plan = evaluate_active_key_transition(
-            state,
-            V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            &ctx,
-        )
-        .expect("fourth failure under tail action must succeed");
+        let plan =
+            evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordDeliveryFailure, &ctx)
+                .expect("fourth failure under tail action must succeed");
         assert_eq!(
             plan,
             V3ActiveKeyTransitionPlan::ThresholdTransition {
@@ -353,15 +348,14 @@ mod tests {
             assert!(evaluate_active_key_transition(unconfigured, op, &ctx).is_err());
         }
 
-        let stale_ctx = V3ActiveKeyOpContext {
-            stale: true,
-            ..ctx
-        };
+        let stale_ctx = V3ActiveKeyOpContext { stale: true, ..ctx };
         let active = derive_active_key_member_state(true, false, 1);
-        assert!(
-            evaluate_active_key_transition(active, V3ActiveKeyMemberOp::RecordSuccess, &stale_ctx)
-                .is_err()
-        );
+        assert!(evaluate_active_key_transition(
+            active,
+            V3ActiveKeyMemberOp::RecordSuccess,
+            &stale_ctx
+        )
+        .is_err());
         assert!(evaluate_active_key_transition(
             active,
             V3ActiveKeyMemberOp::RecordDeliveryFailure,

@@ -6,8 +6,8 @@ const RATE_LIMIT_WINDOW_MS: u64 = 120_000;
 
 impl V3ProviderRateLimitEpisode {
     pub(super) fn observe_http_429(&mut self, now_ms: u64, probe_cooldown_active: bool) -> bool {
-        let short_cooldown_ms =
-            routecodex_v3_config::internal::v3_internal_health_policy().rate_limit_short_cooldown_ms;
+        let short_cooldown_ms = routecodex_v3_config::internal::v3_internal_health_policy()
+            .rate_limit_short_cooldown_ms;
         if self.real_429_count == 0 {
             // Older episode files can have elapsed timestamps but no 429 count.
             self.first_429_at_ms = Some(now_ms);

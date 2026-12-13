@@ -64,7 +64,9 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
         BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), 2)]);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
+        recovery_control: Some(
+            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
+        ),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -393,7 +395,9 @@ async fn relay_provider_failure_projects_target_expansion_error() {
     let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(&crate::execution_control::V3RequestExecutionControl::for_isolated_tests()),
+        recovery_control: Some(
+            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
+        ),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(

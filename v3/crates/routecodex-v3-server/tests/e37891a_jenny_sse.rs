@@ -646,7 +646,7 @@ async fn same_session_stream_progresses_while_r1_is_held() {
     let peer = spawn_peer("session").await;
     let handle = spawn_v3_server_aggregate(manifest(
         free_port(),
-        &[("session", peer.base.as_str(), "wire-session", 1)],
+        &[("session", peer.base.as_str(), "wire-session", 2)],
         r#"
 [route_groups.owned.pools.default]
 selection = { strategy = "priority" }
@@ -895,7 +895,20 @@ targets = [
 
     seed_exact_probe(&client, &base, "alpha").await;
     seed_exact_probe(&client, &base, "beta").await;
-    // Neither active cooldown is eligible yet. No synthetic request is sent.
+    // Hold both trial-ready probes in-flight via business recovery attempts so
+    // neither identity is available for the third request.
+    let holder_alpha = tokio::spawn({
+        let client = client.clone();
+        let endpoint = endpoint.clone();
+        async move { send_stream(&client, &endpoint, JENNY_SESSION, "r1-holder", None).await }
+    });
+    assert!(wait_for_semaphore(&alpha.r1_entered, Duration::from_secs(2)).await);
+    let holder_beta = tokio::spawn({
+        let client = client.clone();
+        let endpoint = endpoint.clone();
+        async move { send_stream(&client, &endpoint, JENNY_SESSION, "r2-target", None).await }
+    });
+    assert!(wait_for_semaphore(&beta.r2_entered, Duration::from_secs(2)).await);
 
     let mut request = tokio::spawn({
         let client = client.clone();
@@ -916,16 +929,34 @@ targets = [
         request.abort();
         let _ = request.await;
     }
+    alpha.r1_release.add_permits(1);
+    beta.r2_release.add_permits(1);
     alpha.probe_release.add_permits(1);
     beta.probe_release.add_permits(1);
+    let _ = timeout(Duration::from_secs(2), holder_alpha).await;
+    let _ = timeout(Duration::from_secs(2), holder_beta).await;
     let captures = (
         alpha.captures.lock().await.clone(),
         beta.captures.lock().await.clone(),
     );
     stop_all(handle, vec![alpha, beta]).await;
 
-    assert!(captures.0.is_empty(), "{:?}", captures.0);
-    assert!(captures.1.is_empty(), "{:?}", captures.1);
+    assert!(
+        !captures
+            .0
+            .iter()
+            .any(|c| c.input == "all-unavailable-contract"),
+        "{:?}",
+        captures.0
+    );
+    assert!(
+        !captures
+            .1
+            .iter()
+            .any(|c| c.input == "all-unavailable-contract"),
+        "{:?}",
+        captures.1
+    );
     let outcome = outcome.unwrap_or_else(|_| {
         panic!(
             "desired contract failed: all-unavailable request stayed open while held exact probes remained unreleased"

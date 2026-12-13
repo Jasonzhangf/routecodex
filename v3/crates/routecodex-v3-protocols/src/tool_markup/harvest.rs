@@ -146,10 +146,7 @@ pub fn dsml_function_call(
     call
 }
 
-pub fn direct_function_call(
-    call: ParsedToolCall<'_>,
-    context: &V3DirectDsmlContext,
-) -> Value {
+pub fn direct_function_call(call: ParsedToolCall<'_>, context: &V3DirectDsmlContext) -> Value {
     let identity = context
         .tools
         .get(call.wire_name)

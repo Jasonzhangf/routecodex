@@ -904,7 +904,8 @@ where
                     let out = Arc::unwrap_or_clone(std::mem::take(
                         resp03.previous.provider_payload_mut(),
                     ));
-                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Govern)?;
+                    g.fsm
+                        .advance(crate::operation_runner::V3ResponsePipelineOp::Govern)?;
                     Ok(out)
                 },
             ),
@@ -924,7 +925,8 @@ where
                             return Err(msg);
                         }
                     };
-                    g.fsm.advance(crate::operation_runner::V3ResponsePipelineOp::Project)?;
+                    g.fsm
+                        .advance(crate::operation_runner::V3ResponsePipelineOp::Project)?;
                     Ok(projected)
                 },
             ),
@@ -1034,7 +1036,18 @@ pub(crate) enum V3RelayMaterializedResponseError {
 }
 
 pub(crate) type V3RelayMaterializeSseFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<Value, V3RelayProviderFailure>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    Value,
+                    (
+                        V3RelayProviderFailure,
+                        Option<routecodex_v3_error::V3InternalErrorCode>,
+                    ),
+                >,
+            > + Send
+            + 'a,
+    >,
 >;
 
 pub(crate) type V3RelayBufferedSseFuture<'a> = std::pin::Pin<
@@ -1075,11 +1088,13 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         server_id: &str,
         _payload: &Value,
     ) -> Result<V3HubRequestHookProfile, V3RelayCoreError> {
-        Ok(if v3_tool_thinking_enabled_for_server(manifest, server_id) {
-            V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
-        } else {
-            V3HubRequestHookProfile::disabled()
-        })
+        Ok(
+            if v3_tool_thinking_enabled_for_server(manifest, server_id) {
+                V3HubRequestHookProfile::enabled().with_tool_thinking_enabled(true)
+            } else {
+                V3HubRequestHookProfile::disabled()
+            },
+        )
     }
 
     /// ReqInbound02 归一化（anthropic 特化：responses 语义轴断言 + anthropic 请求
@@ -1268,10 +1283,13 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _provider_id: &'a str,
     ) -> V3RelayMaterializeSseFuture<'a> {
         Box::pin(async {
-            Err(provider_request_failure(
-                "V3ProviderRespInbound01Raw",
-                "provider_response_error",
-                "materialized SSE is not enabled for this codec",
+            Err((
+                provider_request_failure(
+                    "V3ProviderRespInbound01Raw",
+                    "provider_response_error",
+                    "materialized SSE is not enabled for this codec",
+                ),
+                None,
             ))
         })
     }
@@ -1627,17 +1645,18 @@ where
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
-    let (
-        handoff_timing,
-        mut initial_excluded,
-        mut initial_busy,
-        mut retry_selected,
-    ) = relay_handoff_entry_state(initial_handoff.as_ref());
+    let (handoff_timing, mut initial_excluded, mut initial_busy, mut retry_selected) =
+        relay_handoff_entry_state(initial_handoff.as_ref());
     for (key, count) in &options.initial_request_local_excluded_candidates {
         let entry = initial_excluded.entry(key.clone()).or_insert(0);
         *entry = (*entry).max(*count);
     }
-    initial_busy.extend(options.initial_request_local_busy_candidates.iter().cloned());
+    initial_busy.extend(
+        options
+            .initial_request_local_busy_candidates
+            .iter()
+            .cloned(),
+    );
     let observability_accumulator = options
         .observability_accumulator
         .clone()
@@ -1685,14 +1704,8 @@ where
     // stage-3 丢弃上下文：ReqInbound02 会用 canonical 覆盖 `payload`，此处先保留
     // 客户端原始 payload 的 Arc 句柄。
     let raw = std::sync::Arc::clone(&req01.payload.0);
-    let mut request_state = C::init_request_state(
-        manifest,
-        server_id,
-        &raw,
-        &raw,
-        invocation_source,
-        &options,
-    )?;
+    let mut request_state =
+        C::init_request_state(manifest, server_id, &raw, &raw, invocation_source, &options)?;
     let source_estimated_turns = if options.initial_expanded.is_some() {
         None
     } else {
@@ -1836,7 +1849,12 @@ where
                 .attempt_budget()
                 .residence_deadline(),
             async move {
-                plan_and_govern_relay_request(req02, request_hook_profile, govern_image_history, plan)
+                plan_and_govern_relay_request(
+                    req02,
+                    request_hook_profile,
+                    govern_image_history,
+                    plan,
+                )
             },
         )
         .await
@@ -1906,6 +1924,9 @@ where
         };
         ($selected:expr, $failure:expr, observation: $obs:expr) => {
             fail_or_continue_relay!($selected, $failure, None, false, false, Some($obs))
+        };
+        ($selected:expr, $failure:expr, $code:expr, observation: $obs:expr) => {
+            fail_or_continue_relay!($selected, $failure, $code, false, false, Some($obs))
         };
         (deadline: $selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, true, false, None)
@@ -1992,7 +2013,9 @@ where
             let expanded_source = V3PlanExecutionTargetSource::Expanded(retained_expanded.clone());
             let target_resolution = super::skeleton::unified_attempt::plan_next_candidate_attempt(
                 &attempt_budget,
-                Arc::unwrap_or_clone(std::mem::take(&mut req05.previous.previous.previous.payload.0)),
+                Arc::unwrap_or_clone(std::mem::take(
+                    &mut req05.previous.previous.previous.payload.0,
+                )),
                 manifest,
                 &expanded_source,
                 &failure_session_scope,
@@ -2270,23 +2293,22 @@ where
             } => (result, dispatched, attempt_deadline),
         };
         active_attempt_dispatched = dispatched;
-        let transport_attempt =
-            super::skeleton::unified_attempt::admit_dispatched_attempt(
-                active_attempt_dispatched,
-                &mut last_external_http,
-                &attempt_budget,
-                fsm_driver.as_deref_mut(),
-                "relay",
-            )
-            .map_err(|error| {
-                if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
-                    V3RelayCoreError::ExecutionControl(error.to_string())
-                } else {
-                    V3RelayCoreError::Target(format!(
-                        "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
-                    ))
-                }
-            })?;
+        let transport_attempt = super::skeleton::unified_attempt::admit_dispatched_attempt(
+            active_attempt_dispatched,
+            &mut last_external_http,
+            &attempt_budget,
+            fsm_driver.as_deref_mut(),
+            "relay",
+        )
+        .map_err(|error| {
+            if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
+                V3RelayCoreError::ExecutionControl(error.to_string())
+            } else {
+                V3RelayCoreError::Target(format!(
+                    "V3ExecutionAttemptBudget rejected provider transport attempt: {error}"
+                ))
+            }
+        })?;
         provider_send_attempts = transport_attempt;
         let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
             transport_result,
@@ -2413,7 +2435,7 @@ where
                 ) {
                     Ok(out) => out,
                     Err(V3RelayMaterializedResponseError::Retryable(mut failure, code)) => {
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, code);
                     }
                     Err(V3RelayMaterializedResponseError::Fatal(error)) => return Err(error),
@@ -2538,7 +2560,7 @@ where
                             },
                             &selected_target_provider_id,
                         );
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure);
                     }
                 };
@@ -2609,7 +2631,7 @@ where
                                 &selected_target_provider_id,
                             )
                         };
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
@@ -2669,9 +2691,14 @@ where
                 }
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
-                    Err(mut failure) => {
-                        failure.provider_status = Some(provider_status);
-                        fail_or_continue_relay!(selected, failure, observation: stream_observation);
+                    Err((mut failure, response_processing_code)) => {
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
+                        fail_or_continue_relay!(
+                            selected,
+                            failure,
+                            response_processing_code,
+                            observation: stream_observation
+                        );
                     }
                 };
                 let receipt =
@@ -2766,7 +2793,7 @@ where
                                 provider_wire_protocol,
                             )
                             .await;
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
@@ -2852,7 +2879,7 @@ where
                         );
                         let mut failure =
                             provider_runtime_failure(error, &selected_target_provider_id);
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure, None, residence_deadline_error);
                     }
                 };
@@ -2912,12 +2939,13 @@ where
                     };
                     let projection = match provider_value {
                         Ok(value) => {
-                            let snapshot = super::skeleton::unified_attempt::should_capture_provider_snapshot(
-                                manifest,
-                                &request_execution_control,
-                                "provider-response",
-                            )
-                            .then(|| value.clone());
+                            let snapshot =
+                                super::skeleton::unified_attempt::should_capture_provider_snapshot(
+                                    manifest,
+                                    &request_execution_control,
+                                    "provider-response",
+                                )
+                                .then(|| value.clone());
                             refill.round = None;
                             match C::project_json_response(
                                 request_id,
@@ -2947,7 +2975,10 @@ where
                     let (client_response, provider_response_snapshot) = match projection {
                         Ok(projected) => projected,
                         Err((mut failure, response_processing_code)) => {
-                            failure.provider_status = Some(provider_status);
+                            attach_stream_provider_status_if_applicable(
+                                &mut failure,
+                                provider_status,
+                            );
                             fail_or_continue_relay!(selected, failure, response_processing_code);
                         }
                     };
@@ -2985,6 +3016,7 @@ where
                         selected_target_auth_alias.clone(),
                         selected_target_model_id.clone(),
                         true,
+                        stream_observation.clone(),
                     ),
                 ) {
                     Ok(sse) => sse,
@@ -2999,7 +3031,7 @@ where
                             },
                             &selected_target_provider_id,
                         );
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure);
                     }
                 };
@@ -3062,6 +3094,14 @@ where
                             {
                                 break Some(V3RelayAttemptCollectFailure::ResponseGovernance(
                                     error,
+                                ));
+                            }
+                            if stream_observation
+                                .take_codec_failure()
+                                .map_err(V3RelayCoreError::Target)?
+                            {
+                                break Some(V3RelayAttemptCollectFailure::ProviderResponseBody(
+                                    reason,
                                 ));
                             }
                             // Governance interception is a control-plane decision,
@@ -3220,7 +3260,7 @@ where
                                 "client disconnect must be returned before provider failure policy"
                             ),
                         };
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure, response_processing_code, false);
                     }
                 };
@@ -3441,7 +3481,12 @@ where
             &mut carrier.accumulated_usage,
             &mut carrier.request_origin_kind,
         )
-        .map_err(|error| (V3RelayCoreError::StaticRegistry(error), failure_events.clone()))?;
+        .map_err(|error| {
+            (
+                V3RelayCoreError::StaticRegistry(error),
+                failure_events.clone(),
+            )
+        })?;
         if !continued {
             return Ok((output, rounds));
         }
@@ -3518,6 +3563,35 @@ pub(crate) fn try_advance_chat_process_refill_round(
     )
     .map_err(|error| error.to_string())?;
     Ok(true)
+}
+
+fn attach_stream_provider_status_if_applicable(
+    failure: &mut V3RelayProviderFailure,
+    provider_status: u16,
+) {
+    let is_transport_code = |code: Option<&str>| {
+        matches!(
+            code,
+            Some(
+                "provider_transport_error"
+                    | "provider_response_header_timeout"
+                    | "provider_request_budget_exhausted"
+            )
+        ) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
+    };
+    let error_type = (failure.error_type_fn)(&failure.client_response);
+    let source_code = failure.attempt_source.as_ref().map(|s| s.code.as_str());
+    let external_code = failure
+        .attempt_source
+        .as_ref()
+        .and_then(|s| s.external_error.as_ref())
+        .and_then(|e| e.code.as_deref());
+    if !is_transport_code(error_type.as_deref())
+        && !is_transport_code(source_code)
+        && !is_transport_code(external_code)
+    {
+        failure.provider_status = Some(provider_status);
+    }
 }
 
 #[cfg(test)]

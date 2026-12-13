@@ -1593,7 +1593,14 @@ pub(crate) fn error_output(
     node_trace: Vec<&'static str>,
     hook_registry: &V3HookRegistry,
 ) -> V3ResponsesDirectRuntimeOutput {
-    error_output_with_observability_and_snapshots(source, node_trace, hook_registry, None, None, None)
+    error_output_with_observability_and_snapshots(
+        source,
+        node_trace,
+        hook_registry,
+        None,
+        None,
+        None,
+    )
 }
 
 pub(crate) fn operator_fault_output_with_observability_and_snapshots(
@@ -1723,7 +1730,9 @@ pub(crate) fn provider_terminal_output(
 ) -> V3ResponsesDirectRuntimeOutput {
     let disposition = match decision.clone().try_into_terminal() {
         Ok(terminal) => V3ErrorHandlingCenter::provider_terminal_disposition(terminal, witness),
-        Err(_) => crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness),
+        Err(_) => {
+            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(None, witness)
+        }
     };
     project_direct_decision_terminal_output(
         decision,
@@ -1754,7 +1763,9 @@ pub(crate) fn client_disconnect_terminal_output(
     )
 }
 
-fn disposition_witness(disposition: Option<&V3ProviderTerminalDisposition>) -> Option<V3ExternalHttpWitness> {
+fn disposition_witness(
+    disposition: Option<&V3ProviderTerminalDisposition>,
+) -> Option<V3ExternalHttpWitness> {
     match disposition {
         Some(V3ProviderTerminalDisposition::ExternalHttp(w))
         | Some(V3ProviderTerminalDisposition::ProjectExternalHttp(w)) => Some(w.clone()),
@@ -1794,8 +1805,9 @@ fn project_direct_decision_terminal_output(
             }
         },
     };
-    match crate::operation_runner::run_v3_error_06_terminal_projection_operator(projection, decision)
-    {
+    match crate::operation_runner::run_v3_error_06_terminal_projection_operator(
+        projection, decision,
+    ) {
         Ok(Some((_, mut projected))) => {
             if projected.pool_exhausted {
                 node_trace.push("V3Error04TargetPoolExhaustion");
@@ -1810,7 +1822,10 @@ fn project_direct_decision_terminal_output(
                 provider_response_snapshot,
                 client_payload: V3Resp15ClientPayload {
                     status: projected.status,
-                    headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
+                    headers: BTreeMap::from([(
+                        "content-type".to_string(),
+                        "application/json".to_string(),
+                    )]),
                     body: V3ClientBody::Json(std::mem::take(&mut projected.body)),
                 },
                 node_trace,
@@ -2404,9 +2419,13 @@ pub(crate) fn debug_error_output(
         error.to_string(),
     ) {
         Ok(source) => error_output(source, vec![stage], hook_registry),
-        Err(fault) => {
-            operator_fault_output_with_observability_and_snapshots(fault, vec![stage], None, None, None)
-        }
+        Err(fault) => operator_fault_output_with_observability_and_snapshots(
+            fault,
+            vec![stage],
+            None,
+            None,
+            None,
+        ),
     }
 }
 

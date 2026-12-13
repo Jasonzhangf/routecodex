@@ -402,7 +402,10 @@ impl V3OpenAiChatAnthropicSseTransducer {
     }
 
     fn message_start(&mut self, object: &Map<String, Value>) -> Result<Vec<Value>, String> {
-        if !matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
+        if !matches!(
+            self.phase,
+            super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart
+        ) {
             return Err("Anthropic SSE emitted duplicate message_start".to_string());
         }
         let message = object
@@ -610,7 +613,9 @@ impl V3OpenAiChatAnthropicSseTransducer {
             super::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
             &super::sse_terminal_fsm::V3UpstreamSseOpContext {
                 protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Anthropic,
-                observed_terminal: Some(super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed),
+                observed_terminal: Some(
+                    super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed,
+                ),
             },
         )?;
         self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
@@ -625,7 +630,10 @@ impl V3OpenAiChatAnthropicSseTransducer {
     }
 
     fn require_started(&self, event: &str) -> Result<(), String> {
-        if !matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
+        if !matches!(
+            self.phase,
+            super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart
+        ) {
             Ok(())
         } else {
             Err(format!("Anthropic {event} arrived before message_start"))
@@ -848,7 +856,10 @@ impl V3OpenAiChatResponsesSseTransducer {
         }
         match event_type {
             "response.created" => {
-                if !matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
+                if !matches!(
+                    self.phase,
+                    super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart
+                ) {
                     return Err("Responses SSE emitted duplicate response.created".to_string());
                 }
                 let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
@@ -859,7 +870,8 @@ impl V3OpenAiChatResponsesSseTransducer {
                         observed_terminal: None,
                     },
                 )?;
-                self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
+                self.phase =
+                    super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                 let response = object.get("response").and_then(Value::as_object);
                 self.response_id = response
                     .and_then(|response| response.get("id"))
@@ -876,7 +888,10 @@ impl V3OpenAiChatResponsesSseTransducer {
                 // response.created as a status transition. It is idempotent here:
                 // it starts the response when it arrives first (some implementations
                 // emit no created event) and otherwise carries no output.
-                if matches!(self.phase, super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart) {
+                if matches!(
+                    self.phase,
+                    super::sse_terminal_fsm::V3UpstreamSseStreamPhase::AwaitingStart
+                ) {
                     let plan = super::sse_terminal_fsm::evaluate_upstream_sse_transition(
                         self.phase,
                         super::sse_terminal_fsm::V3UpstreamSseStreamOp::ReceiveStart,
@@ -885,7 +900,8 @@ impl V3OpenAiChatResponsesSseTransducer {
                             observed_terminal: None,
                         },
                     )?;
-                    self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
+                    self.phase =
+                        super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                     let response = object.get("response").and_then(Value::as_object);
                     self.response_id = response
                         .and_then(|response| response.get("id"))
@@ -938,10 +954,13 @@ impl V3OpenAiChatResponsesSseTransducer {
                     super::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
                     &super::sse_terminal_fsm::V3UpstreamSseOpContext {
                         protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
-                        observed_terminal: Some(super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed),
+                        observed_terminal: Some(
+                            super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Completed,
+                        ),
                     },
                 )?;
-                self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
+                self.phase =
+                    super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                 let response = object.get("response").and_then(Value::as_object);
                 let mut chunks = self.terminal_output_chunks(response)?;
                 // A response.completed event is the Responses protocol's own
@@ -993,10 +1012,13 @@ impl V3OpenAiChatResponsesSseTransducer {
                     super::sse_terminal_fsm::V3UpstreamSseStreamOp::ObserveTerminal,
                     &super::sse_terminal_fsm::V3UpstreamSseOpContext {
                         protocol: super::sse_terminal_fsm::V3UpstreamSseProtocol::Responses,
-                        observed_terminal: Some(super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Incomplete),
+                        observed_terminal: Some(
+                            super::sse_terminal_fsm::V3UpstreamSseTerminalKind::Incomplete,
+                        ),
                     },
                 )?;
-                self.phase = super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
+                self.phase =
+                    super::sse_terminal_fsm::apply_upstream_sse_transition(self.phase, &plan);
                 let response = object.get("response").and_then(Value::as_object);
                 let reason = object
                     .get("incomplete_details")

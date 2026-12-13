@@ -36,8 +36,9 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
   'v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs',
   'v3/crates/routecodex-v3-runtime/tests/support/openai_chat_relay_runtime_unit.rs',
-  'v3/crates/routecodex-v3-runtime/src/sse_object_pipeline.rs',
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/responses_sse_tree.rs',
+  'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+  'v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/stream_transducer.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_responses_event_classification.rs',
@@ -99,11 +100,6 @@ function removeEdge(document, chainId, stepId) {
 }
 const positiveCases = [
   {
-    name: 'typed macro calls accept an omitted optional trailing comma',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
-    mutate: (source) => source.replace(/response_processing_code,(\s*\))/gu, 'response_processing_code$1'),
-  },
-  {
     name: 'cleaned Anthropic owner delegates through relay_runtime_core',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs',
     mutate: (source) => `// Positive fixture: Anthropic relay delegates to shared relay_runtime_core.\n${source}`,
@@ -128,8 +124,8 @@ const cases = [
   {
     name: 'Direct inner policy bypasses the owning failure recorder',
     path: 'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs',
-    mutate: (source) => source.replace('match record_v3_direct_provider_failure_record(', 'match bypassed_direct_failure_record('),
-    diagnostic: /v3-provider-action-gate-36:.*does not call record_v3_direct_provider_failure_record/u,
+    mutate: (source) => source.replace('settle_v3_direct_health_and_successors(', 'bypassed_direct_failure_record('),
+    diagnostic: /v3-provider-action-gate-36:.*does not call settle_v3_direct_health_and_successors/u,
   },
   {
     name: 'Direct provider action gate revives the removed handoff-budget executor',
@@ -168,7 +164,7 @@ const cases = [
       'action_gate: V3ProviderActionGate::default()',
       'action_gate: V3ProviderActionGate::process_shared()',
     ),
-    diagnostic: /missing action_gate: V3ProviderActionGate::default\(\)/u,
+    diagnostic: /runtime must not revive V3ProviderActionGate::process_shared\(\)/u,
   },
   {
     name: 'OpenAI post-commit SSE failure loses fresh-request isolation coverage',
@@ -274,12 +270,12 @@ const cases = [
   },
   {
     name: 'V3 new failure revokes an already-owned exact permit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
     mutate: (source) => source.replace(
-      'if !active_admission_owned {',
-      'if true {',
+      'let active_admission_owned = has_admitted_generation && !c.is_http_429;',
+      'let active_admission_owned = false;',
     ),
-    diagnostic: /missing if !active_admission_owned \{/u,
+    diagnostic: /missing let active_admission_owned = has_admitted_generation && !c\.is_http_429;/u,
   },
   {
     name: 'V3 unrelated same-group provider success releases another provider permit',
@@ -361,7 +357,7 @@ const cases = [
     mutate: (source) => mutateYaml(source, (document) => {
       edge(document, 'v3-provider-action-gate-01').caller_symbol = 'fake_execute_v3_responses_relay_runtime_inner';
     }),
-    diagnostic: /caller_symbol must equal execute_v3_responses_relay_runtime_inner/u,
+    diagnostic: /caller_symbol must equal execute_v3_relay_runtime_core_resident/u,
   },
   {
     name: 'V3 terminal admission caller stops invoking atomic commit',
@@ -374,12 +370,12 @@ const cases = [
   },
   {
     name: 'V3 terminal projection revokes an active exact-key provider permit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
     mutate: (source) => source.replace(
-      '!require_admission && state.admitted_generation.is_some()',
+      '!c.require_admission && has_admitted_generation',
       'false',
     ),
-    diagnostic: /missing !require_admission && state\.admitted_generation\.is_some\(\)/u,
+    diagnostic: /missing !c\.require_admission && has_admitted_generation/u,
   },
   {
     name: 'V3 terminal admission leaves only a commented atomic commit',
@@ -547,11 +543,11 @@ const cases = [
   {
     name: 'Direct provider outcome accepts response.done as provider semantic terminal',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_responses_event_classification.rs',
-    mutate: (source) => source.replace(
-      'if matches!(event_type, "response.completed" | "response.incomplete") {',
-      'if matches!(event_type, "response.completed" | "response.incomplete" | "response.done") {',
+    mutate: (source) => source.replaceAll(
+      'ResponsesProviderEventRule::TerminalCompleted',
+      'ResponsesProviderEventRule::TerminalDone',
     ),
-    diagnostic: /missing if matches!\(event_type, "response\.completed" \| "response\.incomplete"\)/u,
+    diagnostic: /missing ResponsesProviderEventRule::TerminalCompleted/u,
   },
   {
     name: 'Direct SSE uses frame event metadata as provider semantic source',
@@ -573,16 +569,16 @@ const cases = [
   },
   {
     name: 'Direct failure ingress bypasses active-key outcome custody',
-    path: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
     mutate: (source) => source.replaceAll(
-      'run_v3_direct_provider_failure_policy_with_active_keys(',
+      'run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(',
       'run_v3_direct_provider_failure_policy(',
     ),
-    diagnostic: /does not call run_v3_direct_provider_failure_policy_with_active_keys/u,
+    diagnostic: /does not call run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch/u,
   },
   {
     name: 'Responses Relay failure ingress bypasses active-key outcome custody',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replaceAll(
       'run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(',
       'run_v3_relay_provider_failure_policy_with_response_source(',
@@ -674,19 +670,19 @@ const cases = [
     name: `Shared policy binding changes before consumption: ${statement}`,
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
-      'match result.decision.action {',
-      `${statement}\n    match result.decision.action {`,
+      'let directive = crate::operation_runner::resolve_request_error_step(',
+      `${statement}\n    let directive = crate::operation_runner::resolve_request_error_step(`,
     ),
-    diagnostic: /policy result must reach the action match unchanged/u,
+    diagnostic: /policy result must reach resolve_request_error_step unchanged/u,
   })),
   {
     name: 'Shared catch-all mentions the missing typed variant only inside its body',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
-    mutate: (source) => source.replace(
-      'V3Error05ExecutionAction::Reselect => {',
-      'other => { let _ = V3Error05ExecutionAction::Reselect;',
+    path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+    mutate: (source) => source.replaceAll(
+      'V3Error05ExecutionAction::Reselect',
+      'other',
     ),
-    diagnostic: /typed action match must (?:handle V3Error05ExecutionAction::Reselect|use only explicit typed action patterns)/u,
+    diagnostic: /typed action match must handle V3Error05ExecutionAction::Reselect/u,
   },
   {
     name: 'Anthropic shared failure delegation is disconnected',
@@ -701,26 +697,26 @@ const cases = [
     name: 'Shared typed action variants survive outside the required match',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
     mutate: (source) => source.replace(
-      'match result.decision.action {',
-      'match bypassed_action {',
+      '&result.decision.action,',
+      '&bypassed_action,',
     ),
-    diagnostic: /must match result\.decision\.action/u,
+    diagnostic: /must forward &result\.decision\.action to resolve_request_error_step/u,
   },
   {
     name: 'Shared typed action match drops a required variant',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
-    mutate: (source) => source.replace(
-      'V3Error05ExecutionAction::Reselect =>',
-      'V3Error05ExecutionAction::Bypass =>',
+    path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+    mutate: (source) => source.replaceAll(
+      'V3Error05ExecutionAction::Reselect',
+      'V3Error05ExecutionAction::Bypass',
     ),
     diagnostic: /typed action match must handle V3Error05ExecutionAction::Reselect/u,
   },
   {
     name: 'Shared typed action match hides a missing variant with a wildcard',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
-    mutate: (source) => source.replace(
-      'V3Error05ExecutionAction::RejectNonProviderError =>',
-      '_ =>',
+    path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+    mutate: (source) => source.replaceAll(
+      'V3Error05ExecutionAction::RejectNonProviderError',
+      '_',
     ),
     diagnostic: /typed action match must (?:handle V3Error05ExecutionAction::RejectNonProviderError|not use a wildcard arm)/u,
   },

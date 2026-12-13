@@ -496,7 +496,11 @@ fn v3_governed_tool_call_kind(item_type: &str) -> Option<V3HubRelayToolKind> {
     V3_GOVERNED_TOOL_CALL_KIND_TABLE
         .iter()
         .find_map(|&(key, kind)| (key == item_type).then_some(kind))
-        .or_else(|| item_type.ends_with("_call").then_some(V3HubRelayToolKind::Native))
+        .or_else(|| {
+            item_type
+                .ends_with("_call")
+                .then_some(V3HubRelayToolKind::Native)
+        })
 }
 
 /// Structural tool-call facts for Direct response payloads.
@@ -2311,10 +2315,7 @@ fn harvest_v3_responses_think_blocks(payload: &mut Value) -> bool {
     changed
 }
 
-fn for_each_responses_text_slot(
-    item: &Value,
-    mut f: impl FnMut(&Map<String, Value>),
-) {
+fn for_each_responses_text_slot(item: &Value, mut f: impl FnMut(&Map<String, Value>)) {
     let Some(row) = item.as_object() else {
         return;
     };
@@ -2338,10 +2339,7 @@ fn for_each_responses_text_slot(
     }
 }
 
-fn for_each_responses_text_slot_mut(
-    item: &mut Value,
-    mut f: impl FnMut(&mut Map<String, Value>),
-) {
+fn for_each_responses_text_slot_mut(item: &mut Value, mut f: impl FnMut(&mut Map<String, Value>)) {
     let Some(row) = item.as_object_mut() else {
         return;
     };

@@ -21,60 +21,222 @@ enum ResponsesProviderEventRule {
 const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
     ("error", ResponsesProviderEventRule::ErrorEvent),
     ("response.error", ResponsesProviderEventRule::ErrorEvent),
-    ("response.failed", ResponsesProviderEventRule::TerminalFailed),
-    ("response.cancelled", ResponsesProviderEventRule::TerminalFailed),
-    ("response.canceled", ResponsesProviderEventRule::TerminalFailed),
-    ("response.completed", ResponsesProviderEventRule::TerminalCompleted),
-    ("response.incomplete", ResponsesProviderEventRule::TerminalCompleted),
-    ("response.created", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.output_item.added", ResponsesProviderEventRule::OutputItem),
-    ("response.output_item.done", ResponsesProviderEventRule::OutputItem),
-    ("response.content_part.added", ResponsesProviderEventRule::ContentPart),
-    ("response.content_part.done", ResponsesProviderEventRule::ContentPart),
-    ("response.output_text.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.output_text.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.refusal.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.refusal.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.reasoning_text.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.reasoning_text.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.reasoning_summary_text.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.reasoning_summary_text.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.function_call_arguments.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.function_call_arguments.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.custom_tool_call_input.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.custom_tool_call_input.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.mcp_call.arguments.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.mcp_call.arguments.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.code_interpreter_call_code.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.code_interpreter_call_code.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.audio.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.audio_transcript.delta", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.audio_transcript.done", ResponsesProviderEventRule::TextPayloadDelta),
-    ("response.requires_action", ResponsesProviderEventRule::RequiresAction),
-    ("response.reasoning_signature.delta", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.reasoning_image.delta", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.reasoning_summary_part.added", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.reasoning_summary_part.done", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.output_text.annotation.added", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.web_search_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.web_search_call.searching", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.web_search_call.completed", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.file_search_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.file_search_call.searching", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.file_search_call.completed", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.mcp_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.mcp_call.completed", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.computer_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.computer_call_output.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.computer_call_output.completed", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.code_interpreter_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.code_interpreter_call.completed", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.image_generation_call.in_progress", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.image_generation_call.partial_image", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.image_generation_call.completed", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.audio.done", ResponsesProviderEventRule::ContinueBuffering),
-    ("response.done", ResponsesProviderEventRule::ContinueBuffering),
+    (
+        "response.failed",
+        ResponsesProviderEventRule::TerminalFailed,
+    ),
+    (
+        "response.cancelled",
+        ResponsesProviderEventRule::TerminalFailed,
+    ),
+    (
+        "response.canceled",
+        ResponsesProviderEventRule::TerminalFailed,
+    ),
+    (
+        "response.completed",
+        ResponsesProviderEventRule::TerminalCompleted,
+    ),
+    (
+        "response.incomplete",
+        ResponsesProviderEventRule::TerminalCompleted,
+    ),
+    (
+        "response.created",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.output_item.added",
+        ResponsesProviderEventRule::OutputItem,
+    ),
+    (
+        "response.output_item.done",
+        ResponsesProviderEventRule::OutputItem,
+    ),
+    (
+        "response.content_part.added",
+        ResponsesProviderEventRule::ContentPart,
+    ),
+    (
+        "response.content_part.done",
+        ResponsesProviderEventRule::ContentPart,
+    ),
+    (
+        "response.output_text.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.output_text.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.refusal.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.refusal.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.reasoning_text.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.reasoning_text.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.reasoning_summary_text.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.reasoning_summary_text.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.function_call_arguments.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.function_call_arguments.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.custom_tool_call_input.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.custom_tool_call_input.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.mcp_call.arguments.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.mcp_call.arguments.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.code_interpreter_call_code.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.code_interpreter_call_code.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.audio.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.audio_transcript.delta",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.audio_transcript.done",
+        ResponsesProviderEventRule::TextPayloadDelta,
+    ),
+    (
+        "response.requires_action",
+        ResponsesProviderEventRule::RequiresAction,
+    ),
+    (
+        "response.reasoning_signature.delta",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.reasoning_image.delta",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.reasoning_summary_part.added",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.reasoning_summary_part.done",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.output_text.annotation.added",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.web_search_call.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.web_search_call.searching",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.web_search_call.completed",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.file_search_call.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.file_search_call.searching",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.file_search_call.completed",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.mcp_call.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.mcp_call.completed",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.computer_call.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.computer_call_output.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.computer_call_output.completed",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.code_interpreter_call.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.code_interpreter_call.completed",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.image_generation_call.in_progress",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.image_generation_call.partial_image",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.image_generation_call.completed",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.audio.done",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
+    (
+        "response.done",
+        ResponsesProviderEventRule::ContinueBuffering,
+    ),
 ];
 
 const TEXT_PAYLOAD_FIELDS: &[&str] = &[

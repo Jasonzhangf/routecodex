@@ -1132,7 +1132,6 @@ impl V3Config05ManifestPublished {
             None => V3DirectModelResolution::NotDirect,
         }
     }
-
 }
 
 fn entry_protocol_endpoint_pattern_matches(pattern: &str, endpoint_path: &str) -> bool {

@@ -133,9 +133,7 @@ fn bind_decision_stage<T: serde::Serialize + Send + 'static>(
     let op = stage.pipeline_op();
     let (_, operator) = stage.bind(Box::new(move |_diagnostic_input| match operation() {
         Ok(typed) => {
-            fsm.lock()
-                .map_err(|error| error.to_string())?
-                .advance(op)?;
+            fsm.lock().map_err(|error| error.to_string())?.advance(op)?;
             let projection = serde_json::to_value(&typed).map_err(|error| error.to_string())?;
             *slot.lock().map_err(|error| error.to_string())? = Some(typed);
             Ok(projection)
@@ -225,13 +223,12 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
                 ),
             )
         });
-    let (decide, decision) =
-        bind_decision_stage(ErrorStage::Decision, &fsm, &failure, move || {
-            Ok(build_v3_error_05_execution_decision_from_v3_error_04(
-                take_decision_output(exhausted)?,
-                recovery,
-            ))
-        });
+    let (decide, decision) = bind_decision_stage(ErrorStage::Decision, &fsm, &failure, move || {
+        Ok(build_v3_error_05_execution_decision_from_v3_error_04(
+            take_decision_output(exhausted)?,
+            recovery,
+        ))
+    });
     let result = run_precompiled_error_02_to_05(
         source_projection,
         vec![classify, local_action, exhaustion, decide],

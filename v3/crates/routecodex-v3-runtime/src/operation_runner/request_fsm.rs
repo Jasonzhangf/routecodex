@@ -141,7 +141,13 @@ pub fn evaluate_request_error_step(
     state: V3RequestExecutionState,
     action: &V3Error05ExecutionAction,
     has_external_http_witness: bool,
-) -> Result<(V3RequestErrorStepDirective, V3RequestExecutionTransitionPlan), String> {
+) -> Result<
+    (
+        V3RequestErrorStepDirective,
+        V3RequestExecutionTransitionPlan,
+    ),
+    String,
+> {
     let terminal_reason = match action {
         V3Error05ExecutionAction::ClientDisconnected => Some(V3RequestFinalizeReason::Disconnect),
         V3Error05ExecutionAction::ProjectTerminal => Some(if has_external_http_witness {
@@ -240,7 +246,9 @@ const REQUEST_EXECUTION_FSM: TableFsmSpec<
                 V3RequestExecutionState::Ingress => {
                     Err("execution plan is required before starting an attempt".into())
                 }
-                _ => Err("active attempt must be cleaned up before starting the next attempt".into()),
+                _ => {
+                    Err("active attempt must be cleaned up before starting the next attempt".into())
+                }
             },
             plan: |_, c| V3RequestExecutionTransitionPlan::BeginAttempt {
                 attempt_ordinal: c.next_attempt_ordinal.unwrap_or(1).max(1),
@@ -361,13 +369,17 @@ const REQUEST_EXECUTION_FSM: TableFsmSpec<
             V3RequestExecutionState::ErrorEvaluating { attempt_ordinal }
         }
         V3RequestExecutionTransitionPlan::RetryOrReselect { next_state, .. } => next_state,
-        V3RequestExecutionTransitionPlan::TerminalErrorFinalize { finalize_reason, .. }
-        | V3RequestExecutionTransitionPlan::HandoffToRelay { finalize_reason, .. }
-        | V3RequestExecutionTransitionPlan::Finalize { finalize_reason, .. } => {
-            V3RequestExecutionState::Finalized {
-                reason: finalize_reason,
-            }
+        V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+            finalize_reason, ..
         }
+        | V3RequestExecutionTransitionPlan::HandoffToRelay {
+            finalize_reason, ..
+        }
+        | V3RequestExecutionTransitionPlan::Finalize {
+            finalize_reason, ..
+        } => V3RequestExecutionState::Finalized {
+            reason: finalize_reason,
+        },
     },
 };
 
@@ -469,7 +481,9 @@ impl V3RequestExecutionDriver {
         };
         let origin = V3RequestOrigin::new(request_id, invocation_id, origin_kind)?;
         let control = match origin_kind {
-            V3RequestOriginKind::ClientEntry => V3MetadataCenterControl::begin_client_entry(origin)?,
+            V3RequestOriginKind::ClientEntry => {
+                V3MetadataCenterControl::begin_client_entry(origin)?
+            }
             V3RequestOriginKind::Retry | V3RequestOriginKind::InternalFollowup => {
                 V3MetadataCenterControl::reenter(
                     origin,
@@ -679,12 +693,9 @@ impl V3RequestExecutionDriver {
             finalize_reason: Some(reason),
             ..V3RequestExecutionOpContext::default()
         };
-        let plan = evaluate_request_execution_transition(
-            self.state,
-            V3RequestExecutionOp::Finalize,
-            &ctx,
-        )
-        .map_err(OperationRunnerError::new)?;
+        let plan =
+            evaluate_request_execution_transition(self.state, V3RequestExecutionOp::Finalize, &ctx)
+                .map_err(OperationRunnerError::new)?;
         if let V3RequestExecutionTransitionPlan::Finalize {
             cleanup_attempt: Some(cleanup_reason),
             ..

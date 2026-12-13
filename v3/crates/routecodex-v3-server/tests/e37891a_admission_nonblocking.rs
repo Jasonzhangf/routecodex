@@ -374,6 +374,15 @@ fn client() -> reqwest::Client {
 }
 
 fn provider_block(provider_id: &str, base: &str, wire_model: &str) -> String {
+    provider_block_with_concurrency(provider_id, base, wire_model, 1)
+}
+
+fn provider_block_with_concurrency(
+    provider_id: &str,
+    base: &str,
+    wire_model: &str,
+    max_in_flight: usize,
+) -> String {
     format!(
         r#"
 [providers.{provider_id}]
@@ -382,7 +391,7 @@ base_url = "{base}"
 default_model = "model"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "{AUTH_ENV}" }}] }}
 health = {{ enabled = true, failure_threshold = 1, cooldown_ms = 60000 }}
-concurrency = {{ max_in_flight = 1, acquire_timeout_ms = 6000, stale_lease_ms = 120000 }}
+concurrency = {{ max_in_flight = {max_in_flight}, acquire_timeout_ms = 6000, stale_lease_ms = 120000 }}
 responses = {{ process = "chat", streaming = "always" }}
 [providers.{provider_id}.models.model]
 wire_name = "{wire_model}"
@@ -446,7 +455,14 @@ fn manifest(
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
     let provider_blocks = providers
         .iter()
-        .map(|(provider_id, base, wire_model)| provider_block(provider_id, base, wire_model))
+        .map(|(provider_id, base, wire_model)| {
+            let max_in_flight = if *provider_id == "siblingrecoveryfail" {
+                2
+            } else {
+                1
+            };
+            provider_block_with_concurrency(provider_id, base, wire_model, max_in_flight)
+        })
         .collect::<String>();
     manifest_with_provider_blocks(port, &provider_blocks, route_pools)
 }
@@ -709,7 +725,14 @@ async fn issue0afb440_healthy_sibling_completes_while_first_request_recovers() {
     ];
     let provider_blocks = providers
         .iter()
-        .map(|(provider_id, base, wire_model)| provider_block(provider_id, base, wire_model))
+        .map(|(provider_id, base, wire_model)| {
+            let max_in_flight = if *provider_id == "siblingrecoveryfail" {
+                2
+            } else {
+                1
+            };
+            provider_block_with_concurrency(provider_id, base, wire_model, max_in_flight)
+        })
         .collect::<String>();
     let route_pools = r#"
 [route_groups.owned.pools.default]
@@ -1658,9 +1681,9 @@ async fn concurrent_business_requests_have_no_admission_limit() {
     let (_home, _guard) = TEST_LOCK.lock().await;
     std::env::set_var(AUTH_ENV, AUTH_SECRET);
     let peer = spawn_peer("only").await;
-    let handle = spawn_v3_server_aggregate(manifest(
+    let handle = spawn_v3_server_aggregate(manifest_with_provider_blocks(
         free_port(),
-        &[("only", peer.base.as_str(), "wire-only")],
+        &provider_block_with_concurrency("only", peer.base.as_str(), "wire-only", 2),
         r#"
 [route_groups.owned.pools.default]
 selection = { strategy = "priority" }
