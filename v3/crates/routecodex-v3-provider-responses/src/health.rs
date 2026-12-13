@@ -2059,8 +2059,10 @@ impl V3ProviderHealthStore {
                 .get(probe_key)
                 .is_some_and(|probe| {
                     probe.manual_hold
-                        && (probe.blocked_until_ms.is_some_and(|until| until > now_ms)
-                            || probe.next_probe_at_ms.is_some_and(|next| next > now_ms))
+                        && probe
+                            .next_probe_at_ms
+                            .or(probe.blocked_until_ms)
+                            .is_some_and(|until| until > now_ms)
                 })
         });
         is_manual

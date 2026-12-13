@@ -252,6 +252,7 @@ impl V3ProviderHealthStore {
             return Ok(false);
         };
         probe_state.next_probe_at_ms = Some(now_ms);
+        probe_state.manual_hold = false;
         persist_cooldown_state(state);
         self.publish_availability_change();
         Ok(true)
