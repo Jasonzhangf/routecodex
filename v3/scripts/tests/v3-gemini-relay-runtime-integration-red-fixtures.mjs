@@ -13,10 +13,15 @@ const repo = existsSync(resolve(cwd, 'v3/crates'))
 const verifier = resolve(repo, 'v3/scripts/architecture/verify-v3-gemini-relay-runtime-integration.mjs');
 const runtime = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs';
 const relayCore = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs';
+const relayShared = 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs';
+const ingress = 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs';
 const server = 'v3/crates/routecodex-v3-server/src/executors.rs';
 const entryBindingManifest = 'docs/architecture/manifests/v3.entry_protocol_endpoint_binding.mainline.yml';
 const virtualRouter = 'v3/crates/routecodex-v3-virtual-router/src/lib.rs';
 const cases = [
+  ['missing ingress', ingress, 'trace.push("V3HubReqInbound02Normalized");', '', /V3HubReqInbound02Normalized/],
+  ['unbound SSE trace', relayCore, 'push_sse_response_chain_trace(&mut trace);', '', /push_sse_response_chain_trace/],
+  ['missing response governance', relayShared, '\n        "V3HubRespChatProcess03Governed",', '', /V3HubRespChatProcess03Governed/],
   ['missing Req06', relayCore, '        trace.push("V3HubReqTarget06Resolved");', '', /V3HubReqTarget06Resolved/],
   ['fallback added', relayCore, 'let mut trace = Vec::with_capacity(17);', 'let fallback = true; let mut trace = Vec::with_capacity(17);', /fallback/],
   ['Responses Direct re-entry', relayCore, 'let mut trace = Vec::with_capacity(17);', 'let _ = "ResponsesDirect11Policy"; let mut trace = Vec::with_capacity(17);', /ResponsesDirect/],
@@ -30,8 +35,8 @@ const cases = [
 const copied = [
   runtime,
   relayCore,
-  'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
-  'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
+  relayShared,
+  ingress,
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1.rs',
   'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs',
