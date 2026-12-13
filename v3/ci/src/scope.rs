@@ -3,6 +3,7 @@ use std::io::Write;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use table_engine::{decide, find_rule, Mode};
 
 use crate::diff::{Diff, Entry, Result};
 
@@ -138,20 +139,37 @@ static GATES: LazyLock<Vec<(&str, Regex, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
-fn architecture_script(path: &str) -> bool {
-    path.strip_prefix("scripts/architecture/")
-        .and_then(|s| s.strip_suffix(".mjs"))
-        .is_some_and(|s| ARCHITECTURE_SCRIPTS.contains(&s))
-        || INSTALL_SCRIPTS.contains(&path)
-        || matches!(path,
-            "scripts/tests/repository-filesystem-governance-red-fixtures.mjs"
-            | "tests/scripts/v3-cli-distribution.spec.mjs"
-            | "tests/scripts/install-v3-cli-target-cleanup.spec.mjs"
-            | ".agents/skills/rcc-dev-skills/references/96-v3-selected-provider-model-binding-sop.md"
-            | "v3/scripts/architecture/run-declarative-gates.mjs"
-            | "v3/scripts/architecture/declarative-gates.json")
-        || ["scripts/run-v3-", "scripts/verify-v3-", "scripts/tests/v3-"]
-            .iter().any(|prefix| path.starts_with(prefix))
+// Paths outside v3 can enable architecture and installation gates.
+fn architecture_script(path: &str) -> Result<Option<&'static [&'static str]>> {
+    const VERIFY: &[&str] = &["v3_architecture"];
+    const INSTALL: &[&str] = &["v3_architecture", "v3_build"];
+    const EXACT: &[&str] = &[
+        "scripts/tests/repository-filesystem-governance-red-fixtures.mjs",
+        "tests/scripts/v3-cli-distribution.spec.mjs",
+        "tests/scripts/install-v3-cli-target-cleanup.spec.mjs",
+        ".agents/skills/rcc-dev-skills/references/96-v3-selected-provider-model-binding-sop.md",
+        "v3/scripts/architecture/run-declarative-gates.mjs",
+        "v3/scripts/architecture/declarative-gates.json",
+    ];
+    let name = path
+        .strip_prefix("scripts/architecture/")
+        .and_then(|s| s.strip_suffix(".mjs"));
+    let rules = [
+        (
+            find_rule(INSTALL_SCRIPTS, |p| *p == path)?.is_some(),
+            Some(INSTALL),
+        ),
+        (
+            find_rule(ARCHITECTURE_SCRIPTS, |p| Some(*p) == name)?.is_some(),
+            Some(VERIFY),
+        ),
+        (find_rule(EXACT, |p| *p == path)?.is_some(), Some(VERIFY)),
+        (path.starts_with("scripts/run-v3-"), Some(VERIFY)),
+        (path.starts_with("scripts/verify-v3-"), Some(VERIFY)),
+        (path.starts_with("scripts/tests/v3-"), Some(VERIFY)),
+        (true, None),
+    ];
+    Ok(decide(&rules, Mode::Ordered, |row| row.0, |row| Ok(row.1))?[0])
 }
 
 const REQUIREMENTS: &str = ".appsdk/requirements.json";
@@ -159,11 +177,10 @@ const REQUIREMENTS: &str = ".appsdk/requirements.json";
 #[cfg(test)]
 #[test]
 fn matrix_path_boundaries() {
-    let (_, matcher, _) = GATES
-        .iter()
-        .find(|(name, _, _)| *name == "v3_protocol_matrix")
+    let (_, matcher, _) = find_rule(&GATES, |(name, _, _)| *name == "v3_protocol_matrix")
+        .unwrap()
         .unwrap();
-    for (id, path, expected) in [
+    let rows = [
         (
             "matrix-helper",
             "v3/scripts/tests/protocol-live-mock/report-model.mjs",
@@ -189,7 +206,8 @@ fn matrix_path_boundaries() {
             "v3/crates/routecodex-v3-protocols-extra/src/lib.rs",
             false,
         ),
-    ] {
+    ];
+    for &(id, path, expected) in crate::cases::planned_cases(&rows, |r| r.0) {
         assert_eq!(matcher.is_match(path), expected, "{id}: {path}");
     }
 }
@@ -244,7 +262,7 @@ fn effective_requirement_versions() {
         json!({"result":{"requirement_id":"b","version":1,"status":"active","text":"other"}});
     let mut conflict = second.clone();
     conflict["result"]["text"] = json!("conflict");
-    for (id, changes, expected) in [
+    let cases = [
         (
             "effective-highest",
             vec![&second, &first],
@@ -260,7 +278,8 @@ fn effective_requirement_versions() {
             vec![&second, &conflict],
             Err("a: conflicting results at version 2"),
         ),
-    ] {
+    ];
+    for (id, changes, expected) in crate::cases::planned_cases(&cases, |r| r.0) {
         let data = json!({"changes":changes}).to_string();
         let actual = effective_requirements(data.as_bytes());
         let rows = actual
@@ -271,7 +290,7 @@ fn effective_requirement_versions() {
                     .collect::<Vec<_>>()
             })
             .map_err(String::as_str);
-        assert_eq!(rows, expected, "{id}");
+        assert_eq!(&rows, expected, "{id}");
     }
 }
 
@@ -430,7 +449,7 @@ fn verify_binding(feature: &str, script: &str) -> Result<()> {
 #[cfg(test)]
 #[test]
 fn requirement_binding_boundaries() {
-    for (id, feature, script, expected) in [
+    let rows = [
         (
             "binding-missing-owner",
             "v3.unbound",
@@ -443,7 +462,8 @@ fn requirement_binding_boundaries() {
             "test:v3-provider-action-gate",
             "missing verification binding",
         ),
-    ] {
+    ];
+    for &(id, feature, script, expected) in crate::cases::planned_cases(&rows, |r| r.0) {
         let error = verify_binding(feature, script).expect_err(id);
         assert!(
             error.contains(expected),
@@ -492,9 +512,9 @@ fn requirement_scope(
     }
     let mut unresolved = Vec::new();
     for id in changed {
-        let Some(&(_, bindings)) = REQUIREMENT_GATES
-            .iter()
-            .find(|(ids, _)| ids.contains(&id.as_str()))
+        let Some(&(_, bindings)) =
+            find_rule(REQUIREMENT_GATES, |(ids, _)| ids.contains(&id.as_str()))
+                .map_err(|error| format!("{id}: {error}"))?
         else {
             unresolved.push(format!(
                 "{id}: unresolved requirement, no feature/gate binding"
@@ -545,75 +565,103 @@ pub fn write_scope(
         requirement_scope(diff, entry, &mut active, &mut scripts, &mut packages)
             .map_err(|e| format!("{REQUIREMENTS}: {e}"))?;
     }
+    #[derive(Clone, Copy)]
+    enum Action {
+        RecordPath(bool),
+        Gate(&'static str),
+        Workflow,
+        Package,
+    }
+    use Action::*;
     for entry in entries {
         let path = entry.path.to_string_lossy();
         let path = path.as_ref();
-        let architecture = architecture_script(path);
+        let architecture = architecture_script(path)?;
         let v3_path = path.starts_with("v3/")
-            || architecture
+            || architecture.is_some()
             || matches!(
                 path,
                 "scripts/ci/repo-sanity.mjs" | "scripts/ci/mempalace-scan-artifact-audit.mjs"
             );
-        v3 |= v3_path;
-        for (index, (gate, pattern, _)) in GATES.iter().enumerate() {
-            if (index < 2 || v3_path) && pattern.is_match(path) && active.insert(*gate) {
-                eprintln!("[verify:scope] {path} -> {gate}");
-            }
+        let release = path == ".github/workflows/release.yml";
+        let mut rules = vec![
+            (true, RecordPath(v3_path)),
+            (release, Gate("v3_architecture")),
+            (!release && path.starts_with(".github/workflows/"), Workflow),
+            (
+                matches!(path, "package.json" | "package-lock.json"),
+                Package,
+            ),
+        ];
+        rules.extend(GATES.iter().map(|&(gate, ref pattern, _)| {
+            let global = matches!(gate, "v3_architecture" | "v3_build");
+            ((global || v3_path) && pattern.is_match(path), Gate(gate))
+        }));
+        if let Some(gates) = architecture {
+            active.extend(gates);
         }
-        if architecture {
-            active.insert("v3_architecture");
-        }
-        if INSTALL_SCRIPTS.contains(&path) {
-            active.insert("v3_build");
-        }
-
-        if path == ".github/workflows/release.yml" {
-            active.insert("v3_architecture");
-        } else if path.starts_with(".github/workflows/") {
-            let lines = diff.changed_lines(entry)?;
-            if path != ".github/workflows/test.yml"
-                || !lines.iter().any(|line| V3_MARKER.is_match(line))
-            {
-                active.extend(GATES.iter().map(|(name, _, _)| *name));
-            } else {
-                active.insert("v3_architecture");
-                if lines.iter().any(|line| WORKFLOW_BUILD.is_match(line)) {
-                    active.insert("v3_build");
-                }
-            }
-        } else if matches!(path, "package.json" | "package-lock.json") {
-            for line in diff.changed_lines(entry)? {
-                if SHARED_V3_SCRIPTS
-                    .iter()
-                    .any(|name| line.contains(&format!("\"{name}\"")))
-                {
-                    v3 = true;
-                }
-                if V3_MARKER.is_match(&line) {
-                    v3 = true;
-                    let line = line.to_ascii_lowercase();
-                    let mut matched = false;
-                    for (gate, _, pattern) in GATES.iter() {
-                        if pattern.is_match(&line) {
-                            active.insert(*gate);
-                            matched = true;
-                        }
+        for action in decide(&rules, Mode::All, |r| r.0, |r| Ok(r.1))? {
+            match action {
+                RecordPath(value) => v3 |= value,
+                Gate(gate) => {
+                    if active.insert(gate) {
+                        eprintln!("[verify:scope] {path} -> {gate}");
                     }
-                    if !matched {
-                        active.insert("v3_architecture");
+                }
+                Workflow => {
+                    let lines = diff.changed_lines(entry)?;
+                    let test = path == ".github/workflows/test.yml";
+                    let marker = lines.iter().any(|line| V3_MARKER.is_match(line));
+                    let build = lines.iter().any(|line| WORKFLOW_BUILD.is_match(line));
+                    let plans = [
+                        (test && marker && build, vec!["v3_architecture", "v3_build"]),
+                        (test && marker, vec!["v3_architecture"]),
+                        (true, GATES.iter().map(|r| r.0).collect()),
+                    ];
+                    active.extend(
+                        decide(&plans, Mode::Ordered, |r| r.0, |r| Ok(r.1.clone()))?
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
+                Package => {
+                    for line in diff.changed_lines(entry)? {
+                        let marker = V3_MARKER.is_match(&line);
+                        let lower = line.to_ascii_lowercase();
+                        let mut rules = vec![(true, RecordPath(marker))];
+                        rules.extend(
+                            SHARED_V3_SCRIPTS.iter().map(|name| {
+                                (line.contains(&format!("\"{name}\"")), RecordPath(true))
+                            }),
+                        );
+                        rules.extend(GATES.iter().map(|(gate, _, pattern)| {
+                            (marker && pattern.is_match(&lower), Gate(gate))
+                        }));
+                        let plan = decide(&rules, Mode::All, |r| r.0, |r| Ok(r.1))?;
+                        let mut has_specific_gate = false;
+                        for action in plan {
+                            match action {
+                                RecordPath(value) => v3 |= value,
+                                Gate(gate) => {
+                                    has_specific_gate = true;
+                                    active.insert(gate);
+                                }
+                                _ => return Err("unexpected package action".into()),
+                            }
+                        }
+                        let general = [(true, false, "v3_architecture")];
+                        if let Some(&(_, _, gate)) =
+                            find_rule(&general, |r| (r.0, r.1) == (marker, has_specific_gate))?
+                        {
+                            active.insert(gate);
+                        }
                     }
                 }
             }
         }
     }
 
-    let (scoped_test_args, run_host) = scoped_cargo_test_args(
-        entries,
-        diff,
-        pull_request && diff.is_pull_range(),
-        packages,
-    )?;
+    let (test_args, run_host) = scoped_cargo_test_args(entries, diff, pull_request, packages)?;
     let values = [
         ("changed", !entries.is_empty()),
         ("v3", v3 || !active.is_empty()),
@@ -625,11 +673,6 @@ pub fn write_scope(
     ) {
         writeln!(output, "{key}={value}").map_err(|e| e.to_string())?;
     }
-    let test_args = match scoped_test_args.as_deref() {
-        Some("") if run_host => "host-only",
-        Some(args) => args,
-        None => "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle",
-    };
     writeln!(output, "v3_test_args={test_args}").map_err(|e| e.to_string())?;
     writeln!(output, "v3_test_run_host={run_host}").map_err(|e| e.to_string())?;
     let value = if scripts.is_empty() {
@@ -648,62 +691,103 @@ fn scoped_cargo_test_args(
     diff: &Diff,
     pull_request: bool,
     mut args: BTreeSet<String>,
-) -> Result<(Option<String>, bool)> {
-    if !pull_request {
-        return Ok((None, true));
+) -> Result<(String, bool)> {
+    const WORKSPACE: &str =
+        "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
+    #[derive(Clone, Copy)]
+    enum Input {
+        Skip,
+        Workspace,
+        InspectManifest,
+        Member,
+    }
+    use Input::*;
+    let event = [
+        (pull_request && diff.is_pull_range(), Member),
+        (true, Workspace),
+    ];
+    if let Workspace = decide(&event, Mode::Ordered, |r| r.0, |r| Ok(r.1))?[0] {
+        return Ok((WORKSPACE.into(), true));
     }
     let mut changed = Vec::new();
     for entry in entries {
-        let Ok(path) = entry.path.strip_prefix("v3") else {
-            continue;
-        };
-        if path.starts_with("ci") {
-            continue;
-        }
-        if !path.starts_with("crates") || path.parent() == Some(std::path::Path::new("crates")) {
-            eprintln!(
-                "[scope] Cargo workspace: shared input {}",
-                entry.path.display()
-            );
-            return Ok((None, true));
-        }
-        if path.ends_with("Cargo.toml") {
-            let Diff::Range { base, .. } = diff else {
-                return Err("Cargo scope requires a pull request base".into());
-            };
-            if entry.deleted
-                || crate::diff::output(
-                    std::process::Command::new("git")
-                        .args(["ls-tree", "--name-only", "-z", base, "--"])
-                        .arg(&entry.path),
-                )?
-                .is_empty()
-            {
+        let path = &entry.path;
+        let paths = [
+            (!path.starts_with("v3") || path.starts_with("v3/ci"), Skip),
+            (!path.starts_with("v3/crates"), Workspace),
+            (
+                path.parent() == Some(std::path::Path::new("v3/crates")),
+                Workspace,
+            ),
+            (path.ends_with("Cargo.toml"), InspectManifest),
+            (true, Member),
+        ];
+        match decide(&paths, Mode::Ordered, |r| r.0, |r| Ok(r.1))?[0] {
+            Skip => continue,
+            Workspace => {
                 eprintln!(
-                    "[scope] Cargo workspace: member added or removed {}",
+                    "[scope] Cargo workspace: shared input {}",
                     entry.path.display()
                 );
-                return Ok((None, true));
+                return Ok((WORKSPACE.into(), true));
             }
+            InspectManifest => {
+                let Diff::Range { base, .. } = diff else {
+                    return Err("Cargo scope requires a pull request base".into());
+                };
+                let absent = entry.deleted
+                    || crate::diff::output(
+                        std::process::Command::new("git")
+                            .args(["ls-tree", "--name-only", "-z", base, "--"])
+                            .arg(&entry.path),
+                    )?
+                    .is_empty();
+                let membership = [(true, Workspace), (false, Member)];
+                if let Workspace =
+                    decide(&membership, Mode::Unique, |r| r.0 == absent, |r| Ok(r.1))?[0]
+                {
+                    eprintln!(
+                        "[scope] Cargo workspace: member added or removed {}",
+                        entry.path.display()
+                    );
+                    return Ok((WORKSPACE.into(), true));
+                }
+            }
+            Member => (),
         }
-        changed.push(path);
+        changed.push(path.strip_prefix("v3").map_err(|e| e.to_string())?);
     }
-    if changed.is_empty() {
-        return Ok((None, false));
+    let empty = [(true, WORKSPACE, false)];
+    if let Some(&(_, args, host)) = find_rule(&empty, |r| r.0 == changed.is_empty())? {
+        return Ok((args.into(), host));
     }
     let metadata = cargo_impact::metadata()?;
     let affected = cargo_impact::affected(&metadata, &changed)?;
     let mut run_host = false;
     for (name, reason) in affected {
         eprintln!("[scope] Cargo {name}: {reason}");
-        if matches!(name, "routecodex-v3-cli" | "routecodex-v3-lifecycle") {
-            run_host = true;
-        } else {
-            args.insert(format!("-p {name}"));
+        #[derive(Clone, Copy)]
+        enum Target {
+            Host,
+            Package,
+        }
+        let targets = [
+            (name == "routecodex-v3-cli", Target::Host),
+            (name == "routecodex-v3-lifecycle", Target::Host),
+            (true, Target::Package),
+        ];
+        match decide(&targets, Mode::Ordered, |r| r.0, |r| Ok(r.1))?[0] {
+            Target::Host => run_host = true,
+            Target::Package => {
+                args.insert(format!("-p {name}"));
+            }
         }
     }
-    Ok((
-        Some(args.into_iter().collect::<Vec<_>>().join(" ")),
-        run_host,
-    ))
+    let packages = args.into_iter().collect::<Vec<_>>().join(" ");
+    let outputs = [
+        (packages.is_empty() && run_host, "host-only"),
+        (true, packages.as_str()),
+    ];
+    let plan = decide(&outputs, Mode::Ordered, |r| r.0, |r| Ok(r.1))?;
+    Ok((plan[0].to_owned(), run_host))
 }

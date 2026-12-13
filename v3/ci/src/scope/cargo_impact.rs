@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::diff::{output, Result};
 use serde_json::Value;
+use table_engine::find_rule;
 
 #[cfg(test)]
 mod tests;
@@ -99,13 +100,11 @@ pub(super) fn affected<'a>(
             let kind = dep
                 .get("kind")
                 .ok_or_else(|| format!("cargo metadata: missing {name} dependency kind"))?;
-            let &(_, reason, propagate) = EDGE_KINDS
-                .iter()
-                .find(|(key, _, _)| match key {
-                    None => kind.is_null(),
-                    Some(key) => kind == key,
-                })
-                .ok_or_else(|| format!("cargo metadata: invalid {name} dependency kind {kind}"))?;
+            let &(_, reason, propagate) = find_rule(EDGE_KINDS, |(key, _, _)| match key {
+                None => kind.is_null(),
+                Some(key) => kind == key,
+            })?
+            .ok_or_else(|| format!("cargo metadata: invalid {name} dependency kind {kind}"))?;
             reverse
                 .entry(dependency)
                 .or_default()
@@ -129,17 +128,16 @@ pub(super) fn affected<'a>(
             })?;
         pending.insert(id);
         selected.insert(packages[id].0, "changed".to_owned());
-        for &(dir, extension, consumer) in CROSS_PACKAGE_INPUTS {
-            if path.parent() == Some(Path::new(dir)) && path.extension() == Some(extension.as_ref())
-            {
-                let &consumer_id = dirs
-                    .get(root.join(consumer).as_path())
-                    .ok_or_else(|| format!("cargo metadata: missing input consumer {consumer}"))?;
-                pending.insert(consumer_id);
-                selected
-                    .entry(packages[consumer_id].0)
-                    .or_insert_with(|| format!("compile-time input {}", path.display()));
-            }
+        if let Some(&(_, _, consumer)) = find_rule(CROSS_PACKAGE_INPUTS, |&(dir, extension, _)| {
+            path.parent() == Some(Path::new(dir)) && path.extension() == Some(extension.as_ref())
+        })? {
+            let &consumer_id = dirs
+                .get(root.join(consumer).as_path())
+                .ok_or_else(|| format!("cargo metadata: missing input consumer {consumer}"))?;
+            pending.insert(consumer_id);
+            selected
+                .entry(packages[consumer_id].0)
+                .or_insert_with(|| format!("compile-time input {}", path.display()));
         }
     }
     // A test consumer can also be reached via a build edge later. Only the

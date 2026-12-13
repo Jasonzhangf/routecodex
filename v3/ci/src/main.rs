@@ -1,5 +1,8 @@
+mod bindings;
+mod cases;
 mod diff;
 mod scope;
+mod verdict;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -21,7 +24,37 @@ fn main() -> ExitCode {
     }
 }
 
+fn case_plan(input: Value) -> Result<Value> {
+    let ids = input["ids"]
+        .as_array()
+        .ok_or("expected case ids")?
+        .iter()
+        .map(|id| id.as_str().ok_or("invalid case id"))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let requested = match &input["requested"] {
+        Value::Null => None,
+        id => Some(id.as_str().ok_or("invalid requested case id")?),
+    };
+    Ok(serde_json::json!(cases::indices(&ids, requested)?))
+}
+
 fn run() -> Result<()> {
+    if let Some(command) = env::args().nth(1) {
+        type Handler = fn(Value) -> Result<Value>;
+        let handlers: &[(&str, Handler)] = &[
+            ("cases", case_plan),
+            ("bindings", bindings::plan),
+            ("job", verdict::job),
+            ("matrix-exit", verdict::matrix_exit),
+            ("verdict", verdict::plan),
+        ];
+        let (_, consume) = table_engine::find_rule(handlers, |(name, _)| *name == command)?
+            .ok_or_else(|| format!("unknown CI command: {command}"))?;
+        let input = serde_json::from_reader(std::io::stdin().lock())
+            .map_err(|error| format!("{command} input: {error}"))?;
+        println!("{}", consume(input)?);
+        return Ok(());
+    }
     if let Some(root) = env::var_os("ROUTECODEX_GATE_ROOT") {
         env::set_current_dir(root).map_err(|error| format!("select repository root: {error}"))?;
     }
@@ -30,17 +63,19 @@ fn run() -> Result<()> {
     let diff = Diff::from_env(scope_output.is_some())?;
     let entries = diff.entries()?;
     if let Some(path) = scope_output {
-        let file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)
-            .map_err(|e| format!("scope output: {e}"))?;
+        let mut plan = Vec::new();
         scope::write_scope(
-            file,
+            &mut plan,
             &entries,
             &diff,
             env::var("ROUTECODEX_GATE_EVENT_NAME").as_deref() == Ok("pull_request"),
         )?;
+        OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(&plan))
+            .map_err(|e| format!("scope output: {e}"))?;
     }
 
     if entries.is_empty() {
@@ -262,7 +297,7 @@ mod tests {
 
     #[test]
     fn interpreter_follows_the_shebang_program_and_env_operands() {
-        for (line, expected) in [
+        let rows = [
             ("#!/bin/bash", "bash"),
             ("#!/usr/bin/env bash", "bash"),
             ("#!/usr/bin/env -S bash -e", "bash"),
@@ -275,7 +310,8 @@ mod tests {
             ("#!/usr/bin/python bash", "sh"),
             ("#!/usr/bin/env -u bash python", "sh"),
             ("#!/usr/bin/env --argv0 bash python", "sh"),
-        ] {
+        ];
+        for &(line, expected) in crate::cases::planned_cases(&rows, |r| r.0) {
             assert_eq!(shell_interpreter(line.as_bytes()), expected, "{line}");
         }
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::cases::planned_cases;
 use serde_json::json;
 
 #[test]
@@ -10,7 +11,7 @@ fn member_edges_select_tests_and_only_propagate_build_inputs() {
     let cycle = json!({"path":"/v3/crates/top", "kind":"dev"});
     let leaf = Path::new("crates/leaf/src/lib.rs");
     let mid = Path::new("crates/mid/tests/example.rs");
-    for (id, changed, leaf_deps, mid_deps, top_deps, expected) in [
+    let rows = [
         (
             "cargo-dev-edge",
             vec![leaf],
@@ -75,7 +76,8 @@ fn member_edges_select_tests_and_only_propagate_build_inputs() {
             json!([]),
             Err("unknown"),
         ),
-    ] {
+    ];
+    for (id, changed, leaf_deps, mid_deps, top_deps, expected) in planned_cases(&rows, |r| r.0) {
         let metadata = json!({
             "workspace_root":"/v3",
             "workspace_members":["id-b","id-c","id-a"],
@@ -85,8 +87,8 @@ fn member_edges_select_tests_and_only_propagate_build_inputs() {
                 {"id":"id-a","name":"a","manifest_path":"/v3/crates/leaf/Cargo.toml","dependencies":leaf_deps}
             ]
         });
-        let result = affected(&metadata, &changed);
-        match expected {
+        let result = affected(&metadata, changed);
+        match *expected {
             Ok(names) => assert_eq!(
                 result.map(|m| m.into_keys().collect::<Vec<_>>().join(" ")),
                 Ok(names.to_owned()),

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { caseRows } from '../../../ci/consumer.mjs';
 import { matrixExitCode } from '../v3-protocol-live-mock-matrix.mjs';
 
 function caseEntry(overrides = {}) {
@@ -31,18 +32,21 @@ function result(overrides = {}) {
 
 const exitCases = [
   {
+    id: 'passed',
     name: 'passed result exits 0 with or without capability-skip flag',
     report: result(),
     strict: 0,
     withCapabilitySkips: 0,
   },
   {
+    id: 'passed-summary-zero',
     name: 'passed status with summary.passed=0 exits 1 in both modes',
     report: result({ status: 'passed', summary: { total: 1, passed: 0 } }),
     strict: 1,
     withCapabilitySkips: 1,
   },
   {
+    id: 'summary-failed',
     name: 'summary.failed exits 1 even when capability skips are allowed',
     report: result({
       status: 'baseline_completed_with_failures',
@@ -53,6 +57,7 @@ const exitCases = [
     withCapabilitySkips: 1,
   },
   {
+    id: 'summary-infra-failure',
     name: 'summary.infra_failure exits 1 even when capability skips are allowed',
     report: result({
       status: 'infra_failed',
@@ -63,6 +68,7 @@ const exitCases = [
     withCapabilitySkips: 1,
   },
   {
+    id: 'summary-runner-failures',
     name: 'summary.runner_failures exits 1 even when capability skips are allowed',
     report: result({
       status: 'not_run',
@@ -73,12 +79,14 @@ const exitCases = [
     withCapabilitySkips: 1,
   },
   {
+    id: 'incomplete-cleanup',
     name: 'incomplete cleanup exits 1 even when capability skips are allowed',
     report: result({ cleanup: { complete: false } }),
     strict: 1,
     withCapabilitySkips: 1,
   },
   {
+    id: 'capability-skip-allowed',
     name: 'flag allows capability-classified not_run when another case passed',
     report: result({
       status: 'not_run',
@@ -89,6 +97,7 @@ const exitCases = [
     withCapabilitySkips: 0,
   },
   {
+    id: 'halted-not-run',
     name: 'flag still rejects halted not_run without capability classification',
     report: result({
       status: 'not_run',
@@ -99,6 +108,7 @@ const exitCases = [
     withCapabilitySkips: 1,
   },
   {
+    id: 'no-passed-case',
     name: 'flag still rejects a result with no passed case',
     report: result({
       status: 'not_run',
@@ -109,12 +119,14 @@ const exitCases = [
     withCapabilitySkips: 1,
   },
   {
+    id: 'halt-reason',
     name: 'non-null halt_reason exits 1 in strict and permissive modes',
     report: result({ halt_reason: 'owned resource cleanup incomplete' }),
     strict: 1,
     withCapabilitySkips: 1,
   },
   {
+    id: 'unknown-raw-status',
     name: 'unknown raw status cannot be treated as a capability skip in either mode',
     report: result({
       status: 'not_run',
@@ -128,6 +140,7 @@ const exitCases = [
     withCapabilitySkips: 1,
   },
   {
+    id: 'duplicate-entry',
     name: 'duplicate entries cannot hide a non-capability raw entry in either mode',
     report: result({
       status: 'not_run',
@@ -144,7 +157,7 @@ const exitCases = [
   },
 ];
 
-for (const { name, report, strict, withCapabilitySkips } of exitCases) {
+for (const { name, report, strict, withCapabilitySkips } of caseRows(exitCases, row => row.id)) {
   test(name, () => {
     assert.equal(matrixExitCode(report), strict, 'strict mode');
     assert.equal(matrixExitCode(report, { allowCapabilitySkips: true }), withCapabilitySkips, 'allowCapabilitySkips');

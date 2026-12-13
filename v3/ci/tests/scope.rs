@@ -1,5 +1,9 @@
 mod support;
 
+#[path = "../src/cases.rs"]
+mod cases;
+use cases::planned_cases;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -175,7 +179,7 @@ fn v3_path_decisions_use_the_public_gate() {
     let repo = Repo::new();
     cargo_workspace(&repo);
     let base = repo.commit();
-    for &(path, v3, gates) in rows {
+    for &(path, v3, gates) in planned_cases(rows, |r| r.0) {
         repo.git(&["reset", "--hard", &base]);
         let content = if path == "note.md" {
             "Large task evidence\n".repeat(100_000)
@@ -187,7 +191,7 @@ fn v3_path_decisions_use_the_public_gate() {
         let head = repo.commit();
         let scopes = workflow_scope(&repo, &base, &head, "pull_request");
         assert_eq!(scopes["v3"], v3.to_string(), "{path}");
-        for gate in GATES {
+        for gate in planned_cases(GATES, |gate| *gate) {
             assert_eq!(
                 scopes[*gate],
                 gates.contains(gate).to_string(),
@@ -204,7 +208,8 @@ fn matrix_scope_uses_both_sides_of_the_pr_diff() {
     const PROTOCOLS: &str = "v3/crates/routecodex-v3-protocols/src/protocol_tables.rs";
     const RUNTIME: &str = "v3/crates/routecodex-v3-runtime/src/lib.rs";
     // Old paths, new paths, expected (build, matrix). Identical contents model a rename.
-    let rows: &[(&str, &[&str], &[&str], (bool, bool))] = &[
+    type MatrixCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], (bool, bool));
+    let rows: &[MatrixCase<'_>] = &[
         ("scope-runtime-control", &[], &[RUNTIME], (true, true)),
         ("scope-protocols", &[], &[PROTOCOLS], (true, true)),
         (
@@ -254,7 +259,7 @@ fn matrix_scope_uses_both_sides_of_the_pr_diff() {
         ),
     ];
     let mut failures = Vec::new();
-    for &(id, before, after, expected) in rows {
+    for &(id, before, after, expected) in planned_cases(rows, |r| r.0) {
         let repo = Repo::new();
         cargo_workspace(&repo);
         for path in before {
@@ -273,7 +278,8 @@ fn matrix_scope_uses_both_sides_of_the_pr_diff() {
         let result = scope_command(&repo, &base, &head, "pull_request");
         assert!(result.status.success(), "{id}: {}", combined(&result));
         let output = fs::read_to_string(repo.path().join("outputs")).unwrap();
-        for (gate, value) in [("v3_build", expected.0), ("v3_protocol_matrix", expected.1)] {
+        let gate_rows = [("v3_build", expected.0), ("v3_protocol_matrix", expected.1)];
+        for &(gate, value) in planned_cases(&gate_rows, |r| r.0) {
             let actual: Vec<_> = output
                 .lines()
                 .filter_map(|line| line.split_once('='))
@@ -390,7 +396,7 @@ fn requirements_scope_compares_committed_effective_results() {
         ),
     ];
     let mut failures = Vec::new();
-    for (event, id, before, after, expected) in rows {
+    for &(event, id, ref before, ref after, ref expected) in planned_cases(&rows, |r| r.1) {
         let repo = Repo::new();
         let [base, head] = [before, after].map(|state| {
             if let Some(changes) = state {
@@ -404,17 +410,18 @@ fn requirements_scope_compares_committed_effective_results() {
         let base = if event == "push" { NEW_REF } else { &base };
         repo.write(PATH, "invalid unstaged content");
         let result = scope_command(&repo, base, &head, event);
-        let output = fs::read_to_string(repo.path().join("outputs")).unwrap();
+        let output_path = repo.path().join("outputs");
         let log = combined(&result);
         match expected {
             Ok((gates, reason)) => {
+                let output = fs::read_to_string(&output_path).unwrap();
                 let actual: Vec<_> = output
                     .lines()
                     .filter_map(|line| line.strip_suffix("=true"))
                     .filter(|key| key.starts_with("v3_") && *key != "v3_test_run_host")
                     .collect();
                 if !result.status.success()
-                    || actual != gates
+                    || &actual != gates
                     || !log.contains(reason)
                     || !output
                         .lines()
@@ -426,9 +433,12 @@ fn requirements_scope_compares_committed_effective_results() {
                 }
             }
             Err(reason) => {
-                if result.status.success() || !output.is_empty() || !log.contains(reason) {
+                if result.status.success()
+                    || output_path.try_exists().unwrap()
+                    || !log.contains(reason)
+                {
                     failures.push(format!(
-                        "{id}: expected failure ({reason}) with no output, got {output}{log}"
+                        "{id}: expected failure ({reason}) without creating scope output, got {log}"
                     ));
                 }
             }
@@ -470,7 +480,7 @@ fn requirement_only_scripts_are_scoped_and_run_by_the_workflow() {
         ),
     ];
     let mut failures = Vec::new();
-    for (case_id, requirements, expected_scripts) in rows {
+    for (case_id, requirements, expected_scripts) in planned_cases(rows, |r| r.0) {
         let repo = Repo::new();
         repo.write(PATH, json!({"changes": []}).to_string());
         repo.git(&["add", PATH]);
@@ -484,7 +494,7 @@ fn requirement_only_scripts_are_scoped_and_run_by_the_workflow() {
             .get("v3_requirement_scripts")
             .expect("scope must publish the plan");
         let actual: Vec<_> = scripts.split_whitespace().collect();
-        if !output.get("v3").is_some_and(|value| value == "true") || actual != *expected_scripts {
+        if output.get("v3").is_none_or(|value| value != "true") || actual != *expected_scripts {
             failures.push(format!(
                 "{case_id}: expected {expected_scripts:?}, got {actual:?}"
             ));
@@ -502,25 +512,26 @@ fn requirement_only_scripts_are_scoped_and_run_by_the_workflow() {
 fn package_and_workflow_changes_select_their_own_gates() {
     let repo = Repo::new();
     let base = repo.commit();
-    let rows: &[(&str, &str, bool, &[&str])] = &[
-        ("package.json", "{\"description\":\"scope fixture\"}\n", false, &[]),
-        ("package-lock.json", "{\"lockfileVersion\":3}\n", false, &[]),
-        ("package.json", "{\"scripts\":{\"verify:v3\":\"npm --prefix v3 run verify:ci\"}}\n", true, &["v3_architecture"]),
-        ("package.json", "{\"scripts\":{\"verify:fallback-hardcode\":\"npm run verify:no-fallback-all\"}}\n", true, &[]),
-        (".github/workflows/release.yml", "name: release\n", true, &["v3_architecture"]),
-        (".github/workflows/test.yml", "  - name: V3 gate\n    run: npm run verify:v3\n", true, &["v3_architecture"]),
-        (".github/workflows/test.yml", "  - name: Installed V3 matrix\n    run: node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs\n", true, &["v3_architecture", "v3_build"]),
-        (".github/workflows/test.yml", "  - name: V3 cargo test stack environment regression\n    run: npm --prefix v3 run --silent test:v3-cargo-test-stack-env-regression\n", true, &["v3_architecture", "v3_build"]),
-        (".github/workflows/test.yml", "  timeout-minutes: 10\n", true, GATES),
+    type Change<'a> = (&'a str, &'a str, &'a str, bool, &'a [&'a str]);
+    let rows: &[Change<'_>] = &[
+        ("description", "package.json", "{\"description\":\"scope fixture\"}\n", false, &[]),
+        ("lockfile", "package-lock.json", "{\"lockfileVersion\":3}\n", false, &[]),
+        ("verify", "package.json", "{\"scripts\":{\"verify:v3\":\"npm --prefix v3 run verify:ci\"}}\n", true, &["v3_architecture"]),
+        ("shared", "package.json", "{\"scripts\":{\"verify:fallback-hardcode\":\"npm run verify:no-fallback-all\"}}\n", true, &[]),
+        ("release", ".github/workflows/release.yml", "name: release\n", true, &["v3_architecture"]),
+        ("gate", ".github/workflows/test.yml", "  - name: V3 gate\n    run: npm run verify:v3\n", true, &["v3_architecture"]),
+        ("matrix", ".github/workflows/test.yml", "  - name: Installed V3 matrix\n    run: node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs\n", true, &["v3_architecture", "v3_build"]),
+        ("stack", ".github/workflows/test.yml", "  - name: V3 cargo test stack environment regression\n    run: npm --prefix v3 run --silent test:v3-cargo-test-stack-env-regression\n", true, &["v3_architecture", "v3_build"]),
+        ("timeout", ".github/workflows/test.yml", "  timeout-minutes: 10\n", true, GATES),
     ];
-    for &(path, content, v3, gates) in rows {
+    for &(id, path, content, v3, gates) in planned_cases(rows, |r| r.0) {
         repo.git(&["reset", "--hard", &base]);
         repo.write(path, content);
         repo.git(&["add", path]);
         let head = repo.commit();
         let scopes = workflow_scope(&repo, &base, &head, "pull_request");
-        assert_eq!(scopes["v3"], v3.to_string(), "{content}");
-        for gate in GATES {
+        assert_eq!(scopes["v3"], v3.to_string(), "{id}: {content}");
+        for gate in planned_cases(GATES, |gate| *gate) {
             assert_eq!(
                 scopes[*gate],
                 gates.contains(gate).to_string(),
@@ -541,7 +552,7 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     let repo = Repo::new();
     cargo_workspace(&repo);
     let base = repo.commit();
-    for (id, name, expected, expected_host) in [
+    let rows = [
         ("cargo-cli", "routecodex-v3-cli", "host-only", true),
         ("cargo-lifecycle", "routecodex-v3-lifecycle", "host-only", true),
         (
@@ -575,7 +586,8 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
             "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server",
             true,
         ),
-    ] {
+    ];
+    for &(id, name, expected, expected_host) in planned_cases(&rows, |r| r.0) {
         repo.git(&["reset", "--hard", &base]);
         let path = format!("v3/crates/{name}/src/lib.rs");
         repo.write(&path, "pub const FIXTURE: bool = true;\n");
@@ -599,7 +611,7 @@ fn mixed_requirement_and_cli_preserve_both_plans() {
     let repo = Repo::new();
     cargo_workspace(&repo);
     let base = repo.commit();
-    for (id, requirement, expected) in [
+    let rows = [
         ("cli-only", None, "host-only"),
         (
             "cli-active-key",
@@ -616,7 +628,8 @@ fn mixed_requirement_and_cli_preserve_both_plans() {
             Some("routecodex-managed-restart-live-continuity"),
             "-p routecodex-v3-config",
         ),
-    ] {
+    ];
+    for &(id, requirement, expected) in planned_cases(&rows, |r| r.0) {
         let changes: Vec<_> = requirement
             .into_iter()
             .map(|key| {
@@ -644,12 +657,13 @@ fn mixed_requirement_and_cli_preserve_both_plans() {
 
 #[test]
 fn deletions_select_scope_in_index_range_and_new_ref() {
-    for (id, path, expected_args, expected_host) in [(
+    let rows = [(
         "cargo-server-delete",
         "v3/crates/routecodex-v3-server/src/old frame.rs",
         "-p routecodex-v3-server",
         "true",
-    )] {
+    )];
+    for &(id, path, expected_args, expected_host) in planned_cases(&rows, |r| r.0) {
         let repo = Repo::new();
         cargo_workspace(&repo);
         repo.write(path, "\n");
@@ -721,7 +735,8 @@ fn non_utf8_git_path_does_not_hide_a_scoped_change() {
         .unwrap();
     require(&staged, true);
     let head = repo.commit();
-    for base in [&base, NEW_REF] {
+    let refs = [("range", base.as_str()), ("new-ref", NEW_REF)];
+    for &(_, base) in planned_cases(&refs, |r| r.0) {
         assert_eq!(
             workflow_scope(&repo, base, &head, "pull_request")["v3_architecture"],
             "true"
@@ -776,20 +791,33 @@ fn missing_ci_base_fails_and_keeps_scope_unpublished() {
 #[test]
 fn shell_and_json_syntax_are_checked_from_the_index() {
     let repo = Repo::new();
-    for (index, (name, content, expected)) in [
-        ("bash.sh", "#!/usr/bin/env bash\nitems=(alpha beta)\n", true),
-        ("bash.sh", "#!/bin/bash\nif true; then\n", false),
-        ("shell.sh", "#!/bin/sh\necho ok\n", true),
-        ("shell.sh", "#!/bin/sh\nif true; then\n", false),
-        ("package.json", "{\"ok\":true}\n", true),
-        ("package.json", "{invalid}\n", false),
-        ("code.mjs", "export const test = 1;\n", true),
-        ("code.mjs", "export const = 1;\n", false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let path = format!("check{index}/{name}");
+    let rows = [
+        (
+            "bash-array",
+            "bash.sh",
+            "#!/usr/bin/env bash\nitems=(alpha beta)\n",
+            true,
+        ),
+        (
+            "bash-incomplete",
+            "bash.sh",
+            "#!/bin/bash\nif true; then\n",
+            false,
+        ),
+        ("shell", "shell.sh", "#!/bin/sh\necho ok\n", true),
+        (
+            "shell-incomplete",
+            "shell.sh",
+            "#!/bin/sh\nif true; then\n",
+            false,
+        ),
+        ("json", "package.json", "{\"ok\":true}\n", true),
+        ("json-invalid", "package.json", "{invalid}\n", false),
+        ("module", "code.mjs", "export const test = 1;\n", true),
+        ("module-invalid", "code.mjs", "export const = 1;\n", false),
+    ];
+    for &(id, name, content, expected) in planned_cases(&rows, |r| r.0) {
+        let path = format!("check-{id}/{name}");
         repo.write(&path, content);
         repo.git(&["add", &path]);
         let result = repo
@@ -872,7 +900,7 @@ fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
     assert!(!workflow
         .lines()
         .any(|line| line.trim() == "run: npm run verify:v3-architecture-ci"));
-    for (name, key) in [
+    let scoped_steps = [
         ("Fallback and internal policy hardcode gate", "v3"),
         ("V3 Responses session admission behavior", "v3_session"),
         ("V3 provider action gate", "v3_provider"),
@@ -882,17 +910,19 @@ fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
         ("V3 debug payload budget", "v3_debug"),
         ("V3 route-classifier semantic gate", "v3_router"),
         ("V3 cargo test stack environment regression", "v3_build"),
-    ] {
+    ];
+    for (name, key) in planned_cases(&scoped_steps, |r| r.0) {
         assert!(
             step(&workflow, name).contains(&format!("needs.scope.outputs.{key} == 'true'")),
             "{name}"
         );
     }
-    for name in [
+    let required_steps = [
         "Build and install direct V3 CLI binary",
         "Run scoped tests after install",
         "Run host tests after install",
-    ] {
+    ];
+    for name in planned_cases(&required_steps, |name| *name) {
         assert!(!step(&workflow, name).contains("!cancelled()"), "{name}");
     }
     let scoped = step(&workflow, "Run scoped tests after install");

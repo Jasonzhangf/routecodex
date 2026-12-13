@@ -10,6 +10,9 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
+mod table;
+pub use table::{authorize, execute, find_rule, transition, Step, TransitionRule};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableFsmEnabledOp<O> {
@@ -37,11 +40,10 @@ impl<O> TableFsmEnabledOp<O> {
     }
 }
 
+pub type DenyGuard<C> = (fn(&C) -> bool, &'static str);
+
 /// Evaluate a declarative ordered list of `(disallow_predicate, reason)` guards.
-pub fn eval_deny_guards<C>(
-    ctx: &C,
-    guards: &[(fn(&C) -> bool, &'static str)],
-) -> Result<(), String> {
+pub fn eval_deny_guards<C>(ctx: &C, guards: &[DenyGuard<C>]) -> Result<(), String> {
     for &(deny_if, reason) in guards {
         if deny_if(ctx) {
             return Err(reason.to_string());
@@ -74,23 +76,30 @@ impl<S: Copy, O: Copy + PartialEq + Debug, C, P> TableFsmSpec<S, O, C, P> {
         }
         self.rules
             .iter()
-            .map(|r| match (r.guard)(state, ctx) {
-                Ok(()) => TableFsmEnabledOp::allow(r.op),
+            .map(|r| match self.allowed_rule(state, r.op, ctx) {
+                Ok(_) => TableFsmEnabledOp::allow(r.op),
                 Err(reason) => TableFsmEnabledOp::deny(r.op, reason),
             })
             .collect()
     }
 
-    pub fn evaluate(&self, state: S, op: O, ctx: &C) -> Result<P, String> {
+    fn allowed_rule(
+        &self,
+        state: S,
+        op: O,
+        ctx: &C,
+    ) -> Result<&TableFsmOpRule<S, O, C, P>, String> {
         if (self.is_terminal)(state) {
             return Err(self.terminal_reason.to_string());
         }
-        let rule = self
-            .rules
-            .iter()
-            .find(|r| r.op == op)
+        let rule = find_rule(self.rules, |r| r.op == op)?
             .ok_or_else(|| format!("operation {op:?} is not declared in FSM table"))?;
         (rule.guard)(state, ctx)?;
+        Ok(rule)
+    }
+
+    pub fn evaluate(&self, state: S, op: O, ctx: &C) -> Result<P, String> {
+        let rule = self.allowed_rule(state, op, ctx)?;
         Ok((rule.plan)(state, ctx))
     }
 
@@ -186,3 +195,6 @@ impl<S: Copy + 'static, O: Copy + PartialEq + Debug + 'static, C: 'static, P: 's
         }
     }
 }
+
+mod decision;
+pub use decision::{decide, decide_json, Mode};

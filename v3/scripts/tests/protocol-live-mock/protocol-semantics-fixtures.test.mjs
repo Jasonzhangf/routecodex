@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { caseRows } from '../../../ci/consumer.mjs';
 import { assertClientResult, assertProviderCaptures } from './assertions.mjs';
 import { COMPLETE_RECEIPT } from './assertions-test-support.mjs';
 import {
@@ -25,7 +26,7 @@ const recoveredChat = {
 const rateLimit = { error: { type: 'rate_limit_error', message: 'controlled rate limit' } };
 const recovery = 'provider-fault-stream-cut';
 const exhausted = 'provider-error-exhaustion';
-for (const { id, fixture, status, body, diagnostic } of [
+const recoveryCases = [
   { id: 'single-recovery', fixture: recovery, status: 200, body: recoveredChat },
   { id: 'recovery-as-close', fixture: recovery, status: null, body: null, diagnostic: /client status missing/ },
   { id: 'duplicate-choice', fixture: recovery, status: 200,
@@ -35,7 +36,8 @@ for (const { id, fixture, status, body, diagnostic } of [
   { id: 'final-http', fixture: exhausted, status: 429, body: rateLimit },
   { id: 'wrong-witness', fixture: exhausted, status: 429,
     body: { error: { ...rateLimit.error, message: 'earlier provider' } }, diagnostic: /body_exact/ },
-]) {
+];
+for (const { id, fixture, status, body, diagnostic } of caseRows(recoveryCases, row => row.id)) {
   test(`${fixture}/${id}`, () => {
     const { expected_client: expected } = JSON.parse(readFileSync(fixturePath(`${fixture}.json`), 'utf8'));
     const receipt = body === null
@@ -58,13 +60,14 @@ test('Responses message snapshots expose text once and retain complete content m
   const expected = { transport: 'complete', status: 200, body_must: { text: 'firstsecond', 'output_items.0': item }, semantic_terminal_required: true };
   const check = (bodyText) => assertClientResult({ status: 200, headers: { 'content-type': 'text/event-stream' }, bodyText, error: null, aborted: false, truncated: false, complete: true, response_ended: true }, expected, 'responses', { parseClientBody, findSemanticTerminal });
   assert.equal(check(bytes).ok, true);
-  for (const changed of [
-    { ...item, content: content.slice(1) },
-    { ...item, content: content.map(({ annotations, ...part }) => part) },
-    { ...item, role: 'user' },
-    { type: 'output_text', text: 'firstsecond' },
-  ]) {
-    assert.equal(check(frame('response.completed', { type: 'response.completed', response: { status: 'completed', output: [changed] } })).ok, false);
+  const mutations = [
+    ['missing-part', { ...item, content: content.slice(1) }],
+    ['missing-annotations', { ...item, content: content.map(({ annotations, ...part }) => part) }],
+    ['wrong-role', { ...item, role: 'user' }],
+    ['flattened', { type: 'output_text', text: 'firstsecond' }],
+  ];
+  for (const [id, changed] of caseRows(mutations, row => row[0])) {
+    assert.equal(check(frame('response.completed', { type: 'response.completed', response: { status: 'completed', output: [changed] } })).ok, false, id);
   }
 });
 
@@ -80,7 +83,8 @@ test('Responses completion observes all output messages in order without duplica
 });
 
 test('Responses client SSE oracles require message text and Responses status', () => {
-  for (const name of ['responses-to-chat-sse.json', 'responses-to-anthropic-sse.json', 'responses-to-gemini-sse.json']) {
+  const files = ['responses-to-chat-sse.json', 'responses-to-anthropic-sse.json', 'responses-to-gemini-sse.json'];
+  for (const name of caseRows(files, name => name)) {
     const fixture = JSON.parse(readFileSync(fixturePath(name), 'utf8'));
     const first = { id: 'msg_independent_a', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ok', annotations: [] }] };
     const second = { id: 'msg_independent_b', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'refill-ok', annotations: [] }] };
@@ -276,7 +280,14 @@ test('Gemini SSE preserves ordered parts, signatures, tools, unknown fields, and
 });
 
 test('Gemini chat provider content fixtures require the exact text-part array', () => {
-  for (const name of ['gemini-to-chat-json.json', 'gemini-to-chat-sse.json']) {
+  const files = ['gemini-to-chat-json.json', 'gemini-to-chat-sse.json'];
+  const mutations = caseRows([
+    ['wrong text', [{ type: 'text', text: 'bye' }]],
+    ['missing text', [{ type: 'text' }]],
+    ['extra part', [{ type: 'text', text: 'hello' }, { type: 'text', text: 'extra' }]],
+    ['type change', ['hello']],
+  ], row => row[0]);
+  for (const name of caseRows(files, name => name)) {
     const fixture = JSON.parse(readFileSync(fixturePath(name), 'utf8'));
     assert.deepEqual(fixture.expected_provider.body_must['messages.0.content'], [{ type: 'text', text: 'hello' }]);
     const capture = [{
@@ -291,12 +302,7 @@ test('Gemini chat provider content fixtures require the exact text-part array', 
       },
     }];
     assert.deepEqual(assertProviderCaptures(capture, 0, fixture.expected_provider, { providerProtocol: 'openai_chat' }), { ok: true, diagnostics: [] });
-    for (const [label, content] of [
-      ['wrong text', [{ type: 'text', text: 'bye' }]],
-      ['missing text', [{ type: 'text' }]],
-      ['extra part', [{ type: 'text', text: 'hello' }, { type: 'text', text: 'extra' }]],
-      ['type change', ['hello']],
-    ]) {
+    for (const [label, content] of mutations) {
       const changed = structuredClone(capture);
       changed[0].body.messages[0].content = content;
       const result = assertProviderCaptures(changed, 0, fixture.expected_provider, { providerProtocol: 'openai_chat' });

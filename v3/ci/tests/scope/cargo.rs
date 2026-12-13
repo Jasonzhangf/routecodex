@@ -1,4 +1,5 @@
 use super::{scope_command, workflow_scope};
+use crate::cases::planned_cases;
 use crate::support::{combined, require, Repo, SOURCE};
 use std::fs;
 use std::path::Path;
@@ -37,7 +38,7 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
         }
     }
     expected.sort();
-    for name in ["routecodex-v3-fsm", "routecodex-v3-protocols"] {
+    for name in ["appsdk-table-engine", "routecodex-v3-protocols"] {
         assert!(
             expected.contains(&format!("-p {name}")),
             "cargo-members: missing {name}"
@@ -45,7 +46,7 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
     }
 
     let workspace = "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
-    for (id, inputs, args) in [
+    let rows = [
         ("cargo-members", paths, expected.join(" ")),
         (
             "cargo-runtime-source",
@@ -77,12 +78,13 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             vec!["v3/crates/routecodex-v3-server/Cargo.toml".into()],
             "-p routecodex-v3-server".into(),
         ),
-    ] {
+    ];
+    for (id, inputs, args) in planned_cases(&rows, |r| r.0) {
         let repo = Repo::new();
         cargo_workspace(&repo);
         let base = repo.commit();
         for path in inputs {
-            let file = repo.path().join(&path);
+            let file = repo.path().join(path);
             let contents = if file.exists() {
                 fs::read_to_string(file).unwrap() + "# change\n"
             } else if path.ends_with(".json") {
@@ -90,12 +92,12 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             } else {
                 "// change\n".to_owned()
             };
-            repo.write(&path, contents);
+            repo.write(path, contents);
         }
         repo.git(&["add", "v3"]);
         let head = repo.commit();
         let scope = workflow_scope(&repo, &base, &head, "pull_request");
-        assert_eq!(scope["v3_test_args"], args, "{id}");
+        assert_eq!(&scope["v3_test_args"], args, "{id}");
         assert_eq!(scope["v3_test_run_host"], "true", "{id}");
     }
 }
@@ -121,10 +123,11 @@ pub(super) fn cargo_workspace(repo: &Repo) {
 
 #[test]
 fn cargo_member_changes_expand_the_workspace() {
-    for (id, name, remove) in [
+    let rows = [
         ("cargo-member-add", "new", false),
         ("cargo-member-remove", "old", true),
-    ] {
+    ];
+    for &(id, name, remove) in planned_cases(&rows, |r| r.0) {
         let repo = Repo::new();
         repo.write(
             "v3/Cargo.toml",
@@ -162,7 +165,7 @@ fn cargo_member_changes_expand_the_workspace() {
 
 #[test]
 fn cargo_scope_requires_metadata_only_for_member_selection() {
-    for (id, path, manifest, expected_error) in [
+    let rows = [
         ("cargo-doc-only", "docs/design/guide.md", None, None),
         (
             "cargo-bad-metadata",
@@ -176,7 +179,8 @@ fn cargo_scope_requires_metadata_only_for_member_selection() {
             Some("[bad"),
             Some("v3/Cargo.toml"),
         ),
-    ] {
+    ];
+    for &(id, path, manifest, expected_error) in planned_cases(&rows, |r| r.0) {
         let repo = Repo::new();
         if let Some(content) = manifest {
             repo.write("v3/Cargo.toml", content);
@@ -194,14 +198,17 @@ fn cargo_scope_requires_metadata_only_for_member_selection() {
             expected_error.is_none(),
             "{id}: {log}"
         );
-        let scopes = fs::read_to_string(output).unwrap();
         if let Some(error) = expected_error {
             assert!(
                 log.contains("cargo metadata") && log.contains(error),
                 "{id}: expected cargo metadata {error}, got {log}"
             );
-            assert!(scopes.is_empty(), "{id}: partial scope {scopes}");
+            assert!(
+                !output.try_exists().unwrap(),
+                "{id}: published partial scope"
+            );
         } else {
+            let scopes = fs::read_to_string(output).unwrap();
             assert!(scopes.contains("v3_build=false"), "{id}: {scopes}");
         }
     }

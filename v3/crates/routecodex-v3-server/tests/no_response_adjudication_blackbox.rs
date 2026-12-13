@@ -13473,6 +13473,7 @@ async fn assert_public_execution_mode(base: &str, expected_mode: &str, expected_
 
 #[tokio::test]
 async fn chat_sse_provider_stream_cut_exhaustion_public() {
+    use routecodex_v3_config::table_fsm::{decide, find_rule, Mode};
     let _guard = TEST_LOCK.lock().await;
     let sse_head = (StatusCode::OK, "text/event-stream");
     let http_head = (StatusCode::TOO_MANY_REQUESTS, "application/json");
@@ -13484,12 +13485,24 @@ async fn chat_sse_provider_stream_cut_exhaustion_public() {
         chat_sse_chunk(json!({}), json!("stop"))
     );
     // The same first failure can precede either a private cut or a committed response.
-    for (id, first_head, first, last, expected_text) in [
+    let cases = [
         ("cut-then-cut", sse_head, &partial, &partial, None),
         ("http-then-cut", http_head, &http, &partial, None),
         ("cut-then-success", sse_head, &partial, &success, Some("ok")),
         ("http-then-success", http_head, &http, &success, Some("ok")),
-    ] {
+    ];
+    let attempts = decide(
+        &cases,
+        Mode::All,
+        |_| true,
+        |row| {
+            find_rule(&cases, |other| other.0 == row.0)?
+                .copied()
+                .ok_or("missing stream case")
+        },
+    )
+    .expect("unique public stream cases");
+    for (id, first_head, first, last, expected_text) in attempts {
         std::env::set_var(KEY_ENV, "controlled-secret");
         std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
         let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(

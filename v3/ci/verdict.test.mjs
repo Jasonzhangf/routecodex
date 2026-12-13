@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { Evaluator, Lexer, Parser, data } from '@actions/expressions';
+import { caseRows } from './consumer.mjs';
 import { finalizeReport } from '../scripts/tests/protocol-live-mock/report-model.mjs';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -24,16 +26,15 @@ const defaults = {
 const matrixOnly = { v3: 'true', v3_protocol_matrix: 'true', v3_test_run_host: 'true' };
 const build = { v3: 'true', v3_build: 'true' };
 
-// Evaluate only the workflow's OR of literal scope checks. Never execute workflow text.
-function selected(condition, outputs) {
-  return condition.split(' || ').map(term => {
-    const match = /^needs\.scope\.outputs\.(\w+) == 'true'$/.exec(term);
-    assert.ok(match, term);
-    return outputs[match[1]] === 'true';
-  }).some(Boolean);
+function selected(condition, outputs, env = {}) {
+  const expression = new Parser(new Lexer(condition).lex().tokens, ['needs', 'env'], []).parse();
+  const context = JSON.parse(JSON.stringify({ needs: { scope: { outputs } }, env }), data.reviver);
+  const result = new Evaluator(expression, context).evaluate();
+  assert.equal(result.kind, data.Kind.Boolean, `workflow expression did not return boolean: ${condition}`);
+  return result.value;
 }
 
-for (const [id, flags, fast, install, matrix] of [
+const scopeCases = [
   ['scope-matrix-entry', matrixOnly, true, true, true],
   ['scope-doc-only', {}, false, false, false],
   ['scope-doc-push', { v3_test_run_host: 'true' }, false, false, false],
@@ -41,7 +42,8 @@ for (const [id, flags, fast, install, matrix] of [
   ['scope-build', build, true, true, false],
   ['scope-lifecycle', { v3: 'true', v3_lifecycle_install: 'true' }, true, true, false],
   ['scope-full-ci', { full_ci: 'true' }, true, true, true],
-]) {
+];
+for (const [id, flags, fast, install, matrix] of caseRows(scopeCases, row => row[0])) {
   test(id, () => {
     const outputs = { ...defaults, ...flags };
     assert.equal(selected(jobs['v3-fast-gates'].if, outputs), fast, id);
@@ -53,28 +55,28 @@ for (const [id, flags, fast, install, matrix] of [
   });
 }
 
-for (const [id, flags, host] of [
+const hostCases = [
   ['host-lifecycle-requirement', { ...build, v3_lifecycle_install: 'true' }, true],
   ['host-scoped', { ...build, v3_test_run_host: 'true' }, true],
   ['host-fast-only', build, false],
   ['host-matrix-only', matrixOnly, false],
   ['host-full', { full_ci: 'true' }, true],
-]) {
+];
+for (const [id, flags, host] of caseRows(hostCases, row => row[0])) {
   test(id, () => {
     const outputs = { ...defaults, ...flags };
     const installed = selected(jobs.test.env.RUN_INSTALL_TESTS.slice(4, -3), outputs);
     for (const name of ['Cache native previous-release migration fixture', 'Run host tests after install']) {
       const step = jobs.test.steps.find(step => step.name === name);
-      const clause = /^env\.RUN_INSTALL_TESTS == 'true' && \((.+)\)$/.exec(step.if);
-      assert.ok(clause, step.if);
-      assert.equal(installed && selected(clause[1], outputs), host, name);
+      assert.equal(selected(step.if, outputs, { RUN_INSTALL_TESTS: String(installed) }), host, name);
     }
   });
 }
 
-for (const [id, dependencies] of [
+const dependencyCases = [
   ['verdict-always', ['scope', 'repo-sanity', 'v3-fast-gates', 'test']],
-]) {
+];
+for (const [id, dependencies] of caseRows(dependencyCases, row => row[0])) {
   test(id, () => {
     assert.deepEqual(jobs.summarize?.needs, dependencies);
     assert.equal(jobs.summarize.if, 'always()');
@@ -88,14 +90,15 @@ for (const [id, dependencies] of [
   });
 }
 
-for (const [id, required, result, expected] of [
+const jobVerdictCases = [
   ['required-success', true, 'success', 'PASS'],
   ['required-skipped', true, 'skipped', 'FAIL'],
   ['required-unknown', true, 'unknown', 'FAIL'],
   ['required-missing', true, undefined, 'FAIL'],
   ['optional-skipped', false, 'skipped', 'SKIPPED_OUT_OF_SCOPE'],
   ['unexpected-failure', false, 'failure', 'FAIL'],
-]) {
+];
+for (const [id, required, result, expected] of caseRows(jobVerdictCases, row => row[0])) {
   test(id, async () => {
     const { jobVerdict } = await import('./verdict.mjs');
     assert.equal(jobVerdict(required, result), expected);
@@ -112,7 +115,7 @@ const complete = report(passed);
 const docs = { 'v3-fast-gates': 'skipped', test: 'skipped' };
 const capability = { case_id: first, status: 'not_run', classification: 'capability', diagnostic: 'consumer unavailable' };
 const failed = { case_id: first, status: 'failed', diagnostic: 'wire mismatch' };
-for (const [id, flags, results, evidence, expected, detail, attempts] of [
+const verdictCases = [
   ['docs', {}, docs, null, 'PASS', 'SKIPPED_OUT_OF_SCOPE'],
   ['build-no-matrix', build, {}, null, 'PASS', 'v3_build'],
   ['host-only', { ...build, v3_test_run_host: 'true', v3_test_args: 'host-only' }, {}, null, 'PASS', 'v3_build'],
@@ -153,7 +156,8 @@ for (const [id, flags, results, evidence, expected, detail, attempts] of [
   ['entry-gap', matrixOnly, {}, { ...complete, entries: complete.entries.slice(1) }, 'FAIL', first],
   ['case-gap', matrixOnly, {}, { ...complete, cases: complete.cases.slice(1) }, 'FAIL', first],
   ['cleanup-incomplete', matrixOnly, {}, { ...complete, cleanup: { complete: false } }, 'BLOCKED', 'cleanup'],
-]) {
+];
+for (const [id, flags, results, evidence, expected, detail, attempts] of caseRows(verdictCases, row => row[0])) {
   test('cli-' + id, t => {
     const needs = { scope: { outputs: { ...defaults, ...flags }, result: 'success' } };
     for (const [job, result] of Object.entries({
