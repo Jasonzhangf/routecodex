@@ -46,6 +46,7 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/kernel/tests/exact_pin.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/tests/protocol_mode_lock.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
+  'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
@@ -524,12 +525,12 @@ const cases = [
   },
   {
     name: 'Responses Relay accepts response.done as provider semantic terminal',
-    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
+    path: 'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
     mutate: (source) => source.replace(
-      'Some("response.completed") => Some("completed".to_string()),',
-      'Some("response.completed" | "response.done") => Some("completed".to_string()),',
+      '"response.completed" => Some(V3UpstreamSseTerminalKind::Completed)',
+      '"response.completed" | "response.done" => Some(V3UpstreamSseTerminalKind::Completed)',
     ),
-    diagnostic: /provider response\.done\/response\.requires_action|missing Some\("response\.completed"/u,
+    diagnostic: /missing "response\.completed" => Some/u,
   },
   {
     name: 'Responses Relay event codec accepts response.done as provider semantic terminal',

@@ -548,15 +548,22 @@ pub(crate) fn read_v3_runtime_finish_reason(value: &Value) -> Option<String> {
 fn infer_v3_runtime_response_status_from_provider_event_type(
     event_type: Option<&str>,
 ) -> Option<String> {
-    match event_type {
-        Some("response.completed") => Some("completed".to_string()),
-        Some("response.requires_action") => Some("requires_action".to_string()),
-        Some("response.failed") => Some("failed".to_string()),
-        Some("response.incomplete") => Some("incomplete".to_string()),
-        Some("response.cancelled" | "response.canceled") => Some("cancelled".to_string()),
-        Some("response.error") => Some("error".to_string()),
-        _ => None,
-    }
+    use crate::hub_v1::sse_terminal_fsm::{
+        classify_responses_sse_terminal_event, V3UpstreamSseTerminalKind as Terminal,
+    };
+    let name = event_type?;
+    let status = match classify_responses_sse_terminal_event(name) {
+        Some(Terminal::Completed) => "completed",
+        Some(Terminal::Failed) => "failed",
+        Some(Terminal::Incomplete) => "incomplete",
+        Some(Terminal::Cancelled) => "cancelled",
+        _ => match name {
+            "response.requires_action" => "requires_action",
+            "response.error" => "error",
+            _ => return None,
+        },
+    };
+    Some(status.to_owned())
 }
 
 fn infer_v3_runtime_finish_reason_from_provider_event_json(

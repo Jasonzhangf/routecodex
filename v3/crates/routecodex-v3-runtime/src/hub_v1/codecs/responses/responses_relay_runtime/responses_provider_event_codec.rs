@@ -336,15 +336,11 @@ fn is_supported_typed_responses_event(event_type: &str) -> bool {
             | "response.function_call_arguments.done"
             | "response.custom_tool_call_input.delta"
             | "response.custom_tool_call_input.done"
-            | "response.completed"
-            | "response.incomplete"
-            | "response.failed"
-            | "response.cancelled"
-            | "response.canceled"
             | "response.error"
             | "response.requires_action"
             | "response.done"
-    ) || !event_type.starts_with("response.")
+    ) || crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(event_type).is_some()
+        || !event_type.starts_with("response.")
         // Provider-owned `response.*` events registered in the provider
         // response event table (for example devsail's standard
         // `response.metadata`) are carried as data-plane extensions exactly

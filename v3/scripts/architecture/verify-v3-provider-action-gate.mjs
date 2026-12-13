@@ -11,6 +11,7 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   : path.resolve(v3Root, '..');
 const failures = [];
 const files = {
+  terminal: 'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
   gate: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
   gateFsm: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
   requestFsm: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
@@ -598,8 +599,10 @@ for (const token of [
 requireText(
   text.responses,
   files.responses,
-  'Some("response.completed") => Some("completed".to_string()),',
+  'classify_responses_sse_terminal_event(name)',
 );
+requireText(text.terminal, files.terminal, '"response.completed" => Some(V3UpstreamSseTerminalKind::Completed)');
+requireText(text.responses, files.responses, 'Some(Terminal::Completed) => "completed"');
 requireText(
   text.responsesCodec,
   files.responsesCodec,

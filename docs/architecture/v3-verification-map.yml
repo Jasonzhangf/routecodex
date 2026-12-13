@@ -1872,6 +1872,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target multi_interface_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract provider_health_cooldown_is_isolated_between_interfaces -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture
@@ -3975,6 +3976,8 @@ features:
   - Only a complete real non-2xx response from the actual exhausted final identity may project before business commit using the client entry protocol. Internal, incomplete, transport, stale-witness and synthetic failures cannot qualify or fabricate a client error or successful completion.
   - The internal empty-attempt 502 keeps its real upstream HTTP status separate from the internal classification, never enters client payload or MetadataCenter, and never fabricates a client HTTP error or empty completion.
   required_gates:
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --test responses_terminal
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test issue7517a07_terminal_ledger_status issue7517a07_direct_sse_cancelled_terminal_is_not_missing_terminal
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox complete_final_provider_http_502_preserves_status_and_body -- --exact --nocapture --test-threads=1
   - CARGO_BUILD_JOBS=2 cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --test hub_relay_runtime_closeout issue720eb7f_ -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox issuee63d2f2_ -- --nocapture --test-threads=1

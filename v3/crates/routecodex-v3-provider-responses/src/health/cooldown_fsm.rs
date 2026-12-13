@@ -240,6 +240,7 @@ pub fn apply_cooldown_transition(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V3HealthFailureStreakMode<'a> {
     None,
+    RateLimit,
     PolicyRule(&'a str),
     AuthQuotaShared,
     GenericRecoverable,
@@ -248,7 +249,6 @@ pub(crate) enum V3HealthFailureStreakMode<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct V3HealthFailureRule<'a> {
     pub(crate) is_http_403: bool,
-    pub(crate) is_http_429: bool,
     pub(crate) failure_threshold: u32,
     pub(crate) cooldown_duration_ms: u64,
     pub(crate) score_delta_milli: i32,
@@ -277,7 +277,6 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
     match (recovery, active_policy_rule, http_status) {
         (_, Some(rule), _) => V3HealthFailureRule {
             is_http_403: false,
-            is_http_429: false,
             failure_threshold: rule.failure_threshold,
             cooldown_duration_ms: rule.cooldown_ms.max(1),
             score_delta_milli: action_score_delta_milli,
@@ -291,7 +290,6 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
             _,
         ) => V3HealthFailureRule {
             is_http_403: false,
-            is_http_429: false,
             failure_threshold: 0,
             cooldown_duration_ms: default_cooldown_ms,
             score_delta_milli: 0,
@@ -301,7 +299,6 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
         (super::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown, _, status) => {
             V3HealthFailureRule {
                 is_http_403: status == Some(403),
-                is_http_429: false,
                 failure_threshold: policy.auth_quota_streak_threshold,
                 cooldown_duration_ms: policy.auth_quota_cooldown_ms,
                 score_delta_milli: action_score_delta_milli,
@@ -312,19 +309,17 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
         (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(429)) => {
             V3HealthFailureRule {
                 is_http_403: false,
-                is_http_429: true,
                 failure_threshold: policy.recoverable_streak_threshold,
                 cooldown_duration_ms: policy.rate_limit_cooldown_cap_ms,
                 score_delta_milli: action_score_delta_milli
                     .min(policy.rate_limit_429_score_delta_milli),
-                streak_mode: V3HealthFailureStreakMode::None,
+                streak_mode: V3HealthFailureStreakMode::RateLimit,
                 updates_history: true,
             }
         }
         (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(403)) => {
             V3HealthFailureRule {
                 is_http_403: true,
-                is_http_429: false,
                 failure_threshold: policy.auth_quota_streak_threshold,
                 cooldown_duration_ms: policy.auth_quota_cooldown_ms,
                 score_delta_milli: action_score_delta_milli,
@@ -338,7 +333,6 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
         }
         (super::V3ProviderRecoveryKind::RecoverableCounted, None, _) => V3HealthFailureRule {
             is_http_403: false,
-            is_http_429: false,
             failure_threshold: policy.recoverable_streak_threshold,
             cooldown_duration_ms: policy.recoverable_cooldown_ms,
             score_delta_milli: action_score_delta_milli,
