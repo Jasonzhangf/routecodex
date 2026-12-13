@@ -56,3 +56,38 @@ test('all-files no-fallback gate excludes the cfg(test) hooks module and still r
     assert.equal(existsSync(root), false);
   }
 });
+
+test('active_keys_fsm allows only V3ActiveKeyMemberState::Degraded variant syntax and rejects real fallback/degradation', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'rcc-no-fallback-fsm-'));
+  const write = (file, text) => {
+    const absolute = path.join(root, file);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, text);
+  };
+  const run = () => spawnSync(process.execPath, [script, '--all'], { cwd: root, encoding: 'utf8' });
+  const fsmFile = 'v3/crates/routecodex-v3-target/src/active_keys_fsm.rs';
+  try {
+    write('docs/architecture/no-fallback-diff-rules.json', sourceConfig);
+    write(
+      fsmFile,
+      'pub enum V3ActiveKeyMemberState {\n    Active,\n    Degraded { consecutive_failures: u32 },\n    Held,\n}\nfn label(s: V3ActiveKeyMemberState) -> &\'static str {\n    match s { V3ActiveKeyMemberState::Degraded { .. } => "active_streak", _ => "ok" }\n}\n',
+    );
+    const okRes = run();
+    assert.equal(okRes.status, 0, okRes.stderr);
+
+    write(
+      fsmFile,
+      'pub enum V3ActiveKeyMemberState {\n    Degraded { consecutive_failures: u32 },\n}\nfn illegal_branch() {\n    record("degraded output");\n}\n',
+    );
+    const badDegrade = run();
+    assert.equal(badDegrade.status, 1, badDegrade.stdout);
+    assert.match(badDegrade.stderr, /active_keys_fsm\.rs:5 \[degrade-keyword\]/);
+
+    write(fsmFile, 'fn illegal_fallback() {\n    fallback();\n}\n');
+    const badFallback = run();
+    assert.equal(badFallback.status, 1, badFallback.stdout);
+    assert.match(badFallback.stderr, /active_keys_fsm\.rs:2 \[fallback-keyword\]/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

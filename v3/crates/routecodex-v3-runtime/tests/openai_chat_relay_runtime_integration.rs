@@ -16,7 +16,7 @@ use routecodex_v3_runtime::{
 };
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -444,39 +444,6 @@ async fn shared_relay_first_frame_deadline_projects_typed_failure_after_reselect
     ));
 }
 
-/// Client disconnect happens at the transport boundary: this transport *is* the
-/// provider boundary and answers with the typed disconnect. The counter is test
-/// bookkeeping only — it never creates a bypass path around the real boundary.
-struct ClientDisconnectTransport {
-    sends: std::sync::atomic::AtomicUsize,
-}
-
-impl ClientDisconnectTransport {
-    fn new() -> Self {
-        Self {
-            sends: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    fn sends(&self) -> usize {
-        self.sends.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-#[async_trait]
-impl ResponsesTransport for ClientDisconnectTransport {
-    async fn send(
-        &self,
-        request: V3Transport13ResponsesHttpRequest,
-    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
-        self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Err(V3ProviderError::ClientDisconnect {
-            request_id: request.request_id().to_string(),
-            provider_id: request.provider_id().to_string(),
-        })
-    }
-}
-
 struct PartialClientDisconnectSseTransport {
     provider_ids: Mutex<Vec<String>>,
     typed_disconnect: bool,
@@ -547,86 +514,6 @@ data: [DONE]
             ]).map(|item| item.map(Bytes::from))),
         ))
     }
-}
-
-#[tokio::test]
-async fn client_disconnect_is_typed_terminal_and_does_not_mutate_health_or_action_gate() {
-    let manifest = manifest();
-    let provider_health =
-        V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let transport = ClientDisconnectTransport::new();
-    // Deterministic anchors, not wall clock: a client disconnect must terminate at
-    // the transport boundary without entering the provider failure candidate set,
-    // the cooldown store, or the provider action gate.
-    let generation_before = provider_health.store().availability_generation();
-    for index in 0..3 {
-        let started = Instant::now();
-        let sends_before = transport.sends();
-        let output = execute_v3_openai_chat_relay_runtime_with_provider_health(
-            &manifest,
-            V3OpenAiChatRelayRuntimeInput {
-                server_id: "controlled".into(),
-                failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
-                    "test-server",
-                    "test-group",
-                    concat!(module_path!(), ":", line!()),
-                )
-                .expect("test provider failure session scope"),
-                request_id: format!("req-client-disconnect-{index}"),
-                payload: json!({
-                    "model":"chat-client-alias",
-                    "messages":[{"role":"user","content":"disconnect"}],
-                    "stream":false
-                }),
-            },
-            &transport,
-            provider_health.runtime_health(),
-        )
-        .await
-        .expect("client disconnect has a typed terminal projection");
-        // Diagnostic only: elapsed time is not a pass criterion. A cold process
-        // pays one-time initialization before the first request, so any wall-clock
-        // threshold here would measure the machine, not the disconnect path.
-        eprintln!(
-            "client disconnect iteration {index}: elapsed_ms={} sends={} status={}",
-            started.elapsed().as_millis(),
-            transport.sends() - sends_before,
-            output.status
-        );
-        assert_eq!(output.status, 499);
-        assert_eq!(
-            transport.sends() - sends_before,
-            1,
-            "a client disconnect is delivered once at the transport boundary; extra sends would mean the request retried or rotated providers"
-        );
-        assert!(
-            output.provider_failure_attempts.is_empty(),
-            "client disconnect must not enter the provider failure candidate set: {:?}",
-            output.provider_failure_attempts
-        );
-        assert_eq!(
-            output
-                .diagnostic_source
-                .as_ref()
-                .map(|source| source.source_kind.clone()),
-            Some(routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect),
-            "the terminal projection must stay a typed client disconnect"
-        );
-        assert_eq!(
-            provider_health.store().availability_generation(),
-            generation_before,
-            "client disconnect must not publish a provider health or cooldown change"
-        );
-    }
-
-    let availability = provider_health.store().availability(
-        "controlled",
-        Some("controlled"),
-        Some("chat-wire-model"),
-        u64::MAX,
-    );
-    assert!(availability.available);
-    assert!(availability.blocked_scopes.is_empty());
 }
 
 #[tokio::test]
@@ -2706,7 +2593,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         Some("HTTP_503"),
         "the real upstream HTTP status owns the external link code; the body remains diagnostic evidence",
     );
-    assert_eq!(external.provider_id.as_deref(), Some(secondary.as_str()));
+    assert_eq!(external.provider_id.as_deref(), Some(primary.as_str()));
     assert!(
         external
             .message
@@ -2728,8 +2615,8 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         let first_captures = transport.captures.lock().unwrap();
         assert_eq!(
             first_captures.len(),
-            1,
-            "the primary trial is still pending"
+            2,
+            "cooled primary is revived as last-resort candidate after secondary fails"
         );
         assert_eq!(first_captures[0].0, secondary);
         assert_eq!(
@@ -2737,6 +2624,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
             "http://secondary.invalid/v1/chat/completions"
         );
         assert_eq!(first_captures[0].2["model"], "chat-wire-model");
+        assert_eq!(first_captures[1].0, primary);
     }
 
     let deadline = provider_health
@@ -2833,10 +2721,10 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     .expect("a restored provider must not hang a fresh request")
     .expect("a restored provider must serve the fresh request");
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 2);
-    assert_eq!(captures[1].0, primary);
-    assert_eq!(captures[1].1, format!("{base_url}/chat/completions"));
-    assert_eq!(captures[1].2["model"], "chat-wire-model");
+    assert_eq!(captures.len(), 3);
+    assert_eq!(captures[2].0, primary);
+    assert_eq!(captures[2].1, format!("{base_url}/chat/completions"));
+    assert_eq!(captures[2].2["model"], "chat-wire-model");
     drop(captures);
     assert_eq!(recovered.status, 200);
     assert!(recovered.error_chain.is_none());

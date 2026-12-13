@@ -36,6 +36,8 @@ struct InternalConfig {
     observability: Observability,
     #[serde(default)]
     chat_process: ChatProcess,
+    #[serde(default)]
+    health_policy: HealthPolicyConfig,
 }
 
 pub fn v3_internal_user_config_authoring() -> crate::V3Config02AuthoringParsed {
@@ -73,19 +75,11 @@ struct ErrorHandling {
     #[serde(default)]
     transient_stages: Vec<String>,
     #[serde(default)]
-    transient_wait_ms: Vec<u64>,
-    #[serde(default)]
     recoverable_http_statuses: Vec<u16>,
-    #[serde(default)]
-    recoverable_cooldown_ms: u64,
     #[serde(default)]
     recoverable_probe_interval_ms: u64,
     #[serde(default)]
     unrecoverable_http_statuses: Vec<u16>,
-    #[serde(default)]
-    unrecoverable_failure_threshold: u32,
-    #[serde(default)]
-    unrecoverable_cooldown_ms: u64,
     #[serde(default)]
     unrecoverable_probe_interval_ms: u64,
 }
@@ -93,14 +87,37 @@ struct ErrorHandling {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3InternalErrorHandlingPolicy {
     pub transient_stages: Vec<String>,
-    pub transient_wait_ms: Vec<u64>,
     pub recoverable_http_statuses: Vec<u16>,
-    pub recoverable_cooldown_ms: u64,
     pub recoverable_probe_interval_ms: u64,
     pub unrecoverable_http_statuses: Vec<u16>,
-    pub unrecoverable_failure_threshold: u32,
-    pub unrecoverable_cooldown_ms: u64,
     pub unrecoverable_probe_interval_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3InternalHealthPolicy {
+    pub auth_quota_streak_threshold: u32,
+    pub auth_quota_cooldown_ms: u64,
+    pub recoverable_streak_threshold: u32,
+    pub recoverable_cooldown_ms: u64,
+    pub rate_limit_429_score_delta_milli: i32,
+    pub success_recovery_delta_milli: i32,
+    pub score_clamp_milli: [u32; 2],
+    pub rate_limit_short_cooldown_ms: u64,
+    pub rate_limit_cooldown_cap_ms: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HealthPolicyConfig {
+    auth_quota_streak_threshold: u32,
+    auth_quota_cooldown_ms: u64,
+    recoverable_streak_threshold: u32,
+    recoverable_cooldown_ms: u64,
+    rate_limit_429_score_delta_milli: i32,
+    success_recovery_delta_milli: i32,
+    score_clamp_milli: [u32; 2],
+    rate_limit_short_cooldown_ms: u64,
+    rate_limit_cooldown_cap_ms: u64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -207,26 +224,42 @@ pub fn v3_internal_error_handling() -> &'static V3InternalErrorHandlingPolicy {
     static POLICY: LazyLock<V3InternalErrorHandlingPolicy> = LazyLock::new(|| {
         let config = &INTERNAL_CONFIG.error_handling;
         assert!(!config.transient_stages.is_empty());
-        assert_eq!(config.transient_wait_ms.len(), 3);
-        assert!(config
-            .transient_wait_ms
-            .windows(2)
-            .all(|pair| pair[0] < pair[1]));
-        assert!(config.recoverable_cooldown_ms > 0);
         assert_eq!(config.recoverable_probe_interval_ms, 15 * 60_000);
-        assert!(config.unrecoverable_failure_threshold > 0);
-        assert!(config.unrecoverable_cooldown_ms > 0);
         assert_eq!(config.unrecoverable_probe_interval_ms, 30 * 60_000);
         V3InternalErrorHandlingPolicy {
             transient_stages: config.transient_stages.clone(),
-            transient_wait_ms: config.transient_wait_ms.clone(),
             recoverable_http_statuses: config.recoverable_http_statuses.clone(),
-            recoverable_cooldown_ms: config.recoverable_cooldown_ms,
             recoverable_probe_interval_ms: config.recoverable_probe_interval_ms,
             unrecoverable_http_statuses: config.unrecoverable_http_statuses.clone(),
-            unrecoverable_failure_threshold: config.unrecoverable_failure_threshold,
-            unrecoverable_cooldown_ms: config.unrecoverable_cooldown_ms,
             unrecoverable_probe_interval_ms: config.unrecoverable_probe_interval_ms,
+        }
+    });
+    &POLICY
+}
+
+pub fn v3_internal_health_policy() -> &'static V3InternalHealthPolicy {
+    static POLICY: LazyLock<V3InternalHealthPolicy> = LazyLock::new(|| {
+        let config = &INTERNAL_CONFIG.health_policy;
+        assert_eq!(config.auth_quota_streak_threshold, 5);
+        assert_eq!(config.auth_quota_cooldown_ms, 3_600_000);
+        assert_eq!(config.recoverable_streak_threshold, 10);
+        assert_eq!(config.recoverable_cooldown_ms, 3_600_000);
+        assert!(config.rate_limit_429_score_delta_milli <= -30);
+        assert!(config.success_recovery_delta_milli > 0);
+        assert_eq!(config.score_clamp_milli, [10, 150]);
+        assert!(config.rate_limit_short_cooldown_ms > 0);
+        assert!(config.rate_limit_cooldown_cap_ms <= 60_000);
+        assert!(config.rate_limit_short_cooldown_ms <= config.rate_limit_cooldown_cap_ms);
+        V3InternalHealthPolicy {
+            auth_quota_streak_threshold: config.auth_quota_streak_threshold,
+            auth_quota_cooldown_ms: config.auth_quota_cooldown_ms,
+            recoverable_streak_threshold: config.recoverable_streak_threshold,
+            recoverable_cooldown_ms: config.recoverable_cooldown_ms,
+            rate_limit_429_score_delta_milli: config.rate_limit_429_score_delta_milli,
+            success_recovery_delta_milli: config.success_recovery_delta_milli,
+            score_clamp_milli: config.score_clamp_milli,
+            rate_limit_short_cooldown_ms: config.rate_limit_short_cooldown_ms,
+            rate_limit_cooldown_cap_ms: config.rate_limit_cooldown_cap_ms,
         }
     });
     &POLICY
@@ -605,7 +638,7 @@ mod tests {
             ),
             V3InternalErrorCategory::Recoverable
         );
-        assert_eq!(policy.unrecoverable_failure_threshold, 5);
+        assert_eq!(v3_internal_health_policy().auth_quota_streak_threshold, 5);
         for status in [401_u16, 402, 403] {
             assert_eq!(
                 classify_v3_internal_provider_error(

@@ -828,7 +828,11 @@ async fn issue0026412_relay_successor_timeouts_keep_exact_error_and_recovery() {
             meta["observed_error"]["external_error_code"],
             "provider_transport_error"
         );
-        assert!(meta["observed_error"]["external_error_status"].is_null());
+        assert!(
+            meta["observed_error"]["external_error_status"].is_null(),
+            "input={input} observed_error={}",
+            meta["observed_error"]
+        );
         assert!(
             meta["error_detail"]
                 .as_str()

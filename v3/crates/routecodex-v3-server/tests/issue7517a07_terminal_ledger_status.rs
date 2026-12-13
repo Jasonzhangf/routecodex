@@ -216,6 +216,11 @@ async fn upstream(
             .unwrap();
     }
     if input.contains("cancelled-terminal") {
+        let event = if input.contains("single-l") {
+            "response.canceled"
+        } else {
+            "response.cancelled"
+        };
         let delta = json!({
             "type": "response.output_text.delta",
             "delta": "cancelled-terminal-prefix",
@@ -225,7 +230,7 @@ async fn upstream(
             "sequence_number": 1
         });
         let cancelled = json!({
-            "type": "response.cancelled",
+            "type": event,
             "response": {
                 "id": "resp_7517a07_cancelled",
                 "object": "response",
@@ -243,7 +248,7 @@ async fn upstream(
                 "event: response.output_text.delta\ndata: {delta}\n\n"
             ))),
             Ok::<Bytes, Infallible>(Bytes::from(format!(
-                "event: response.cancelled\ndata: {cancelled}\n\n"
+                "event: {event}\ndata: {cancelled}\n\n"
             ))),
         ]);
         return Response::builder()
@@ -1167,6 +1172,15 @@ async fn assert_direct_sse_cancelled_terminal_preserves_cause() {
 /// a Provider HTTP error payload.
 #[tokio::test]
 async fn issue7517a07_direct_sse_cancelled_terminal_is_not_missing_terminal() {
+    for input in [
+        "cancelled-terminal public regression",
+        "cancelled-terminal single-l",
+    ] {
+        assert_provider_cancellation(input).await;
+    }
+}
+
+async fn assert_provider_cancellation(input: &str) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     let entry = start().await;
@@ -1181,7 +1195,7 @@ async fn issue7517a07_direct_sse_cancelled_terminal_is_not_missing_terminal() {
         .post(format!("{}/v1/responses", entry.base()))
         .json(&json!({
             "model": CLIENT_MODEL,
-            "input": "cancelled-terminal public regression",
+            "input": input,
             "stream": true
         }))
         .send()
@@ -1198,8 +1212,12 @@ async fn issue7517a07_direct_sse_cancelled_terminal_is_not_missing_terminal() {
     }
     let wire_text = String::from_utf8_lossy(&wire);
     assert!(
-        !wire_text.contains("response.cancelled") && !wire_text.contains("network_error"),
-        "a provider cancellation must not be projected as a client error payload: {wire_text}"
+        !wire_text.contains("response.cancelled")
+            && !wire_text.contains("response.canceled")
+            && !wire_text.contains("response.output_text.delta")
+            && !wire_text.contains("cancelled-terminal-prefix")
+            && !wire_text.contains("network_error"),
+        "a cancelled attempt must expose neither business output nor an error payload: {wire_text}"
     );
 
     let path = request_records_path(&home, server_port);

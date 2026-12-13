@@ -5,7 +5,8 @@ use routecodex_v3_config::{compile_v3_config_05_manifest, V3Config02AuthoringPar
 use routecodex_v3_config_mgmt::{
     apply_route_group_view_to_authoring, list_provider_ids, new_default_pool_view,
     new_forwarder_with_target, read_provider_file, route_groups_from_authoring, upsert_forwarder,
-    write_provider_file, ConfigMgmtStore, RevisionStore, V2_PROVIDER_CONFIG_FILE_NAME,
+    write_provider_file, ConfigMgmtStore, RevisionStore, V3ConfigMgmtError,
+    V2_PROVIDER_CONFIG_FILE_NAME,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -359,6 +360,84 @@ fn invalid_commit_fails_without_touching_file() {
         store.revision_store().list().unwrap().len(),
         0,
         "no revision recorded for failed commit"
+    );
+}
+
+#[test]
+fn user_routing_post_replace_revision_failure_is_typed_and_retains_cause() {
+    let home = temp_home();
+    let provider_dir = home.join("provider").join("p1");
+    fs::create_dir_all(&provider_dir).expect("provider dir");
+    fs::write(
+        provider_dir.join("config.v2.toml"),
+        r#"version = "2.0.0"
+providerId = "p1"
+[provider]
+id = "p1"
+enabled = true
+type = "openai_chat"
+baseURL = "http://127.0.0.1:9999/v1"
+defaultModel = "m1"
+[provider.auth]
+type = "apikey"
+apiKey = "test"
+[provider.models."m1"]
+supportsStreaming = true
+"#,
+    )
+    .expect("provider file");
+    let path = home.join("config.toml");
+    fs::write(
+        &path,
+        r#"version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 18080
+[servers.main.routes.default]
+tiers = [[{ use = "p1/m1" }]]
+"#,
+    )
+    .expect("user config");
+
+    let store = ConfigMgmtStore::new(&path);
+    let mut selection = store.read_user_routing().expect("read user routing");
+    selection.servers.get_mut("main").expect("server main").port = 18081;
+    let before = fs::read_to_string(&path).unwrap();
+
+    // 预置坏 revision JSON：append 在 list() 阶段失败，此时配置替换已经落地。
+    let revisions = home.join("state").join("config-revisions.json");
+    fs::create_dir_all(revisions.parent().unwrap()).expect("state dir");
+    fs::write(&revisions, "NOT_VALID_JSON{{{").expect("corrupt revisions");
+
+    let error = store
+        .commit_user_routing_with_backup(&selection, "route.update", "test")
+        .expect_err("append failure must not be reported as success");
+
+    let V3ConfigMgmtError::RevisionAfterReplace {
+        path: target_path,
+        cause,
+    } = &error
+    else {
+        panic!("post-replace revision failure must be typed, got {error:?}");
+    };
+    assert_eq!(target_path, "config.toml");
+    assert!(
+        cause.contains("revision store"),
+        "original cause retained: {cause}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("was replaced but the revision entry failed"),
+        "explicit partial-commit diagnostic: {message}"
+    );
+    assert_ne!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "config was replaced before the failure"
+    );
+    assert!(
+        store.revision_store().list().is_err(),
+        "revision ledger still unrecorded"
     );
 }
 

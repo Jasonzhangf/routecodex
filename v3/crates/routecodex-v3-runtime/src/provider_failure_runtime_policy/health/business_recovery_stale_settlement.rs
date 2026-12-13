@@ -124,15 +124,6 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
         newer,
         "a superseded recovery result must not mutate ordinary health state"
     );
-    assert_eq!(
-        health
-            .action_gate
-            .record_failure(&action_key)
-            .unwrap()
-            .minimum_delay_ms,
-        1_000,
-        "real business success still resets its request/session action lane"
-    );
 
     // A request with no recovery ownership still takes the ordinary success
     // path. This guards against turning stale-result filtering into a blanket

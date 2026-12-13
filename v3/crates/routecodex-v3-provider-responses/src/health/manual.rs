@@ -95,6 +95,7 @@ fn upsert_manual_probe_cooldown(
                 .as_ref()
                 .is_some_and(|probe| probe.rescue_probe_attempted),
             advisory_probe: existing.as_ref().is_some_and(|probe| probe.advisory_probe),
+            manual_hold: true,
         },
     );
     blocked_until_ms
@@ -251,6 +252,7 @@ impl V3ProviderHealthStore {
             return Ok(false);
         };
         probe_state.next_probe_at_ms = Some(now_ms);
+        probe_state.manual_hold = false;
         persist_cooldown_state(state);
         self.publish_availability_change();
         Ok(true)

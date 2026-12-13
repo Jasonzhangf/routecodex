@@ -181,6 +181,62 @@ function verifyConfigAllowedProtocols(configValidate) {
   }
 }
 
+function normalizeRelPath(p) {
+  return p.split(path.sep).join('/');
+}
+
+function resolveChildSubmodulePath(ownerRel, modName, explicitPathAttr) {
+  const ownerDir = path.dirname(ownerRel);
+  if (explicitPathAttr) {
+    return normalizeRelPath(path.join(ownerDir, explicitPathAttr));
+  }
+  const stem = path.basename(ownerRel, '.rs');
+  const candidates =
+    stem === 'lib' || stem === 'mod'
+      ? [path.join(ownerDir, `${modName}.rs`), path.join(ownerDir, modName, 'mod.rs')]
+      : [
+          path.join(ownerDir, stem, `${modName}.rs`),
+          path.join(ownerDir, stem, modName, 'mod.rs'),
+          path.join(ownerDir, `${modName}.rs`),
+        ];
+  return candidates.map(normalizeRelPath).find((rel) => fs.existsSync(abs(rel))) ?? null;
+}
+
+function hasFnDefinition(source, escapedSymbol) {
+  const symbolPattern = new RegExp(`(pub\\s+)?(async\\s+)?fn\\s+${escapedSymbol}\\s*[<(]`, 'u');
+  return symbolPattern.test(source);
+}
+
+function isSymbolDefinedOrExplicitlyReexported(ownerRel, symbol) {
+  const ownerSource = readWithIncludes(ownerRel);
+  if (!ownerSource) return { ok: false, unreadable: true };
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (hasFnDefinition(ownerSource, escaped)) return { ok: true, unreadable: false };
+
+  const declaredMods = new Map();
+  const modRegex =
+    /(?:#\[\s*path\s*=\s*"([^"]+)"\s*\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/gu;
+  for (const match of ownerSource.matchAll(modRegex)) {
+    declaredMods.set(match[2], match[1] ?? null);
+  }
+
+  const reexportRegex = new RegExp(
+    `pub\\s+use\\s+(?:self::)?([A-Za-z_][A-Za-z0-9_]*)::(?:\\{[^}]*\\b${escaped}\\b[^}]*\\}|${escaped})\\s*;`,
+    'gu',
+  );
+  for (const match of ownerSource.matchAll(reexportRegex)) {
+    const modName = match[1];
+    if (!declaredMods.has(modName)) continue;
+    const childRel = resolveChildSubmodulePath(ownerRel, modName, declaredMods.get(modName));
+    if (!childRel) continue;
+    const childSource = readWithIncludes(childRel);
+    if (hasFnDefinition(childSource, escaped)) {
+      return { ok: true, unreadable: false };
+    }
+  }
+  return { ok: false, unreadable: false };
+}
+
 function verifyServerSource(server, parsedManifest) {
   const businessRoutes = extractBusinessRoutes(server);
   const manifestEndpoints = new Set(array(parsedManifest?.entry_protocol_bindings).flatMap((binding) => array(binding.endpoint_patterns)));
@@ -196,7 +252,7 @@ function verifyServerSource(server, parsedManifest) {
     if (!businessRoutes.has(endpoint)) failures.push(`${files.server}: manifest endpoint ${endpoint} is not exposed by Server`);
   }
   // runtime_owner_symbol 空洞校验：implemented binding 的 symbol 必须在
-  // runtime_owner_path 文件中真实定义（防 defaults/validate 声明不存在的函数，
+  // runtime_owner_path 文件（或其显式具名重导出的子模块）中真实定义（防 defaults/validate 声明不存在的函数，
   // 如 openai_chat Direct 曾指向不存在的 execute_v3_openai_chat_direct_server_outcome）。
   for (const binding of array(parsedManifest?.entry_protocol_bindings)) {
     if (
@@ -204,19 +260,15 @@ function verifyServerSource(server, parsedManifest) {
       binding.runtime_owner_symbol &&
       binding.runtime_owner_path
     ) {
-      const ownerSource = readWithIncludes(binding.runtime_owner_path);
-      if (!ownerSource) {
+      const check = isSymbolDefinedOrExplicitlyReexported(
+        binding.runtime_owner_path,
+        binding.runtime_owner_symbol,
+      );
+      if (check.unreadable) {
         failures.push(
           `${files.manifest}: ${binding.entry_protocol} runtime_owner_path ${binding.runtime_owner_path} is unreadable`,
         );
-        continue;
-      }
-      const escaped = binding.runtime_owner_symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const symbolPattern = new RegExp(
-        `(pub\\s+)?(async\\s+)?fn\\s+${escaped}\\s*[<(]`,
-        'u',
-      );
-      if (!symbolPattern.test(ownerSource)) {
+      } else if (!check.ok) {
         failures.push(
           `${files.manifest}: ${binding.entry_protocol} runtime_owner_symbol ${binding.runtime_owner_symbol} is not defined in ${binding.runtime_owner_path}`,
         );

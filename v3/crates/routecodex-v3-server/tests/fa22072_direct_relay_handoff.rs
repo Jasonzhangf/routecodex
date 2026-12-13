@@ -502,8 +502,8 @@ codex_samples = true
             if handoff.target.candidate.provider_id != "beta"
                 || handoff.expanded.candidates.len() != 3
                 || !handoff
-                    .request_local_excluded_candidates
-                    .contains_key("alpha:default:key1:alpha-wire")
+                    .request_execution_control
+                    .is_provider_excluded("alpha")
             {
                 controls.push(
                     "producer did not preserve selected B, captured A/B/C and excluded A".into(),
@@ -949,12 +949,9 @@ codex_samples = true
             .candidates
             .iter()
             .any(|candidate| candidate.provider_id == "beta"));
-        assert!(handoff
-            .request_local_excluded_candidates
-            .contains_key("alpha:default:key1:alpha-wire"));
-        assert!(!handoff
-            .request_local_excluded_candidates
-            .contains_key("beta:default:key1:beta-wire"));
+        let control = &handoff.request_execution_control;
+        assert!(control.is_provider_excluded("alpha"));
+        assert!(!control.is_provider_excluded("beta"));
         assert_eq!(handoff.provider_failure_events.len(), 1);
         assert_eq!(observed_failures.lock().unwrap().len(), 1);
         assert!(handoff.node_trace.contains(&"V3TargetLocalReselected"));

@@ -1132,7 +1132,81 @@ async fn native_responses_name_upstream(
 }
 
 #[tokio::test]
+async fn responses_relay_preserves_tool_search_item_fields_on_first_attempt() {
+    let _counter_environment = CounterEnvironment::issue_home();
+    std::env::set_var("V3_CHAT_NAME_TEST_KEY", "fixture-key");
+    let pair = json!([
+        {"type":"tool_search_call","id":"tsc_lookup","call_id":"call_catalog",
+         "execution":"client","status":"completed","arguments":{"query":"lookup","limit":2}},
+        {"type":"tool_search_output","id":"tso_lookup","call_id":"call_catalog",
+         "execution":"client","status":"completed","tools":[
+            {"type":"function","name":"lookup","parameters":{"type":"object",
+             "properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}}
+         ]}
+    ]);
+    let expected = pair.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = Router::new().route("/v1/responses", post(move |Json(body): Json<Value>| async move {
+        let accepted = body["input"].as_array().is_some_and(|items| items.starts_with(expected.as_array().unwrap()));
+        tx.send(body).unwrap();
+        if !accepted {
+            return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message":"search history changed"}})));
+        }
+        (StatusCode::OK, Json(json!({"id":"resp_catalog","object":"response","status":"completed",
+            "model":"wire-protocol","output":[{"type":"message","role":"assistant","status":"completed",
+              "content":[{"type":"output_text","text":"catalog accepted"}]}]})))
+    }));
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    let task = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
+    let _abort = AbortNativeFixture(task.abort_handle());
+    let handle = spawn_v3_server_aggregate(name_manifest(
+        test_ports::free_port(),
+        port,
+        "responses",
+        "relay",
+    ))
+    .await
+    .unwrap();
+    let result = reqwest::Client::new()
+        .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
+        .timeout(Duration::from_secs(15))
+        .json(&json!({"model":"name-client","stream":false,
+            "tools":[{"type":"tool_search","execution":"client"}],
+            "input":[pair[0],pair[1],{"role":"user","content":"use the catalog"}]}))
+        .send()
+        .await;
+    let result = match result.and_then(reqwest::Response::error_for_status) {
+        Ok(response) => response.json::<Value>().await,
+        Err(error) => Err(error),
+    };
+    handle.shutdown().await;
+    std::env::remove_var("V3_CHAT_NAME_TEST_KEY");
+    assert_eq!(
+        &rx.try_recv().unwrap_or_else(|e| panic!("{e}: {result:?}"))["input"]
+            .as_array()
+            .unwrap()[..2],
+        pair.as_array().unwrap()
+    );
+    assert!(rx.try_recv().is_err(), "unexpected provider retry");
+    let response = result.unwrap();
+    assert_eq!(
+        response["output"][0]["content"][0]["text"],
+        "catalog accepted"
+    );
+}
+
+#[tokio::test]
 async fn responses_native_provider_receives_legal_flat_names_and_restores_dotted_client_identity() {
+    assert_responses_provider_restores_dotted_client_identity("chat").await;
+}
+
+#[tokio::test]
+async fn responses_relay_provider_receives_legal_flat_names_and_restores_dotted_client_identity() {
+    assert_responses_provider_restores_dotted_client_identity("relay").await;
+}
+
+async fn assert_responses_provider_restores_dotted_client_identity(process: &str) {
     let _counter_environment = CounterEnvironment::issue_home();
     std::env::set_var("V3_CHAT_NAME_TEST_KEY", "fixture-key");
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1153,7 +1227,7 @@ async fn responses_native_provider_receives_legal_flat_names_and_restores_dotted
     let _abort_on_drop = AbortNativeFixture(upstream_task.abort_handle());
     let server_port = test_ports::free_port();
     println!("07b4ca2 fixture loopback ports: provider={upstream_address}, rcc={server_port}");
-    let manifest = name_manifest(server_port, upstream_address.port(), "responses");
+    let manifest = name_manifest(server_port, upstream_address.port(), "responses", process);
     let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
     let client = reqwest::Client::builder()
@@ -1170,9 +1244,14 @@ async fn responses_native_provider_receives_legal_flat_names_and_restores_dotted
     ] {
         let mut request = json!({
             "model":"name-client","stream":stream,
-            "input":[{"role":"user","content":[{"type":"input_text","text":"call dotted lookup"}]}],
+            "input":[
+                {"type":"function_call","namespace":"probe","name":"lookup","call_id":"call_namespace","arguments":"{\"namespaced\":true}"},
+                {"type":"function_call_output","call_id":"call_namespace","output":"namespace lookup result"},
+                {"role":"user","content":[{"type":"input_text","text":"call dotted lookup"}]}
+            ],
             "tools":[
                 {"type":"function","name":"probe.lookup","parameters":{"type":"object","properties":{"value":{"type":"string"}}}},
+                {"type":"namespace","name":"probe","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"namespaced":{"type":"boolean"}}}}]},
                 {"type":"namespace","name":"schema","tools":[{"type":"function","name":"value","parameters":{"type":"object","properties":{"native":{"type":"boolean"}}}}]}
             ],
             "tool_choice":{"type":"function","name":"probe.lookup"}
@@ -1217,13 +1296,36 @@ async fn responses_native_provider_receives_legal_flat_names_and_restores_dotted
             "probe_lookup"
         };
         assert!(names.contains(&wire_name));
-        assert_eq!(names.len(), if collision { 3 } else { 2 }, "{names:?}");
+        assert!(names.contains(&"probe__lookup"), "{names:?}");
+        assert_eq!(names.len(), if collision { 4 } else { 3 }, "{names:?}");
+        let tools = capture["tools"].as_array().unwrap();
+        let flat = tools.iter().find(|tool| tool["name"] == wire_name).unwrap();
+        let namespaced = tools
+            .iter()
+            .find(|tool| tool["name"] == "probe__lookup")
+            .unwrap();
+        assert_eq!(
+            flat["parameters"],
+            json!({"type": "object", "properties": {"value": {"type": "string"}}})
+        );
+        assert_eq!(
+            namespaced["parameters"],
+            json!({"type": "object", "properties": {"namespaced": {"type": "boolean"}}})
+        );
         if collision {
             assert!(names.contains(&"probe_lookup"));
         }
         assert_eq!(native_responses_choice_name(&capture), Some(wire_name));
+        let history = capture["input"].as_array().unwrap();
+        assert!(history.iter().any(|item| {
+            item["call_id"] == "call_namespace"
+                && item["name"] == "probe__lookup"
+                && item["arguments"] == "{\"namespaced\":true}"
+        }));
+        assert!(history.iter().any(|item| {
+            item["call_id"] == "call_namespace" && item["output"] == "namespace lookup result"
+        }));
         if retired {
-            let history = capture["input"].as_array().unwrap();
             assert!(history.iter().any(|item| {
                 item["call_id"] == "call_retired"
                     && item["name"] == "probe_lookup"
@@ -1266,6 +1368,7 @@ async fn responses_native_provider_receives_legal_flat_names_and_restores_dotted
             assert_eq!(custom["input"], "untouched");
         }
         if stream {
+            let mut flat_events = Vec::new();
             for event in first_wire
                 .lines()
                 .filter_map(|line| line.strip_prefix("data: "))
@@ -1282,8 +1385,16 @@ async fn responses_native_provider_receives_legal_flat_names_and_restores_dotted
                     };
                     assert_eq!(event["item"]["name"], expected_name);
                     assert!(event["item"].get("namespace").is_none());
+                    if event["item"]["type"] == "function_call" {
+                        assert_eq!(event["item"]["call_id"], "call_probe_lookup");
+                        flat_events.push(event["type"].as_str().unwrap().to_owned());
+                    }
                 }
             }
+            assert_eq!(
+                flat_events,
+                ["response.output_item.added", "response.output_item.done"]
+            );
         }
         let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
         let mut lookup = BTreeMap::new();
@@ -1850,17 +1961,18 @@ fn manifest(
     server_port: u16,
     upstream_port: u16,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
-    name_manifest(server_port, upstream_port, "openai_chat")
+    name_manifest(server_port, upstream_port, "openai_chat", "chat")
 }
 
 fn name_manifest(
     server_port: u16,
     upstream_port: u16,
     provider_type: &str,
+    process: &str,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
     let direct = r#"{ entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Responses endpoint must not fall through to relay or pending runtime.", runtime_owner_symbol = "execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/kernel.rs" }"#;
     let relay = r#"{ entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "relay", protocol_profile_owner = "v3.hub_relay_runtime_closeout", implemented = true, forbidden_reentry_behavior = "Responses endpoint must enter Hub Relay runtime and must not fall through to Direct/P6 or pending runtime.", runtime_owner_symbol = "execute_v3_responses_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs" }"#;
-    let declaration = if provider_type == "responses" {
+    let declaration = if provider_type == "responses" && process != "relay" {
         hub_v1_fixture::hub_v1_test_declaration().to_owned()
     } else {
         hub_v1_fixture::hub_v1_test_declaration().replace(direct, relay)
@@ -1882,7 +1994,7 @@ base_url = "http://127.0.0.1:{upstream_port}/v1"
 default_model = "wire-model"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_CHAT_NAME_TEST_KEY" }}] }}
 health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
-responses = {{ process = "chat", streaming = "client" }}
+responses = {{ process = "{process}", streaming = "client" }}
 [providers.names.models.wire-model]
 wire_name = "wire-model"
 aliases = ["name-client"]

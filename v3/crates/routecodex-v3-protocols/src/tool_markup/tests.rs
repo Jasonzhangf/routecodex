@@ -1539,3 +1539,86 @@ fn direct_dsml_all_exact_attempt_aliases_dispatch() {
         assert_eq!(payload["output"][0]["name"], "read_image");
     }
 }
+
+#[test]
+fn direct_dsml_qwen_quoted_boundaries_remain_argument_data() {
+    let request = json!({
+        "tools": [{"type":"function","name":"read_image","parameters":{"type":"object"}}]
+    });
+    let ctx = V3DirectDsmlContext::from_request(&request, &HashMap::new());
+    for args in [
+        r#"{"path":"<|tool_call_begin|><|tool_call_end|>"}"#,
+        r#"{"path":"<|tool_call_end|><|tool_call_begin|>"}"#,
+        r#"{"nested":["\"<|tool_call_end|><|tool_calls_section_end|>\""]}"#,
+    ] {
+        let mut payload = sample(&format!(
+            "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{args}<|tool_call_end|><|tool_calls_section_end|>"
+        ));
+        normalize_v3_direct_dsml_response(&mut payload, &ctx).unwrap();
+        assert_eq!(payload["output"][0]["arguments"], args);
+    }
+}
+
+#[test]
+fn direct_dsml_qwen_unclosed_quote_whitespace_and_missing_call_end() {
+    let request = json!({
+        "tools": [{"type":"function","name":"read_image","parameters":{"type":"object"}}]
+    });
+    let ctx = V3DirectDsmlContext::from_request(&request, &HashMap::new());
+
+    // 1. Unclosed quote inside arguments with complete <|tool_call_end|> and section_end passes through raw.
+    let mut payload = sample(
+        "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{\"path\":\"unfinished}<|tool_call_end|><|tool_calls_section_end|>",
+    );
+    normalize_v3_direct_dsml_response(&mut payload, &ctx)
+        .expect("complete outer Qwen call should harvest");
+    assert_eq!(payload["output"][0]["type"], "function_call");
+    assert_eq!(payload["output"][0]["name"], "read_image");
+    assert_eq!(payload["output"][0]["arguments"], "{\"path\":\"unfinished}");
+
+    // 2. Leading/trailing whitespace in arguments is preserved verbatim without trimming.
+    let mut payload_ws = sample(
+        "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>  {bad}  <|tool_call_end|><|tool_calls_section_end|>",
+    );
+    normalize_v3_direct_dsml_response(&mut payload_ws, &ctx)
+        .expect("whitespace args should harvest");
+    assert_eq!(payload_ws["output"][0]["arguments"], "  {bad}  ");
+
+    // 3. First call missing <|tool_call_end|> followed by second complete call must fail the whole attempt.
+    let mut payload_missing_end = sample(
+        "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{\"path\":1}<|tool_call_begin|>functions.read_image:1<|tool_call_argument_begin|>{\"path\":2}<|tool_call_end|><|tool_calls_section_end|>",
+    );
+    let err = normalize_v3_direct_dsml_response(&mut payload_missing_end, &ctx)
+        .expect_err("missing <|tool_call_end|> before next call must reject whole attempt");
+    assert_eq!(err, V3DirectResponseHookFailure::UnharvestableToolMarkup);
+}
+
+#[test]
+fn direct_dsml_sse_qwen_without_item_id_rewrites_deltas() {
+    let request = json!({
+        "tools": [{"type":"function","name":"exec_command","parameters":{"type":"object"}}]
+    });
+    let ctx = V3DirectDsmlContext::from_request(&request, &HashMap::new());
+    let frames = vec![
+        b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_d1\",\"object\":\"response\",\"status\":\"in_progress\",\"output\":[]}}\n\n".to_vec(),
+        b"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_d1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n".to_vec(),
+        b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"DirectBefore \"}\n\n".to_vec(),
+        b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"<|tool_calls_section_begin|><|tool_call_begin|>functions.exec_command:0<|tool_call_argument_begin|>{\\\"cmd\\\":\\\"id\\\"}\"}\n\n".to_vec(),
+        b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"<|tool_call_end|><|tool_calls_section_end|> DirectAfter\"}\n\n".to_vec(),
+        b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_d1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_d1\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"DirectBefore <|tool_calls_section_begin|><|tool_call_begin|>functions.exec_command:0<|tool_call_argument_begin|>{\\\"cmd\\\":\\\"id\\\"}<|tool_call_end|><|tool_calls_section_end|> DirectAfter\",\"annotations\":[]}]}]}}\n\n".to_vec(),
+    ];
+    let rewritten = crate::tool_markup::rewrite_v3_direct_dsml_attempt(&frames, 0, &ctx)
+        .expect("rewrite should succeed")
+        .expect("qwen SSE frames should be rewritten");
+    let joined = rewritten
+        .0
+        .iter()
+        .map(|f| String::from_utf8_lossy(f))
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        !joined.contains("<|tool_calls_section_begin|>"),
+        "leaked markup: {joined}"
+    );
+    assert!(joined.contains("response.function_call_arguments.done"));
+}

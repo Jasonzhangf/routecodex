@@ -3388,7 +3388,7 @@ struct ProviderState {
     mixed: Option<MixedRoundtrip>,
     attempt_bodies: Vec<String>,
     attempts: std::sync::atomic::AtomicUsize,
-    attempt_statuses: Vec<StatusCode>,
+    attempt_heads: Vec<(StatusCode, &'static str)>,
     header_captures: Option<mpsc::UnboundedSender<CapturedUpstreamHead>>,
     live_forward: Option<LiveForward>,
     hold_attempt_open: bool,
@@ -6262,23 +6262,22 @@ async fn controlled_upstream(
             .get(attempt)
             .cloned()
             .unwrap_or_else(|| state.body.clone());
-        let status = state
-            .attempt_statuses
-            .get(attempt)
-            .copied()
-            .unwrap_or_else(|| state.status_override.unwrap_or(state.status));
+        let (status, content_type) = state.attempt_heads.get(attempt).copied().unwrap_or((
+            state.status_override.unwrap_or(state.status),
+            state.content_type,
+        ));
         if state.hold_attempt_open {
             let stream =
                 stream::once(async move { Ok::<_, Infallible>(wire) }).chain(stream::pending());
             return Response::builder()
                 .status(status)
-                .header("content-type", state.content_type)
+                .header("content-type", content_type)
                 .body(Body::from_stream(stream))
                 .unwrap();
         }
         return Response::builder()
             .status(status)
-            .header("content-type", state.content_type)
+            .header("content-type", content_type)
             .body(Body::from(wire))
             .unwrap();
     }
@@ -6515,7 +6514,7 @@ struct ConsumedResponse {
     status: Option<StatusCode>,
     version: Option<reqwest::Version>,
     body: String,
-    transport_error: Option<String>,
+    transport_error: Option<reqwest::Error>,
 }
 
 async fn consume_response(result: Result<reqwest::Response, reqwest::Error>) -> ConsumedResponse {
@@ -6524,7 +6523,7 @@ async fn consume_response(result: Result<reqwest::Response, reqwest::Error>) -> 
             status: None,
             version: None,
             body: String::new(),
-            transport_error: Some(error.to_string()),
+            transport_error: Some(error),
         },
         Ok(mut response) => {
             let status = Some(response.status());
@@ -6536,7 +6535,7 @@ async fn consume_response(result: Result<reqwest::Response, reqwest::Error>) -> 
                     Ok(Some(chunk)) => body.extend_from_slice(&chunk),
                     Ok(None) => break,
                     Err(error) => {
-                        transport_error = Some(error.to_string());
+                        transport_error = Some(error);
                         break;
                     }
                 }
@@ -6560,7 +6559,7 @@ struct EntryOptions {
     status_override: Option<StatusCode>,
     mixed: Option<MixedRoundtrip>,
     attempt_bodies: Vec<String>,
-    attempt_statuses: Vec<StatusCode>,
+    attempt_heads: Vec<(StatusCode, &'static str)>,
     auth_entries: Vec<(String, String)>,
     pin_key: Option<String>,
     execution_mode: Option<String>,
@@ -6593,7 +6592,7 @@ impl Default for EntryOptions {
             status_override: None,
             mixed: None,
             attempt_bodies: Vec::new(),
-            attempt_statuses: Vec::new(),
+            attempt_heads: Vec::new(),
             accepts_request: None,
             auth_entries: Vec::new(),
             pin_key: None,
@@ -6715,7 +6714,7 @@ async fn start_entry_configured(
         health_enabled,
         status_override,
         attempt_bodies,
-        attempt_statuses,
+        attempt_heads,
         auth_entries,
         pin_key,
         execution_mode,
@@ -6754,7 +6753,7 @@ async fn start_entry_configured(
             captures: captures_tx,
             attempt_bodies,
             attempts: std::sync::atomic::AtomicUsize::new(0),
-            attempt_statuses,
+            attempt_heads,
             header_captures: capture_headers.then_some(header_tx),
             mixed,
             live_forward,
@@ -13469,6 +13468,111 @@ async fn assert_public_execution_mode(base: &str, expected_mode: &str, expected_
             event["details"]["execution_mode"], expected_mode,
             "public request executed outside the selected mode: {event}"
         );
+    }
+}
+
+#[tokio::test]
+async fn chat_sse_provider_stream_cut_exhaustion_public() {
+    let _guard = TEST_LOCK.lock().await;
+    let sse_head = (StatusCode::OK, "text/event-stream");
+    let http_head = (StatusCode::TOO_MANY_REQUESTS, "application/json");
+    let partial = chat_sse_chunk(json!({"content":"private partial"}), Value::Null);
+    let http = json!({"error":{"type":"rate_limit_error","message":"earlier witness"}}).to_string();
+    let success = format!(
+        "{}{}data: [DONE]\n\n",
+        chat_sse_chunk(json!({"content":"ok"}), Value::Null),
+        chat_sse_chunk(json!({}), json!("stop"))
+    );
+    // The same first failure can precede either a private cut or a committed response.
+    for (id, first_head, first, last, expected_text) in [
+        ("cut-then-cut", sse_head, &partial, &partial, None),
+        ("http-then-cut", http_head, &http, &partial, None),
+        ("cut-then-success", sse_head, &partial, &success, Some("ok")),
+        ("http-then-success", http_head, &http, &success, Some("ok")),
+    ] {
+        std::env::set_var(KEY_ENV, "controlled-secret");
+        std::env::set_var(RECOVERY_KEY_ENV, "controlled-recovery");
+        let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+            "openai_chat",
+            "chat",
+            StatusCode::OK,
+            "text/event-stream",
+            String::new(),
+            EntryOptions {
+                same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
+                attempt_heads: vec![first_head, sse_head],
+                attempt_bodies: vec![first.clone(), last.clone()],
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let url = endpoint.replace("/v1/responses", "/v1/chat/completions");
+        let consumed = consume_response(
+            client()
+                .post(url)
+                .json(&json!({"model":"router-test","stream":true,
+                    "messages":[{"role":"user","content":id}]}))
+                .send()
+                .await,
+        )
+        .await;
+        stop_entry(handle, shutdown).await;
+        std::env::remove_var(KEY_ENV);
+        std::env::remove_var(RECOVERY_KEY_ENV);
+        let mut models = Vec::new();
+        while let Some(request) = captures.recv().await {
+            assert_eq!(request["messages"][0]["content"], id, "{id}: {request}");
+            assert_eq!(request["stream"], true, "{id}: {request}");
+            models.push(request["model"].clone());
+        }
+        eprintln!("{id}: attempts={models:?} client={consumed:?}");
+        assert_eq!(models, [json!("wire-test"), json!("wire-recovery")], "{id}");
+        let body = &consumed.body;
+        if let Some(text) = expected_text {
+            assert_eq!(consumed.status, Some(StatusCode::OK), "{id}");
+            assert!(consumed.transport_error.is_none(), "{id}: {consumed:?}");
+            let frames = events(body);
+            let choices = frames.iter().flat_map(|frame| {
+                frame["choices"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{id}: expected Chat choices, got {frame}"))
+            });
+            let content: String = choices
+                .clone()
+                .filter_map(|c| c["delta"]["content"].as_str())
+                .collect();
+            let finishes: Vec<_> = choices
+                .filter_map(|c| c["finish_reason"].as_str())
+                .collect();
+            assert_eq!(content, text, "{id}: {body}");
+            assert_eq!(finishes, ["stop"], "{id}: {body}");
+            let data: Vec<_> = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+                .collect();
+            assert_eq!(data.last(), Some(&"[DONE]"), "{id}: {body}");
+            assert_eq!(data.len(), frames.len() + 1, "{id}: {body}");
+            assert!(!body.contains("earlier witness"), "{id}: {body}");
+            assert_no_error_payload(body);
+        } else {
+            assert!(
+                matches!(consumed.status, None | Some(StatusCode::OK)),
+                "{id}: {consumed:?}"
+            );
+            assert!(
+                consumed.transport_error.as_ref().is_some_and(|error| {
+                    !error.is_timeout()
+                        && !error.is_connect()
+                        && (error.is_body() || error.is_request() || error.is_decode())
+                }),
+                "{id}: expected broken transport, got {consumed:?}"
+            );
+            assert!(
+                body.lines()
+                    .all(|line| matches!(line, "" | ":" | ": keepalive")),
+                "{id}: only transport keepalives allowed, got {body:?}"
+            );
+        }
     }
 }
 

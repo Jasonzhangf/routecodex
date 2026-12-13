@@ -42,9 +42,284 @@ fn late_compact_preserves_newer_conversation_turn_limit_rejections() {
 
 #[path = "tests/terminal_projection.rs"]
 mod terminal_projection;
-include!("provider_action_gate_tests.rs");
+#[tokio::test]
+async fn unmatched_transient_error_releases_transient_admission_before_terminal_wait() {
+    let scope = "unmatched_transient_terminal";
+    let source = r#"
+version = 3
+[servers.__SCOPE__]
+bind = "127.0.0.1"
+port = 5555
+routing_group = "__SCOPE__"
+endpoints = ["responses"]
+[providers.first]
+type = "responses"
+base_url = "http://first.invalid/v1"
+default_model = "gpt-test"
+auth = { type = "api_key", entries = [{ alias = "key1", env = "FIRST_KEY" }] }
+[providers.first.models.gpt-test]
+wire_name = "gpt-test"
+capabilities = ["text", "tools"]
+[route_groups.__SCOPE__.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "first", model = "gpt-test", key = "key1", priority = 1 }
+]
+"#
+    .replace("__SCOPE__", scope);
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(&source).expect("unmatched-transient authoring"),
+    )
+    .expect("unmatched-transient manifest");
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let selected = match resolve_target(
+        &manifest,
+        scope,
+        &std::collections::BTreeMap::new(),
+        &health,
+    ) {
+        V3RelayProviderTargetResolution::Selected(selected) => selected,
+        _ => panic!("valid fixture must select the provider"),
+    };
+    let mut failed_candidates = std::collections::BTreeMap::from([(
+        v3_relay_provider_candidate_key(&selected.candidate),
+        2,
+    )]);
+    let mut trace = Vec::new();
+    let context = V3RelayProviderFailurePolicyContext {
+        recovery_control: Some(
+            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
+        ),
+        manifest: &manifest,
+        captured_target_09: None,
+        failure_session_scope: test_provider_failure_scope(
+            scope,
+            scope,
+            "session-unmatched-transient",
+        )
+        .expect("test failure session scope"),
+        provider_health: &health,
+        deterministic_sample: 0,
+    };
+    let result = run_v3_relay_provider_failure_policy(
+        &context,
+        selected,
+        "V3ProviderRespInbound01Raw",
+        200,
+        Some("wrapped_provider_error".to_string()),
+        "transient SSE body without a configured response policy".to_string(),
+        None,
+        &mut V3RelayProviderFailurePolicyState {
+            failed_candidates: &mut failed_candidates,
+            trace: &mut trace,
+            last_external_http: &mut None,
+        },
+    )
+    .await
+    .expect("unmatched transient must project through the policy");
 
-#[path = "classified_global_tests.rs"]
+    assert_eq!(result.event.action, "terminal_route_and_default_exhausted");
+    assert!(result.retry_selected.is_none());
+    assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
+    let projection = result
+        .terminal_projection
+        .expect("unmatched transient exhaustion must be terminal");
+    assert_eq!(projection.status, 502);
+    assert_eq!(projection.body["error"]["code"], "network_error");
+}
+
+/// Client disconnect happens at the transport boundary: this transport *is* the
+/// provider boundary and answers with the typed disconnect. The counter is test
+/// bookkeeping only — it never creates a bypass path around the real boundary.
+struct ClientDisconnectTransport {
+    sends: std::sync::atomic::AtomicUsize,
+}
+
+impl ClientDisconnectTransport {
+    fn new() -> Self {
+        Self {
+            sends: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn sends(&self) -> usize {
+        self.sends.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl routecodex_v3_provider_responses::ResponsesTransport for ClientDisconnectTransport {
+    async fn send(
+        &self,
+        request: routecodex_v3_provider_responses::V3Transport13ResponsesHttpRequest,
+    ) -> Result<routecodex_v3_provider_responses::V3ProviderResp14Raw, V3ProviderError> {
+        assert_eq!(request.provider_id(), "controlled");
+        assert_eq!(request.body()["model"].as_str(), Some("chat-wire-model"));
+        self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(V3ProviderError::ClientDisconnect {
+            request_id: request.request_id().to_string(),
+            provider_id: request.provider_id().to_string(),
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn client_disconnect_is_typed_terminal_and_does_not_mutate_health_or_action_gate() {
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(
+            r#"
+version = 3
+[servers.controlled]
+bind = "127.0.0.1"
+port = 1
+routing_group = "controlled"
+endpoints = ["openai_chat"]
+[servers.controlled.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "refill", "dry_run"]
+allowed_transports = ["json", "sse"]
+attempt_store = {}
+[providers.controlled]
+type = "openai_chat"
+base_url = "http://controlled.invalid/v1"
+default_model = "chat-wire-model"
+auth = { type = "api_key", entries = [{ alias = "controlled", env = "CONTROLLED_KEY" }] }
+[providers.controlled.models.chat-wire-model]
+wire_name = "chat-wire-model"
+supports_streaming = true
+capabilities = ["text", "tools", "web_search"]
+[route_groups.controlled.pools.chat_client]
+selection = { strategy = "priority" }
+match = { precedence = 10, entry_protocol = "openai_chat", models = ["chat-client-alias"] }
+targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wire-model", key = "controlled", priority = 1 }]
+[route_groups.controlled.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wire-model", key = "controlled", priority = 1 }]
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let store = health.store();
+    let gate = &health.action_gate;
+    let transport = ClientDisconnectTransport::new();
+    let generation_before = store.availability_generation();
+    let failure_scope =
+        V3ProviderFailureSessionScope::new("controlled", "controlled", "bug0014-typed-disconnect")
+            .unwrap();
+    let key = crate::V3ProviderActionGateKey::new(
+        &failure_scope,
+        v3_relay_provider_candidate_key_parts(
+            "controlled",
+            Some("default"),
+            Some("controlled"),
+            Some("chat-wire-model"),
+        ),
+        "client_disconnect",
+    )
+    .unwrap();
+
+    let seeded = gate
+        .record_failure(&key)
+        .expect("seed the exact action lane");
+    assert!(seeded.minimum_delay_ms > 0);
+    let mut control = Box::pin(gate.wait_for_active_failure(key.clone()));
+    assert!(futures_util::poll!(control.as_mut()).is_pending());
+    assert_eq!(
+        gate.active_waiters(&key).unwrap(),
+        1,
+        "seeded lane must expose its live waiter"
+    );
+    drop(control);
+    assert_eq!(
+        gate.active_waiters(&key).unwrap(),
+        0,
+        "dropping the control unregisters its waiter"
+    );
+
+    for index in 0..3 {
+        let sends_before = transport.sends();
+        let mut request = Box::pin(
+            crate::execute_v3_openai_chat_relay_runtime_with_provider_health(
+                &manifest,
+                crate::V3OpenAiChatRelayRuntimeInput {
+                    server_id: "controlled".into(),
+                    failure_session_scope: failure_scope.clone(),
+                    request_id: format!("req-client-disconnect-{index}"),
+                    payload: json!({
+                        "model":"chat-client-alias",
+                        "messages":[{"role":"user","content":"disconnect"}],
+                        "stream":false
+                    }),
+                },
+                &transport,
+                health.clone(),
+            ),
+        );
+        let output = std::future::poll_fn(|cx| {
+            let progress = std::future::Future::poll(request.as_mut(), cx);
+            assert_eq!(
+                gate.active_waiters(&key).expect("read exact action lane"),
+                0,
+                "typed client disconnect entered a real provider action gate wait: {key:?}"
+            );
+            progress
+        })
+        .await
+        .expect("client disconnect has a typed terminal projection");
+        assert_eq!(output.status, 499);
+        assert_eq!(
+            transport.sends() - sends_before,
+            1,
+            "a client disconnect is delivered once at the transport boundary; extra sends would mean the request retried or rotated providers"
+        );
+        assert!(
+            output.provider_failure_attempts.is_empty(),
+            "client disconnect must not enter the provider failure candidate set: {:?}",
+            output.provider_failure_attempts
+        );
+        let source = output
+            .diagnostic_source
+            .as_ref()
+            .expect("typed terminal source");
+        assert_eq!(source.source_kind, V3ErrorSourceKind::ClientDisconnect);
+        assert_eq!(source.code, key.normalized_error_family);
+        assert_eq!(
+            store.availability_generation(),
+            generation_before,
+            "client disconnect must not publish a provider health or cooldown change"
+        );
+    }
+
+    let availability = store.availability_for_interface(
+        "controlled",
+        "default",
+        Some("controlled"),
+        Some("chat-wire-model"),
+        u64::MAX,
+    );
+    assert!(availability.available);
+    assert!(availability.blocked_scopes.is_empty());
+
+    // Inspect the seeded lane through its recovery ticket, not wall-clock timing.
+    // Unchanged generation must still admit the original ticket after its delay.
+    tokio::time::advance(std::time::Duration::from_millis(seeded.minimum_delay_ms)).await;
+    let mut recovered = Box::pin(
+        gate.wait_for_recovery_ticket(seeded.recovery_ticket(), key.provider_scope.clone()),
+    );
+    let std::task::Poll::Ready(Ok(crate::V3ProviderActionRecoveryTransition::Admitted(admission))) =
+        futures_util::poll!(recovered.as_mut())
+    else {
+        panic!("typed client disconnect changed the seeded action lane: {key:?}");
+    };
+    assert_eq!(admission.generation, seeded.generation);
+    assert_eq!(admission.mode, seeded.mode);
+    assert_eq!(admission.minimum_delay_ms, seeded.minimum_delay_ms);
+    assert!(!admission.released_by_success);
+    assert!(!admission.reevaluate_after_terminal);
+}
+
 mod classified_global;
 
 #[path = "tests/no_first_failure.rs"]
@@ -56,10 +331,8 @@ mod cooldown_exhaustion;
 #[path = "tests/provider_compat.rs"]
 mod provider_compat;
 
-#[path = "auth_key_policy_tests.rs"]
 mod auth_key_policy;
 
-#[path = "matched_policy_fingerprint_tests.rs"]
 mod matched_policy_fingerprint;
 
 #[path = "tests/probe_recovery.rs"]
@@ -237,6 +510,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         .expand_candidates(&manifest, target.classify_kind(hit), 0)
         .unwrap();
     let keys = routecodex_v3_target::V3ActiveKeySelectionState::default();
+    keys.configure_provider_accounts(&manifest.providers);
     let excluded = BTreeSet::new();
     let active = V3ActiveKeySelectionContext {
         listener_id: "mixed-occurrence-recovery",
@@ -257,6 +531,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &health.session_bound_availability(&scope),
         &health,
         &BTreeMap::new(),
+        None,
         1,
         0,
         Some(&active),
@@ -274,6 +549,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
             v3_relay_provider_candidate_key(&selected.candidate),
             routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
         )]),
+        None,
         &scope,
         Some(&keys),
         v3_relay_provider_policy_now_epoch_ms().unwrap(),
@@ -282,8 +558,9 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         !observed.is_empty(),
         "active successor observation: expanded={expanded:?}"
     );
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: Some(&expanded),
         failure_session_scope: test_provider_failure_scope(
@@ -359,6 +636,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &health.session_bound_availability(&scope),
         &health,
         state.failed_candidates,
+        None,
         1,
         0,
         Some(&active),
@@ -397,6 +675,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &health.session_bound_availability(&scope),
         &health,
         &exhausted_failed,
+        None,
         &scope,
         Some(&keys),
         1,
@@ -1063,10 +1342,10 @@ fn target_resolution_exhausts_until_a_provider_is_trial_ready() {
         &session,
         now + 10,
     );
-    assert!(matches!(
-        pending,
-        V3RelayProviderTargetResolution::Exhausted { .. }
-    ));
+    let V3RelayProviderTargetResolution::Selected(revived) = pending else {
+        panic!("when all providers are in revivable auto-cooldown, Target must revive one");
+    };
+    assert!(revived.selected_via_auto_cooldown_revival);
     let ready = resolve_target_for_scope(
         &manifest,
         scope,
@@ -1108,7 +1387,6 @@ fn session_transient_bypass_is_not_labeled_as_global_probe_pending() {
     let reader = V3SessionGlobalSchedulingReader {
         session: &session_availability,
         global: &health,
-        excluded: &BTreeMap::new(),
     };
     let scheduling = V3ProviderSchedulingReader::scheduling_projection(
         &reader, "first", "key1", "gpt-test", 1, 1, 2_000_001,
@@ -1435,8 +1713,9 @@ async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429
         2,
     )]);
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -1521,8 +1800,9 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
     manifest.providers.clear();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: Some(&captured_target_09),
         failure_session_scope: test_provider_failure_scope(
@@ -1704,8 +1984,9 @@ async fn transport_error_switches_provider_family() {
         .expect("capture Target09 before execution");
     let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: Some(&captured_target_09),
         failure_session_scope: test_provider_failure_scope(
@@ -1741,13 +2022,9 @@ async fn transport_error_switches_provider_family() {
         .expect("transport failure must reselect");
     assert_eq!(reselected.candidate.provider_id, "second");
     assert_eq!(reselected.candidate.auth_alias, "key1");
-    let excluded = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
     assert_eq!(
-        *state.failed_candidates,
-        BTreeMap::from([
-            ("first:default:key1:gpt-test".to_string(), excluded),
-            ("first:default:key2:gpt-test".to_string(), excluded),
-        ])
+        control.dispatched_failed_providers(),
+        std::collections::BTreeSet::from(["first".to_string()])
     );
     assert!(!state
         .failed_candidates
@@ -1873,8 +2150,9 @@ public_code = "E_PATH_RATE_LIMIT"
         2,
     )]);
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-path-project")
@@ -1981,8 +2259,9 @@ targets = [
         2,
     )]);
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
@@ -2037,8 +2316,9 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
         2,
     )]);
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: None,
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-codec")
@@ -2081,4 +2361,169 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
         !trace.contains(&"V3TargetPolicyRetriedSame"),
         "codec failure trace must not contain V3TargetPolicyRetriedSame: {trace:?}"
     );
+}
+
+#[test]
+fn s05_s06_pre_send_revalidation_account_rotation_and_concurrency() {
+    let config_toml = r#"
+version = 3
+[providers.s05_prov_a]
+type = "responses"
+base_url = "https://example.invalid/a/v1"
+default_model = "m1"
+concurrency = { max_in_flight = 1, acquire_timeout_ms = 50, stale_lease_ms = 120000 }
+account_rotation = { members = ["ak1", "ak2"] }
+auth = { type = "api_key", entries = [
+  { alias = "ak1", api_key = "k1" },
+  { alias = "ak2", api_key = "k2" }
+] }
+[providers.s05_prov_a.models.m1]
+wire_name = "m1"
+[providers.s05_prov_b]
+type = "responses"
+base_url = "https://example.invalid/b/v1"
+default_model = "m1"
+auth = { type = "api_key", entries = [{ alias = "bk1", api_key = "bk" }] }
+[providers.s05_prov_b.models.m1]
+wire_name = "m1"
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+routing_group = "main"
+endpoints = ["responses"]
+[servers.main.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "refill", "dry_run"]
+allowed_transports = ["json", "sse"]
+[servers.main.execution.attempt_store]
+residence_timeout_ms = 5000
+[route_groups.main.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "s05_prov_a", model = "m1", priority = 100 },
+  { kind = "provider_model", provider = "s05_prov_b", model = "m1", priority = 10 }
+]
+"#;
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(config_toml).unwrap())
+            .expect("manifest");
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let keys = routecodex_v3_target::V3ActiveKeySelectionState::default();
+    keys.configure_provider_accounts(&manifest.providers);
+    let scope = test_provider_failure_scope("main", "main", "s05-s06-session").expect("scope");
+    let target = V3TargetInterpreter::default();
+    let hit = resolve_v3_relay_opaque_target_once(
+        &manifest,
+        "main",
+        "responses",
+        "/v1/responses",
+        &json!({"model": "m1", "input": "hello"}),
+        0,
+    )
+    .expect("resolve opaque target");
+    let expanded = target
+        .expand_candidates(&manifest, target.classify_kind(hit), 0)
+        .unwrap();
+    let active_ctx = V3ActiveKeySelectionContext {
+        listener_id: "main",
+        session_id: Some("s05-s06-session"),
+        state: &keys,
+        excluded: &BTreeSet::new(),
+    };
+    let selected = select_v3_target_with_session_then_global(
+        &target,
+        expanded.clone(),
+        &scope,
+        &health.session_bound_availability(&scope),
+        &health,
+        &BTreeMap::new(),
+        None,
+        1_000,
+        0,
+        Some(&active_ctx),
+    )
+    .expect("initial selection");
+    assert_eq!(selected.candidate.provider_id, "s05_prov_a");
+    assert_eq!(selected.candidate.auth_alias, "ak1");
+
+    // s05: Advance account_rotation generation between selection and prepare_selected_dispatch
+    let rot_selection = selected
+        .account_rotation
+        .as_ref()
+        .expect("account rotation selection");
+    keys.advance_provider_account_after_failure(rot_selection);
+    let control =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "main")
+            .expect("control s05");
+    let mut exclusions = BTreeMap::new();
+    let admitted_after_rot = prepare_selected_dispatch(
+        &selected,
+        Some(&expanded),
+        Some(&keys),
+        None,
+        &control,
+        &health,
+        &scope,
+        &mut exclusions,
+        1_001,
+        false,
+    )
+    .expect("prepare dispatch s05");
+    assert!(
+        !admitted_after_rot,
+        "s05: post-selection account rotation change must invalidate stale selection before send"
+    );
+
+    // s06: Saturate in-flight concurrency between selection and prepare_selected_dispatch
+    let selected_fresh = select_v3_target_with_session_then_global(
+        &target,
+        expanded.clone(),
+        &scope,
+        &health.session_bound_availability(&scope),
+        &health,
+        &BTreeMap::new(),
+        None,
+        1_002,
+        0,
+        Some(&active_ctx),
+    )
+    .expect("reselection after rotation");
+    assert_eq!(selected_fresh.candidate.provider_id, "s05_prov_a");
+    assert_eq!(selected_fresh.candidate.auth_alias, "ak2");
+
+    let tracker =
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+    let lease_key = format!(
+        "{}:{}",
+        selected_fresh.candidate.provider_id, selected_fresh.candidate.auth_alias
+    );
+    let _lease = tracker.enter(&lease_key);
+    let control2 =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "main")
+            .expect("control s06");
+    let mut exclusions2 = BTreeMap::new();
+    let admitted_while_saturated = prepare_selected_dispatch(
+        &selected_fresh,
+        Some(&expanded),
+        Some(&keys),
+        None,
+        &control2,
+        &health,
+        &scope,
+        &mut exclusions2,
+        1_003,
+        false,
+    )
+    .expect("prepare dispatch s06");
+    assert!(
+        !admitted_while_saturated,
+        "s06: post-selection concurrency saturation must reject dispatch before send"
+    );
+    assert!(
+        control2
+            .undispatched_skipped_identities()
+            .contains(&selected_fresh.candidate.active_key_identity()),
+        "s06: undispatched skip must be recorded in V3RequestExecutionControl, not failed_candidates"
+    );
+    assert!(exclusions2.is_empty());
 }

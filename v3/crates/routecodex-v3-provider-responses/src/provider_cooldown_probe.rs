@@ -44,6 +44,9 @@ pub struct V3ProviderCooldownProbeState {
     /// real `blocked_until_ms` window may exclude the identity, and probe
     /// failures never advance the ladder.
     pub advisory_probe: bool,
+    /// True when added via manual operator/admin cooldown hold (`cooldown-pool/add`),
+    /// which must not be bypassed by automatic cooldown revival.
+    pub manual_hold: bool,
 }
 
 pub fn provider_cooldown_probe_key_for_interface(

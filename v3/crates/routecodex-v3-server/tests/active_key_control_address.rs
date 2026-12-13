@@ -620,7 +620,23 @@ async fn drop_revokes_record_only_controls_on_retained_connection() {
         .await
         .unwrap();
     let accepted = exchange(&mut retained, "GET", None).await;
-    drop(fixture.handle.take().unwrap());
+    let first = fixture.handle.take().unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        first.wait_for_codex_sample_persistence(),
+    )
+    .await
+    .expect("first listener sample persistence timed out")
+    .unwrap();
+    let records = routecodex_v3_config::v3_webui_observability_store_path(
+        &fixture.config_path,
+        fixture.manifest.debug.log_file.as_deref(),
+        fixture.business.port(),
+    );
+    let generation = || routecodex_v3_debug::v3_provider_usage_read_generation(&records).unwrap();
+    let opened = generation();
+    assert!(opened.open && opened.opened_epoch_ms.is_some());
+    drop(first);
     let status = exchange(&mut retained, "GET", None).await;
     let release = exchange(
         &mut retained,
@@ -633,6 +649,21 @@ async fn drop_revokes_record_only_controls_on_retained_connection() {
     .await;
     let _ = retained.shutdown().await;
     drop(retained);
+    // Drop closes the writer asynchronously. Do not let the replacement
+    // listener reuse this store while the first generation is still open.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let current = generation();
+            assert_eq!(current.opened_epoch_ms, opened.opened_epoch_ms);
+            if !current.open {
+                assert!(current.last_normal_end_epoch_ms.is_some());
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first listener usage generation did not close");
     let old_closed = closed(fixture.business).await;
     let old_record_absent = read_control_bytes_until(&fixture.record_paths())
         .await

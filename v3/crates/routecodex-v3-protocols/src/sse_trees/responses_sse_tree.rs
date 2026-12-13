@@ -1459,7 +1459,9 @@ fn parse_response_error(
 
 #[path = "responses_sse_tree_projection.rs"]
 mod responses_sse_tree_projection;
-pub use responses_sse_tree_projection::*;
+pub use responses_sse_tree_projection::{
+    project_v3_responses_sse_event_json, rewrite_v3_responses_sse_content,
+};
 
 #[cfg(test)]
 #[path = "responses_sse_tree_tests.rs"]

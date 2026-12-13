@@ -136,5 +136,4 @@ pub(crate) fn normalize_v3_codex_integer_tool_values_at_resp03(
 }
 
 #[cfg(test)]
-#[path = "resp_chat_process_codex_integer_values_tests.rs"]
 mod tests;

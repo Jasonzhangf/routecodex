@@ -79,7 +79,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         match V3RequestExecutionControl::from_manifest(&state.manifest, &state.server.id) {
             Ok(control) => control,
             Err(error) => {
-                return error_output_response_for_server_with_project_path(
+                return error_output_response_for_server(
                     &state.server,
                     &path,
                     &request_id,
@@ -184,7 +184,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     ) {
             Ok(scope) => scope,
             Err(message) => {
-                return error_output_response_for_server_with_project_path(
+                return error_output_response_for_server(
                     &state.server,
                     &path,
                     &request_id,
@@ -208,7 +208,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         ) {
         Ok(scope) => scope,
         Err(message) => {
-            return error_output_response_for_server_with_project_path(
+            return error_output_response_for_server(
                 &state.server,
                 &path,
                 &request_id,
@@ -227,7 +227,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     let payload = match routecodex_v3_runtime::operation_runner::execute_v3_operation_runner_request_capture_client_json(payload) {
         Ok(captured) => captured,
         Err(error) => {
-            return error_output_response_for_server_with_project_path(
+            return error_output_response_for_server(
                 &state.server,
                 &path,
                 &request_id,
@@ -374,14 +374,15 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     ) {
         return response;
     }
-    let snapshot_session_id = if entry_protocol == "responses" {
+    let snapshot_session = if entry_protocol == "responses" {
         match start_v3_live_snapshot_session(&state, &trace_scope) {
-            Ok(session_id) => session_id,
+            Ok(session) => session,
             Err(response) => return *response,
         }
     } else {
         None
     };
+    let snapshot_session_id = snapshot_session.as_ref().map(|session| session.id.as_str());
     let request_console_project_path = resolve_v3_console_project_path(&request_headers, &payload);
     if is_provider_request_dry_run(&request_headers)
         && match entry_protocol.as_str() {
@@ -405,7 +406,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             payload.clone(),
             provider_failure_session_scope.clone(),
             &trace_scope,
-            snapshot_session_id.as_deref(),
+            snapshot_session_id,
             request_console_project_path.as_deref(),
             responses_protocol_plan.as_ref(),
         )
@@ -438,7 +439,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             requested_stream,
             terminal_evidence,
             &trace_scope,
-            snapshot_session_id.as_deref(),
+            snapshot_session_id,
             request_console_project_path.as_deref(),
             &entry_protocol,
         )
@@ -537,7 +538,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 &entry_protocol,
                 &path,
                 &request_id,
-                snapshot_session_id.as_deref(),
+                snapshot_session_id,
                 request_console_project_path.as_deref(),
                 &output,
             ) {
@@ -604,7 +605,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                     if record_v3_live_snapshot_projection(
                         &state,
                         &trace_scope,
-                        snapshot_session_id.as_deref(),
+                        snapshot_session_id,
                         terminal.status,
                         &terminal.node_trace,
                         "live_response",
@@ -646,7 +647,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                     if let Some(response) = record_v3_live_snapshot_projection(
                         &state,
                         &trace_scope,
-                        snapshot_session_id.as_deref(),
+                        snapshot_session_id,
                         frame.status,
                         &frame.node_trace,
                         "live_response",
@@ -697,7 +698,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                             &entry_protocol,
                             &path,
                             &request_id,
-                            snapshot_session_id.as_deref(),
+                            snapshot_session_id,
                             request_console_project_path.as_deref(),
                             &relay_output,
                         ) {
@@ -714,7 +715,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                     return finalize_v3_responses_relay_server_output(
                         &state,
                         &trace_scope,
-                        snapshot_session_id.as_deref(),
+                        snapshot_session_id,
                         &entry_protocol,
                         &path,
                         &request_id,
@@ -731,7 +732,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         return finalize_v3_responses_relay_server_output(
             &state,
             &trace_scope,
-            snapshot_session_id.as_deref(),
+            snapshot_session_id,
             &entry_protocol,
             &path,
             &request_id,
@@ -797,7 +798,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 if record_v3_live_snapshot_projection(
                     &state,
                     &trace_scope,
-                    snapshot_session_id.as_deref(),
+                    snapshot_session_id,
                     terminal.status,
                     &terminal.node_trace,
                     "live_response",
@@ -837,7 +838,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 if let Some(response) = record_v3_live_snapshot_projection(
                     &state,
                     &trace_scope,
-                    snapshot_session_id.as_deref(),
+                    snapshot_session_id,
                     frame.status,
                     &frame.node_trace,
                     "live_response",
@@ -912,7 +913,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                         &entry_protocol,
                         &path,
                         &request_id,
-                        snapshot_session_id.as_deref(),
+                        snapshot_session_id,
                         request_console_project_path.as_deref(),
                         &output,
                     ) {
@@ -929,7 +930,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 finalize_v3_responses_relay_server_output(
                     &state,
                     &trace_scope,
-                    snapshot_session_id.as_deref(),
+                    snapshot_session_id,
                     &entry_protocol,
                     &path,
                     &request_id,
@@ -945,7 +946,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     } else if execution_mode == V3EntryProtocolExecutionMode::PendingNotImplemented {
         let pending_not_implemented = execution_mode.as_str();
         let Some(pending_owner) = pending_owner_symbol else {
-            return error_output_response_for_server_with_project_path(
+            return error_output_response_for_server(
                 &state.server,
                 &path,
                 &request_id,
@@ -972,7 +973,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         if let Some(response) = record_v3_live_snapshot_projection(
             &state,
             &trace_scope,
-            snapshot_session_id.as_deref(),
+            snapshot_session_id,
             output.status,
             &output.node_trace,
             "live_response",
@@ -989,7 +990,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &pending_owner,
         )
     } else {
-        error_output_response_for_server_with_project_path(
+        error_output_response_for_server(
             &state.server,
             &path,
             &request_id,

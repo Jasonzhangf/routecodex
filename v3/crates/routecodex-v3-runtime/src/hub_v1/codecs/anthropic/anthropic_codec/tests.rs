@@ -450,24 +450,23 @@ fn anthropic_tool_use_normalizes_legacy_mcp_function_name() {
 
 #[test]
 fn anthropic_tool_declaration_normalizes_legacy_mcp_function_name() {
-    let tools = responses_tools_for_anthropic_wire(
-        json!({
-                "tools": [{
-                    "type": "function",
-                    "function": {
-                        "name": "functions.mcp__codex_review__review_start",
-                        "parameters": {"type": "object"}
-                    }
-                }]
-            }
-        )
-        .as_object()
-        .unwrap(),
+    let client_name = "functions.mcp__codex_review__review_start";
+    let request = json!({"tools": [{
+        "type": "function",
+        "function": {"name": client_name, "parameters": {"type": "object"}}
+    }]});
+    let registry = NamespaceToolIdentityRegistry::from_request(&request, "anthropic").unwrap();
+    let (tools, _) = responses_tools_for_anthropic_wire_with_drops(
+        request.as_object().unwrap(),
+        &registry,
+        &mut Vec::new(),
     )
     .expect("Anthropic tools must use the provider-safe MCP name");
+    let wire = tools[0]["name"].as_str().unwrap();
+    assert_eq!(wire, "functions__mcp__codex_review__review_start");
     assert_eq!(
-        tools[0]["name"],
-        "functions.mcp__codex_review__review_start"
+        registry.flat_function_restore_aliases()[wire].name,
+        client_name
     );
 }
 

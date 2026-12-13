@@ -1,4 +1,6 @@
-fn compile_error(
+use super::*;
+
+pub(super) fn compile_error(
     mut authoring: V3ErrorAuthoringConfig,
     provider_scoped_policies: Vec<V3ProviderErrorActionPolicyAuthoringConfig>,
 ) -> Result<V3ErrorManifest, V3ConfigError> {
@@ -479,7 +481,7 @@ fn validate_optional_matcher_value(
     Ok(())
 }
 
-fn validate_selection_weight(
+pub(super) fn validate_selection_weight(
     owner: &str,
     policy: &V3SelectionPolicy,
     priority: Option<i32>,

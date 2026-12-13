@@ -92,11 +92,7 @@ function renderTopologyBar() {
   const serverId = state.activeServer;
   const topo = serverId ? state.topology.get(serverId) : null;
   if (!topo) {
-    const group = currentServer();
-    const pools = Array.isArray(group?.pools) ? group.pools : [];
-    const clsCount = pools.filter(p => p.name !== "default").reduce((n, p) => n + (p.tiers || []).reduce((m, t) => m + (t.members?.length || 0), 0), 0);
-    const defCount = pools.filter(p => p.name === "default").reduce((n, p) => n + (p.tiers || []).reduce((m, t) => m + (t.members?.length || 0), 0), 0);
-    host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Classification (${clsCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Default (${defCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Cooldown Revival</span></div>`;
+    host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Unknown / Listener Unreachable</span></div>`;
     return;
   }
   const pools = Array.isArray(topo.pools) ? topo.pools : [];

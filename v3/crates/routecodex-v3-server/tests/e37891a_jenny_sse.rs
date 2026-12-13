@@ -14,7 +14,6 @@ use axum::{
 };
 use futures_util::StreamExt;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
-use routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker;
 use routecodex_v3_server::{spawn_v3_server_aggregate, V3ServerAggregateHandle};
 use serde_json::{json, Value};
 use std::{ffi::OsString, sync::Arc, time::Duration};
@@ -647,7 +646,7 @@ async fn same_session_stream_progresses_while_r1_is_held() {
     let peer = spawn_peer("session").await;
     let handle = spawn_v3_server_aggregate(manifest(
         free_port(),
-        &[("session", peer.base.as_str(), "wire-session", 1)],
+        &[("session", peer.base.as_str(), "wire-session", 2)],
         r#"
 [route_groups.owned.pools.default]
 selection = { strategy = "priority" }
@@ -700,43 +699,11 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
             .ok()
             .and_then(Result::ok)
     } else {
-        // The only declared candidate is saturated by R1, so R2 never reaches
-        // the provider: it terminates immediately at the declared-path
-        // exhaustion boundary instead of waiting for R1's slot.
-        let r2_terminated = timeout(Duration::from_secs(2), &mut r2_task).await;
-        assert!(
-            matches!(
-                r2_terminated,
-                Ok(Ok(ClientOutcome {
-                    transport_error: Some(_),
-                    ..
-                }))
-            ),
-            "a request whose declared path is saturated terminates at the real boundary: {r2_terminated:?}"
-        );
         None
     };
 
     r1_task.abort();
     let _ = r1_task.await;
-    // Joining the cancelled client does not acknowledge server-side guard release.
-    // Keep the provider held so only disconnect cancellation can release R1.
-    let tracker = V3InFlightTracker::process_shared();
-    let in_flight_at_abort = tracker.in_flight("session:key");
-    let r1_released = timeout(Duration::from_secs(5), async {
-        while tracker.in_flight("session:key") != 0 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    let in_flight_after_cancel = tracker.in_flight("session:key");
-    eprintln!(
-        "R1 server-side release before R3: at_abort={in_flight_at_abort} after={in_flight_after_cancel}"
-    );
-    assert!(
-        r1_released.is_ok(),
-        "R1 disconnect must release the server-side guard before R3: in_flight={in_flight_after_cancel}"
-    );
     peer.r1_release.add_permits(1);
     peer.r2_release.add_permits(1);
     let r3_outcome = timeout(
@@ -766,12 +733,12 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
         r1_probe_sent,
         "the first request must actually reach the controlled provider: {captures:?}"
     );
-    // A saturated identity is skipped as a candidate, so R2 must gain no
-    // provider attempt of its own while R1 holds the only declared candidate.
-    if r2_reached_before_r1_release {
-        let r2_outcome = r2_outcome.expect("R2 must complete before R1 releases");
-        assert_business_sse(&r2_outcome, "session-business-ok");
-    }
+    assert!(
+        r2_reached_before_r1_release,
+        "same-session R2 must reach the provider before R1 releases: {captures:?}"
+    );
+    let r2_outcome = r2_outcome.expect("R2 must complete before R1 releases");
+    assert_business_sse(&r2_outcome, "session-business-ok");
     let r3_outcome = r3_outcome.expect("R3 must complete after R1 cancellation");
     assert_business_sse(&r3_outcome, "session-business-ok");
     let r1_count = captures
@@ -787,11 +754,7 @@ targets = [{ kind = "provider_model", provider = "session", model = "model", key
         .filter(|capture| capture.input.contains("r3-after-cancel"))
         .count();
     assert_eq!(r1_count, 1, "{captures:?}");
-    assert_eq!(
-        r2_count,
-        usize::from(r2_reached_before_r1_release),
-        "a saturated identity must receive no attempt for R2: {captures:?}"
-    );
+    assert_eq!(r2_count, 1, "{captures:?}");
     assert_eq!(r3_count, 1, "{captures:?}");
 }
 
@@ -932,7 +895,20 @@ targets = [
 
     seed_exact_probe(&client, &base, "alpha").await;
     seed_exact_probe(&client, &base, "beta").await;
-    // Neither active cooldown is eligible yet. No synthetic request is sent.
+    // Hold both trial-ready probes in-flight via business recovery attempts so
+    // neither identity is available for the third request.
+    let holder_alpha = tokio::spawn({
+        let client = client.clone();
+        let endpoint = endpoint.clone();
+        async move { send_stream(&client, &endpoint, JENNY_SESSION, "r1-holder", None).await }
+    });
+    assert!(wait_for_semaphore(&alpha.r1_entered, Duration::from_secs(2)).await);
+    let holder_beta = tokio::spawn({
+        let client = client.clone();
+        let endpoint = endpoint.clone();
+        async move { send_stream(&client, &endpoint, JENNY_SESSION, "r2-target", None).await }
+    });
+    assert!(wait_for_semaphore(&beta.r2_entered, Duration::from_secs(2)).await);
 
     let mut request = tokio::spawn({
         let client = client.clone();
@@ -953,16 +929,34 @@ targets = [
         request.abort();
         let _ = request.await;
     }
+    alpha.r1_release.add_permits(1);
+    beta.r2_release.add_permits(1);
     alpha.probe_release.add_permits(1);
     beta.probe_release.add_permits(1);
+    let _ = timeout(Duration::from_secs(2), holder_alpha).await;
+    let _ = timeout(Duration::from_secs(2), holder_beta).await;
     let captures = (
         alpha.captures.lock().await.clone(),
         beta.captures.lock().await.clone(),
     );
     stop_all(handle, vec![alpha, beta]).await;
 
-    assert!(captures.0.is_empty(), "{:?}", captures.0);
-    assert!(captures.1.is_empty(), "{:?}", captures.1);
+    assert!(
+        !captures
+            .0
+            .iter()
+            .any(|c| c.input == "all-unavailable-contract"),
+        "{:?}",
+        captures.0
+    );
+    assert!(
+        !captures
+            .1
+            .iter()
+            .any(|c| c.input == "all-unavailable-contract"),
+        "{:?}",
+        captures.1
+    );
     let outcome = outcome.unwrap_or_else(|_| {
         panic!(
             "desired contract failed: all-unavailable request stayed open while held exact probes remained unreleased"

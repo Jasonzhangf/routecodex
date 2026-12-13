@@ -538,7 +538,8 @@ fn gemini_profile_shallow_picks_and_adds_search_tools_on_search_route() {
 }
 
 #[test]
-fn lmstudio_response_profile_adds_chat_defaults_and_harvests_qwen_tokens() {
+fn lmstudio_response_profile_adds_chat_defaults_and_preserves_text_for_tool_markup_owner() {
+    let content = "<|tool_calls_section_begin|><|tool_call_begin|>functions.exec_command<|tool_call_argument_begin|>{\"cmd\":\"pwd\"}<|tool_call_end|><|tool_calls_section_end|>";
     let input = ReqOutboundCompatInput {
         payload: json!({
             "choices":[{
@@ -546,7 +547,7 @@ fn lmstudio_response_profile_adds_chat_defaults_and_harvests_qwen_tokens() {
                 "finish_reason":"stop",
                 "message":{
                     "role":"assistant",
-                    "content":"<|tool_calls_section_begin|><|tool_call_begin|>functions.exec_command<|tool_call_argument_begin|>{\"cmd\":\"pwd\"}<|tool_call_end|><|tool_calls_section_end|>"
+                    "content": content
                 }
             }]
         }),
@@ -561,10 +562,7 @@ fn lmstudio_response_profile_adds_chat_defaults_and_harvests_qwen_tokens() {
     let result = run_resp_inbound_stage3_compat(input).unwrap();
     assert_eq!(result.applied_profile.as_deref(), Some("chat:lmstudio"));
     assert_eq!(result.payload["object"], "chat.completion");
-    assert_eq!(
-        result.payload["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
-        "exec_command"
-    );
+    assert_eq!(result.payload["choices"][0]["message"]["content"], content);
 }
 
 #[test]

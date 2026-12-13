@@ -1276,7 +1276,6 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     fn materialize_sse_stream<'a>(
         _state: &'a Self::RequestState,
         _provider_wire_protocol: V3HubProviderWireProtocol,
-        _provider_status: u16,
         _stream: V3ProviderSseStream,
         _stream_observation: &'a V3RuntimeStreamObservation,
         _attempt_drop_context: crate::projection_drop_log::V3ProjectionDropContext,
@@ -1493,8 +1492,6 @@ pub(crate) fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
                     exhaustion.attempted_candidates
                 ),
             );
-            let (_, source, witness) =
-                request_execution_control.take_failure_for_exhaustion(source);
             let obs = V3RuntimeObservability {
                 entry_protocol: C::ENTRY_KIND.to_string(),
                 execution_mode: "relay".to_string(),
@@ -1505,11 +1502,12 @@ pub(crate) fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
                 ),
                 pool_id: Some(exhaustion.route.pool_id.clone()),
                 response_status: Some("error".to_string()),
-                provider_status: witness.as_ref().map(|head| head.status()),
                 attempts: Some(attempts),
                 unavailable_candidates: exhaustion.attempted_candidates.clone(),
                 ..V3RuntimeObservability::default()
             };
+            let (_, source, witness) =
+                request_execution_control.take_failure_for_exhaustion(source);
             Ok((
                 super::relay_runtime_shared::terminalize_provider_failure_with_source(
                     failure, source, witness,
@@ -1834,6 +1832,7 @@ where
         &provider_health,
         active_keys.clone(),
         &failed_candidates,
+        Some(request_execution_control.clone()),
         v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
         deterministic_sample,
         retry_selected
@@ -1922,6 +1921,12 @@ where
         };
         ($selected:expr, $failure:expr, $code:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, $code, false, false, None)
+        };
+        ($selected:expr, $failure:expr, observation: $obs:expr) => {
+            fail_or_continue_relay!($selected, $failure, None, false, false, Some($obs))
+        };
+        ($selected:expr, $failure:expr, $code:expr, observation: $obs:expr) => {
+            fail_or_continue_relay!($selected, $failure, $code, false, false, Some($obs))
         };
         (deadline: $selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, true, false, None)
@@ -2017,6 +2022,7 @@ where
                 &provider_health,
                 active_keys.clone(),
                 &mut failed_candidates,
+                Some(request_execution_control.clone()),
                 v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,
@@ -2056,52 +2062,6 @@ where
         };
         super::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
         active_attempt_dispatched = false;
-        if !matches!(
-            failed_candidates
-                .prepare_candidate(
-                    &selected,
-                    &provider_health,
-                    v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
-                    attempt_budget.residence_deadline(),
-                    None,
-                )
-                .await,
-            crate::provider_failure_runtime_policy::V3RetryBackoffOutcome::Ready
-        ) {
-            if C::ENTRY_PROTOCOL == V3HubEntryProtocol::Responses {
-                let (_, deadline_source) =
-                    crate::operation_runner::run_v3_err01_source_raised_operator(
-                        routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
-                        "V3AttemptBudget",
-                        "residence_deadline_exceeded",
-                        "residence deadline exceeded during retry backoff",
-                        crate::operation_runner::V3Err01SourceInput::Plain,
-                    )
-                    .map_err(|error| V3RelayCoreError::Target(error.to_string()))?;
-                let (failure, failure_obs) = map_relay_plan_stop_to_failure::<C>(
-                    V3PlanExecutionStop::Failed(deadline_source),
-                    &mut request_execution_control,
-                    last_external_http.as_ref(),
-                    transport_intent,
-                    attempt_budget.transport_attempts(),
-                )?;
-                let failure_obs = failure_obs.map(|mut obs| {
-                    obs.provider_failure_events = failure_events.clone();
-                    obs
-                });
-                return Ok(C::assemble_failure_output_with_context(
-                    failure,
-                    trace,
-                    std::mem::take(failure_events),
-                    failure_obs,
-                    None,
-                ));
-            }
-            return Err(V3RelayCoreError::Target(
-                "residence_deadline_exceeded: residence deadline exceeded during retry backoff"
-                    .to_string(),
-            ));
-        }
         if options.allow_direct_handoff
             && matches!(
                 protocol_decision.mode,
@@ -2475,7 +2435,7 @@ where
                 ) {
                     Ok(out) => out,
                     Err(V3RelayMaterializedResponseError::Retryable(mut failure, code)) => {
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, code);
                     }
                     Err(V3RelayMaterializedResponseError::Fatal(error)) => return Err(error),
@@ -2600,7 +2560,7 @@ where
                             },
                             &selected_target_provider_id,
                         );
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure);
                     }
                 };
@@ -2671,7 +2631,7 @@ where
                                 &selected_target_provider_id,
                             )
                         };
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
@@ -2717,7 +2677,6 @@ where
                 let provider_value_result = C::materialize_sse_stream(
                     &request_state,
                     provider_wire_protocol,
-                    provider_status,
                     stream,
                     &stream_observation,
                     attempt_drop_context,
@@ -2733,23 +2692,12 @@ where
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
                     Err((mut failure, response_processing_code)) => {
-                        // Inherit the real HTTP head as external error status only
-                        // for a registered response-content or typed processing
-                        // failure. An unregistered Transport stall stays statusless.
-                        if response_processing_code.is_some()
-                            || failure.attempt_source.as_ref().is_some_and(
-                                routecodex_v3_error::is_v3_recoverable_response_processing_source,
-                            )
-                        {
-                            failure.provider_status = Some(provider_status);
-                        }
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(
                             selected,
                             failure,
                             response_processing_code,
-                            false,
-                            false,
-                            Some(stream_observation),
+                            observation: stream_observation
                         );
                     }
                 };
@@ -2845,7 +2793,7 @@ where
                                 provider_wire_protocol,
                             )
                             .await;
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
@@ -2931,7 +2879,7 @@ where
                         );
                         let mut failure =
                             provider_runtime_failure(error, &selected_target_provider_id);
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure, None, residence_deadline_error);
                     }
                 };
@@ -3027,7 +2975,10 @@ where
                     let (client_response, provider_response_snapshot) = match projection {
                         Ok(projected) => projected,
                         Err((mut failure, response_processing_code)) => {
-                            failure.provider_status = Some(provider_status);
+                            attach_stream_provider_status_if_applicable(
+                                &mut failure,
+                                provider_status,
+                            );
                             fail_or_continue_relay!(selected, failure, response_processing_code);
                         }
                     };
@@ -3065,6 +3016,7 @@ where
                         selected_target_auth_alias.clone(),
                         selected_target_model_id.clone(),
                         true,
+                        stream_observation.clone(),
                     ),
                 ) {
                     Ok(sse) => sse,
@@ -3079,7 +3031,7 @@ where
                             },
                             &selected_target_provider_id,
                         );
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(selected, failure);
                     }
                 };
@@ -3142,6 +3094,14 @@ where
                             {
                                 break Some(V3RelayAttemptCollectFailure::ResponseGovernance(
                                     error,
+                                ));
+                            }
+                            if stream_observation
+                                .take_codec_failure()
+                                .map_err(V3RelayCoreError::Target)?
+                            {
+                                break Some(V3RelayAttemptCollectFailure::ProviderResponseBody(
+                                    reason,
                                 ));
                             }
                             // Governance interception is a control-plane decision,
@@ -3300,7 +3260,7 @@ where
                                 "client disconnect must be returned before provider failure policy"
                             ),
                         };
-                        failure.provider_status = Some(provider_status);
+                        attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(deadline: selected, failure, response_processing_code, false);
                     }
                 };
@@ -3603,6 +3563,35 @@ pub(crate) fn try_advance_chat_process_refill_round(
     )
     .map_err(|error| error.to_string())?;
     Ok(true)
+}
+
+fn attach_stream_provider_status_if_applicable(
+    failure: &mut V3RelayProviderFailure,
+    provider_status: u16,
+) {
+    let is_transport_code = |code: Option<&str>| {
+        matches!(
+            code,
+            Some(
+                "provider_transport_error"
+                    | "provider_response_header_timeout"
+                    | "provider_request_budget_exhausted"
+            )
+        ) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
+    };
+    let error_type = (failure.error_type_fn)(&failure.client_response);
+    let source_code = failure.attempt_source.as_ref().map(|s| s.code.as_str());
+    let external_code = failure
+        .attempt_source
+        .as_ref()
+        .and_then(|s| s.external_error.as_ref())
+        .and_then(|e| e.code.as_deref());
+    if !is_transport_code(error_type.as_deref())
+        && !is_transport_code(source_code)
+        && !is_transport_code(external_code)
+    {
+        failure.provider_status = Some(provider_status);
+    }
 }
 
 #[cfg(test)]

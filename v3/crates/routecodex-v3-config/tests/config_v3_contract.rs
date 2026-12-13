@@ -24,17 +24,12 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
         }, V3ProviderDispositionStepManifest::Project { reason_code, public_code: None }]
             if reason_code == "provider_failure"
     ));
-    let policy = manifest
-        .error
-        .provider_error_action_policy
-        .iter()
-        .find(|policy| policy.policy_id == "account_http_401_two_errors")
-        .unwrap();
-    assert_eq!(policy.action.reason_code, "provider_account_http_401");
-    assert!(matches!(policy.path.last(),
-        Some(V3ProviderDispositionStepManifest::Project { reason_code, public_code: None })
-            if reason_code == "provider_account_http_401"
-    ));
+    let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
+    assert_eq!(health_policy.auth_quota_streak_threshold, 5);
+    assert_eq!(health_policy.auth_quota_cooldown_ms, 3_600_000);
+    assert_eq!(health_policy.recoverable_streak_threshold, 10);
+    assert_eq!(health_policy.recoverable_cooldown_ms, 3_600_000);
+    assert_eq!(health_policy.rate_limit_cooldown_cap_ms, 60_000);
 }
 
 #[test]

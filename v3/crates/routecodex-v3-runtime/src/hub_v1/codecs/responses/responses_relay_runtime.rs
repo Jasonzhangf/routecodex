@@ -548,15 +548,22 @@ pub(crate) fn read_v3_runtime_finish_reason(value: &Value) -> Option<String> {
 fn infer_v3_runtime_response_status_from_provider_event_type(
     event_type: Option<&str>,
 ) -> Option<String> {
-    match event_type {
-        Some("response.completed") => Some("completed".to_string()),
-        Some("response.requires_action") => Some("requires_action".to_string()),
-        Some("response.failed") => Some("failed".to_string()),
-        Some("response.incomplete") => Some("incomplete".to_string()),
-        Some("response.cancelled" | "response.canceled") => Some("cancelled".to_string()),
-        Some("response.error") => Some("error".to_string()),
-        _ => None,
-    }
+    use crate::hub_v1::sse_terminal_fsm::{
+        classify_responses_sse_terminal_event, V3UpstreamSseTerminalKind as Terminal,
+    };
+    let name = event_type?;
+    let status = match classify_responses_sse_terminal_event(name) {
+        Some(Terminal::Completed) => "completed",
+        Some(Terminal::Failed) => "failed",
+        Some(Terminal::Incomplete) => "incomplete",
+        Some(Terminal::Cancelled) => "cancelled",
+        _ => match name {
+            "response.requires_action" => "requires_action",
+            "response.error" => "error",
+            _ => return None,
+        },
+    };
+    Some(status.to_owned())
 }
 
 fn infer_v3_runtime_finish_reason_from_provider_event_json(
@@ -1232,8 +1239,9 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         assert!(failure.terminal_projection.is_none());
         assert!(failure.error_operator_fault.is_none());
 
+        let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
         let context = V3RelayProviderFailurePolicyContext {
-            recovery_control: None,
+            recovery_control: Some(&control),
             manifest: &manifest,
             captured_target_09: None,
             failure_session_scope: failure_session_scope.clone(),
@@ -1241,12 +1249,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
-        let mut failed_candidates = BTreeMap::from([(
-            crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                &selected.candidate,
-            ),
-            2,
-        )]);
+        let mut failed_candidates = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let mut trace = Vec::new();
@@ -1307,7 +1310,8 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS
         );
         assert!(output.error_operator_fault.is_none());
-        assert_eq!(failed_candidates.len(), 1);
+        assert!(control.dispatched_failed_providers().contains("primary"));
+        let _ = failed_candidates;
         assert!(retry_selected.is_none());
         assert_eq!(provider_failure_events.len(), 1);
         assert!(
@@ -1374,8 +1378,9 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             matched_policy: None,
             response_processing_code: None,
         };
+        let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
         let context = V3RelayProviderFailurePolicyContext {
-            recovery_control: None,
+            recovery_control: Some(&control),
             manifest: &manifest,
             captured_target_09: None,
             failure_session_scope: failure_session_scope.clone(),
@@ -1435,11 +1440,9 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
 }
 
 #[cfg(test)]
-#[path = "responses_relay_runtime_multi_interface_tests.rs"]
 mod responses_relay_runtime_multi_interface_tests;
 
 #[cfg(test)]
-#[path = "responses_relay_runtime_tests.rs"]
 mod responses_relay_runtime_tests;
 #[cfg(test)]
 #[path = "responses_relay_runtime_tests_extra.rs"]
@@ -1450,5 +1453,4 @@ mod responses_relay_runtime_tests_extra;
 mod responses_relay_runtime_failure_propagation_test;
 
 #[cfg(test)]
-#[path = "responses_relay_output_cap_tests.rs"]
 mod responses_relay_output_cap_tests;

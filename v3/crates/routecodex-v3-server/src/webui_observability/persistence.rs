@@ -135,6 +135,8 @@ pub(crate) struct V3WebuiObservabilityPersistenceWriter {
 pub(crate) struct V3WebuiObservabilityPersistenceWriterLifecycle {
     pub(crate) state: std::sync::Mutex<V3WebuiObservabilityPersistenceWriterLifecycleState>,
     pub(crate) wait_for_completion: bool,
+    #[cfg(test)]
+    pub(crate) test_drop_joined: Option<mpsc::Sender<std::thread::Result<()>>>,
 }
 
 #[derive(Debug)]
@@ -156,6 +158,8 @@ impl V3WebuiObservabilityPersistenceWriterLifecycle {
                 close_result: None,
             }),
             wait_for_completion,
+            #[cfg(test)]
+            test_drop_joined: None,
         }
     }
 
@@ -178,6 +182,8 @@ impl Drop for V3WebuiObservabilityPersistenceWriterLifecycle {
         });
         if let Some((sender, thread)) = completion {
             let wait_for_completion = self.wait_for_completion;
+            #[cfg(test)]
+            let test_drop_joined = self.test_drop_joined.take();
             std::thread::spawn(move || {
                 let (receipt_sender, receipt_receiver) = mpsc::channel();
                 if sender
@@ -191,7 +197,13 @@ impl Drop for V3WebuiObservabilityPersistenceWriterLifecycle {
                 }
                 drop(sender);
                 if let Some(thread) = thread {
-                    let _ = thread.join();
+                    let joined = thread.join();
+                    #[cfg(test)]
+                    if let Some(done) = test_drop_joined {
+                        let _ = done.send(joined);
+                        return;
+                    }
+                    let _ = joined;
                 }
             });
         }
@@ -895,13 +907,8 @@ impl V3WebuiObservability {
             // satisfied by one branch while another violates it.
             row = inner.requests.get(request_key).cloned().unwrap_or_default();
             row.request_key = request_key.to_string();
-            row.meta = merge_v3_obs_request_meta(
-                row.meta,
-                meta,
-                false,
-                established_result_is_success,
-                event_type == V3ObsEventType::ProviderAttemptFailed,
-            );
+            row.meta =
+                merge_v3_obs_request_meta(row.meta, meta, false, established_result_is_success);
             // A terminal replay must not move an ordinary lifecycle row to the
             // front of the bounded startup fold. The durable fact file already
             // owns replay idempotency.
@@ -937,7 +944,6 @@ impl V3WebuiObservability {
                 meta,
                 incoming_establishes_completed_terminal,
                 false,
-                event_type == V3ObsEventType::ProviderAttemptFailed,
             );
             row.scope.port = scope.port;
             if scope.workdir.is_some() {

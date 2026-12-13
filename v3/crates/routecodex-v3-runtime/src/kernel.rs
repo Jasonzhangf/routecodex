@@ -242,7 +242,6 @@ mod direct_runtime_helpers;
 mod v3_direct_core;
 use direct_runtime_helpers::{
     build_v3_direct_source_raised_external, v3_direct_retired_continuation_error,
-    v3_direct_selected_available_for_send,
 };
 #[cfg(test)]
 use direct_runtime_helpers::{

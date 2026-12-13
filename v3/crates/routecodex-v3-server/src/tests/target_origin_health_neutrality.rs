@@ -549,26 +549,23 @@ async fn run_exact_health_child_case(
     }
 }
 
+fn raw_json_request(addr: std::net::SocketAddr) -> String {
+    let body = json!({"model":"client-test","input":"hello"}).to_string();
+    format!(
+        "POST /v1/responses HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 async fn bounded_raw_json_request(addr: std::net::SocketAddr) -> Vec<u8> {
-    let body = serde_json::to_vec(&json!({"model":"client-test","input":"hello"})).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut socket = tokio::net::TcpStream::connect(addr)
             .await
             .expect("raw JSON client must connect");
         socket
-            .write_all(
-                format!(
-                    "POST /v1/responses HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )
-                .as_bytes(),
-            )
+            .write_all(raw_json_request(addr).as_bytes())
             .await
-            .expect("raw JSON client must write the request head");
-        socket
-            .write_all(&body)
-            .await
-            .expect("raw JSON client must write the request body");
+            .expect("raw JSON client must write the complete request");
         let mut wire = Vec::new();
         socket
             .read_to_end(&mut wire)
@@ -1313,12 +1310,11 @@ async fn partial_http_head_fails_zero_byte_wire_assertion() {
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0; 1024];
-        let bytes_read = socket.read(&mut request).await.unwrap();
-        assert!(
-            bytes_read > 0,
-            "partial-head upstream must receive request bytes"
-        );
+        // Closing with unread request bytes can reset TCP before the partial head arrives.
+        let expected = raw_json_request(address);
+        let mut request = vec![0; expected.len()];
+        socket.read_exact(&mut request).await.unwrap();
+        assert_eq!(request, expected.as_bytes());
         socket.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
         socket.shutdown().await.unwrap();
     });

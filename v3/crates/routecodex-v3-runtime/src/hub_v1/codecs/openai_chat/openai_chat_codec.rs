@@ -1294,5 +1294,4 @@ impl V3OpenAiChatResponsesSseTransducer {
 }
 
 #[cfg(test)]
-#[path = "openai_chat_codec_tests.rs"]
 mod openai_chat_codec_tests;

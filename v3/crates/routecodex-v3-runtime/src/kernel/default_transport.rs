@@ -30,7 +30,7 @@ pub fn default_provider_transport_handoff_checkpoints(
 ) -> Vec<routecodex_v3_provider_responses::V3ProviderTransportCheckpoint> {
     default_responses_transport()
         .transport_handoff_broker()
-        .checkpoints()
+        .restart_checkpoints()
 }
 
 pub fn restore_default_provider_transport_handoff_checkpoints(

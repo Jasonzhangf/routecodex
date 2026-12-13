@@ -1852,7 +1852,7 @@ async fn responses_relay_provider_context_error_reselects_next_candidate_before_
     );
     assert_eq!(
         observability.unavailable_candidates,
-        ["limited:default:key1:gpt-5.5:active_key_excluded"]
+        ["limited:default:key1:gpt-5.5:provider_excluded_for_request"]
     );
     assert_eq!(
         observability
@@ -1925,7 +1925,7 @@ async fn responses_relay_provider_response_decode_error_reselects_next_candidate
     assert_eq!(observability.attempts, Some(3));
     assert_eq!(
         observability.unavailable_candidates,
-        ["limited:default:key1:gpt-5.5:active_key_excluded"]
+        ["limited:default:key1:gpt-5.5:provider_excluded_for_request"]
     );
     assert_eq!(observability.provider_failure_events.len(), 1);
     let provider_event = &observability.provider_failure_events[0];

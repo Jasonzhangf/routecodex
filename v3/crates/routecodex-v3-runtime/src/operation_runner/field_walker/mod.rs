@@ -326,6 +326,9 @@ pub(crate) fn chat_to_provider_walker(protocol: &str) -> Result<&'static FieldWa
         );
         let matrix: serde_json::Value = serde_yaml::from_str(MATRIX)
             .map_err(|error| format!("invalid field matrix yaml: {error}"))?;
+        // One full-document parse shared by all four protocols.
+        let manifest = FieldProfile::parse_document(PROFILES)
+            .map_err(|error| format!("invalid field profiles yaml: {error}"))?;
         let mut walkers = BTreeMap::new();
         for target_protocol in ["responses", "openai_chat", "anthropic", "gemini"] {
             let mut paths = BTreeSet::new();
@@ -339,8 +342,8 @@ pub(crate) fn chat_to_provider_walker(protocol: &str) -> Result<&'static FieldWa
                     );
                 }
             }
-            let profile = FieldProfile::from_yaml(
-                PROFILES,
+            let profile = FieldProfile::from_document(
+                &manifest,
                 paths,
                 target_protocol,
                 FieldDirection::ChatToProvider,

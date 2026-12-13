@@ -247,5 +247,4 @@ fn resp03_removes_provider_model_identity_instructions_but_keeps_client_instruct
     assert_eq!(ordinary_payload["model"], "client-visible-model");
 }
 
-#[path = "resp_chat_process_03_governed_provider_tests.rs"]
 mod extracted_tests_tail;

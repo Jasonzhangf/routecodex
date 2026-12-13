@@ -1,7 +1,6 @@
 use super::*;
 use crate::provider_failure_runtime_policy::{
     candidate_attempt_counts_for_target, resolve_v3_relay_opaque_target_once,
-    V3_RETRY_BACKOFF_SCHEDULE_MS,
 };
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
@@ -204,44 +203,6 @@ fn p5_ws1_cooldown_rotation_tuple_order() {
         "a",
         "tier wins over lower-tier priority"
     );
-}
-
-#[tokio::test]
-async fn p5_ws1_attempt_backoff_ladder_and_cancellation() {
-    let (manifest, expanded) = fixture();
-    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let mut state = skeleton();
-    let selected = select(&expanded, &Scheduling::default(), &state);
-    let deadline = Instant::now() + std::time::Duration::from_secs(600);
-    assert!(matches!(
-        state
-            .prepare_candidate(&selected, &health, 0, deadline, None)
-            .await,
-        V3RetryBackoffOutcome::Ready
-    ));
-    assert_eq!(state.retry_backoff_step, 0);
-    state.record_failure(&selected);
-    assert_eq!(
-        V3_RETRY_BACKOFF_SCHEDULE_MS,
-        [1000, 2000, 5000, 10000, 20000, 30000]
-    );
-    for step in 1..=8 {
-        let cancellation = routecodex_v3_provider_responses::V3ProviderCancellation::new();
-        let trigger = cancellation.clone();
-        let cancel = async move {
-            tokio::task::yield_now().await;
-            trigger.cancel();
-            cancellation.cancelled().await;
-        };
-        let mut cancel = std::pin::pin!(cancel);
-        assert!(matches!(
-            state
-                .prepare_candidate(&selected, &health, 0, deadline, Some(cancel.as_mut()))
-                .await,
-            V3RetryBackoffOutcome::ClientDisconnected
-        ));
-        assert_eq!(state.retry_backoff_step, step);
-    }
 }
 
 #[test]

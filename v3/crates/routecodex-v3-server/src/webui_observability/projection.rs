@@ -83,33 +83,13 @@ pub(crate) fn record_v3_webui_error_projection(
         } else {
             Some(status)
         };
-    // A typed body-decode failure is a 2xx body failure only when this same
-    // attempt really returned that 2xx status. The typed external link may carry
-    // it; when it does not, the current attempt's own observation must confirm
-    // the terminal witness status. A witness alone proves no attempt ownership.
     let typed_http200_body_failure = typed.diagnostic_source.filter(|source| {
-        if source.code != "provider_response_body_error" {
-            return false;
-        }
-        let linked_status = source
-            .external_error
-            .as_ref()
-            .and_then(|external| external.status);
-        match (typed.terminal_disposition, linked_status) {
-            (None, Some(status)) => (200..300).contains(&status),
-            (
-                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
-                Some(status),
-            ) => status == witness.status() && (200..300).contains(&status),
-            (
-                Some(routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(witness)),
-                None,
-            ) => {
-                typed.terminal_attempt_provider_status == Some(witness.status())
-                    && (200..300).contains(&witness.status())
-            }
-            _ => false,
-        }
+        source.code == "provider_response_body_error"
+            && source
+                .external_error
+                .as_ref()
+                .and_then(|external| external.status)
+                .is_some_and(|status| (200..300).contains(&status))
     });
     let (error_category, error_detail) = match typed_http200_body_failure {
         // The projected client body is an internal response-processing error in
@@ -278,7 +258,6 @@ pub(super) fn merge_v3_obs_request_meta(
     incoming: V3ObsRequestMeta,
     incoming_establishes_completed_terminal: bool,
     established_result_is_success: bool,
-    incoming_is_provider_attempt: bool,
 ) -> V3ObsRequestMeta {
     let route = incoming
         .route
@@ -294,52 +273,37 @@ pub(super) fn merge_v3_obs_request_meta(
     // incoming-or-previous behavior. A row that already established success has
     // delivered its real provider status: a later post-commit failure may add
     // error truth but must not erase that status.
-    //
-    // A provider attempt owns its own upstream head: candidate B's attempt
-    // failure has no relationship to candidate A's response, so inheriting the
-    // previous attempt's status would make a response-less transport failure
-    // claim an HTTP status it never received.
-    let provider_status = if incoming_is_provider_attempt {
-        incoming.provider_status
-    } else if established_result_is_success && !incoming_establishes_completed_terminal {
-        previous.provider_status
-    } else if incoming.terminal_typed_status_cleared && !established_result_is_success {
-        None
-    } else {
-        incoming.provider_status.or(previous.provider_status)
-    };
-    // A provider-attempt snapshot is attempt-scoped: candidate B's failure has
-    // no relationship to candidate A's observation, so it replaces the previous
-    // snapshot instead of inheriting its status, code and health facts. Merging
-    // them field-by-field would fabricate a hybrid observation that never
-    // existed and would let a response-less transport failure claim an upstream
-    // HTTP status it never received. A completed terminal owns the row's clean
-    // outcome for the same reason.
-    let observed_error = if incoming_establishes_completed_terminal || incoming_is_provider_attempt
-    {
-        incoming.observed_error
-    } else {
-        merge_v3_obs_error_truth(previous.observed_error, incoming.observed_error)
-    };
-    let (finish_reason, error_category, error_detail) = if incoming_establishes_completed_terminal {
-        (
-            incoming.finish_reason,
-            incoming.error_category,
-            incoming.error_detail,
-        )
-    } else if established_result_is_success {
-        (
-            previous.finish_reason,
-            incoming.error_category.or(previous.error_category),
-            incoming.error_detail.or(previous.error_detail),
-        )
-    } else {
-        (
-            incoming.finish_reason.or(previous.finish_reason),
-            incoming.error_category.or(previous.error_category),
-            incoming.error_detail.or(previous.error_detail),
-        )
-    };
+    let provider_status =
+        if established_result_is_success && !incoming_establishes_completed_terminal {
+            previous.provider_status
+        } else if incoming.terminal_typed_status_cleared && !established_result_is_success {
+            None
+        } else {
+            incoming.provider_status.or(previous.provider_status)
+        };
+    let (finish_reason, error_category, error_detail, observed_error) =
+        if incoming_establishes_completed_terminal {
+            (
+                incoming.finish_reason,
+                incoming.error_category,
+                incoming.error_detail,
+                incoming.observed_error,
+            )
+        } else if established_result_is_success {
+            (
+                previous.finish_reason,
+                incoming.error_category.or(previous.error_category),
+                incoming.error_detail.or(previous.error_detail),
+                merge_v3_obs_error_truth(previous.observed_error, incoming.observed_error),
+            )
+        } else {
+            (
+                incoming.finish_reason.or(previous.finish_reason),
+                incoming.error_category.or(previous.error_category),
+                incoming.error_detail.or(previous.error_detail),
+                merge_v3_obs_error_truth(previous.observed_error, incoming.observed_error),
+            )
+        };
     V3ObsRequestMeta {
         request_id: if incoming.request_id.is_empty() {
             previous.request_id
@@ -499,42 +463,49 @@ pub(super) fn merge_v3_obs_error_truth(
         (None, None) => None,
         (Some(previous), None) => Some(previous),
         (None, Some(incoming)) => Some(incoming),
-        (Some(previous), Some(incoming)) => Some(V3ObsErrorTruth {
-            source: if v3_obs_error_source_rank(&incoming.source)
-                >= v3_obs_error_source_rank(&previous.source)
+        (Some(previous), Some(incoming)) => {
+            if previous.source == "provider_attempt_failure"
+                && incoming.source == "provider_attempt_failure"
             {
-                incoming.source
-            } else {
-                previous.source
-            },
-            error_class: incoming.error_class.or(previous.error_class),
-            chain: if incoming.chain.is_empty() {
-                previous.chain
-            } else {
-                incoming.chain
-            },
-            internal_code: incoming.internal_code.or(previous.internal_code),
-            external_error_kind: incoming
-                .external_error_kind
-                .or(previous.external_error_kind),
-            external_error_code: incoming
-                .external_error_code
-                .or(previous.external_error_code),
-            external_error_status: incoming
-                .external_error_status
-                .or(previous.external_error_status),
-            upstream_request_id: incoming
-                .upstream_request_id
-                .or(previous.upstream_request_id),
-            health_action: incoming.health_action.or(previous.health_action),
-            health_state: incoming.health_state.or(previous.health_state),
-            action: incoming.action.or(previous.action),
-            failure_count: incoming.failure_count.or(previous.failure_count),
-            cooldown_until_ms: incoming.cooldown_until_ms.or(previous.cooldown_until_ms),
-            next_provider_key: incoming.next_provider_key.or(previous.next_provider_key),
-            wait_ms: incoming.wait_ms.or(previous.wait_ms),
-            attempt_index: incoming.attempt_index.or(previous.attempt_index),
-        }),
+                return Some(incoming);
+            }
+            Some(V3ObsErrorTruth {
+                source: if v3_obs_error_source_rank(&incoming.source)
+                    >= v3_obs_error_source_rank(&previous.source)
+                {
+                    incoming.source
+                } else {
+                    previous.source
+                },
+                error_class: incoming.error_class.or(previous.error_class),
+                chain: if incoming.chain.is_empty() {
+                    previous.chain
+                } else {
+                    incoming.chain
+                },
+                internal_code: incoming.internal_code.or(previous.internal_code),
+                external_error_kind: incoming
+                    .external_error_kind
+                    .or(previous.external_error_kind),
+                external_error_code: incoming
+                    .external_error_code
+                    .or(previous.external_error_code),
+                external_error_status: incoming
+                    .external_error_status
+                    .or(previous.external_error_status),
+                upstream_request_id: incoming
+                    .upstream_request_id
+                    .or(previous.upstream_request_id),
+                health_action: incoming.health_action.or(previous.health_action),
+                health_state: incoming.health_state.or(previous.health_state),
+                action: incoming.action.or(previous.action),
+                failure_count: incoming.failure_count.or(previous.failure_count),
+                cooldown_until_ms: incoming.cooldown_until_ms.or(previous.cooldown_until_ms),
+                next_provider_key: incoming.next_provider_key.or(previous.next_provider_key),
+                wait_ms: incoming.wait_ms.or(previous.wait_ms),
+                attempt_index: incoming.attempt_index.or(previous.attempt_index),
+            })
+        }
     }
 }
 

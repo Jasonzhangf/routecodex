@@ -101,12 +101,23 @@ for (const node of [
   'V3HubReqExecution05Planned', 'V3HubReqTarget06Resolved',
   'V3HubReqOutbound07ProviderSemantic', 'ProviderReqCompat06ProviderCompat',
   'V3ProviderReqOutbound08WirePayload',
-  'V3ProviderReqOutbound09TransportRequest', 'V3ProviderRespInbound01Raw',
+  'V3ProviderReqOutbound09TransportRequest',
+]) requireText(`${runtimeSurface}\n${relayIngress}`, `${runtimePath}+${relayCorePath}+${relaySharedPath}+${relayIngressPath}`, 'trace.push("' + node + '")');
+
+// The committed SSE path appends the response chain in a single ordered operation.
+const responseNodes = [
+  'V3ProviderRespInbound01Raw',
   'ProviderRespCompat02ProviderCompat', 'V3HubRespInbound02Normalized',
   'V3HubRespChatProcess03Governed',
   'V3HubRespOutbound05ClientSemantic',
   'V3ServerRespOutbound06ClientFrame',
-]) requireText(`${runtimeSurface}\n${relayIngress}`, `${runtimePath}+${relayCorePath}+${relaySharedPath}+${relayIngressPath}`, 'trace.push("' + node + '")');
+];
+if (!/^\s*push_sse_response_chain_trace\(&mut trace\);\s*return Ok\(C::assemble_sse_output\(/m.test(relayCore)) {
+  failures.push(relayCorePath + ': missing push_sse_response_chain_trace before SSE output');
+}
+const responseTrace = slice(relayShared, 'pub fn push_sse_response_chain_trace(', '\n}');
+requireText(responseTrace.replace(/\s+/g, ''), relaySharedPath,
+  'trace.extend([' + responseNodes.map(node => JSON.stringify(node)).join(',') + ',]);');
 
 for (const phrase of [
   'json_runtime_executes_one_hub_lifecycle_and_preserves_gemini_semantics',

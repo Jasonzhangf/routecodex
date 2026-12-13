@@ -174,10 +174,6 @@ pub(crate) struct V3ObsErrorProjection<'a> {
     pub diagnostic_source: Option<&'a routecodex_v3_error::V3Error01SourceRaised>,
     /// Typed provider terminal disposition, when the lane exposes it.
     pub terminal_disposition: Option<&'a routecodex_v3_error::V3ProviderTerminalDisposition>,
-    /// Upstream HTTP status the current terminal attempt itself observed. It
-    /// confirms ownership of a terminal witness whose typed external link
-    /// carries no status; it is not a client-facing field.
-    pub terminal_attempt_provider_status: Option<u16>,
     /// `true` when the caller's lane explicitly reports that its typed terminal
     /// has no provider HTTP status. The row merge must not inherit an earlier
     /// provider attempt's status onto this terminal.

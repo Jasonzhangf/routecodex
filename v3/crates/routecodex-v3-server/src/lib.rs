@@ -103,7 +103,7 @@ use routecodex_v3_runtime::{
     project_v3_gemini_relay_runtime_failure, project_v3_http_boundary_error_via_sdk,
     project_v3_openai_chat_relay_runtime_failure, project_v3_protocol_execution_plan_failure,
     project_v3_responses_relay_runtime_failure, project_v3_server_boundary_error_via_sdk,
-    project_v3_virtual_router_dry_run_with_account_state, project_v3_virtual_router_status,
+    project_v3_virtual_router_dry_run_with_scheduling, project_v3_virtual_router_status,
     register_responses_direct_hooks, V3AnthropicRelayClientHeader, V3AnthropicRelayRuntimeInput,
     V3AnthropicRelayRuntimeOutput, V3ChatDirectCodec, V3ClientBody, V3ClientSseStream,
     V3CommittedClientSseStream, V3CommittedSseTerminal, V3Execution11ProtocolDecisionMode,
@@ -1533,6 +1533,7 @@ async fn virtual_router_status(
                 Some(403),
                 None,
             ),
+            None,
         );
     }
     match project_v3_virtual_router_status(
@@ -1563,6 +1564,7 @@ async fn virtual_router_status(
                 Some(500),
                 None,
             ),
+            None,
         ),
     }
 }
@@ -1585,6 +1587,7 @@ async fn virtual_router_dry_run(
                 Some(403),
                 None,
             ),
+            None,
         );
     }
     let payload = match read_json_payload(request).await {
@@ -1595,14 +1598,15 @@ async fn virtual_router_dry_run(
                 "/_routecodex/diagnostics/virtual-router/dry-run",
                 "pre-request",
                 *projected,
+                None,
             );
         }
     };
-    match project_v3_virtual_router_dry_run_with_account_state(
+    match project_v3_virtual_router_dry_run_with_scheduling(
         &state.manifest,
         &state.server.id,
         &payload.value,
-        &state.provider_health.store(),
+        &state.provider_health.runtime_health(),
         current_epoch_ms(),
         state.active_keys.as_deref(),
     ) {
@@ -1628,6 +1632,7 @@ async fn virtual_router_dry_run(
                 Some(500),
                 None,
             ),
+            None,
         ),
     }
 }
@@ -1955,6 +1960,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                 },
                 format!("endpoint path {path} has no entry protocol binding"),
             ),
+            None,
         );
     };
     let entry_protocol = binding.entry_protocol.clone();
@@ -1972,6 +1978,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                 &path,
                 &request_id,
                 project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, message),
+                None,
             );
         }
     };
@@ -1996,6 +2003,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                     state.server.id
                 ),
             ),
+            None,
         );
     }
     let payload = match read_json_payload(request).await {
@@ -2068,7 +2076,6 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                     health_action: error06_health_action.as_ref(),
                     diagnostic_source: None,
                     terminal_disposition: None,
-                    terminal_attempt_provider_status: None,
                     // V3Error06ClientProjected does not carry the Error01
                     // external link, so this lane records "not exposed".
                     upstream_request_id: None,
@@ -2308,9 +2315,6 @@ struct V3ErrorProjectionConsoleInput<'input> {
     /// the ledger derives provider status and category from this fact instead of
     /// the internally projected client body.
     terminal_disposition: Option<&'input routecodex_v3_error::V3ProviderTerminalDisposition>,
-    /// Upstream HTTP status the current terminal attempt observed. It binds a
-    /// terminal witness to this attempt; it is never a client-facing value.
-    terminal_attempt_provider_status: Option<u16>,
     /// `true` when this lane holds the typed `V3Error06ClientProjected`. Lanes
     /// that only carry the chain record an explicit "not exposed" marker.
     error06_exposed: bool,
@@ -2356,7 +2360,6 @@ fn emit_relay_error_chain_if_any(
             health_action: None,
             diagnostic_source: None,
             terminal_disposition: None,
-            terminal_attempt_provider_status: None,
             upstream_request_id: None,
         },
     )
@@ -2409,7 +2412,6 @@ fn record_and_emit_v3_error_projection(
             health_action: input.health_action,
             diagnostic_source: input.diagnostic_source,
             terminal_disposition: input.terminal_disposition,
-            terminal_attempt_provider_status: input.terminal_attempt_provider_status,
             upstream_request_id: input.upstream_request_id,
             ..Default::default()
         },

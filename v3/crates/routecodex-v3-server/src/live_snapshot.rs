@@ -8,12 +8,35 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-pub(crate) fn start_v3_live_snapshot_session(
-    state: &V3ListenerState,
-    trace_scope: &routecodex_v3_debug::V3DebugTraceScope,
-) -> Result<Option<String>, Box<Response<Body>>> {
+/// Owns the registration across runtime awaits, including cancellation. The
+/// final SSE recorder and queued sample jobs own their payloads independently.
+pub(crate) struct V3LiveSnapshotSession<'a> {
+    debug: &'a V3DebugRuntime,
+    scope: &'a V3DebugTraceScope,
+    pub(crate) id: String,
+}
+
+impl Drop for V3LiveSnapshotSession<'_> {
+    fn drop(&mut self) {
+        // A completed node projection already closed the registration and
+        // retained its snapshots. Only an unclosed session can be released.
+        match self.debug.release_snapshot_session(self.scope, &self.id) {
+            Ok(()) | Err(V3DebugError::SnapshotSessionNotFound(_)) => {}
+            Err(error) => eprintln!("[v3-snapshot] release {} failed: {error}", self.id),
+        }
+    }
+}
+
+pub(crate) fn start_v3_live_snapshot_session<'a>(
+    state: &'a V3ListenerState,
+    trace_scope: &'a V3DebugTraceScope,
+) -> Result<Option<V3LiveSnapshotSession<'a>>, Box<Response<Body>>> {
     match state.debug.start_snapshot_session(trace_scope, "live") {
-        Ok(session_id) => Ok(Some(session_id)),
+        Ok(id) => Ok(Some(V3LiveSnapshotSession {
+            debug: &state.debug,
+            scope: trace_scope,
+            id,
+        })),
         Err(V3DebugError::Disabled("snapshots")) => Ok(None),
         Err(error) => Err(Box::new(foundation_output_response(
             project_v3_debug_failure("V3SnapshotSessionStarted", error),
@@ -1296,10 +1319,6 @@ pub(crate) fn project_v3_responses_relay_error_chain(
             health_action: None,
             diagnostic_source,
             terminal_disposition,
-            terminal_attempt_provider_status: output
-                .observability
-                .as_ref()
-                .and_then(|observability| observability.provider_status),
             upstream_request_id: None,
         },
     )

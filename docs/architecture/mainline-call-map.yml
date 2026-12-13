@@ -787,7 +787,7 @@ chains:
   - step_id: v3-console-19
     from_node: V3Error06ClientProjected
     to_node: V3ConsoleError06HumanBlock
-    caller_symbol: error_output_response_for_server_with_project_path
+    caller_symbol: error_output_response_for_server
     caller_file: v3/crates/routecodex-v3-server/src/lib.rs
     callee_symbol: emit_v3_frame_error_console_line
     callee_file: v3/crates/routecodex-v3-server/src/lib.rs

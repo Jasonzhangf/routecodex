@@ -95,7 +95,7 @@ pub enum V3ProviderTransportKind {
     WebSocketV2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum V3ProviderTransportAttemptState {
     Connecting,
     Streaming,
@@ -271,11 +271,67 @@ struct V3ProviderTransportAttempt {
 
 #[derive(Debug, Clone, Default)]
 pub struct V3ProviderTransportAttemptBroker {
-    attempts: Arc<Mutex<BTreeMap<V3ProviderTransportAttemptKey, V3ProviderTransportAttempt>>>,
-    next_attempt_ids: Arc<Mutex<BTreeMap<(String, String), u64>>>,
+    registry: Arc<Mutex<AttemptRegistry>>,
+}
+
+#[derive(Debug, Default)]
+struct AttemptRegistry {
+    attempts: BTreeMap<V3ProviderTransportAttemptKey, V3ProviderTransportAttempt>,
+    // Broker-issued identities must not alias retired handles when a request id recurs.
+    next_id: u64,
+    latest: BTreeMap<(String, String), u64>,
+    // Restart rollback needs a completed sibling witness, never a live send handle.
+    completed: BTreeMap<
+        (String, u16, String, V3ProviderTransportAttemptState),
+        V3ProviderTransportCheckpoint,
+    >,
+}
+
+impl AttemptRegistry {
+    fn finished(state: V3ProviderTransportAttemptState) -> bool {
+        matches!(
+            state,
+            V3ProviderTransportAttemptState::Terminal | V3ProviderTransportAttemptState::Failed
+        )
+    }
+
+    fn is_latest(&self, key: &V3ProviderTransportAttemptKey) -> bool {
+        self.latest
+            .get(&(key.request_id.clone(), key.provider_id.clone()))
+            == Some(&key.attempt_id)
+    }
+
+    fn retain_completion(&mut self, checkpoint: V3ProviderTransportCheckpoint) {
+        let identity = (
+            checkpoint.scope.server_id.clone(),
+            checkpoint.scope.port,
+            checkpoint.key.provider_id.clone(),
+            checkpoint.state,
+        );
+        self.completed.insert(identity, checkpoint);
+    }
+
+    fn take(
+        &mut self,
+        key: &V3ProviderTransportAttemptKey,
+    ) -> Option<V3ProviderTransportCheckpoint> {
+        let removed = self.attempts.remove(key)?;
+        // Retiring the latest handle never promotes an older reader.
+        if self.is_latest(key) {
+            self.latest
+                .remove(&(key.request_id.clone(), key.provider_id.clone()));
+        }
+        Some(removed.checkpoint)
+    }
 }
 
 impl V3ProviderTransportAttemptBroker {
+    fn registry(&self) -> std::sync::MutexGuard<'_, AttemptRegistry> {
+        self.registry
+            .lock()
+            .expect("provider transport attempt lock")
+    }
+
     pub fn begin_next(
         &self,
         request_id: impl Into<String>,
@@ -285,22 +341,19 @@ impl V3ProviderTransportAttemptBroker {
     ) -> Result<V3ProviderTransportAttemptKey, String> {
         let request_id = request_id.into();
         let provider_id = provider_id.into();
-        let attempt_id = {
-            let mut next_ids = self
-                .next_attempt_ids
-                .lock()
-                .expect("provider transport attempt id lock");
-            let key = (request_id.clone(), provider_id.clone());
-            let attempt_id = next_ids.get(&key).copied().unwrap_or(0);
-            next_ids.insert(key, attempt_id.saturating_add(1));
-            attempt_id
-        };
+        let mut registry = self.registry();
+        let pair = (request_id.clone(), provider_id.clone());
+        let attempt_id = registry.next_id;
+        if attempt_id == u64::MAX {
+            return Err("provider transport attempt id exhausted".into());
+        }
         let key = V3ProviderTransportAttemptKey {
             request_id,
             provider_id,
             attempt_id,
         };
-        self.begin(key.clone(), kind, scope)?;
+        Self::register(&mut registry, key.clone(), kind, scope)?;
+        registry.latest.insert(pair, attempt_id);
         Ok(key)
     }
 
@@ -310,15 +363,21 @@ impl V3ProviderTransportAttemptBroker {
         kind: V3ProviderTransportKind,
         scope: V3ProviderTransportHandoffScope,
     ) -> Result<(), String> {
-        let mut attempts = self
-            .attempts
-            .lock()
-            .expect("provider transport attempt lock");
-        if attempts.contains_key(&key) {
+        Self::register(&mut self.registry(), key, kind, scope)
+    }
+
+    fn register(
+        registry: &mut AttemptRegistry,
+        key: V3ProviderTransportAttemptKey,
+        kind: V3ProviderTransportKind,
+        scope: V3ProviderTransportHandoffScope,
+    ) -> Result<(), String> {
+        if registry.attempts.contains_key(&key) {
             return Err("provider transport attempt key is already active".to_string());
         }
+        registry.next_id = registry.next_id.max(key.attempt_id.saturating_add(1));
         let runtime_generation = scope.runtime_generation;
-        attempts.insert(
+        registry.attempts.insert(
             key.clone(),
             V3ProviderTransportAttempt {
                 checkpoint: V3ProviderTransportCheckpoint {
@@ -340,11 +399,11 @@ impl V3ProviderTransportAttemptBroker {
     /// for the caller that wins; a second claim for the same identity returns
     /// false and no upstream bytes are sent under that identity.
     pub(crate) fn claim_for_send(&self, key: &V3ProviderTransportAttemptKey) -> bool {
-        let mut attempts = self
-            .attempts
-            .lock()
-            .expect("provider transport attempt lock");
-        let Some(attempt) = attempts.get_mut(key) else {
+        let mut registry = self.registry();
+        if !registry.is_latest(key) {
+            return false;
+        }
+        let Some(attempt) = registry.attempts.get_mut(key) else {
             return false;
         };
         if attempt.send_claimed {
@@ -358,9 +417,8 @@ impl V3ProviderTransportAttemptBroker {
         &self,
         key: &V3ProviderTransportAttemptKey,
     ) -> Option<V3ProviderTransportAttemptState> {
-        self.attempts
-            .lock()
-            .expect("provider transport attempt lock")
+        self.registry()
+            .attempts
             .get(key)
             .map(|attempt| attempt.checkpoint.state)
     }
@@ -369,9 +427,8 @@ impl V3ProviderTransportAttemptBroker {
         &self,
         key: &V3ProviderTransportAttemptKey,
     ) -> Option<V3ProviderTransportSendFact> {
-        self.attempts
-            .lock()
-            .expect("provider transport attempt lock")
+        self.registry()
+            .attempts
             .get(key)
             .map(|attempt| V3ProviderTransportSendFact {
                 key: attempt.checkpoint.key.clone(),
@@ -380,11 +437,8 @@ impl V3ProviderTransportAttemptBroker {
     }
 
     pub(crate) fn mark_send_started(&self, key: &V3ProviderTransportAttemptKey) {
-        let mut attempts = self
-            .attempts
-            .lock()
-            .expect("provider transport attempt lock");
-        if let Some(attempt) = attempts.get_mut(key) {
+        let mut registry = self.registry();
+        if let Some(attempt) = registry.attempts.get_mut(key) {
             if let Ok(next) = TRANSPORT_SEND_PHASE_FSM.evaluate(
                 attempt.send_phase,
                 V3ProviderTransportSendPhase::SendStarted,
@@ -395,32 +449,24 @@ impl V3ProviderTransportAttemptBroker {
         }
     }
 
-    pub(crate) fn is_latest_attempt(&self, key: &V3ProviderTransportAttemptKey) -> bool {
-        let next_ids = self
-            .next_attempt_ids
-            .lock()
-            .expect("provider transport attempt id lock");
-        next_ids
-            .get(&(key.request_id.clone(), key.provider_id.clone()))
-            .copied()
-            == Some(key.attempt_id.saturating_add(1))
-    }
-
     pub fn transition(
         &self,
         key: &V3ProviderTransportAttemptKey,
         state: V3ProviderTransportAttemptState,
     ) -> Result<(), String> {
-        let mut attempts = self
+        let mut registry = self.registry();
+        let attempt = registry
             .attempts
-            .lock()
-            .expect("provider transport attempt lock");
-        let attempt = attempts
             .get_mut(key)
             .ok_or_else(|| "provider transport attempt key is not registered".to_string())?;
         let current = attempt.checkpoint.state;
         let next = TRANSPORT_ATTEMPT_FSM.evaluate(current, state, &())?;
         attempt.checkpoint.state = TRANSPORT_ATTEMPT_FSM.apply(current, &next);
+        // Completion order is defined here, independently of the last reader's lifetime.
+        if AttemptRegistry::finished(attempt.checkpoint.state) {
+            let checkpoint = attempt.checkpoint.clone();
+            registry.retain_completion(checkpoint);
+        }
         Ok(())
     }
 
@@ -429,11 +475,9 @@ impl V3ProviderTransportAttemptBroker {
         key: &V3ProviderTransportAttemptKey,
         sequence: u64,
     ) -> Result<bool, String> {
-        let mut attempts = self
+        let mut registry = self.registry();
+        let attempt = registry
             .attempts
-            .lock()
-            .expect("provider transport attempt lock");
-        let attempt = attempts
             .get_mut(key)
             .ok_or_else(|| "provider transport attempt key is not registered".to_string())?;
         if sequence != attempt.checkpoint.next_provider_sequence {
@@ -448,19 +492,29 @@ impl V3ProviderTransportAttemptBroker {
         &self,
         key: &V3ProviderTransportAttemptKey,
     ) -> Option<V3ProviderTransportCheckpoint> {
-        self.attempts
-            .lock()
-            .expect("provider transport attempt lock")
+        self.registry()
+            .attempts
             .get(key)
             .map(|attempt| attempt.checkpoint.clone())
     }
 
     pub fn checkpoints(&self) -> Vec<V3ProviderTransportCheckpoint> {
-        self.attempts
-            .lock()
-            .expect("provider transport attempt lock")
+        self.registry()
+            .attempts
             .values()
             .map(|attempt| attempt.checkpoint.clone())
+            .collect()
+    }
+
+    pub fn restart_checkpoints(&self) -> Vec<V3ProviderTransportCheckpoint> {
+        let registry = self.registry();
+        registry
+            .attempts
+            .values()
+            .map(|a| &a.checkpoint)
+            .filter(|checkpoint| !AttemptRegistry::finished(checkpoint.state))
+            .chain(registry.completed.values())
+            .cloned()
             .collect()
     }
 
@@ -468,11 +522,7 @@ impl V3ProviderTransportAttemptBroker {
         &self,
         checkpoints: &[V3ProviderTransportCheckpoint],
     ) -> Result<usize, String> {
-        let mut attempts = self
-            .attempts
-            .lock()
-            .expect("provider transport attempt lock");
-        let mut restored_next_ids = BTreeMap::<(String, String), u64>::new();
+        let mut registry = self.registry();
         for checkpoint in checkpoints {
             if checkpoint.key.request_id.trim().is_empty()
                 || checkpoint.key.provider_id.trim().is_empty()
@@ -484,8 +534,15 @@ impl V3ProviderTransportAttemptBroker {
             {
                 return Err("provider transport checkpoint has incomplete scope".to_string());
             }
-            if attempts.contains_key(&checkpoint.key) {
+            if registry.attempts.contains_key(&checkpoint.key) {
                 return Err("provider transport checkpoint key is already active".to_string());
+            }
+            registry.next_id = registry
+                .next_id
+                .max(checkpoint.key.attempt_id.saturating_add(1));
+            if AttemptRegistry::finished(checkpoint.state) {
+                registry.retain_completion(checkpoint.clone());
+                continue;
             }
             let mut restored = checkpoint.clone();
             if matches!(
@@ -495,14 +552,7 @@ impl V3ProviderTransportAttemptBroker {
             ) {
                 restored.state = V3ProviderTransportAttemptState::Detached;
             }
-            let next_id = restored_next_ids
-                .entry((
-                    restored.key.request_id.clone(),
-                    restored.key.provider_id.clone(),
-                ))
-                .or_insert(0);
-            *next_id = (*next_id).max(restored.key.attempt_id.saturating_add(1));
-            attempts.insert(
+            registry.attempts.insert(
                 restored.key.clone(),
                 V3ProviderTransportAttempt {
                     checkpoint: restored,
@@ -513,15 +563,6 @@ impl V3ProviderTransportAttemptBroker {
                 },
             );
         }
-        drop(attempts);
-        let mut next_ids = self
-            .next_attempt_ids
-            .lock()
-            .expect("provider transport attempt id lock");
-        for (key, next_id) in restored_next_ids {
-            let current = next_ids.entry(key).or_insert(0);
-            *current = (*current).max(next_id);
-        }
         Ok(checkpoints.len())
     }
 
@@ -529,11 +570,7 @@ impl V3ProviderTransportAttemptBroker {
         &self,
         key: &V3ProviderTransportAttemptKey,
     ) -> Option<V3ProviderTransportCheckpoint> {
-        self.attempts
-            .lock()
-            .expect("provider transport attempt lock")
-            .remove(key)
-            .map(|attempt| attempt.checkpoint)
+        self.registry().take(key)
     }
 }
 
@@ -541,9 +578,18 @@ impl V3ProviderTransportAttemptBroker {
 /// clone outside its timeout future and read the transport fact after a drop.
 /// It cannot mutate transport state through the public surface.
 #[derive(Debug, Clone)]
-pub struct V3ProviderTransportAttemptControl {
+pub struct V3ProviderTransportAttemptControl(Arc<AttemptLease>);
+
+#[derive(Debug)]
+struct AttemptLease {
     broker: V3ProviderTransportAttemptBroker,
     key: V3ProviderTransportAttemptKey,
+}
+
+impl Drop for AttemptLease {
+    fn drop(&mut self) {
+        self.broker.remove(&self.key);
+    }
 }
 
 impl V3ProviderTransportAttemptControl {
@@ -551,15 +597,15 @@ impl V3ProviderTransportAttemptControl {
         broker: V3ProviderTransportAttemptBroker,
         key: V3ProviderTransportAttemptKey,
     ) -> Self {
-        Self { broker, key }
+        Self(Arc::new(AttemptLease { broker, key }))
     }
 
     pub fn send_fact(&self) -> Option<V3ProviderTransportSendFact> {
-        self.broker.send_fact(&self.key)
+        self.0.broker.send_fact(self.key())
     }
 
     pub(crate) fn key(&self) -> &V3ProviderTransportAttemptKey {
-        &self.key
+        &self.0.key
     }
 
     /// A control is usable only with its owning broker, the same request and
@@ -572,31 +618,28 @@ impl V3ProviderTransportAttemptControl {
         provider_id: &str,
         kind: V3ProviderTransportKind,
     ) -> bool {
-        if !Arc::ptr_eq(&self.broker.attempts, &broker.attempts)
-            || self.key.request_id != request_id
-            || self.key.provider_id != provider_id
+        if !Arc::ptr_eq(&self.0.broker.registry, &broker.registry)
+            || self.key().request_id != request_id
+            || self.key().provider_id != provider_id
         {
             return false;
         }
-        let kind_matches = self
-            .broker
+        broker
+            .registry()
             .attempts
-            .lock()
-            .expect("provider transport attempt lock")
-            .get(&self.key)
-            .is_some_and(|attempt| attempt.checkpoint.kind == kind);
-        kind_matches && self.broker.is_latest_attempt(&self.key)
+            .get(self.key())
+            .is_some_and(|attempt| attempt.checkpoint.kind == kind)
     }
 
     pub(crate) fn mark_send_started(&self) {
-        self.broker.mark_send_started(&self.key);
+        self.0.broker.mark_send_started(self.key());
     }
 
     /// Atomically claim the attempt for this send. A clone of the same control
     /// that is passed to another send_observed call is rejected at the broker
     /// before any upstream send is attempted.
     pub(crate) fn claim_for_send(&self) -> bool {
-        self.broker.claim_for_send(&self.key)
+        self.0.broker.claim_for_send(self.key())
     }
 }
 
@@ -673,6 +716,106 @@ mod tests {
             broker.state(&key),
             Some(V3ProviderTransportAttemptState::Terminal)
         );
+    }
+
+    #[test]
+    fn last_transport_reader_retires_only_its_own_attempt() {
+        let broker = V3ProviderTransportAttemptBroker::default();
+        let begin = || {
+            let key = broker
+                .begin_next("req", "provider", V3ProviderTransportKind::Http, scope(1))
+                .unwrap();
+            V3ProviderTransportAttemptControl::new(broker.clone(), key)
+        };
+        let old = begin();
+        let latest = begin();
+        let reader = latest.clone();
+        drop(latest);
+        assert!(reader.send_fact().is_some());
+        drop(reader);
+        assert_eq!(broker.checkpoints().len(), 1);
+        assert!(!old.claim_for_send());
+        let next = begin();
+        assert_eq!(next.key().attempt_id, 2);
+        drop(old);
+        assert!(next.claim_for_send());
+        drop(next);
+        assert!(broker.checkpoints().is_empty());
+        assert!(broker.registry().latest.is_empty());
+    }
+
+    #[test]
+    fn restart_uses_completion_order_even_when_readers_outlive_newer_attempts() {
+        let broker = V3ProviderTransportAttemptBroker::default();
+        let finish = |id: &str, generation| {
+            let key = broker
+                .begin_next(id, "p", V3ProviderTransportKind::Http, scope(generation))
+                .unwrap();
+            let control = V3ProviderTransportAttemptControl::new(broker.clone(), key.clone());
+            broker
+                .transition(&key, V3ProviderTransportAttemptState::Streaming)
+                .unwrap();
+            for frame in 0..generation {
+                assert!(broker.observe_provider_frame(&key, frame).unwrap());
+            }
+            broker
+                .transition(&key, V3ProviderTransportAttemptState::Terminal)
+                .unwrap();
+            control
+        };
+        let old = finish("old", 1);
+        let newer = finish("newer", 2);
+        let expected = broker.checkpoint(newer.key()).unwrap();
+        drop(newer);
+        assert!(old.send_fact().is_some());
+        drop(old);
+        assert_eq!(broker.restart_checkpoints(), vec![expected]);
+        let latest = finish("latest", 3);
+        let expected = broker.checkpoint(latest.key()).unwrap();
+        let restored = V3ProviderTransportAttemptBroker::default();
+        restored
+            .restore_detached(&broker.restart_checkpoints())
+            .unwrap();
+        assert_eq!(restored.restart_checkpoints(), vec![expected.clone()]);
+        assert!(restored.checkpoints().is_empty());
+        assert!(latest.send_fact().is_some());
+        drop(latest);
+        assert!(broker.checkpoints().is_empty());
+        assert_eq!(broker.restart_checkpoints(), vec![expected]);
+    }
+
+    #[test]
+    fn restart_keeps_latest_terminal_per_listener_provider_and_outcome_without_live_handles() {
+        use V3ProviderTransportAttemptState::{Failed, Terminal};
+        let broker = V3ProviderTransportAttemptBroker::default();
+        let mut completed = Vec::new();
+        for (id, port, provider, state) in [
+            ("old", 7777, "p", Terminal),
+            ("new", 7777, "p", Terminal),
+            ("failed", 7777, "p", Failed),
+            ("other", 7777, "q", Terminal),
+            ("listener", 4444, "p", Terminal),
+        ] {
+            let mut binding = scope(1);
+            binding.port = port;
+            let key = broker
+                .begin_next(id, provider, V3ProviderTransportKind::Http, binding)
+                .unwrap();
+            let control = V3ProviderTransportAttemptControl::new(broker.clone(), key.clone());
+            broker.transition(&key, state).unwrap();
+            completed.push(broker.checkpoint(&key).unwrap());
+            drop(control);
+            assert!(broker.send_fact(&key).is_none());
+        }
+        let restored = V3ProviderTransportAttemptBroker::default();
+        restored.restore_detached(&completed).unwrap();
+        for view in [broker, restored] {
+            assert!(view.checkpoints().is_empty());
+            assert!(view.registry().latest.is_empty());
+            let witnesses = view.restart_checkpoints();
+            assert_eq!(witnesses.len(), 4);
+            assert!(completed[1..].iter().all(|c| witnesses.contains(c)));
+        }
     }
 
     #[test]

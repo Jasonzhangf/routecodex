@@ -1264,6 +1264,8 @@ features:
   required_gates:
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling a83b3ce_direct_local_response_decode_failure_tries_next_eligible_candidate_at_public_entry -- --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_dsml_ -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib direct_dsml_qwen
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test mainline3_tool_harvesting_blackbox
   # f665809: exact prefixed invoke grammar is harvested by the shared parser
   # through registered Direct hooks; executable truncation uses processing Error.
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_dsml_issue03c2a07_plain_invoke_json_and_sse_round_trip -- --nocapture --test-threads=1
@@ -1520,6 +1522,15 @@ features:
     forbidden_claim: Do not claim P5 Router/Target selection, P6 Responses Provider request, P7 relay/protocol support, real ~/.rcc mutation, or global install from P3/P4 evidence.
 - feature_id: v3.virtual_router_target_interpreter
   status: p5_source_and_live_verified
+  candidate_test_bindings:
+  - node: routing_facts
+    level: whitebox
+    cargo_package: routecodex-v3-runtime
+    tests: [nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history]
+  - node: context_admission
+    level: whitebox
+    cargo_package: routecodex-v3-target
+    tests: [tests::context_admission_estimate_is_advisory_ordering]
   provider_account_rotation_blackbox:
     command: npm run test:v3-active-key-selection
     test_design: docs/design/v3-active-key-selection.md
@@ -1870,10 +1881,11 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target multi_interface_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract provider_health_cooldown_is_isolated_between_interfaces -- --nocapture
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture
-  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime nodes::tests:': -- --nocapture
+  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib nodes::tests:: -- --nocapture'
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime direct_generic_provider_http_400_exhausts_provider_family -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime direct_generic_provider_http_400_exhaustion_records_exact_identity_without_wait -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime transport_error_switches_provider_family -- --nocapture
@@ -2437,13 +2449,13 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec/chat_extension_merge.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_extra_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_terminal_semantics.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_03_governed_inline_tests.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection_tests.rs
@@ -2555,6 +2567,8 @@ features:
   - Forced choice, native Chat history and explicit namespace references project only through exact declared identities. Responses history may associate a namespace-less call only when the current declarations contain one unique same-kind identity with the exact full leaf and no same-kind plain declaration owns that name. Function and custom never cross-bind; prefixes, separators, call IDs, source item IDs and arguments grant no authority; undeclared or ambiguous references remain unchanged.
   - Responses Direct passthrough preserves the native namespace and leaf name of references to native additional_tools declarations. A declaration whose implicit wire name collides uses the assigned alias and its own schema in the same carrier. History, forced choice, and allowed_tools use the same binding. The response inverse accepts only an emitted alias of the matching tool kind.
   - Responses provider flat tool names use the request-local identity binding to replace characters outside ASCII letters, digits, underscore and hyphen. Already legal plain names reserve their addresses before aliases. Declaration, forced selection and paired history use the same unique wire name; JSON and SSE restore the exact client name without inferring a namespace from dots. Native additional_tools namespaces keep their existing representation when their implicit name needs no alias.
+  - A flat Responses function and a namespace leaf can share the same dotted spelling. In Direct and Relay, a namespace-less reference to the aliased flat function and an explicitly namespaced reference each use the wire address of their own declaration.
+  - Responses Relay to Anthropic uses the existing wire-name binding for dotted ordinary functions. The binding reserves legal flat names before generated aliases and preserves the declaration, forced choice, tool history, and original client name through paired follow-up.
   - Direct parity test is a verification binding over existing Direct mainline edges `v3-rd-09-direct-policy` and `v3-rd-10`; it must not create a second protocol-parity owner edge for those production
     nodes.
   required_blackbox:
@@ -2565,6 +2579,7 @@ features:
   - responses_direct_additional_tool_collision_executes_and_follows_up_once
   - responses_direct_namespace_identity_covers_declaration_sources_and_collisions_for_public_consumer
   - responses_native_provider_receives_legal_flat_names_and_restores_dotted_client_identity
+  - responses_relay_provider_receives_legal_flat_names_and_restores_dotted_client_identity
   - namespace_wire_bindings_preserve_plain_calls_colliding_paths_and_native_custom
   - namespace_target_bindings_keep_kind_choice_history_and_inverse
   - namespace_custom_malformed_wrapper_preserves_complete_provider_input
@@ -2572,6 +2587,7 @@ features:
   - anthropic_custom_invalid_input_preserves_declared_identity_and_paired_correction
   - anthropic_custom_unrecognized_reason_wrapper_preserves_complete_roundtrip
   - responses_client_reaches_gemini_and_anthropic_namespace_targets
+  - responses_anthropic_dotted_function_round_trips_on_the_first_attempt
   - responses_client_anthropic_null_or_empty_encrypted_content_preserves_representable_reasoning_extensions
   - responses_client_anthropic_redacted_reasoning_association_survives_two_turn_tool_roundtrip
   - responses_client_anthropic_mixed_reasoning_blocks_keep_both_orders_and_paired_tool_result
@@ -3437,6 +3453,13 @@ features:
   - exec_preparation_waits_for_real_provider_timeout_without_fabricated_terminal proves the ordinary provider timeout ends an unsuccessful attempt without projected errors or fabricated completion.
   - borrowed_exec_preparation_cancellation_resumes_queued_dispatch_and_pending_sse proves borrowed-preflight cancellation restores queued provider dispatch after keepalive reuse and preserves complete pending SSE.
   - p0_restart_interrupts_backpressured_json_transport and p0_restart_interrupts_backpressured_sse_transport enter public HTTP and official CLI with twelve MiB responses; restart completes while the client pauses reading, interruption stays detectable without a fabricated terminal, and client retries receive complete output.
+  candidate_test_bindings:
+  - node: client_cancel_terminal_public
+    level: public_blackbox
+    cargo_package: routecodex-v3-server
+    tests:
+    - client_cancel_terminal_public::client_cancel_before_business_records_one_cancel_and_session_recovers
+    - client_cancel_terminal_public::normal_completion_body_drop_does_not_add_cancel
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test client_cancel_terminal_public -- --nocapture --test-threads=1
   - npm run test:v3-client-sse-head-commit
@@ -3711,10 +3734,15 @@ features:
   owner_kind: rust_project_v3_protocol_table_source
   owner_scope: JSON table infrastructure for inbound/outbound protocol conversion; tables are the source of truth; protocol_tables.rs loads, validates fail-fast and executes transforms via a Rust registry.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/protocol_tables.rs
+  - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
   - v3/crates/routecodex-v3-runtime/tables
+  candidate_test_bindings:
+  - node: protocol_tables
+    level: whitebox
+    cargo_package: routecodex-v3-protocols
+    tests: [protocol_tables::tests::all_tables_load]
   required_gates:
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib protocol_tables
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables
   - npm run verify:v3-architecture-ci
   completion_rule:
     source: protocol_tables unit tests and architecture CI pass; tables fail-fast on schema violation and never enter provider/client payload.
@@ -3784,7 +3812,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_cooldown_rescue.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests/cooldown_exhaustion.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_global_probe.rs
@@ -3971,6 +3999,8 @@ features:
   - Only a complete real non-2xx response from the actual exhausted final identity may project before business commit using the client entry protocol. Internal, incomplete, transport, stale-witness and synthetic failures cannot qualify or fabricate a client error or successful completion.
   - The internal empty-attempt 502 keeps its real upstream HTTP status separate from the internal classification, never enters client payload or MetadataCenter, and never fabricates a client HTTP error or empty completion.
   required_gates:
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --test responses_terminal
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test issue7517a07_terminal_ledger_status issue7517a07_direct_sse_cancelled_terminal_is_not_missing_terminal
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox complete_final_provider_http_502_preserves_status_and_body -- --exact --nocapture --test-threads=1
   - CARGO_BUILD_JOBS=2 cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --test hub_relay_runtime_closeout issue720eb7f_ -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox issuee63d2f2_ -- --nocapture --test-threads=1
@@ -4429,10 +4459,12 @@ features:
   - Stable terminal and provider-attempt facts survive backfill, detail rotation and restart without counting a replay twice.
   - Identical fact replay does not grow the journal; lossless compaction keeps the latest contribution per identity and survives writer reopen.
   - Opening the usage ledger accounts for replacement facts without re-encoding unrelated facts on each row.
+  - The 640 MiB per-listener usage budget accepts existing facts beyond the previous byte and count limits, appends a new fact and preserves every contribution on readback.
   required_negative:
   - Slow writer close yields to caller deadlines without a completed receipt; one sealed close owner survives cancellation until the actual writer exit.
   - Failed statistic persistence cannot rotate away uncaptured detail or block proxy requests; incomplete coverage stays visible after later successful writes.
   - Fact and reader limits reject over-capacity input explicitly without deleting previous facts, clearing sticky coverage, or returning a complete report.
+  capacity_regression: observability_store::tests::provider_usage_default_budget_keeps_and_extends_history_over_legacy_limits
   required_gates:
   - npm run verify:v3-execution-control-payload-architecture
   - CARGO_NET_OFFLINE=true cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-debug --lib
@@ -4654,7 +4686,7 @@ features:
   - inverse_project_client_response uses the ordinary Anthropic Relay path through resp_outbound_05_client_semantic.rs. Compatible provider-native payload uses the declared protocol projection.
   - Direct and Relay reuse the compiled Err01 and Err06 node slices and the compiled Err02–Err05 decision slice. The public fa22072_error_decoupling recovery and final-provider cases read SDK NodeCompleted events to distinguish a candidate recovery at Err05 from a terminal outcome at Err06.
   - Foundation failure output binds raise_and_project_foundation_error -> raise_v3_source_via_err01 -> project_v3_relay_error_source before the Error02..05 decision operators and Error06 terminal operator; the Server NoResponse outcome preserves the typed source and cause. No deterministic public SDK fault input is established for the fixed operator catalog, so consumer-seeded typed fault tests do not claim public fault injection coverage
-  - provider_failure_runtime_policy_health.rs binds record_provider_failure_record_with_policy_for_interface to Error01 then Error02; record_provider_failure_record_from_source_for_interface and record_post_commit_provider_stream_failure_from_source_for_interface consume already-raised sources through Error02 only. Actual status Some, fingerprints, identity isolation, and mutation order remain unchanged
+  - provider_failure_runtime_policy/health.rs binds record_provider_failure_record_with_policy_for_interface to Error01 then Error02; record_provider_failure_record_from_source_for_interface and record_post_commit_provider_stream_failure_from_source_for_interface consume already-raised sources through Error02 only. Actual status Some, fingerprints, identity isolation, and mutation order remain unchanged
   - pending acceptance retains existing Hub owners; R02 image residual composition passed the combined matrix, and Direct hooks remain owned by Direct
   - the historical M2 13-of-20 scoped evaluation predates the Direct and Relay Error slice wiring. Verify compiled Error execution with the current public fixtures. The recorded slice evidence applies to the isolated candidate and does not establish a managed listener rollout.
   - every inbound direction_bindings source names a path in that protocol's raw source inventory; outbound Chat sources are not constrained to wire inventory paths
@@ -4718,12 +4750,28 @@ features:
     expects: actual SDK body changed; namespace/custom identity retained; actual first provider attempt and client tool follow-up
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
-  - case: provider_failure_and_stream_cut
-    fixtures: [provider-error-exhaustion, provider-fault-stream-cut]
-    expects: the complete final HTTP 429 preserves its status and error details, and an incomplete stream remains a detectable transport failure
+  - case: provider_http_exhaustion
+    level: installed_consumer
+    fixtures: [provider-error-exhaustion]
+    expects: the only Provider returns a complete HTTP 429 and the client receives that status and exact error body
+    matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
+    manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
+  - case: provider_stream_cut_recovery
+    level: installed_consumer
+    fixtures: [provider-fault-stream-cut]
+    expects: the first Provider stream breaks and the second succeeds in two attempts with complete HTTP 200, ok and one stop, without leaking failed frames
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
   candidate_test_bindings:
+  - node: provider_stream_cut_exhaustion
+    level: public_blackbox
+    cargo_package: routecodex-v3-server
+    tests: [no_response_adjudication_blackbox::chat_sse_provider_stream_cut_exhaustion_public]
+    expects: all streams break or the last stream breaks after an earlier HTTP error, ending the client transport detectably without projecting an earlier error or a normal completion
+  - node: tool_roundtrip
+    level: public_blackbox
+    cargo_package: routecodex-v3-server
+    tests: [t09_four_protocol_tool_roundtrip_public::four_protocol_tool_roundtrip_preserves_identity_arguments_and_paired_history]
   - node: capture_client_json
     tests:
     - multi_listener_server::issue4aeb668_refill_recovery_keeps_ordered_observations
@@ -4796,6 +4844,8 @@ features:
   - npm run verify:v3-operation-runner-dagpipe
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox refill_ -- --test-threads=1 --nocapture
   - npm run test:v3-last-provider-policy
+  - cargo test --locked --manifest-path v3/Cargo.toml -p routecodex-v3-server --test no_response_adjudication_blackbox chat_sse_provider_stream_cut_exhaustion_public -- --exact --nocapture --test-threads=1
+  - cargo test --locked --manifest-path v3/Cargo.toml -p routecodex-v3-server --test t09_four_protocol_tool_roundtrip_public -- --nocapture --test-threads=1
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib typed_planning_failure_is_sdk_error_and_keeps_original_source -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib protocol_candidate_keys_raise_only_actual_failures -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server error01_protocol_decision_normal_http_failure_no_client_error -- --nocapture

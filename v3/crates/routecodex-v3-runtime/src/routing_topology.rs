@@ -2,7 +2,6 @@
 
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::{V3Config05ManifestPublished, V3RouteTargetKind};
-use routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,20 +31,11 @@ pub struct V3RoutingTargetNode {
     pub key_alias: String,
     pub priority: i32,
     pub routable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
     pub in_flight: usize,
     pub cooldown_remaining_ms: Option<i64>,
     pub self_healed_paths: Vec<String>,
-}
-
-/// Offline fallback projection from a compiled manifest when no listener is live.
-/// Uses an isolated in-memory health store so read-only calls never mutate disk state.
-pub fn project_v3_routing_topology_from_manifest(
-    manifest: &V3Config05ManifestPublished,
-    server_id: &str,
-    now_ms: u64,
-) -> Option<V3RoutingTopologyProjection> {
-    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(manifest);
-    project_v3_routing_topology(manifest, server_id, &health, now_ms)
 }
 
 /// Projects the listener's compiled route group, health cooldown pool, in-flight
@@ -54,6 +44,16 @@ pub fn project_v3_routing_topology(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
     health: &V3ProviderFailureRuntimeHealth,
+    now_ms: u64,
+) -> Option<V3RoutingTopologyProjection> {
+    project_v3_routing_topology_with_active_keys(manifest, server_id, health, None, now_ms)
+}
+
+pub fn project_v3_routing_topology_with_active_keys(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    health: &V3ProviderFailureRuntimeHealth,
+    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     now_ms: u64,
 ) -> Option<V3RoutingTopologyProjection> {
     let server = manifest.servers.get(server_id)?;
@@ -77,7 +77,6 @@ pub fn project_v3_routing_topology(
     }
 
     let learned_by_model = collect_learned_paths_for_server(health, server_id);
-    let tracker = V3InFlightTracker::process_shared();
 
     let mut pools = Vec::new();
     let mut cooldown_count = 0usize;
@@ -94,7 +93,14 @@ pub fn project_v3_routing_topology(
             }
             let provider_id = target.provider.clone().unwrap_or_default();
             let model_id = target.model.clone().unwrap_or_default();
-            let key_alias = target.key.clone().unwrap_or_default();
+            let key_alias = target.key.clone().unwrap_or_else(|| {
+                manifest
+                    .providers
+                    .get(&provider_id)
+                    .and_then(|p| p.auth.entries.first())
+                    .map(|entry| entry.alias.clone())
+                    .unwrap_or_default()
+            });
             let interface_id = target
                 .interface
                 .clone()
@@ -115,11 +121,46 @@ pub fn project_v3_routing_topology(
                     ))
                 })
                 .copied();
-            let routable = cooldown_remaining_ms.is_none();
-            if !routable {
+            let (facts, verdict) = routecodex_v3_target::collect_v3_topology_target_live_facts(
+                routecodex_v3_target::V3TopologyTargetFactInput {
+                    manifest,
+                    listener_id: server_id,
+                    routing_group_id: &server.routing_group,
+                    pool_id,
+                    pool_has_active_keys: pool.active_keys.is_some(),
+                    target,
+                },
+                health,
+                active_keys,
+                now_ms,
+            );
+            let in_flight = facts.in_flight;
+            let routable = verdict == routecodex_v3_target::V3CandidateEligibilityVerdict::Eligible;
+            let blocked_reason = match verdict {
+                routecodex_v3_target::V3CandidateEligibilityVerdict::Eligible => None,
+                routecodex_v3_target::V3CandidateEligibilityVerdict::ProviderDisabled => {
+                    Some("provider_disabled".to_string())
+                }
+                routecodex_v3_target::V3CandidateEligibilityVerdict::AccountRotationNotCurrent => {
+                    Some("account_rotation_not_current".to_string())
+                }
+                routecodex_v3_target::V3CandidateEligibilityVerdict::ActivePoolUnselectable => {
+                    Some("active_pool_unselectable".to_string())
+                }
+                routecodex_v3_target::V3CandidateEligibilityVerdict::AvailabilityInactive => {
+                    Some("availability_inactive".to_string())
+                }
+                routecodex_v3_target::V3CandidateEligibilityVerdict::ConcurrencySaturated => {
+                    Some("concurrency_saturated".to_string())
+                }
+                routecodex_v3_target::V3CandidateEligibilityVerdict::HealthBlocked => {
+                    Some("health_blocked".to_string())
+                }
+                other => Some(format!("{other:?}")),
+            };
+            if cooldown_remaining_ms.is_some() {
                 cooldown_count = cooldown_count.saturating_add(1);
             }
-            let in_flight_key = format!("{provider_id}:{key_alias}");
             let self_healed_paths = learned_by_model
                 .get(&(provider_id.clone(), model_id.clone()))
                 .map(|paths| paths.iter().cloned().collect())
@@ -131,7 +172,8 @@ pub fn project_v3_routing_topology(
                 key_alias,
                 priority: target.priority.unwrap_or(0),
                 routable,
-                in_flight: tracker.in_flight(&in_flight_key),
+                blocked_reason,
+                in_flight,
                 cooldown_remaining_ms,
                 self_healed_paths,
             });
