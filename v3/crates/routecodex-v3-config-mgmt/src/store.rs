@@ -35,6 +35,10 @@ pub enum V3ConfigMgmtError {
     Config(String),
     #[error("revision store: {0}")]
     Revision(String),
+    /// 配置已原子替换、修订条目未记录：这是服务端部分提交，调用方必须能
+    /// 与「请求非法」区分。`cause` 保留 append 的原始错误。
+    #[error("{path} was replaced but the revision entry failed: {cause}")]
+    RevisionAfterReplace { path: String, cause: String },
     #[error("io: {0}")]
     Io(String),
 }
@@ -206,14 +210,22 @@ impl ConfigMgmtStore {
             None
         };
         crate::provider::write_atomic_with_sync(&self.config_path, "toml", serialized.as_bytes())?;
-        let revision = self.revision_store.append(
-            action,
-            "config.toml",
-            reason,
-            backup.as_deref(),
-            &source_sha256,
-            "committed",
-        )?;
+        // 替换已落地：此后 append 失败属于服务端部分提交，必须显式带类型上报，
+        // 不能退化成普通 revision 错误被调用方当作请求非法。
+        let revision = self
+            .revision_store
+            .append(
+                action,
+                "config.toml",
+                reason,
+                backup.as_deref(),
+                &source_sha256,
+                "committed",
+            )
+            .map_err(|error| V3ConfigMgmtError::RevisionAfterReplace {
+                path: "config.toml".to_string(),
+                cause: error.to_string(),
+            })?;
         Ok(CommitOutcome { backup, revision })
     }
 

@@ -458,7 +458,7 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     }
     output.insert("messages".to_string(), Value::Array(messages));
     let (tools, omitted_search) =
-        responses_tools_for_anthropic_wire_with_drops(object, &mut drops)?;
+        responses_tools_for_anthropic_wire_with_drops(object, &registry, &mut drops)?;
     if let Some(tool_choice) = object.get("tool_choice") {
         let choice_type = tool_choice
             .as_str()

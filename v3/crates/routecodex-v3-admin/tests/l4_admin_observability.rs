@@ -1702,6 +1702,215 @@ async fn provider_usage_facts_remain_the_statistics_source_when_detail_is_trunca
 }
 
 #[tokio::test]
+async fn provider_usage_same_store_reopen_preserves_facts_attempts_and_diagnostic_gaps_over_http() {
+    use routecodex_v3_debug::{
+        v3_provider_usage_facts_path, v3_provider_usage_read_generation,
+        v3_webui_observability_append_row_with_retention,
+        v3_webui_observability_append_row_without_retention_hard_cap,
+        v3_webui_observability_read_provider_usage, v3_webui_observability_read_raw_rows,
+        V3ProviderUsagePersistenceStore, V3WebuiObservabilityStoreError,
+    };
+
+    samples_home();
+    let home = temp_config_home();
+    let config_path = write_init_config(&home);
+    let path = home.join("logs/server-v3-4444.request-records.jsonl");
+    let mut store = V3ProviderUsagePersistenceStore::open(&path).expect("open private store");
+    let evicted = provider_usage_success_row(
+        "4444:t14-evicted",
+        4444,
+        100,
+        "p-success",
+        json!({"input_tokens": 10, "output_tokens": 1, "total_tokens": 11}),
+    );
+    store
+        .persist_row_before_detail(&evicted, None, false)
+        .expect("accept durable fact before detail");
+    v3_webui_observability_append_row_with_retention(&path, &evicted, 64 * 1024)
+        .expect("append original detail");
+    store
+        .mark_detail_started(4444, 100)
+        .expect("detail coverage");
+
+    let mut failed =
+        provider_usage_failed_attempt_row("4444:t14-failed-attempt", 4444, 200, "p-failed");
+    failed["meta"]["provider_status"] = json!(503);
+    failed["meta"]["error_category"] = json!("provider_http_503");
+    failed["meta"]["attempt_index"] = json!(1);
+    store
+        .persist_row_before_detail(&failed, Some(1), true)
+        .expect("business failure is an accepted durable attempt fact");
+    let retention_limit = serde_json::to_vec(&json!({"schema_version": 1, "row": failed}))
+        .expect("encoded retained row")
+        .len() as u64
+        + 1;
+    v3_webui_observability_append_row_with_retention(&path, &failed, retention_limit)
+        .expect("real retention compaction");
+    assert_eq!(
+        v3_webui_observability_read_raw_rows(&path).expect("retained detail"),
+        vec![failed.clone()],
+        "retention really removed the earlier detail, not its accepted fact"
+    );
+    store
+        .mark_coverage_gap_only(4444, "detail_rotated")
+        .expect("persist observed retention gap");
+
+    let retained = provider_usage_success_row(
+        "4444:t14-retained",
+        4444,
+        300,
+        "p-success",
+        json!({"input_tokens": 20, "output_tokens": 2, "total_tokens": 22}),
+    );
+    store
+        .persist_row_before_detail(&retained, None, false)
+        .expect("accept retained success fact");
+    v3_webui_observability_append_row_with_retention(&path, &retained, 64 * 1024)
+        .expect("append retained success detail");
+
+    let diagnostic = provider_usage_success_row(
+        "4444:t14-fact-write-failed",
+        4444,
+        400,
+        "p-diagnostic",
+        json!({"input_tokens": 999, "output_tokens": 99, "total_tokens": 1098}),
+    );
+    let facts_path = v3_provider_usage_facts_path(&path);
+    let saved_facts = home.join("accepted-facts.jsonl");
+    std::fs::rename(&facts_path, &saved_facts).expect("preserve accepted private journal");
+    std::fs::create_dir(&facts_path).expect("block only this private fact path");
+    let error = store
+        .persist_row_before_detail(&diagnostic, None, false)
+        .expect_err("a real filesystem failure must not accept a fact");
+    assert!(
+        matches!(error, V3WebuiObservabilityStoreError::Io(_)),
+        "{error}"
+    );
+    v3_webui_observability_append_row_without_retention_hard_cap(&path, &diagnostic, 64 * 1024)
+        .expect("existing bounded fallback retains business detail without rotation");
+    store
+        .mark_fact_write_failure(4444, 400, false)
+        .expect("persist diagnostic write failure separately from business result");
+    std::fs::remove_dir(&facts_path).expect("remove owned filesystem fault");
+    std::fs::rename(&saved_facts, &facts_path).expect("restore exact accepted journal");
+    store.close_generation().expect("close original generation");
+    drop(store);
+    assert!(!v3_provider_usage_read_generation(&path).unwrap().open);
+    let facts_before = std::fs::read(&facts_path).expect("accepted journal before reopen");
+    let detail_before = std::fs::read(&path).expect("retained detail before reopen");
+
+    for phase in ["first reopen", "second reopen"] {
+        let mut reopened = V3ProviderUsagePersistenceStore::open(&path).expect(phase);
+        assert_eq!(reopened.observability_path(), path);
+        let generation = v3_provider_usage_read_generation(&path).expect("opened generation");
+        assert!(generation.open);
+        assert_eq!(generation.abnormal_generation_count, 0);
+        let read = v3_webui_observability_read_provider_usage(&path).expect("reopened facts");
+        assert_eq!(read.facts.len(), 3, "{phase}: only accepted facts survive");
+        assert!(read
+            .facts
+            .iter()
+            .all(|fact| fact.request_key != diagnostic["request_key"]));
+
+        let state = AppState::new(config_path.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("private ephemeral Admin TCP listener");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router(state))
+                .with_graceful_shutdown(async { stopped.await.expect("Admin shutdown signal") })
+                .await
+                .expect("Admin HTTP server");
+        });
+        let query = "port=4444&calendar_period=custom&timezone=UTC&from=0&to=1000";
+        let (status, body) = get_json(&format!(
+            "{base}/api/observability/records?view=requests&{query}"
+        ))
+        .await;
+        assert_eq!(status, reqwest::StatusCode::OK, "{phase}: {body}");
+        assert_eq!(body["total"], 2, "retained successful business details");
+        let summary = &body["provider_usage"]["summary"];
+        for (field, expected) in [
+            ("request_count", 2),
+            ("success_count", 2),
+            ("error_count", 0),
+            ("failed_attempt_count", 1),
+            ("usage_record_count", 2),
+            ("effective_input_tokens", 30),
+            ("reported_total_tokens", 33),
+        ] {
+            assert_eq!(summary[field], expected, "{phase}: {field}: {body}");
+        }
+        assert!(body["provider_usage"]["by_provider"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|provider| provider["provider_id"] != "p-diagnostic"));
+        let coverage = &body["provider_usage"]["coverage"];
+        assert_eq!(coverage["source"], "durable_facts");
+        assert_eq!(coverage["statistics_started_epoch_ms"], 100);
+        assert_eq!(coverage["partial"], true);
+        assert_eq!(coverage["complete"], false);
+        let listener_coverage = &coverage["listeners"][0];
+        assert_eq!(listener_coverage["listener_id"], 4444);
+        assert_eq!(listener_coverage["detail_incomplete"], true);
+        assert_eq!(
+            listener_coverage["gaps"],
+            json!(["detail_rotated", "provider_usage_fact_write_failed"])
+        );
+
+        let (status, missing) = get_json(&format!(
+            "{base}/api/observability/records/4444:t14-evicted"
+        ))
+        .await;
+        assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{phase}: {missing}");
+        assert_eq!(missing["error"], "request_not_found");
+        for row in [&retained, &diagnostic] {
+            let (status, detail) = get_json(&format!(
+                "{base}/api/observability/records/{}",
+                row["request_key"].as_str().unwrap()
+            ))
+            .await;
+            assert_eq!(status, reqwest::StatusCode::OK, "{phase}: {detail}");
+            assert_eq!(detail["row"]["result"], "success");
+            assert_eq!(detail["row"]["usage"], row["usage"]);
+            assert_eq!(detail["row"]["meta"], row["meta"]);
+            assert_eq!(detail["attempts"], json!([]));
+        }
+        let (status, attempt) = get_json(&format!(
+            "{base}/api/observability/records/4444:t14-failed-attempt"
+        ))
+        .await;
+        assert_eq!(status, reqwest::StatusCode::OK, "{phase}: {attempt}");
+        assert_eq!(attempt["row"]["result"], "failed-attempt");
+        assert_eq!(attempt["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(attempt["row"]["meta"]["provider_status"], 503);
+        assert_eq!(
+            attempt["row"]["meta"]["error_category"],
+            "provider_http_503"
+        );
+        let (status, attempts) = get_json(&format!(
+            "{base}/api/observability/records?view=attempts&{query}"
+        ))
+        .await;
+        assert_eq!(status, reqwest::StatusCode::OK, "{phase}: {attempts}");
+        assert_eq!(attempts["total"], 1);
+        assert_eq!(attempts["records"][0]["request_key"], failed["request_key"]);
+
+        shutdown.send(()).expect("stop owned Admin listener");
+        server.await.expect("join owned Admin listener");
+        assert_eq!(std::fs::read(&facts_path).unwrap(), facts_before);
+        assert_eq!(std::fs::read(&path).unwrap(), detail_before);
+        reopened.close_generation().expect("close reopened store");
+        drop(reopened);
+        assert!(!v3_provider_usage_read_generation(&path).unwrap().open);
+    }
+    std::fs::remove_dir_all(&home).expect("remove private config and store");
+}
+
+#[tokio::test]
 async fn provider_usage_detail_start_follows_selected_scope_not_global_rows_or_pages() {
     let (base, _state, home) = bind_test_server().await;
     write_observability_rows_for_port(

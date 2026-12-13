@@ -117,7 +117,7 @@ pub struct NamespaceToolIdentityRegistry {
     /// allocation must reserve these names before assigning generated names.
     declared_wire_names: BTreeSet<String>,
     native_only_responses_tool_names: Option<BTreeSet<String>>,
-    responses_flat_function_aliases: BTreeSet<String>,
+    flat_function_aliases: BTreeSet<String>,
     /// Whether the current declaration grants the client executor for the
     /// standard native `tool_search` discovery tool. Declaration presence alone
     /// never grants it: the current official default is server-hosted, and an
@@ -229,6 +229,11 @@ impl NamespaceToolIdentityRegistry {
         }
         registry.capture_responses_history_call_kinds(request);
         registry.bind_wire_names(protocol);
+        if protocol == "anthropic" {
+            registry.bind_flat_function_aliases(request, 128, |name| {
+                name.contains('.').then(|| anthropic_wire_name(name))
+            });
+        }
         Ok(registry)
     }
 
@@ -365,7 +370,7 @@ impl NamespaceToolIdentityRegistry {
                     let identity = matches.next()?;
                     (matches.next().is_none()
                         && !registry
-                            .responses_flat_function_aliases
+                            .flat_function_aliases
                             .contains(&identity.actual_wire_name))
                     .then_some(identity.actual_wire_name.as_str())
                 })
@@ -385,7 +390,7 @@ impl NamespaceToolIdentityRegistry {
         };
         if let Some(choice) = body.get_mut("tool_choice") {
             if choice["type"] == "allowed_tools"
-                && (native.is_some() || !self.responses_flat_function_aliases.is_empty())
+                && (native.is_some() || !self.flat_function_aliases.is_empty())
             {
                 if let Some(tools) = choice.get_mut("tools").and_then(Value::as_array_mut) {
                     tools.iter_mut().for_each(rewrite);
@@ -751,7 +756,32 @@ impl NamespaceToolIdentityRegistry {
     fn bind_flat_function_names_with_limit(&mut self, request: &Value, max_len: usize) {
         let allowed =
             |character: char| character.is_ascii_alphanumeric() || matches!(character, '_' | '-');
+        self.bind_flat_function_aliases(request, max_len, |name| {
+            (!name.chars().all(allowed)).then(|| {
+                name.chars()
+                    .map(|character| if allowed(character) { character } else { '_' })
+                    .collect()
+            })
+        });
+    }
+
+    fn bind_flat_function_aliases(
+        &mut self,
+        request: &Value,
+        limit: usize,
+        projected_name: impl Fn(&str) -> Option<String>,
+    ) {
         let mut used = self.declared_wire_names.clone();
+        // The target codec can emit named declarations outside the registry,
+        // including flat Anthropic tools with an omitted type.
+        used.extend(
+            request["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(provider_function_tool_name)
+                .map(str::to_owned),
+        );
         // Reserve existing flat references even when the current declaration
         // set no longer contains that tool.
         let history = request["input"]
@@ -790,33 +820,28 @@ impl NamespaceToolIdentityRegistry {
                 })
                 .map(str::to_owned),
         );
-        for identity in self.by_identity.values_mut().filter(|identity| {
-            !identity.is_namespaced()
-                && identity.kind == ToolKind::Function
-                && !identity.actual_wire_name.chars().all(allowed)
-        }) {
-            let sanitized: String = identity
-                .actual_wire_name
-                .chars()
-                .map(|character| if allowed(character) { character } else { '_' })
-                .collect();
-            let base: String = sanitized.chars().take(max_len).collect();
+        for identity in self
+            .by_identity
+            .values_mut()
+            .filter(|identity| !identity.is_namespaced() && identity.kind == ToolKind::Function)
+        {
+            let Some(base) = projected_name(&identity.actual_wire_name) else {
+                continue;
+            };
+            let base = truncate_wire_name(&base, limit);
             let name = if used.insert(base.clone()) {
                 base
             } else {
                 (1..)
                     .map(|index| {
                         let suffix = format!("_{index}");
-                        let prefix: String = base
-                            .chars()
-                            .take(max_len.saturating_sub(suffix.len()))
-                            .collect();
+                        let prefix = truncate_wire_name(&base, limit.saturating_sub(suffix.len()));
                         format!("{prefix}{suffix}")
                     })
                     .find(|name| used.insert(name.clone()))
                     .expect("an unused name follows the finite declaration set")
             };
-            self.responses_flat_function_aliases.insert(name.clone());
+            self.flat_function_aliases.insert(name.clone());
             identity.actual_wire_name = name;
         }
         self.reindex();
@@ -825,7 +850,7 @@ impl NamespaceToolIdentityRegistry {
     /// Rewrite only aliased flat function names in-place without reshaping
     /// non-aliased tool declarations.
     pub fn project_flat_function_aliases(&self, body: &mut Value) {
-        if self.responses_flat_function_aliases.is_empty() {
+        if self.flat_function_aliases.is_empty() {
             return;
         }
         let forward: HashMap<&str, &str> = self
@@ -834,7 +859,7 @@ impl NamespaceToolIdentityRegistry {
                 !identity.is_namespaced()
                     && identity.kind == ToolKind::Function
                     && self
-                        .responses_flat_function_aliases
+                        .flat_function_aliases
                         .contains(&identity.actual_wire_name)
             })
             .map(|identity| {
@@ -915,6 +940,15 @@ impl NamespaceToolIdentityRegistry {
         name: &str,
         kind: ToolKind,
     ) -> Option<&str> {
+        if namespace.is_none() && !self.flat_function_aliases.is_empty() {
+            let key = (Vec::new(), name.to_owned(), kind);
+            if let Some(flat) = self.by_identity.get(&key).filter(|identity| {
+                self.flat_function_aliases
+                    .contains(&identity.actual_wire_name)
+            }) {
+                return Some(flat.actual_wire_name.as_str());
+            }
+        }
         let mut found = self.identities().filter(|identity| {
             identity.kind == kind
                 && match namespace {
@@ -1085,7 +1119,7 @@ impl NamespaceToolIdentityRegistry {
 
     pub fn flat_function_restore_aliases(&self) -> NamespaceToolAliases {
         self.emitted_alias_identities()
-            .filter(|(wire, _)| self.responses_flat_function_aliases.contains(*wire))
+            .filter(|(wire, _)| self.flat_function_aliases.contains(*wire))
             .map(|(wire, identity)| {
                 (
                     wire.clone(),
@@ -1108,7 +1142,7 @@ impl NamespaceToolIdentityRegistry {
                         namespace: identity.client_namespace(),
                         name: identity.leaf_name.clone(),
                         kind: (self.native_only_responses_tool_names.is_some()
-                            || self.responses_flat_function_aliases.contains(wire))
+                            || self.flat_function_aliases.contains(wire))
                         .then_some(identity.kind),
                     },
                 )
