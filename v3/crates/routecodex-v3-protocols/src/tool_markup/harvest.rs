@@ -360,10 +360,95 @@ fn flush_message(original: &Value, content: &mut Vec<Value>, items: &mut Vec<Val
     items.push(item);
 }
 
+pub(super) fn context_declarations(context: &V3DirectDsmlContext) -> &ToolMarkupDeclarations {
+    &context.declarations
+}
+
+fn normalize_chat_choices(
+    payload: &mut Value,
+    context: &V3DirectDsmlContext,
+) -> Result<(), V3DirectResponseHookFailure> {
+    if context.declarations.is_empty() {
+        return Ok(());
+    }
+    let Some(choices) = payload.get_mut("choices").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for choice in choices.iter_mut() {
+        let Some(message) = choice.get_mut("message").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(content) = message
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let scan = scan_tool_markup(&content, &context.declarations);
+        if scan.incomplete_tool_invocation {
+            return Err(V3DirectResponseHookFailure::UnharvestableToolMarkup);
+        }
+        let has_calls = scan
+            .segments
+            .iter()
+            .any(|seg| matches!(seg, ToolMarkupSegment::Calls(calls) if !calls.is_empty()));
+        if !has_calls && !scan.removed_label && !scan.opener_label {
+            continue;
+        }
+        let mut kept_text = String::new();
+        let mut harvested_calls = Vec::new();
+        for seg in scan.segments {
+            match seg {
+                ToolMarkupSegment::Text(t) => kept_text.push_str(t),
+                ToolMarkupSegment::Calls(calls) => {
+                    for call in calls {
+                        if context.declarations.get(call.wire_name).is_none() {
+                            continue;
+                        }
+                        let call_id = call
+                            .call_id
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| fresh_id("call"));
+                        harvested_calls.push(json!({
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": call.wire_name,
+                                "arguments": call.arguments,
+                            }
+                        }));
+                    }
+                }
+            }
+        }
+        if kept_text.is_empty() && !harvested_calls.is_empty() {
+            message.insert("content".to_string(), Value::Null);
+        } else {
+            message.insert("content".to_string(), Value::String(kept_text));
+        }
+        if !harvested_calls.is_empty() {
+            let existing = message
+                .entry("tool_calls".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(arr) = existing.as_array_mut() {
+                arr.extend(harvested_calls);
+            }
+            if choice.get("finish_reason").and_then(Value::as_str) == Some("stop") {
+                choice["finish_reason"] = Value::String("tool_calls".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn normalize_v3_direct_dsml_response(
     payload: &mut Value,
     context: &V3DirectDsmlContext,
 ) -> Result<(), V3DirectResponseHookFailure> {
+    if payload.get("choices").and_then(Value::as_array).is_some() {
+        return normalize_chat_choices(payload, context);
+    }
     normalize(payload, context).map(|_| ())
 }
 

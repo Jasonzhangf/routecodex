@@ -247,6 +247,12 @@ pub fn rewrite_v3_direct_dsml_attempt(
             )
         })
     }) else {
+        if events
+            .iter()
+            .any(|(_, v)| v.as_ref().is_some_and(|v| v.get("choices").is_some()))
+        {
+            return rewrite_chat_direct_sse_attempt(frames, &events, context);
+        }
         return Ok(None);
     };
     let Some(terminal_response) = events[terminal].1.as_ref().map(|event| &event["response"])
@@ -664,6 +670,234 @@ fn render_original_event(
         }
     }
     encode_fields(fields)
+}
+
+fn rewrite_chat_direct_sse_attempt<T>(
+    frames: &[impl AsRef<[u8]>],
+    events: &[(T, Option<Value>)],
+    context: &V3DirectDsmlContext,
+) -> V3DirectDsmlRewriteResult {
+    use routecodex_v3_sse::SseField;
+    let declarations = super::harvest::context_declarations(context);
+    if declarations.is_empty() {
+        return Ok(None);
+    }
+    let mut full_content = String::new();
+    let mut base_id = String::from("chatcmpl_direct");
+    let mut base_model: Option<Value> = None;
+    let mut base_created: Option<Value> = None;
+    let mut max_native_tc_index: Option<u64> = None;
+    let mut first_content_pos: Option<usize> = None;
+    let mut finish_pos: Option<usize> = None;
+
+    for (idx, (_, value)) in events.iter().enumerate() {
+        let Some(v) = value.as_ref() else {
+            continue;
+        };
+        if let Some(id) = v.get("id").and_then(Value::as_str) {
+            base_id = id.to_string();
+        }
+        if base_model.is_none() {
+            base_model = v.get("model").cloned();
+        }
+        if base_created.is_none() {
+            base_created = v.get("created").cloned();
+        }
+        let Some(choice) = v.pointer("/choices/0") else {
+            continue;
+        };
+        if let Some(delta_content) = choice.pointer("/delta/content").and_then(Value::as_str) {
+            if first_content_pos.is_none() {
+                first_content_pos = Some(idx);
+            }
+            full_content.push_str(delta_content);
+        }
+        if let Some(tcs) = choice
+            .pointer("/delta/tool_calls")
+            .and_then(Value::as_array)
+        {
+            for tc in tcs {
+                let tc_idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0);
+                max_native_tc_index = Some(max_native_tc_index.map_or(tc_idx, |m| m.max(tc_idx)));
+            }
+        }
+        if choice.get("finish_reason").is_some_and(|fr| !fr.is_null()) {
+            finish_pos = Some(idx);
+        }
+    }
+
+    if full_content.is_empty() {
+        return Ok(None);
+    }
+    let scan = crate::tool_markup::scan_tool_markup(&full_content, declarations);
+    if scan.incomplete_tool_invocation {
+        return Err(V3DirectResponseHookFailure::UnharvestableToolMarkup);
+    }
+    let has_calls = scan.segments.iter().any(|seg| {
+        matches!(
+            seg,
+            crate::tool_markup::ToolMarkupSegment::Calls(calls) if !calls.is_empty()
+        )
+    });
+    if !has_calls && !scan.removed_label && !scan.opener_label {
+        return Ok(None);
+    }
+
+    let mut kept_text = String::new();
+    let mut harvested_calls = Vec::new();
+    for seg in scan.segments {
+        match seg {
+            crate::tool_markup::ToolMarkupSegment::Text(t) => kept_text.push_str(t),
+            crate::tool_markup::ToolMarkupSegment::Calls(calls) => {
+                for call in calls {
+                    if declarations.get(call.wire_name).is_none() {
+                        continue;
+                    }
+                    let call_id = call
+                        .call_id
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| fresh_id("call"));
+                    harvested_calls.push((call_id, call.wire_name.to_string(), call.arguments));
+                }
+            }
+        }
+    }
+
+    let make_chunk = |delta: Value, finish_reason: Value| -> Option<Vec<u8>> {
+        let mut obj = json!({
+            "id": base_id,
+            "object": "chat.completion.chunk",
+            "choices": [{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }]
+        });
+        if let Some(m) = &base_model {
+            obj["model"] = m.clone();
+        }
+        if let Some(c) = &base_created {
+            obj["created"] = c.clone();
+        }
+        encode_fields(vec![SseField::Named {
+            name: "data".into(),
+            value: obj.to_string(),
+        }])
+    };
+
+    let mut output = Vec::new();
+    let mut injected = false;
+    let mut rewritten_finish_pos: Option<usize> = None;
+    let inject_harvested = |out: &mut Vec<Vec<u8>>| {
+        if !kept_text.is_empty() {
+            if let Some(bytes) = make_chunk(json!({"content": kept_text}), Value::Null) {
+                out.push(bytes);
+            }
+        }
+        let start_idx = max_native_tc_index.map_or(0, |m| m + 1);
+        for (offset, (cid, name, args)) in harvested_calls.iter().enumerate() {
+            if let Some(bytes) = make_chunk(
+                json!({
+                    "tool_calls": [{
+                        "index": start_idx + offset as u64,
+                        "id": cid,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": args,
+                        }
+                    }]
+                }),
+                Value::Null,
+            ) {
+                out.push(bytes);
+            }
+        }
+    };
+
+    for (idx, (_, value)) in events.iter().enumerate() {
+        let Some(v) = value.as_ref() else {
+            if let Some(raw) = frames.get(idx) {
+                output.push(raw.as_ref().to_vec());
+            }
+            continue;
+        };
+        let mut chunk = v.clone();
+        let has_content = chunk
+            .pointer("/choices/0/delta/content")
+            .and_then(Value::as_str)
+            .is_some();
+        if has_content {
+            if let Some(delta_obj) = chunk
+                .pointer_mut("/choices/0/delta")
+                .and_then(Value::as_object_mut)
+            {
+                delta_obj.remove("content");
+                let has_other_delta = !delta_obj.is_empty();
+                let has_finish = chunk
+                    .pointer("/choices/0/finish_reason")
+                    .is_some_and(|f| !f.is_null());
+                if has_other_delta || has_finish {
+                    if has_finish
+                        && !harvested_calls.is_empty()
+                        && chunk
+                            .pointer("/choices/0/finish_reason")
+                            .and_then(Value::as_str)
+                            == Some("stop")
+                    {
+                        chunk["choices"][0]["finish_reason"] = Value::String("tool_calls".into());
+                    }
+                    if !injected && Some(idx) == first_content_pos {
+                        if !has_finish {
+                            if let Some(bytes) = encode_fields(vec![SseField::Named {
+                                name: "data".into(),
+                                value: chunk.to_string(),
+                            }]) {
+                                output.push(bytes);
+                            }
+                            inject_harvested(&mut output);
+                            injected = true;
+                            continue;
+                        }
+                    }
+                } else {
+                    if !injected && Some(idx) == first_content_pos {
+                        inject_harvested(&mut output);
+                        injected = true;
+                    }
+                    continue;
+                }
+            }
+        }
+        if !injected && Some(idx) == finish_pos {
+            inject_harvested(&mut output);
+            injected = true;
+        }
+        if !harvested_calls.is_empty()
+            && chunk
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+                == Some("stop")
+        {
+            chunk["choices"][0]["finish_reason"] = Value::String("tool_calls".into());
+        }
+        if let Some(bytes) = encode_fields(vec![SseField::Named {
+            name: "data".into(),
+            value: chunk.to_string(),
+        }]) {
+            if Some(idx) == finish_pos {
+                rewritten_finish_pos = Some(output.len());
+            }
+            output.push(bytes);
+        }
+    }
+    if !injected {
+        inject_harvested(&mut output);
+    }
+    let clamped_terminal = rewritten_finish_pos
+        .unwrap_or_else(|| output.len().saturating_sub(1))
+        .min(output.len().saturating_sub(1));
+    Ok(Some((output, clamped_terminal)))
 }
 
 fn encode_fields(fields: Vec<routecodex_v3_sse::SseField>) -> Option<Vec<u8>> {

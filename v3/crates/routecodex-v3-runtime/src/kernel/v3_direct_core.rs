@@ -1835,7 +1835,7 @@ where
                         attempt_budget.clone(),
                         Some(manifest),
                         Some(C::request_id(&standardized)),
-                        None,
+                        Some((&hook_registry, &direct_dsml_context)),
                         !fold_upstream_sse_to_json,
                     )
                     .await
@@ -1890,7 +1890,9 @@ where
                             )
                         })
                 } else {
-                    Ok(())
+                    hook_registry
+                        .project_complete_direct_json(&mut body, &direct_dsml_context)
+                        .map_err(crate::hooks::direct_complete_response_error_source)
                 };
                 let frame = normalization.and_then(|()| {
                     prepare_direct_json_response_frame(
