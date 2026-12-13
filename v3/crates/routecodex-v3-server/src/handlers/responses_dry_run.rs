@@ -251,7 +251,7 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
             let client_headers = match collect_anthropic_relay_client_headers(request_headers) {
                 Ok(headers) => headers,
                 Err(message) => {
-                    return error_output_response_for_server_with_project_path(
+                    return error_output_response_for_server(
                         &state.server,
                         &path,
                         &request_id,

@@ -16,7 +16,7 @@ const files = {
   gateFsm: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
   requestFsm: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
   policy: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
-  policyHealth: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy_health.rs',
+  policyHealth: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs',
   policyTests: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
   error: 'v3/crates/routecodex-v3-error/src/lib.rs',
   direct: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',

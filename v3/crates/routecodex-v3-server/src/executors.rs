@@ -323,6 +323,7 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
                     V3HttpBoundaryErrorKind::EndpointNotEnabled,
                     "compaction request cannot cross into Hub Relay",
                 ),
+                None,
             );
         }
         let relay_trace = handoff.node_trace.clone();
@@ -600,6 +601,7 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
                     Some(598),
                     None,
                 ),
+                None,
             )
         }
     };

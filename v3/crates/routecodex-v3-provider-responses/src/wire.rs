@@ -731,6 +731,24 @@ fn join_v3_reasoning_plain_text(obj: &Map<String, Value>) -> String {
     String::new()
 }
 
+/// thinking 模式判定：`reasoning.effort` 或顶层 `reasoning_effort` 非空且
+/// 非 "none" 才视为 thinking（`{"effort":"none"}` 显式关闭推理不是 thinking）。
+fn v3_wire_payload_is_thinking_mode(body: &Value) -> bool {
+    let effort = body
+        .get("reasoning")
+        .and_then(|reasoning| reasoning.get("effort"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "none");
+    if effort.is_some() {
+        return true;
+    }
+    body.get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty() && value != "none")
+}
+
 /// Console Go 网关把 Responses input 转 Chat 时按 `call -> 最近 output` 配对；
 /// call 与其 output 之间的 assistant 文本消息会打断配对，导致上游 400
 /// `No tool output found for tool call ...`（DeepSeek 原生 API 接受该交错，

@@ -2,6 +2,16 @@ use super::*;
 #[cfg(test)]
 use serde_json::json;
 
+fn encode_event_json(event: Option<String>, value: &serde_json::Value) -> Vec<u8> {
+    crate::sse_object_pipeline::SseObjectFrame::from_event_json(
+        event,
+        serde_json::to_string(value).unwrap(),
+    )
+    .unwrap()
+    .encode_sse()
+    .unwrap()
+}
+
 #[test]
 fn chat_structured_arguments_survive_json_and_sse_normalization_without_string_repair() {
     for arguments in [
@@ -246,10 +256,11 @@ fn chat_normalized_choice_projects_to_json_and_sse() {
     .into_iter()
     .next()
     .unwrap();
-    assert_eq!(project_v3_openai_chat_sse_choice_json(&choice), input);
-    let bytes =
-        project_v3_openai_chat_sse_choice_sse(Some("chat.completion.chunk".to_owned()), &choice)
-            .unwrap();
+    assert_eq!(choice.to_normalized_value(), input);
+    let bytes = encode_event_json(
+        Some("chat.completion.chunk".to_owned()),
+        &choice.to_normalized_value(),
+    );
     let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
         routecodex_v3_sse::SseTransportLimits::default(),
     );
@@ -281,9 +292,10 @@ fn chat_semantic_chunk_projection_preserves_envelope_and_choice_extensions() {
     });
     let semantic = classify_v3_openai_chat_sse_chunk(&input).unwrap();
     assert_eq!(project_v3_openai_chat_sse_chunk_json(&semantic), input);
-    let bytes =
-        project_v3_openai_chat_sse_chunk_sse(Some("chat.completion.chunk".to_owned()), &semantic)
-            .unwrap();
+    let bytes = encode_event_json(
+        Some("chat.completion.chunk".to_owned()),
+        &semantic.to_normalized_value(),
+    );
     let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
         routecodex_v3_sse::SseTransportLimits::default(),
     );

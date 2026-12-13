@@ -1727,9 +1727,7 @@ pub(crate) fn is_registered_codex_tool_schema(
 }
 
 #[cfg(test)]
-#[path = "responses_openai_codec_tests.rs"]
 mod responses_openai_codec_tests;
 
 #[cfg(test)]
-#[path = "responses_openai_codec_extra_tests.rs"]
 mod responses_openai_codec_extra_tests;

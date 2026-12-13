@@ -1,3 +1,5 @@
+use super::*;
+
 impl V3ProviderHealthStore {
     pub fn record_provider_failure_in_session(
         &self,
