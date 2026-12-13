@@ -4,6 +4,9 @@ use super::{
     response_terminal_has_client_output, V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::hub_v1::sse_table_engine::lookup_str_table;
+use crate::hub_v1::sse_terminal_fsm::{
+    classify_responses_sse_terminal_event, V3UpstreamSseTerminalKind as Terminal,
+};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -21,26 +24,6 @@ enum ResponsesProviderEventRule {
 const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
     ("error", ResponsesProviderEventRule::ErrorEvent),
     ("response.error", ResponsesProviderEventRule::ErrorEvent),
-    (
-        "response.failed",
-        ResponsesProviderEventRule::TerminalFailed,
-    ),
-    (
-        "response.cancelled",
-        ResponsesProviderEventRule::TerminalFailed,
-    ),
-    (
-        "response.canceled",
-        ResponsesProviderEventRule::TerminalFailed,
-    ),
-    (
-        "response.completed",
-        ResponsesProviderEventRule::TerminalCompleted,
-    ),
-    (
-        "response.incomplete",
-        ResponsesProviderEventRule::TerminalCompleted,
-    ),
     (
         "response.created",
         ResponsesProviderEventRule::ContinueBuffering,
@@ -272,7 +255,16 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         return Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering);
     }
 
-    if let Some(rule) = lookup_str_table(RESPONSES_PROVIDER_EVENT_TABLE, event_type) {
+    let rule = match classify_responses_sse_terminal_event(event_type) {
+        Some(Terminal::Failed | Terminal::Cancelled) => {
+            Some(ResponsesProviderEventRule::TerminalFailed)
+        }
+        Some(Terminal::Completed | Terminal::Incomplete) => {
+            Some(ResponsesProviderEventRule::TerminalCompleted)
+        }
+        _ => lookup_str_table(RESPONSES_PROVIDER_EVENT_TABLE, event_type),
+    };
+    if let Some(rule) = rule {
         return match rule {
             ResponsesProviderEventRule::ErrorEvent => {
                 let error = event
@@ -397,6 +389,24 @@ pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_spellings_preserve_the_provider_error() {
+        for name in ["response.canceled", "response.cancelled"] {
+            let outcome = classify_v3_provider_responses_json_event(&serde_json::json!({
+                "type": name,
+                "response": {"error":{"code":"cancelled","message":"stopped by provider"}}
+            }))
+            .unwrap();
+            assert_eq!(
+                outcome,
+                V3ProviderResponsesJsonFrameOutcome::Failure {
+                    code: "cancelled".into(),
+                    message: "stopped by provider".into(),
+                }
+            );
+        }
+    }
 
     #[test]
     fn transport_keepalive_is_not_rejected_as_unknown_event() {

@@ -107,7 +107,7 @@ pub fn classify_responses_sse_terminal_event(
         "response.completed" => Some(V3UpstreamSseTerminalKind::Completed),
         "response.incomplete" => Some(V3UpstreamSseTerminalKind::Incomplete),
         "response.failed" => Some(V3UpstreamSseTerminalKind::Failed),
-        "response.cancelled" => Some(V3UpstreamSseTerminalKind::Cancelled),
+        "response.cancelled" | "response.canceled" => Some(V3UpstreamSseTerminalKind::Cancelled),
         _ => None,
     }
 }
