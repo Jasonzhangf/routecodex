@@ -44,7 +44,7 @@ flowchart TD
   module_routecodex_v3_admin -->|2 edges / 1 paths| module_v3_server
   module_routecodex_v3_hooks -->|5 edges / 1 paths| module_routecodex_v3_hooks
   module_routecodex_v3_oauth -->|3 edges / 1 paths| module_routecodex_v3_oauth
-  module_routecodex_v3_protocols -->|1 edges / 1 paths| module_routecodex_v3_protocols
+  module_routecodex_v3_protocols -->|2 edges / 2 paths| module_routecodex_v3_protocols
   module_routecodex_v3_route_classifier -->|2 edges / 1 paths| module_routecodex_v3_route_classifier
   module_routecodex_v3_sse -->|2 edges / 1 paths| module_routecodex_v3_sse
   module_v3_cli -->|1 edges / 1 paths| module_v3_lifecycle
@@ -76,7 +76,7 @@ flowchart TD
   module_v3_runtime -->|5 edges / 1 paths| module_v3_debug
   module_v3_runtime -->|8 edges / 5 paths| module_v3_error
   module_v3_runtime -->|21 edges / 7 paths| module_v3_provider_responses
-  module_v3_runtime -->|67 edges / 23 paths| module_v3_runtime
+  module_v3_runtime -->|66 edges / 22 paths| module_v3_runtime
   module_v3_runtime -->|45 edges / 14 paths| module_v3_runtime__hub_v1
   module_v3_runtime -->|3 edges / 1 paths| module_v3_target
   module_v3_runtime -->|6 edges / 2 paths| module_v3_virtual_router
@@ -105,7 +105,7 @@ flowchart TD
 | routecodex-v3-admin | v3-server | 2 | `v3.active_key_selection_control` |
 | routecodex-v3-hooks | routecodex-v3-hooks | 5 | `v3.rcc_internal_hooks_sidecar` |
 | routecodex-v3-oauth | routecodex-v3-oauth | 3 | `v3.provider_oauth_credentials.mainline` |
-| routecodex-v3-protocols | routecodex-v3-protocols | 1 | `v3.responses_chat_sse_typed_tree` |
+| routecodex-v3-protocols | routecodex-v3-protocols | 2 | `v3.provider_tool_markup.direct_parser_binding`<br/>`v3.responses_chat_sse_typed_tree` |
 | routecodex-v3-route-classifier | routecodex-v3-route-classifier | 2 | `v3.route_policy.condition_evaluation` |
 | routecodex-v3-sse | routecodex-v3-sse | 2 | `v3.sse.transport_boundary` |
 | v3-cli | v3-lifecycle | 1 | `v3.server.managed_lifecycle` |
@@ -137,7 +137,7 @@ flowchart TD
 | v3-runtime | v3-debug | 5 | `v3.debug_error_foundation.mainline` |
 | v3-runtime | v3-error | 8 | `v3.debug_error_foundation.mainline`<br/>`v3.execution_control_payload_architecture`<br/>`v3.hub_relay.response_failure_entry`<br/>`v3.provider_key_health_model_granularity`<br/>`v3.route_policy.condition_evaluation` |
 | v3-runtime | v3-provider-responses | 21 | `v3.debug_error_foundation.mainline`<br/>`v3.provider_global_cooldown_persistence`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_key_health_model_granularity`<br/>`v3.responses_direct.required_mainline`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.selected_provider_model_binding` |
-| v3-runtime | v3-runtime | 67 | `v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.direct.request_key_hooks`<br/>`v3.direct_sse_accept_skeleton`<br/>`v3.execution_control_payload_architecture`<br/>`v3.memory_raw_capture`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.error`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.provider_tool_markup.direct_parser_binding`<br/>`v3.responses_direct.required_mainline`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding`<br/>`v3.sse_error_and_direct_consumer_pre_wiring`<br/>`v3.target.session_global_selection`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
+| v3-runtime | v3-runtime | 66 | `v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.direct.request_key_hooks`<br/>`v3.direct_sse_accept_skeleton`<br/>`v3.execution_control_payload_architecture`<br/>`v3.memory_raw_capture`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.error`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.responses_direct.required_mainline`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding`<br/>`v3.sse_error_and_direct_consumer_pre_wiring`<br/>`v3.target.session_global_selection`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
 | v3-runtime | v3-runtime::hub_v1 | 45 | `v3.console_human_readable_layering.mainline`<br/>`v3.error.raw_wire_evidence`<br/>`v3.hub_pipeline.v1.hook_registry_compile`<br/>`v3.hub_pipeline.v1.relay_payload_copy_runtime_probes`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.protocol.anthropic.characterization`<br/>`v3.protocol.gemini.characterization`<br/>`v3.protocol.openai_chat.characterization`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
 | v3-runtime | v3-target | 3 | `v3.responses_direct.required_mainline` |
 | v3-runtime | v3-virtual-router | 6 | `v3.responses_direct.required_mainline`<br/>`v3.route_policy.condition_evaluation` |
@@ -1279,16 +1279,16 @@ Owner feature: `v3.responses_direct_mvp_architecture`
 
 ```mermaid
 flowchart TD
-  subgraph c_29_v3_provider_tool_markup_direct_parser_binding_m_v3_runtime["v3-runtime"]
-    c_29_v3_provider_tool_markup_direct_parser_binding_0["v3-runtime<br/>normalize_with_protected<br/><small>routecodex-v3-runtime/src/tool_markup/harvest.rs</small>"]
-    c_29_v3_provider_tool_markup_direct_parser_binding_1["v3-runtime<br/>scan_tool_markup<br/><small>routecodex-v3-runtime/src/tool_markup/parser.rs</small>"]
+  subgraph c_29_v3_provider_tool_markup_direct_parser_binding_m_routecodex_v3_protocols["routecodex-v3-protocols"]
+    c_29_v3_provider_tool_markup_direct_parser_binding_0["routecodex-v3-protocols<br/>normalize_with_protected<br/><small>routecodex-v3-protocols/src/tool_markup/harvest.rs</small>"]
+    c_29_v3_provider_tool_markup_direct_parser_binding_1["routecodex-v3-protocols<br/>scan_tool_markup<br/><small>routecodex-v3-protocols/src/tool_markup/parser.rs</small>"]
   end
   c_29_v3_provider_tool_markup_direct_parser_binding_0 -->|v3-tool-markup-direct-parser<br/>V3ProviderResp14Raw → V3DirectResp14ProviderProjectionPrepared| c_29_v3_provider_tool_markup_direct_parser_binding_1
 ```
 
 | Step | Node edge | Status | Caller | Callee | Owner |
 | --- | --- | --- | --- | --- | --- |
-| `v3-tool-markup-direct-parser` | `V3ProviderResp14Raw` → `V3DirectResp14ProviderProjectionPrepared` | anchored | normalize_with_protected<br/><small>routecodex-v3-runtime/src/tool_markup/harvest.rs</small> | scan_tool_markup<br/><small>routecodex-v3-runtime/src/tool_markup/parser.rs</small> | `v3.responses_direct_mvp_architecture` |
+| `v3-tool-markup-direct-parser` | `V3ProviderResp14Raw` → `V3DirectResp14ProviderProjectionPrepared` | anchored | normalize_with_protected<br/><small>routecodex-v3-protocols/src/tool_markup/harvest.rs</small> | scan_tool_markup<br/><small>routecodex-v3-protocols/src/tool_markup/parser.rs</small> | `v3.responses_direct_mvp_architecture` |
 
 ## v3.provider_tool_markup.relay_parser_bindings
 

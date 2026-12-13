@@ -1264,6 +1264,8 @@ features:
   required_gates:
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling a83b3ce_direct_local_response_decode_failure_tries_next_eligible_candidate_at_public_entry -- --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_dsml_ -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib direct_dsml_qwen
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test mainline3_tool_harvesting_blackbox
   # f665809: exact prefixed invoke grammar is harvested by the shared parser
   # through registered Direct hooks; executable truncation uses processing Error.
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_dsml_issue03c2a07_plain_invoke_json_and_sse_round_trip -- --nocapture --test-threads=1

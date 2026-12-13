@@ -601,10 +601,20 @@ fn starts_with_qwen_other_boundary(text: &str) -> bool {
 }
 
 fn find_qwen_call_end(text: &str, start: usize) -> Option<usize> {
+    // A complete JSON value owns all markers inside it. Keep the original
+    // slice, including whitespace. Invalid model arguments still use the
+    // envelope scanner below and do not need to deserialize.
+    let args = &text[start..];
+    let mut values = serde_json::Deserializer::from_str(args).into_iter::<IgnoredAny>();
+    let data_len = match values.next() {
+        Some(Ok(_)) => values.byte_offset(),
+        _ => 0,
+    };
     let mut in_string = false;
     let mut escape = false;
     let mut first_in_string_call_end: Option<usize> = None;
-    for (offset, ch) in text[start..].char_indices() {
+    for (index, ch) in args[data_len..].char_indices() {
+        let offset = data_len + index;
         let abs = start + offset;
         if !in_string {
             if text[abs..].starts_with(QWEN_CALL_END) {

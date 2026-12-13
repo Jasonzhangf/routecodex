@@ -22,6 +22,7 @@ static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 
 #[derive(Default)]
 struct LmStudioMockState {
+    expected_echo: Mutex<Option<(String, String, String)>>,
     next_chat_response: Mutex<Option<Value>>,
     next_chat_sse: Mutex<Option<String>>,
     next_responses_response: Mutex<Option<Value>>,
@@ -31,6 +32,33 @@ struct LmStudioMockState {
     recorded_requests: Mutex<Vec<Value>>,
     recorded_b_requests: Mutex<Vec<Value>>,
     returned_chat_responses: Mutex<Vec<Value>>,
+}
+
+impl LmStudioMockState {
+    async fn accept_request(&self, wire: Value, direct: bool) {
+        if let Some((id, arguments, echoed)) = self.expected_echo.lock().await.take() {
+            if direct {
+                let items = wire["input"].as_array().unwrap();
+                let pair: Vec<_> = items.iter().filter(|i| i["call_id"] == id).collect();
+                assert_eq!(pair.len(), 2);
+                assert_eq!(pair[0]["type"], "function_call");
+                assert_eq!(pair[0]["name"], "exec_command");
+                assert_eq!(pair[0]["arguments"], arguments);
+                assert_eq!(pair[1]["type"], "function_call_output");
+                assert_eq!(pair[1]["output"], echoed);
+            } else {
+                let messages = wire["messages"].as_array().unwrap();
+                let pair = &messages[messages.len() - 2..];
+                let original = &pair[0]["tool_calls"][0];
+                assert_eq!(original["id"], id);
+                assert_eq!(original["function"]["name"], "exec_command");
+                assert_eq!(original["function"]["arguments"], arguments);
+                assert_eq!(pair[1]["tool_call_id"], id);
+                assert_eq!(pair[1]["content"], echoed);
+            }
+        }
+        self.recorded_requests.lock().await.push(wire);
+    }
 }
 
 async fn spawn_lmstudio_upstream() -> (
@@ -52,7 +80,7 @@ async fn spawn_lmstudio_upstream() -> (
                 move |Json(body): Json<Value>| {
                     let s = s.clone();
                     async move {
-                        s.recorded_requests.lock().await.push(body);
+                        s.accept_request(body, false).await;
                         if let Some(sse) = s.next_chat_sse.lock().await.take() {
                             return Response::builder()
                                 .status(StatusCode::OK)
@@ -133,7 +161,7 @@ async fn spawn_lmstudio_upstream() -> (
                 move |Json(body): Json<Value>| {
                     let s = s.clone();
                     async move {
-                        s.recorded_requests.lock().await.push(body);
+                        s.accept_request(body, true).await;
                         if let Some(sse) = s.next_responses_sse.lock().await.take() {
                             return Response::builder()
                                 .status(StatusCode::OK)
@@ -423,7 +451,12 @@ async fn m3_s2_lmstudio_visible_text_preserved_with_harvested_tool_calls() {
         let base = format!("http://{}", server.listeners[0].addr);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        let mixed = "Checking workspace first.\n<|tool_calls_section_begin|><|tool_call_begin|>functions.exec_command:0<|tool_call_argument_begin|>{\"cmd\":\"pwd\"}<|tool_call_end|><|tool_calls_section_end|>\nWaiting for output.";
+        let arguments = if use_responses_provider {
+            r#"{"cmd":"echo <|tool_call_begin|><|tool_call_end|>"}"#
+        } else {
+            r#"{"cmd":"echo <|tool_call_end|><|tool_call_begin|>"}"#
+        };
+        let mixed = format!("Checking workspace first.\n<|tool_calls_section_begin|><|tool_call_begin|>functions.exec_command:0<|tool_call_argument_begin|>{arguments}<|tool_call_end|><|tool_calls_section_end|>\nWaiting for output.");
         if use_responses_provider {
             *state.next_responses_response.lock().await = Some(json!({
                 "id": "resp_mixed",
@@ -477,12 +510,35 @@ async fn m3_s2_lmstudio_visible_text_preserved_with_harvested_tool_calls() {
             all_text.contains("Checking workspace first.") && all_text.contains("Waiting for output."),
             "normal visible text must be preserved (use_responses_provider={use_responses_provider}): {body}"
         );
-        assert!(
-            output
-                .iter()
-                .any(|item| item["type"] == "function_call" && item["name"] == "exec_command"),
-            "harvested function_call must also be present: {body}"
-        );
+        let mut calls = output.iter().filter(|item| item["type"] == "function_call");
+        let call = calls.next().unwrap();
+        assert!(calls.next().is_none());
+        let id = call["call_id"].as_str().filter(|s| !s.is_empty()).unwrap();
+        assert_eq!(call["name"], "exec_command");
+        assert_eq!(call["arguments"], arguments);
+        // Execute only the fixed echo utility. Marker bytes are literal data, never shell input.
+        let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+        let literal = args["cmd"].as_str().unwrap().strip_prefix("echo ").unwrap();
+        let result = std::process::Command::new("echo")
+            .arg(literal)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let echoed = String::from_utf8(result.stdout).unwrap();
+        assert_eq!(echoed.trim_end(), literal);
+        let receipt = json!({"type":"function_call_output", "call_id":id,"output":echoed});
+        *state.expected_echo.lock().await = Some((id.into(), arguments.into(), echoed));
+        state.next_chat_response.lock().await.take();
+        state.next_responses_response.lock().await.take();
+        let turn2 = client.post(format!("{base}/v1/responses"))
+            .json(&json!({"model":"qwen-lm","input":[
+                {"type":"message","role":"user","content":"check pwd"},
+                {"type":"function_call","call_id":id,"name":call["name"],"arguments":call["arguments"]},
+                receipt
+            ],"tools":test_tools(),"stream":false}))
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+        assert!(state.expected_echo.lock().await.is_none());
+        assert_eq!(turn2["output"][0]["content"][0]["text"], "ok");
 
         server.shutdown().await;
     }
@@ -1204,8 +1260,8 @@ async fn m3_s5_sse_qwen_fragmented_across_events_and_dual_provider_zero_leak() {
         let chat_sse = [
             "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Before \",\"tool_calls\":[{\"index\":0,\"id\":\"call_native_sse\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]}}]}\n\n",
             "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<|tool_calls_section_begin|><|tool_call_begin|>functions.exec_\"}}]}\n\n",
-            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"command:0<|tool_call_argument_begin|>{\\\"cmd\\\":\\\"p\"}}]}\n\n",
-            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"wd\\\"}<|tool_call_end|><|tool_calls_section_end|> After\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"command:0<|tool_call_argument_begin|>{\\\"cmd\\\":\\\"echo <|tool_call_end|><|tool_\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"call_begin|>\\\"}<|tool_call_end|><|tool_calls_section_end|> After\"}}]}\n\n",
             "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
             "data: [DONE]\n\n",
         ]
@@ -1230,7 +1286,10 @@ async fn m3_s5_sse_qwen_fragmented_across_events_and_dual_provider_zero_leak() {
             &sse_events,
             &["Before ", " After"],
             &[
-                ("exec_command", "{\"cmd\":\"pwd\"}"),
+                (
+                    "exec_command",
+                    r#"{"cmd":"echo <|tool_call_end|><|tool_call_begin|>"}"#,
+                ),
                 ("read_file", "{\"path\":\"a.txt\"}"),
             ],
         );
