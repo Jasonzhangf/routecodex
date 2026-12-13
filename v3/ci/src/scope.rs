@@ -220,6 +220,8 @@ pub fn write_scope(
         }
     }
 
+    let (scoped_test_args, run_host) =
+        scoped_cargo_test_args(entries, diff, pull_request && diff.is_pull_range())?;
     let values = [
         ("changed", !entries.is_empty()),
         ("v3", v3 || !active.is_empty()),
@@ -231,8 +233,6 @@ pub fn write_scope(
     ) {
         writeln!(output, "{key}={value}").map_err(|e| e.to_string())?;
     }
-    let (scoped_test_args, run_host) =
-        scoped_cargo_test_args(entries, pull_request && diff.is_pull_range());
     let test_args = scoped_test_args
         .as_deref()
         .unwrap_or("--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle");
@@ -240,152 +240,66 @@ pub fn write_scope(
     writeln!(output, "v3_test_run_host={run_host}").map_err(|e| e.to_string())
 }
 
-const CRATE_DEPS: &[(&str, &[&str])] = &[
-    ("provider-compat-core", &[]),
-    ("routecodex-v3-agent-memory", &[]),
-    ("routecodex-v3-hooks", &[]),
-    ("routecodex-v3-oauth", &[]),
-    ("routecodex-v3-route-classifier", &[]),
-    ("routecodex-v3-sse", &[]),
-    ("routecodex-v3-config", &["routecodex-v3-oauth"]),
-    ("routecodex-v3-config-mgmt", &["routecodex-v3-config"]),
-    ("routecodex-v3-debug", &["routecodex-v3-config"]),
-    ("routecodex-v3-error", &["routecodex-v3-debug"]),
-    (
-        "routecodex-v3-virtual-router",
-        &["routecodex-v3-route-classifier", "routecodex-v3-config"],
-    ),
-    (
-        "routecodex-v3-provider-responses",
-        &[
-            "routecodex-v3-config",
-            "routecodex-v3-error",
-            "routecodex-v3-oauth",
-            "routecodex-v3-sse",
-        ],
-    ),
-    (
-        "routecodex-v3-target",
-        &[
-            "routecodex-v3-config",
-            "routecodex-v3-provider-responses",
-            "routecodex-v3-virtual-router",
-        ],
-    ),
-    (
-        "routecodex-v3-runtime",
-        &[
-            "routecodex-v3-route-classifier",
-            "routecodex-v3-config",
-            "routecodex-v3-debug",
-            "routecodex-v3-agent-memory",
-            "routecodex-v3-error",
-            "routecodex-v3-hooks",
-            "routecodex-v3-provider-responses",
-            "routecodex-v3-target",
-            "routecodex-v3-virtual-router",
-            "routecodex-v3-sse",
-            "routecodex-v3-oauth",
-        ],
-    ),
-    (
-        "routecodex-v3-admin",
-        &[
-            "routecodex-v3-config",
-            "routecodex-v3-config-mgmt",
-            "routecodex-v3-debug",
-            "routecodex-v3-provider-responses",
-            "routecodex-v3-runtime",
-        ],
-    ),
-    (
-        "routecodex-v3-server",
-        &[
-            "routecodex-v3-config",
-            "routecodex-v3-admin",
-            "routecodex-v3-debug",
-            "routecodex-v3-error",
-            "routecodex-v3-runtime",
-            "routecodex-v3-target",
-            "routecodex-v3-sse",
-            "routecodex-v3-provider-responses",
-        ],
-    ),
-    (
-        "routecodex-v3-lifecycle",
-        &[
-            "routecodex-v3-config",
-            "routecodex-v3-server",
-            "routecodex-v3-runtime",
-            "routecodex-v3-provider-responses",
-            "routecodex-v3-hooks",
-        ],
-    ),
-    (
-        "routecodex-v3-cli",
-        &[
-            "routecodex-v3-config",
-            "routecodex-v3-config-mgmt",
-            "routecodex-v3-lifecycle",
-            "routecodex-v3-server",
-            "provider-compat-core",
-            "routecodex-v3-debug",
-            "routecodex-v3-runtime",
-        ],
-    ),
-];
+mod cargo_impact;
 
-fn expand_reverse_deps(seed: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut affected = seed.clone();
-    loop {
-        let mut added = false;
-        for (crate_name, deps) in CRATE_DEPS {
-            if !affected.contains(*crate_name) && deps.iter().any(|dep| affected.contains(*dep)) {
-                affected.insert((*crate_name).to_string());
-                added = true;
-            }
-        }
-        if !added {
-            break;
-        }
-    }
-    affected
-}
-
-fn scoped_cargo_test_args(entries: &[Entry], pull_request: bool) -> (Option<String>, bool) {
+fn scoped_cargo_test_args(
+    entries: &[Entry],
+    diff: &Diff,
+    pull_request: bool,
+) -> Result<(Option<String>, bool)> {
     if !pull_request {
-        return (None, true);
+        return Ok((None, true));
     }
-    let mut seed_crates = BTreeSet::new();
+    let mut changed = Vec::new();
     for entry in entries {
-        let path = entry.path.to_string_lossy();
-        let Some(path) = path.strip_prefix("v3/") else {
+        let Ok(path) = entry.path.strip_prefix("v3") else {
             continue;
         };
-        if path.starts_with("ci/") {
+        if path.starts_with("ci") {
             continue;
         }
-        match path
-            .strip_prefix("crates/")
-            .and_then(|path| path.split_once('/'))
-            .map(|(name, _)| name)
-        {
-            Some(name) if CRATE_DEPS.iter().any(|(known, _)| *known == name) => {
-                seed_crates.insert(name.to_string());
+        if !path.starts_with("crates") || path.parent() == Some(std::path::Path::new("crates")) {
+            eprintln!(
+                "[scope] Cargo workspace: shared input {}",
+                entry.path.display()
+            );
+            return Ok((None, true));
+        }
+        if path.ends_with("Cargo.toml") {
+            let Diff::Range { base, .. } = diff else {
+                return Err("Cargo scope requires a pull request base".into());
+            };
+            if entry.deleted
+                || crate::diff::output(
+                    std::process::Command::new("git")
+                        .args(["ls-tree", "--name-only", "-z", base, "--"])
+                        .arg(&entry.path),
+                )?
+                .is_empty()
+            {
+                eprintln!(
+                    "[scope] Cargo workspace: member added or removed {}",
+                    entry.path.display()
+                );
+                return Ok((None, true));
             }
-            _ => return (None, true),
+        }
+        changed.push(path);
+    }
+    if changed.is_empty() {
+        return Ok((None, false));
+    }
+    let metadata = cargo_impact::metadata()?;
+    let affected = cargo_impact::affected(&metadata, &changed)?;
+    let mut args = Vec::new();
+    let mut run_host = false;
+    for (name, reason) in affected {
+        eprintln!("[scope] Cargo {name}: {reason}");
+        if matches!(name, "routecodex-v3-cli" | "routecodex-v3-lifecycle") {
+            run_host = true;
+        } else {
+            args.push(format!("-p {name}"));
         }
     }
-    if seed_crates.is_empty() {
-        return (None, false);
-    }
-    let affected = expand_reverse_deps(&seed_crates);
-    let run_host =
-        affected.contains("routecodex-v3-cli") || affected.contains("routecodex-v3-lifecycle");
-    let lib_crates: Vec<String> = affected
-        .iter()
-        .filter(|name| *name != "routecodex-v3-cli" && *name != "routecodex-v3-lifecycle")
-        .map(|name| format!("-p {name}"))
-        .collect();
-    (Some(lib_crates.join(" ")), run_host)
+    Ok((Some(args.join(" ")), run_host))
 }
