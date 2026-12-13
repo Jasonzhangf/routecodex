@@ -48,8 +48,15 @@
     "transport": "complete",
     "status": 200,
     "body_must": {"choices.0.message.content": "ok", "choices.0.finish_reason": "stop"},
-    "body_must_not": ["provider_error", "internal_error", "routecodex_internal", "metadata_center", "EOF"],
-    "semantic_terminal_required": true
+    "body_exact": {
+      "id": "chatcmpl_recovered",
+      "object": "chat.completion",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+      "usage": {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
+    },
+    "body_must_not": ["chatcmpl_cut", "provider_error", "internal_error", "routecodex_internal", "metadata_center", "EOF"],
+    "semantic_terminal_required": true,
+    "semantic_terminal_count": 1
   },
   "assertions": {"provider_attempt_count": 2, "probe_attempts_may_occur": true, "no_control_leakage": true},
   "runtime_setup": {
