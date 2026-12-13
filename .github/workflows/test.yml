@@ -81,6 +81,8 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Repo sanity (no root junk)
         run: npm run verify:repo-sanity
+      - name: Build the locked CI consumer before parallel Node tests
+        run: sh v3/ci/cargo.sh build --locked
       - name: CI scheduling and verdict regressions
         run: node --test v3/ci/consumer.test.mjs v3/ci/verdict.test.mjs
 
