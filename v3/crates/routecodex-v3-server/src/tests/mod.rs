@@ -23,6 +23,7 @@ mod active_key_handoff_projection;
 mod active_key_partial_release;
 mod foundation_output;
 mod frame_sdk_fault;
+mod live_snapshot_session;
 mod local599_output;
 mod post_commit_sse_sdk_fault;
 mod provider_request_dry_run_handoff;

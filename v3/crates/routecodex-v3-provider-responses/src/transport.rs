@@ -1181,7 +1181,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     return Ok(hold_sse_handoff(
                         raw,
                         self.handoff.clone(),
-                        attempt_key,
+                        attempt_control,
                         in_flight,
                     ));
                 } else {
@@ -1218,7 +1218,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
 fn hold_sse_handoff(
     raw: V3ProviderResp14Raw,
     handoff: crate::transport_handoff::V3ProviderTransportAttemptBroker,
-    attempt_key: Option<crate::transport_handoff::V3ProviderTransportAttemptKey>,
+    attempt_control: Option<V3ProviderTransportAttemptControl>,
     in_flight: crate::in_flight_tracker::V3InFlightGuard,
 ) -> V3ProviderResp14Raw {
     let compatibility_profile = raw.compatibility_profile().map(ToOwned::to_owned);
@@ -1229,17 +1229,20 @@ fn hold_sse_handoff(
         unreachable!("provider handoff must only wrap an SSE response");
     };
     let stream = Box::pin(stream::unfold(
-        (stream, 0_u64, false, in_flight),
-        move |(mut stream, provider_sequence, terminal, in_flight)| {
+        (stream, 0_u64, false, (in_flight, attempt_control)),
+        move |(mut stream, provider_sequence, terminal, guards)| {
             let handoff = handoff.clone();
-            let attempt_key = attempt_key.clone();
             async move {
+                let attempt_key = guards
+                    .1
+                    .as_ref()
+                    .map(V3ProviderTransportAttemptControl::key);
                 if terminal {
                     return None;
                 }
                 match stream.next().await {
                     Some(Ok(bytes)) => {
-                        let observed = match &attempt_key {
+                        let observed = match attempt_key {
                             Some(attempt_key) => {
                                 handoff.observe_provider_frame(attempt_key, provider_sequence)
                             }
@@ -1248,15 +1251,10 @@ fn hold_sse_handoff(
                         match observed {
                             Ok(true) => Some((
                                 Ok(bytes),
-                                (
-                                    stream,
-                                    provider_sequence.saturating_add(1),
-                                    false,
-                                    in_flight,
-                                ),
+                                (stream, provider_sequence.saturating_add(1), false, guards),
                             )),
                             Ok(false) | Err(_) => {
-                                if let Some(attempt_key) = &attempt_key {
+                                if let Some(attempt_key) = attempt_key {
                                     let _ = handoff.transition(
                                         attempt_key,
                                         V3ProviderTransportAttemptState::Failed,
@@ -1265,11 +1263,9 @@ fn hold_sse_handoff(
                                 Some((
                                     Err(V3ProviderError::InternalTransport {
                                         request_id: attempt_key
-                                            .as_ref()
                                             .map(|key| key.request_id.clone())
                                             .unwrap_or_default(),
                                         provider_id: attempt_key
-                                            .as_ref()
                                             .map(|key| key.provider_id.clone())
                                             .unwrap_or_default(),
                                         lane: V3ProviderInternalTransportLane::Response,
@@ -1278,20 +1274,20 @@ fn hold_sse_handoff(
                                             provider_sequence
                                         ),
                                     }),
-                                    (stream, provider_sequence, true, in_flight),
+                                    (stream, provider_sequence, true, guards),
                                 ))
                             }
                         }
                     }
                     Some(Err(error)) => {
-                        if let Some(attempt_key) = &attempt_key {
+                        if let Some(attempt_key) = attempt_key {
                             let _ = handoff
                                 .transition(attempt_key, V3ProviderTransportAttemptState::Failed);
                         }
-                        Some((Err(error), (stream, provider_sequence, true, in_flight)))
+                        Some((Err(error), (stream, provider_sequence, true, guards)))
                     }
                     None => {
-                        if let Some(attempt_key) = &attempt_key {
+                        if let Some(attempt_key) = attempt_key {
                             let _ = handoff
                                 .transition(attempt_key, V3ProviderTransportAttemptState::Terminal);
                         }
