@@ -1872,6 +1872,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target multi_interface_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract provider_health_cooldown_is_isolated_between_interfaces -- --nocapture
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture

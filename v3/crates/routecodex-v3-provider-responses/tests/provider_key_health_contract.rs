@@ -1550,6 +1550,39 @@ fn score_and_cooldown_are_isolated_per_provider_key_and_model() {
 }
 
 #[test]
+fn ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity() {
+    for status in [401, 402, 403] {
+        let limit = 5;
+        let store = V3ProviderHealthStore::default();
+        let failure = real_http_provider_action(status, &format!("provider_http_{status}"));
+        let mut now = 1_700_000_000_000;
+        let mut record = |action: &V3ProviderFailureAction| {
+            now += 1000;
+            store
+                .record_provider_failure_action_for_interface("p", "resp", "k", "m", action, now)
+                .unwrap();
+            store
+                .availability_for_interface("p", "resp", Some("k"), Some("m"), now + 1)
+                .available
+        };
+        for _ in 1..limit {
+            assert!(record(&failure));
+        }
+        assert!(record(&real_http_429_action()));
+        for n in 1..limit {
+            assert!(
+                record(&failure),
+                "HTTP {status} cooled after {n} consecutive failures following 429"
+            );
+        }
+        assert!(
+            !record(&failure),
+            "HTTP {status} must cool at its threshold"
+        );
+    }
+}
+
+#[test]
 fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
     // Different recoverable fingerprints share one complete-identity streak.
     let store = V3ProviderKeyHealthStore::default();

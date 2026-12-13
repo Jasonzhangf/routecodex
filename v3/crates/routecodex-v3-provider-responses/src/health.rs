@@ -1722,6 +1722,14 @@ impl V3ProviderHealthStore {
                 history.failure_fingerprint = action.failure_fingerprint.clone();
                 active_streak = history.failure_streak;
             }
+            cooldown_fsm::V3HealthFailureStreakMode::RateLimit => {
+                // Ordinary 429 interrupts authentication failures. The shared
+                // recoverable count and the independent 429 window survive.
+                history.auth_quota_streak = 0;
+                if history.failure_streak == 0 {
+                    history.failure_fingerprint = None;
+                }
+            }
             cooldown_fsm::V3HealthFailureStreakMode::None => {}
         }
         history.attempts = history.attempts.saturating_add(1);
@@ -1743,7 +1751,8 @@ impl V3ProviderHealthStore {
             .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
             .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)
             .min(rule.cooldown_duration_ms);
-        if rule.is_http_429 {
+        if rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::RateLimit {
+            episode.failure_streak_is_http_403 = false;
             let cap_triggered = history
                 .last_success_at_ms
                 .is_none_or(|success| now_ms >= success)
