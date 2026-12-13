@@ -2824,9 +2824,9 @@ chains:
     from_node: V3ProviderResp14Raw
     to_node: V3DirectResp14ProviderProjectionPrepared
     caller_symbol: normalize_with_protected
-    caller_file: v3/crates/routecodex-v3-runtime/src/tool_markup/harvest.rs
+    caller_file: v3/crates/routecodex-v3-protocols/src/tool_markup/harvest.rs
     callee_symbol: scan_tool_markup
-    callee_file: v3/crates/routecodex-v3-runtime/src/tool_markup/parser.rs
+    callee_file: v3/crates/routecodex-v3-protocols/src/tool_markup/parser.rs
     status: anchored
     binding_kind: adjacent_protocol_codec_helper
     owner_feature_id: v3.responses_direct_mvp_architecture

@@ -625,7 +625,7 @@ flowchart TD
             <span class="chain-id">v 3.provider_tool_markup.direct_parser_binding</span>
             <span>V3ProviderResp14Raw → V3DirectResp14ProviderProjectionPrepared</span>
             <span><code>v3.provider_tool_markup.direct_parser_binding</code></span>
-            <span>1 edges · 2 resources · v3-runtime</span>
+            <span>1 edges · 2 resources · routecodex-v3-protocols</span>
           </a>
 <a class="branch-card" href="#chain-v3_responses_provider_event_gemini_materialization">
             <span class="chain-id">v 3.responses_provider_event.gemini_materialization</span>
@@ -2541,7 +2541,7 @@ flowchart TD
         <p class="chain-summary">The Direct payload hook consumes the shared pure grammar inside its existing projection stage; this binding adds no runtime stage.</p>
         <div class="branch-meta">
           <span>owner: <code>v3.responses_direct_mvp_architecture</code></span>
-          <span>modules: <code>v3-runtime</code></span>
+          <span>modules: <code>routecodex-v3-protocols</code></span>
           <span>resources: <code>2</code></span>
 
 
@@ -2551,7 +2551,7 @@ flowchart TD
 flowchart TD
   n_v3_provider_tool_markup_direct_parser_binding_0[&quot;&lt;b&gt;Provider 原始响应&lt;/b&gt;&lt;br/&gt;上游原始 JSON/SSE 响应&lt;br/&gt;&lt;small&gt;V3ProviderResp14Raw&lt;/small&gt;&quot;]
   n_v3_provider_tool_markup_direct_parser_binding_1[&quot;&lt;b&gt;Direct 响应准备&lt;/b&gt;&lt;br/&gt;Direct 专属投影准备节点；阻断 raw→client 直跳&lt;br/&gt;&lt;small&gt;V3DirectResp14ProviderProjectionPrepared&lt;/small&gt;&quot;]
-  n_v3_provider_tool_markup_direct_parser_binding_0 --&gt;|v3-tool-markup-direct-parser&lt;br/&gt;v3-runtime → v3-runtime| n_v3_provider_tool_markup_direct_parser_binding_1
+  n_v3_provider_tool_markup_direct_parser_binding_0 --&gt;|v3-tool-markup-direct-parser&lt;br/&gt;routecodex-v3-protocols → routecodex-v3-protocols| n_v3_provider_tool_markup_direct_parser_binding_1
   classDef node fill:#f8fafc,stroke:#334155,stroke-width:1.5px,color:#0f172a;
   classDef pending fill:#fff7ed,stroke:#ea580c,stroke-width:2px,color:#7c2d12;
   class n_v3_provider_tool_markup_direct_parser_binding_0,n_v3_provider_tool_markup_direct_parser_binding_1 node;</pre>
@@ -2559,7 +2559,7 @@ flowchart TD
         <table>
 <thead><tr><th>Step</th><th>Node edge</th><th>Status</th><th>Review class</th><th>Resources</th><th>Caller</th><th>Callee</th></tr></thead>
 <tbody>
-<tr><td><code>v3-tool-markup-direct-parser</code></td><td><code>V3ProviderResp14Raw</code><br/>→ <code>V3DirectResp14ProviderProjectionPrepared</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.response.provider_raw</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.direct_response.compat_context</code></div></td><td><code>normalize_with_protected</code><br/><small>routecodex-v3-runtime/src/tool_markup/harvest.rs</small></td><td><code>scan_tool_markup</code><br/><small>routecodex-v3-runtime/src/tool_markup/parser.rs</small></td></tr>
+<tr><td><code>v3-tool-markup-direct-parser</code></td><td><code>V3ProviderResp14Raw</code><br/>→ <code>V3DirectResp14ProviderProjectionPrepared</code></td><td><span class="status anchored">anchored</span></td><td><span class="status live-bound" title="real runtime/source symbols are bound; live replay is still separate evidence">live-bound source</span></td><td><div class="resource-row"><strong>consumes:</strong> <code>v3.response.provider_raw</code></div><div class="resource-row"><strong>control reads:</strong> <code>v3.direct_response.compat_context</code></div></td><td><code>normalize_with_protected</code><br/><small>routecodex-v3-protocols/src/tool_markup/harvest.rs</small></td><td><code>scan_tool_markup</code><br/><small>routecodex-v3-protocols/src/tool_markup/parser.rs</small></td></tr>
 </tbody>
 </table>
       </div>

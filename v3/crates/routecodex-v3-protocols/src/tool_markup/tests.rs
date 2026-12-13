@@ -1541,6 +1541,25 @@ fn direct_dsml_all_exact_attempt_aliases_dispatch() {
 }
 
 #[test]
+fn direct_dsml_qwen_quoted_boundaries_remain_argument_data() {
+    let request = json!({
+        "tools": [{"type":"function","name":"read_image","parameters":{"type":"object"}}]
+    });
+    let ctx = V3DirectDsmlContext::from_request(&request, &HashMap::new());
+    for args in [
+        r#"{"path":"<|tool_call_begin|><|tool_call_end|>"}"#,
+        r#"{"path":"<|tool_call_end|><|tool_call_begin|>"}"#,
+        r#"{"nested":["\"<|tool_call_end|><|tool_calls_section_end|>\""]}"#,
+    ] {
+        let mut payload = sample(&format!(
+            "<|tool_calls_section_begin|><|tool_call_begin|>functions.read_image:0<|tool_call_argument_begin|>{args}<|tool_call_end|><|tool_calls_section_end|>"
+        ));
+        normalize_v3_direct_dsml_response(&mut payload, &ctx).unwrap();
+        assert_eq!(payload["output"][0]["arguments"], args);
+    }
+}
+
+#[test]
 fn direct_dsml_qwen_unclosed_quote_whitespace_and_missing_call_end() {
     let request = json!({
         "tools": [{"type":"function","name":"read_image","parameters":{"type":"object"}}]
