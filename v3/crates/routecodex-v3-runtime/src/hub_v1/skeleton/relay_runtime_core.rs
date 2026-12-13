@@ -3233,12 +3233,17 @@ where
                                 )));
                             }
                             V3RelayAttemptCollectFailure::ProviderResponseBody(reason) => (
-                                provider_request_failure(
-                                    "V3ProviderResp14Raw",
-                                    "provider_response_event_codec_failure",
-                                    format!("provider response event codec failed: {reason}"),
+                                provider_runtime_failure(
+                                    V3ProviderError::ResponseBody {
+                                        request_id: request_id.to_string(),
+                                        provider_id: selected_target_provider_id.clone(),
+                                        reason: format!(
+                                            "provider response event codec failed: {reason}"
+                                        ),
+                                    },
+                                    &selected_target_provider_id,
                                 ),
-                                Some(routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw),
+                                None,
                             ),
                             V3RelayAttemptCollectFailure::ProviderTransport(reason) => (
                                 provider_runtime_failure(
