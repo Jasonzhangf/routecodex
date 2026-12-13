@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { caseRows, ciRequest } from '../../ci/consumer.mjs';
 import { HARNESS_ID, SOURCE_REPO, SOURCE_SHA, inspectCorpus } from './protocol-live-mock/corpus.mjs';
 import { MockProviderError, startMockProvider } from './protocol-live-mock/mock-provider.mjs';
 import { assertProviderCaptures } from './protocol-live-mock/assertions.mjs';
@@ -62,35 +63,19 @@ export function parseArgs(argv) {
   return options;
 }
 
-const CAPABILITY_SKIP_RAW_STATUSES = new Set(['not_run', 'skipped', 'pending']);
-
 export function matrixExitCode(result, { allowCapabilitySkips = false } = {}) {
   const summary = result?.summary ?? {};
-  const halted = result?.halt_reason !== null && result?.halt_reason !== undefined;
-  const status = halted ? 'halted' : result?.status;
-  const cleanupComplete = result?.cleanup?.complete === true;
-  if (halted) return 1;
-  if (summary.failed > 0) return 1;
-  if (summary.infra_failure > 0) return 1;
-  if (summary.runner_failures > 0) return 1;
-  if (!cleanupComplete) return 1;
-  if (!(summary.passed > 0)) return 1;
-  if (status === 'passed') return 0;
-  if (!allowCapabilitySkips) return 1;
-  let entries;
-  if (Array.isArray(result?.entries)) {
-    entries = result.entries;
-  } else {
-    if ((summary.duplicate_entries ?? 0) > 0) return 1;
-    entries = Array.isArray(result?.cases) ? result.cases : [];
-  }
-  if (entries.length === 0) return 1;
-  const isCapabilitySkip = (entry) => {
-    const rawStatus = entry?.raw_status ?? entry?.status;
-    return entry?.classification === 'capability' && CAPABILITY_SKIP_RAW_STATUSES.has(rawStatus);
-  };
-  if (!entries.some(isCapabilitySkip)) return 1;
-  return entries.every((entry) => entry?.status === 'passed' || isCapabilitySkip(entry)) ? 0 : 1;
+  const observations = rows => Array.isArray(rows) ? rows.map(row => ({
+    status: row?.status, raw: row?.raw_status ?? row?.status, classification: row?.classification,
+  })) : null;
+  const code = ciRequest('matrix-exit', {
+    allowCapabilitySkips, status: result?.status, halted: result?.halt_reason != null,
+    clean: result?.cleanup?.complete === true, passed: summary.passed > 0,
+    failed: summary.failed > 0, infra: summary.infra_failure > 0, runner: summary.runner_failures > 0,
+    duplicates: summary.duplicate_entries > 0, entries: observations(result?.entries), cases: observations(result?.cases),
+  });
+  if (![0, 1].includes(code)) throw new Error('Invalid matrix exit plan');
+  return code;
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -113,21 +98,20 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
   }
   if (options.selftest) {
     const tests = readdirSync(helperRoot).filter((name) => name.endsWith('.test.mjs')).sort();
-    const child = spawnSync(process.execPath, ['--test', '--test-timeout=30000', ...tests.map((name) => join(helperRoot, name))], {
+    const child = spawnSync(process.execPath, ['--test', '--test-concurrency=2', '--test-timeout=30000', ...tests.map((name) => join(helperRoot, name))], {
       stdio: 'inherit', cwd: repoRoot, timeout: 90000,
     });
     if (child.error) throw child.error;
     return child.status ?? 1;
   }
 
+  const corpus = inspectCorpus(fixtureRoot);
+  const selected = caseRows(corpus.fixtures, row => row.value.case_id, options.caseId);
   const evidenceRoot = options.evidence ? resolve(options.evidence) : mkdtempSync(join(tmpdir(), 'v3-protocol-live-mock-'));
   mkdirSync(evidenceRoot, { recursive: true });
   const installedBinary = resolve(join(process.env.HOME, '.local/bin/rccv3'));
   const binary = resolve(options.binary ?? installedBinary);
   const reportPath = resolve(options.reportPath ?? join(evidenceRoot, 'baseline-report.md'));
-  const corpus = inspectCorpus(fixtureRoot);
-  const selected = corpus.fixtures.filter(({ value }) => !options.caseId || value.case_id === options.caseId);
-  if (options.caseId && selected.length === 0) throw new Error('unknown case: ' + options.caseId);
   const runtimeIdentity = { ...captureRuntimeIdentity(binary),
     kind: options.binaryKind ?? (binary === installedBinary ? 'installed' : 'candidate') };
   const report = {

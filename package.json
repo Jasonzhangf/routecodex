@@ -287,6 +287,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@actions/expressions": "^0.3.62",
     "@types/node": "^20.19.25",
     "depcheck": "^1.4.7",
     "esbuild": "^0.27.0",

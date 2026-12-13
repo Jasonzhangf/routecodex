@@ -1,3 +1,5 @@
+#[path = "../src/cases.rs"]
+mod cases;
 mod support;
 
 use std::env;
@@ -84,7 +86,7 @@ fn commit_checks_staged_content_and_rejects_protected_branches() {
     require(&failure, false);
     assert!(combined(&failure).contains("config.json JSON parse failed"));
 
-    for branch in ["main", "master"] {
+    for &branch in cases::planned_cases(&["main", "master"], |name| name) {
         repo.git(&["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]);
         let result = run_hook(&repo, "pre-commit", &[], "");
         require(&result, false);
@@ -103,7 +105,8 @@ fn push_checks_ranges_and_new_refs_from_git_not_the_worktree() {
     repo.git(&["add", "config.json"]);
     let good = repo.commit();
     repo.write("config.json", BAD);
-    for remote_base in [&base, NEW_REF] {
+    let valid = [("updated-ref", base.as_str()), ("new-ref", NEW_REF)];
+    for &(_, remote_base) in cases::planned_cases(&valid, |r| r.0) {
         let refs = push_line(
             "refs/heads/feature",
             &good,
@@ -117,7 +120,8 @@ fn push_checks_ranges_and_new_refs_from_git_not_the_worktree() {
     repo.git(&["add", "config.json"]);
     let bad = repo.commit();
     repo.write("config.json", GOOD);
-    for remote_base in [&good, NEW_REF] {
+    let invalid = [("updated-ref", good.as_str()), ("new-ref", NEW_REF)];
+    for &(_, remote_base) in cases::planned_cases(&invalid, |r| r.0) {
         let refs = push_line(
             "refs/heads/feature",
             &bad,
@@ -152,13 +156,17 @@ fn push_processes_all_refs_and_protects_main_and_master_deletions() {
     require(&result, true);
     assert!(combined(&result).contains("PASS checked 1 file version(s)"));
 
-    for branch in ["main", "master"] {
+    for &branch in cases::planned_cases(&["main", "master"], |name| name) {
         let remote = format!("refs/heads/{branch}");
-        for protected in [
-            push_line("refs/heads/feature", &head, &remote, &base),
-            push_line("(delete)", NEW_REF, &remote, &base),
-        ] {
-            let result = run_hook(&repo, "pre-push", &["origin"], &protected);
+        let changes = [
+            (
+                "update",
+                push_line("refs/heads/feature", &head, &remote, &base),
+            ),
+            ("delete", push_line("(delete)", NEW_REF, &remote, &base)),
+        ];
+        for (_, protected) in cases::planned_cases(&changes, |r| r.0) {
+            let result = run_hook(&repo, "pre-push", &["origin"], protected);
             require(&result, false);
             assert!(combined(&result).contains(&format!("updates to {remote} are disabled")));
             assert!(!combined(&result).contains("[verify:fast]"));
@@ -183,14 +191,15 @@ fn hooks_fail_when_rust_gate_is_unavailable() {
     repo.git(&["add", "config.json"]);
     let head = repo.commit();
     fs::remove_file(repo.path().join("v3/ci/Cargo.toml")).unwrap();
-    for (hook, value) in [
+    let hooks = [
         ("pre-commit", String::new()),
         (
             "pre-push",
             push_line("refs/heads/feature", &head, "refs/heads/feature", &base),
         ),
-    ] {
-        let result = run_hook(&repo, hook, &["origin"], &value);
+    ];
+    for (hook, value) in cases::planned_cases(&hooks, |r| r.0) {
+        let result = run_hook(&repo, hook, &["origin"], value);
         require(&result, false);
         assert!(combined(&result).contains("cannot run Git main protection verification"));
     }
