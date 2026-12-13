@@ -48,6 +48,21 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
     for (id, inputs, args) in [
         ("cargo-members", paths, expected.join(" ")),
         (
+            "cargo-runtime-source",
+            vec!["v3/crates/routecodex-v3-runtime/src/change.rs".into()],
+            "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server".into(),
+        ),
+        (
+            "cargo-runtime-table-include",
+            vec!["v3/crates/routecodex-v3-runtime/tables/field_map.json".into()],
+            "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-runtime -p routecodex-v3-server".into(),
+        ),
+        (
+            "cargo-runtime-table-schema",
+            vec!["v3/crates/routecodex-v3-runtime/tables/schema/protocol_tables.schema.json".into()],
+            "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server".into(),
+        ),
+        (
             "cargo-workspace-manifest",
             vec!["v3/Cargo.toml".into()],
             workspace.into(),
@@ -70,6 +85,8 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             let file = repo.path().join(&path);
             let contents = if file.exists() {
                 fs::read_to_string(file).unwrap() + "# change\n"
+            } else if path.ends_with(".json") {
+                "{\"change\":true}\n".to_owned()
             } else {
                 "// change\n".to_owned()
             };

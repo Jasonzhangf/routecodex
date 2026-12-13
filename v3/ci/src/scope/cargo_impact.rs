@@ -14,6 +14,13 @@ const EDGE_KINDS: &[(Option<&str>, &str, bool)] = &[
     (Some("dev"), "dev", false),
 ];
 
+// include_str! inputs outside Cargo's dependency graph: directory, extension, consumer.
+const CROSS_PACKAGE_INPUTS: &[(&str, &str, &str)] = &[(
+    "crates/routecodex-v3-runtime/tables",
+    "json",
+    "crates/routecodex-v3-protocols",
+)];
+
 pub(super) fn metadata() -> Result<Value> {
     let bytes = output(crate::cargo().args([
         "metadata",
@@ -122,6 +129,18 @@ pub(super) fn affected<'a>(
             })?;
         pending.insert(id);
         selected.insert(packages[id].0, "changed".to_owned());
+        for &(dir, extension, consumer) in CROSS_PACKAGE_INPUTS {
+            if path.parent() == Some(Path::new(dir)) && path.extension() == Some(extension.as_ref())
+            {
+                let &consumer_id = dirs
+                    .get(root.join(consumer).as_path())
+                    .ok_or_else(|| format!("cargo metadata: missing input consumer {consumer}"))?;
+                pending.insert(consumer_id);
+                selected
+                    .entry(packages[consumer_id].0)
+                    .or_insert_with(|| format!("compile-time input {}", path.display()));
+            }
+        }
     }
     // A test consumer can also be reached via a build edge later. Only the
     // latter authorizes traversing its own consumers.
