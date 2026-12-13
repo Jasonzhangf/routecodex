@@ -7,17 +7,20 @@ use std::process::Stdio;
 
 use support::{combined, require, Repo, NEW_REF, SOURCE, VERIFIER};
 
-fn workflow_scope(repo: &Repo, base: &str, head: &str, event: &str) -> BTreeMap<String, String> {
-    let output = repo.path().join("outputs");
-    let result = repo
-        .command(VERIFIER)
+fn scope_command(repo: &Repo, base: &str, head: &str, event: &str) -> std::process::Output {
+    repo.command(VERIFIER)
         .env("ROUTECODEX_GATE_DIFF_BASE", base)
         .env("ROUTECODEX_GATE_DIFF_HEAD", head)
         .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
         .env("ROUTECODEX_GATE_EVENT_NAME", event)
-        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", repo.path().join("outputs"))
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn workflow_scope(repo: &Repo, base: &str, head: &str, event: &str) -> BTreeMap<String, String> {
+    let output = repo.path().join("outputs");
+    let result = scope_command(repo, base, head, event);
     require(&result, true);
     let scopes = fs::read_to_string(&output).unwrap();
     fs::remove_file(output).unwrap();
@@ -169,6 +172,7 @@ fn v3_path_decisions_use_the_public_gate() {
         ("v3/ci/src/main.rs", true, &[]),
     ];
     let repo = Repo::new();
+    cargo_workspace(&repo);
     let base = repo.commit();
     for &(path, v3, gates) in rows {
         repo.git(&["reset", "--hard", &base]);
@@ -224,23 +228,47 @@ fn package_and_workflow_changes_select_their_own_gates() {
     }
 }
 
+#[path = "scope/cargo.rs"]
+mod cargo;
+use cargo::cargo_workspace;
+
 #[test]
 fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     let workspace_phase =
         "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
     let repo = Repo::new();
+    cargo_workspace(&repo);
     let base = repo.commit();
-    for (name, expected, expected_host) in [
-        ("routecodex-v3-cli", "", true),
-        ("routecodex-v3-lifecycle", "", true),
-        ("provider-compat-core", "-p provider-compat-core", true),
-        ("routecodex-v3-server", "-p routecodex-v3-server", true),
+    for (id, name, expected, expected_host) in [
+        ("cargo-cli", "routecodex-v3-cli", "", true),
+        ("cargo-lifecycle", "routecodex-v3-lifecycle", "", true),
         (
+            "cargo-sse",
+            "routecodex-v3-sse",
+            "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-server -p routecodex-v3-sse -p routecodex-v3-target",
+            true,
+        ),
+        (
+            "cargo-compat",
+            "provider-compat-core",
+            "-p provider-compat-core -p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-server -p routecodex-v3-target",
+            true,
+        ),
+        (
+            "cargo-protocols",
+            "routecodex-v3-protocols",
+            "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-runtime -p routecodex-v3-server",
+            true,
+        ),
+        ("cargo-server", "routecodex-v3-server", "-p routecodex-v3-server", true),
+        (
+            "cargo-admin",
             "routecodex-v3-admin",
             "-p routecodex-v3-admin -p routecodex-v3-server",
             true,
         ),
         (
+            "cargo-runtime",
             "routecodex-v3-runtime",
             "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server",
             true,
@@ -252,52 +280,68 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
         repo.git(&["add", &path]);
         let head = repo.commit();
         let push_scope = workflow_scope(&repo, &base, &head, "push");
-        assert_eq!(push_scope["v3_test_args"], workspace_phase);
-        assert_eq!(push_scope["v3_test_run_host"], "true");
+        assert_eq!(push_scope["v3_test_args"], workspace_phase, "{id}");
+        assert_eq!(push_scope["v3_test_run_host"], "true", "{id}");
         let pull_scope = workflow_scope(&repo, &base, &head, "pull_request");
-        assert_eq!(pull_scope["v3_test_args"], expected);
+        assert_eq!(pull_scope["v3_test_args"], expected, "{id}");
         assert_eq!(
             pull_scope["v3_test_run_host"],
             expected_host.to_string(),
-            "host flag for {name}"
+            "{id}: host flag for {name}"
         );
     }
 }
 
 #[test]
 fn deletions_select_scope_in_index_range_and_new_ref() {
-    let repo = Repo::new();
-    let path = "v3/crates/routecodex-v3-server/src/old frame.rs";
-    repo.write(path, "\n");
-    repo.git(&["add", path]);
-    let base = repo.commit();
-    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    repo.git(&["rm", "-q", path]);
-    let output = repo.path().join("staged-scope");
-    let result = repo
-        .command(VERIFIER)
-        .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
-        .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
-        .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
-        .output()
-        .unwrap();
-    require(&result, true);
-    assert!(combined(&result).contains(path));
-    assert!(fs::read_to_string(output)
-        .unwrap()
-        .contains("v3_build=true"));
-    let head = repo.commit();
-    let scope = workflow_scope(&repo, &base, &head, "pull_request");
-    assert_eq!(scope["v3_test_args"], "-p routecodex-v3-server");
-    assert_eq!(scope["v3_test_run_host"], "true");
-    assert_eq!(
-        workflow_scope(&repo, NEW_REF, &head, "push")["v3_build"],
-        "true"
-    );
-    assert_eq!(
-        workflow_scope(&repo, &base, &base, "push")["changed"],
-        "false"
-    );
+    for (id, path, expected_args, expected_host) in [(
+        "cargo-server-delete",
+        "v3/crates/routecodex-v3-server/src/old frame.rs",
+        "-p routecodex-v3-server",
+        "true",
+    )] {
+        let repo = Repo::new();
+        cargo_workspace(&repo);
+        repo.write(path, "\n");
+        repo.git(&["add", path]);
+        let base = repo.commit();
+        repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+        repo.git(&["rm", "-q", path]);
+        let output = repo.path().join("staged-scope");
+        let result = repo
+            .command(VERIFIER)
+            .env("ROUTECODEX_GATE_DIFF_MODE", "staged")
+            .env("ROUTECODEX_GATE_SCOPE_ONLY", "1")
+            .env("ROUTECODEX_GATE_SCOPE_OUTPUT", &output)
+            .output()
+            .unwrap();
+        require(&result, true);
+        assert!(
+            combined(&result).contains(path),
+            "{id}: expected {path}, got {}",
+            combined(&result)
+        );
+        assert!(
+            fs::read_to_string(output)
+                .unwrap()
+                .contains("v3_build=true"),
+            "{id}: staged build"
+        );
+        let head = repo.commit();
+        let scope = workflow_scope(&repo, &base, &head, "pull_request");
+        assert_eq!(scope["v3_test_args"], expected_args, "{id}");
+        assert_eq!(scope["v3_test_run_host"], expected_host, "{id}");
+        assert_eq!(
+            workflow_scope(&repo, NEW_REF, &head, "push")["v3_build"],
+            "true",
+            "{id}"
+        );
+        assert_eq!(
+            workflow_scope(&repo, &base, &base, "push")["changed"],
+            "false",
+            "{id}"
+        );
+    }
 }
 
 #[test]
