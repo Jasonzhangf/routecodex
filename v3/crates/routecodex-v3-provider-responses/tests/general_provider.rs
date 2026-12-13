@@ -538,9 +538,16 @@ async fn json_request_accepts_sse_provider_response_as_sse_raw_body() {
     )
     .unwrap();
     let raw = transport
-        .send(build_v3_transport_13_responses_http_request_from_v3_provider_12(wire).unwrap())
+        .send(
+            build_v3_transport_13_responses_http_request_from_v3_provider_12(wire)
+                .unwrap()
+                .with_handoff_scope(handoff_scope("req-json-sse"))
+                .unwrap(),
+        )
         .await
         .unwrap();
+    let broker = transport.transport_handoff_broker();
+    assert_eq!(broker.checkpoints().len(), 1);
     assert_eq!(raw.body_kind(), V3ProviderResponseBodyKind::Sse);
     assert_eq!(raw.status(), 200);
     assert_eq!(
@@ -556,6 +563,7 @@ async fn json_request_accepts_sse_provider_response_as_sse_raw_body() {
         String::from_utf8(raw.into_body_bytes().await.unwrap()).unwrap(),
         "event: response.created\ndata: {\"id\":\"resp_sse\"}\n\ndata: [DONE]\n\n"
     );
+    assert!(broker.checkpoints().is_empty());
     let capture = captures.recv().await.unwrap();
     assert_eq!(capture.accept.as_deref(), Some("application/json"));
     assert!(capture.body.get("stream").is_none());
@@ -787,6 +795,11 @@ async fn provider_send_fact_distinguishes_pre_send_cancel_from_first_poll_timeou
             .phase,
         V3ProviderTransportSendPhase::NotSent
     );
+    drop(cancelled_control);
+    assert!(transport
+        .transport_handoff_broker()
+        .checkpoints()
+        .is_empty());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -841,6 +854,11 @@ async fn provider_send_fact_distinguishes_pre_send_cancel_from_first_poll_timeou
 
     server_shutdown_tx.send(()).unwrap();
     server.await.unwrap();
+    drop(hanging_control);
+    assert!(transport
+        .transport_handoff_broker()
+        .checkpoints()
+        .is_empty());
     std::env::remove_var("V3_GENERAL_SENDFACT_KEY");
 }
 

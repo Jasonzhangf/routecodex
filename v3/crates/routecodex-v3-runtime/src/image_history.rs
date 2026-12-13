@@ -7,13 +7,15 @@ use std::{
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_route_classifier::is_v3_inline_image_reference;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::execution_control::V3AttemptSuccessReceipt;
 use crate::hub_v1::V3HubProviderWireProtocol;
 
 #[derive(Clone, Default)]
 struct ImageReferences {
-    urls: BTreeSet<Arc<str>>,
+    // Only membership is queried. Never keep complete data URLs in a session.
+    urls: BTreeSet<[u8; 32]>,
     file_ids: BTreeSet<Arc<str>>,
 }
 
@@ -23,16 +25,20 @@ enum ImageReference<'a> {
 }
 
 impl ImageReferences {
+    fn url_key(url: &str) -> [u8; 32] {
+        Sha256::digest(url.as_bytes()).into()
+    }
+
     fn contains(&self, reference: &ImageReference<'_>) -> bool {
         match reference {
-            ImageReference::Url(url) => self.urls.contains(url.as_ref()),
+            ImageReference::Url(url) => self.urls.contains(&Self::url_key(url)),
             ImageReference::FileId(id) => self.file_ids.contains(*id),
         }
     }
 
     fn insert(&mut self, reference: ImageReference<'_>) {
         match reference {
-            ImageReference::Url(url) => self.urls.insert(Arc::from(url.as_ref())),
+            ImageReference::Url(url) => self.urls.insert(Self::url_key(&url)),
             ImageReference::FileId(id) => self.file_ids.insert(Arc::from(id)),
         };
     }
@@ -323,4 +329,53 @@ fn image_reference(part: &Value) -> Option<ImageReference<'_>> {
             .filter(|id| !id.is_empty())
             .map(ImageReference::FileId)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn successful_image_receipt_retains_a_fixed_size_key_and_matches_only_exact_history() {
+        let history = V3SuccessfulImageHistory::default();
+        let view = |session: &str| {
+            let scope = V3ProviderFailureSessionScope::new("server", "default", session).unwrap();
+            history.for_request(&scope).unwrap()
+        };
+        let data = "A".repeat(64 * 1024);
+        let sent =
+            json!({"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":data}}]}]});
+        let first = view("one");
+        let captured = first.capture_attempt(&sent, V3HubProviderWireProtocol::Gemini);
+        first.record_success(
+            &V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
+            captured,
+        );
+        assert_eq!(sent["contents"][0]["parts"][0]["inlineData"]["data"], data);
+
+        let url = format!("data:image/png;base64,{data}");
+        let payload = json!({"input":[
+            {"role":"user","content":[
+                {"type":"input_image","image_url":url},
+                {"type":"input_image","image_url":format!("{url}AAAA")}
+            ]},
+            {"role":"assistant","content":"ok"},
+            {"role":"user","content":[{"type":"input_image","image_url":url}]}
+        ]});
+        let mut working = payload.clone();
+        first.project_responses(&mut working);
+        view("two").project_responses(&mut working);
+        assert_eq!(working, payload);
+        let next = view("one");
+        next.project_responses(&mut working);
+        assert_eq!(working["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(
+            working["input"][0]["content"][1],
+            payload["input"][0]["content"][1]
+        );
+        assert_eq!(working["input"][2], payload["input"][2]);
+        let key = next.sent.urls.first().unwrap();
+        assert_eq!(std::mem::size_of_val(&key[..]), 32);
+    }
 }
