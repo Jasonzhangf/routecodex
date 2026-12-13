@@ -874,8 +874,24 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
     run_c8bc12f_responses_relay(variant, false).await;
 }
 
+const EXHAUSTED_SESSION: &str = "proof-exhausted-session";
+
 #[tokio::test]
 async fn evidence_responses_body_decode_http200_planner_exhaustion() {
+    use routecodex_v3_runtime::v3_test_set_relay_exhaustion_block;
+    struct ResetBlock;
+    impl Drop for ResetBlock {
+        fn drop(&mut self) {
+            v3_test_set_relay_exhaustion_block(None);
+        }
+    }
+    v3_test_set_relay_exhaustion_block(Some((
+        C8BC12F_PROVIDER_B,
+        "c8bc12f_c:default:c:c8bc12f-wire",
+        "c8bc12f_c",
+        EXHAUSTED_SESSION,
+    )));
+    let _reset = ResetBlock;
     run_c8bc12f_responses_relay(C8bc12fResponseVariant::MalformedJson, true).await;
 }
 
@@ -889,7 +905,7 @@ async fn run_c8bc12f_responses_relay(variant: C8bc12fResponseVariant, exhaust_pl
     // so the failure sink can block it for this session before replanning.
     let mut headers = reqwest::header::HeaderMap::new();
     let provider_c = if exhaust_planner {
-        headers.insert("session-id", "proof-exhausted-session".parse().unwrap());
+        headers.insert("session-id", EXHAUSTED_SESSION.parse().unwrap());
         Some(
             start_c8bc12f_provider(
                 "c8bc12f_c",
