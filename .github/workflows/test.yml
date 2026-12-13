@@ -39,6 +39,7 @@ jobs:
       v3_red_fixtures: ${{ steps.changed.outputs.v3_red_fixtures }}
       v3_test_args: ${{ steps.changed.outputs.v3_test_args }}
       v3_test_run_host: ${{ steps.changed.outputs.v3_test_run_host }}
+      v3_requirement_scripts: ${{ steps.changed.outputs.v3_requirement_scripts }}
       full_ci: ${{ inputs.full_ci == true }}
     steps:
       - uses: actions/checkout@v4
@@ -113,6 +114,15 @@ jobs:
       - name: Fallback and internal policy hardcode gate
         if: ${{ !cancelled() && (needs.scope.outputs.v3 == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: npm run verify:fallback-hardcode
+      - name: Requirement scoped scripts
+        if: ${{ !cancelled() && needs.scope.outputs.v3_requirement_scripts != '' }}
+        env:
+          REQUIREMENT_SCRIPTS: ${{ needs.scope.outputs.v3_requirement_scripts }}
+        run: |
+          read -r -a scripts <<< "$REQUIREMENT_SCRIPTS"
+          for script in "${scripts[@]}"; do
+            npm run "$script"
+          done
       - name: Rustfmt and Clippy
         if: ${{ !cancelled() && (needs.scope.outputs.v3_rust == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: |
