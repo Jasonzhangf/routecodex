@@ -1,4 +1,4 @@
-use routecodex_v3_fsm::decide_json;
+use appsdk_table_engine::decide_json;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
@@ -8,7 +8,7 @@ fn run() -> Result<(), &'static str> {
         if arg == "--version" && args.next().is_none() {
             return writeln!(
                 io::stdout().lock(),
-                "table-engine v1 ({} {})",
+                "{} v1 ({})",
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION")
             )

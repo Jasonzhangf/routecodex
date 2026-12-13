@@ -1,12 +1,12 @@
-# Table Engine
+# AppSDK Table Engine
 
 ## Install and pin v1
 
 Use the same reviewed RouteCodex commit for every consumer, including CI.
-From that checkout run `cargo install --locked --path v3/crates/routecodex-v3-fsm --bin table-engine`.
-Check `table-engine --version`. Other projects can install directly with
-`cargo install --locked --git https://github.com/Jasonzhangf/routecodex.git --rev "$REV" routecodex-v3-fsm --bin table-engine`.
-For Rust use `cargo add --git https://github.com/Jasonzhangf/routecodex.git --rev "$REV" routecodex-v3-fsm --rename table_engine`.
+From that checkout run `cargo install --locked --path v3/crates/routecodex-v3-fsm`.
+Check `appsdk-table-engine --version`. Other projects can install directly with
+`cargo install --locked --git https://github.com/Jasonzhangf/routecodex.git --rev "$REV" appsdk-table-engine`.
+For Rust use `cargo add --git https://github.com/Jasonzhangf/routecodex.git --rev "$REV" appsdk-table-engine`.
 Keep the revision in the dependency and commit the lockfile.
 
 Use `decide` for typed decisions and `decide_json` for the identical wire contract
@@ -17,11 +17,11 @@ Send the complete table and current facts. Execute only the returned plan.
 
 ## JSON interface
 
-Send one JSON request to `table-engine` and close stdin. Run this example
+Send one JSON request to `appsdk-table-engine` and close stdin. Run this example
 from the RouteCodex repository root.
 
 ```sh
-cargo run --quiet --manifest-path v3/Cargo.toml -p routecodex-v3-fsm --bin table-engine <<'JSON'
+cargo run --quiet --manifest-path v3/Cargo.toml -p appsdk-table-engine <<'JSON'
 {
   "facts": {"role": "owner", "active": true},
   "rules": [
@@ -33,7 +33,7 @@ JSON
 ```
 
 The command writes `{"action":"write"}` to stdout and exits with status 0.
-After installation, use `table-engine` directly with the same input.
+After installation, use `appsdk-table-engine` directly with the same input.
 
 Each key in `when` must exist in `facts` with the same JSON scalar value.
 Extra facts are allowed. A missing key differs from an explicit `null`.
@@ -55,15 +55,15 @@ status, writes the error code to stderr and leaves stdout empty.
 
 ## Rust integration
 
-For a consumer next to this crate, use a Cargo dependency alias.
+Inside the source workspace, use the same crate by path.
 
 ```toml
 [dependencies]
-table_engine = { package = "routecodex-v3-fsm", path = "../routecodex-v3-fsm" }
+appsdk-table-engine = { path = "../routecodex-v3-fsm" }
 ```
 
 ```rust
-use table_engine::find_rule;
+use appsdk_table_engine::find_rule;
 
 fn main() -> Result<(), &'static str> {
     let rules = [("guest", "skip"), ("owner", "write")];

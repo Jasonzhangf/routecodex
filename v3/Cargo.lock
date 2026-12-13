@@ -77,6 +77,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "appsdk-table-engine"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "async-trait"
 version = "0.1.89"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1239,9 +1247,9 @@ dependencies = [
 name = "routecodex-v3-config"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "chrono",
  "chrono-tz",
- "routecodex-v3-fsm",
  "routecodex-v3-oauth",
  "rustix",
  "serde",
@@ -1288,20 +1296,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "routecodex-v3-fsm"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "routecodex-v3-hooks"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "chrono",
  "libc",
- "routecodex-v3-fsm",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -1448,8 +1448,8 @@ dependencies = [
 name = "routecodex-v3-sse"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "bytes",
- "routecodex-v3-fsm",
  "thiserror 1.0.69",
 ]
 

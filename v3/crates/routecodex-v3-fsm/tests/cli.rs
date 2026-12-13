@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn decide(input: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_table-engine"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_appsdk-table-engine"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

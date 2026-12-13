@@ -1,4 +1,4 @@
-use routecodex_v3_fsm::*;
+use appsdk_table_engine::*;
 
 #[test]
 fn ambiguous_operation_never_runs_a_guard_or_plan() {
