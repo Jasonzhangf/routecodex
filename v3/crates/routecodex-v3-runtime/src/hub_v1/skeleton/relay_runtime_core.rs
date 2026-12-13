@@ -1492,6 +1492,8 @@ pub(crate) fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
                     exhaustion.attempted_candidates
                 ),
             );
+            let (_, source, witness) =
+                request_execution_control.take_failure_for_exhaustion(source);
             let obs = V3RuntimeObservability {
                 entry_protocol: C::ENTRY_KIND.to_string(),
                 execution_mode: "relay".to_string(),
@@ -1502,12 +1504,11 @@ pub(crate) fn map_relay_plan_stop_to_failure<C: V3RelayProtocolCodec>(
                 ),
                 pool_id: Some(exhaustion.route.pool_id.clone()),
                 response_status: Some("error".to_string()),
+                provider_status: witness.as_ref().map(|head| head.status()),
                 attempts: Some(attempts),
                 unavailable_candidates: exhaustion.attempted_candidates.clone(),
                 ..V3RuntimeObservability::default()
             };
-            let (_, source, witness) =
-                request_execution_control.take_failure_for_exhaustion(source);
             Ok((
                 super::relay_runtime_shared::terminalize_provider_failure_with_source(
                     failure, source, witness,
