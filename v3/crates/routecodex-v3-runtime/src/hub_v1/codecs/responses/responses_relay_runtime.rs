@@ -226,18 +226,6 @@ pub async fn execute_v3_responses_relay_runtime_with_transport_health<T: Respons
     .await
 }
 
-#[cfg(feature = "test-hooks")]
-static TEST_RELAY_EXHAUSTION_BLOCK: std::sync::Mutex<Option<(&str, &str, &str, &str)>> =
-    std::sync::Mutex::new(None);
-
-#[cfg(feature = "test-hooks")]
-#[doc(hidden)]
-pub fn v3_test_set_relay_exhaustion_block(
-    block: Option<(&'static str, &'static str, &'static str, &'static str)>,
-) {
-    *TEST_RELAY_EXHAUSTION_BLOCK.lock().unwrap() = block;
-}
-
 pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     manifest: &V3Config05ManifestPublished,
     input: V3ResponsesRelayRuntimeInput,
@@ -250,30 +238,6 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
-    #[cfg(feature = "test-hooks")]
-    let provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink> = match (
-        *TEST_RELAY_EXHAUSTION_BLOCK.lock().unwrap(),
-        provider_failure_event_sink,
-    ) {
-        (Some((trigger, next_key, blocked, session)), Some(original))
-            if input.failure_session_scope.session_id() == session =>
-        {
-            let health = provider_health.runtime_health();
-            let scope = input.failure_session_scope.clone();
-            Some(Arc::new(
-                move |obs: &V3RuntimeObservability, event: &V3RuntimeProviderFailureObservation| {
-                    original(obs, event);
-                    if event.provider_id == trigger
-                        && event.action == "switch_provider"
-                        && event.next_provider_key.as_deref() == Some(next_key)
-                    {
-                        health.record_session_turn_limit(&scope, blocked);
-                    }
-                },
-            ))
-        }
-        (_, sink) => sink,
-    };
     let transport = V3LiveSnapResponsesTransport::with_default_transport();
     let snapshots = transport.snapshots();
     let control = match initial_relay_seeds.request_execution_control.clone() {
