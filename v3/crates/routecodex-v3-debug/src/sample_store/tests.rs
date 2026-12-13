@@ -1118,3 +1118,20 @@ fn persist_failure(store: &V3CodexSampleStore, index: usize, first_persisted: Sy
         )
         .unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn idle_exec_cutoff_needs_no_worker_poll() {
+    use std::future::Future;
+    let store = Arc::new(V3CodexSampleStore::new(true, 100, false));
+    let mut worker = store.start_persist_worker().unwrap();
+    let mut preparation = Box::pin(worker.quiesce_for_exec());
+    let guard = std::future::poll_fn(|cx| match preparation.as_mut().poll(cx) {
+        std::task::Poll::Ready(result) => std::task::Poll::Ready(result.unwrap()),
+        std::task::Poll::Pending => panic!("idle exec waited for worker scheduling"),
+    })
+    .await;
+    drop(preparation);
+    assert!(worker.quiesce_for_exec().await.is_err());
+    drop(guard);
+    assert!(worker.shutdown().await.is_empty());
+}
