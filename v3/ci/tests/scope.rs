@@ -306,51 +306,58 @@ fn requirements_scope_compares_committed_effective_results() {
         serde_json::from_slice(&fs::read(format!("{SOURCE}/{PATH}")).unwrap()).unwrap();
     let project_changes = project["changes"].as_array().unwrap().iter().collect();
     let provider = &["v3_architecture", "v3_provider", "v3_protocol_matrix"][..];
-    // Expected gates and the responsible feature, or the required diagnostic on failure.
+    // Each row creates two commits. A first push compares the final state to an empty ref.
     let rows = [
         (
+            "pull_request",
             "scope-effective-requirement",
-            vec![&old],
-            vec![&old, &current],
+            Some(vec![&old]),
+            Some(vec![&old, &current]),
             Ok((provider, "v3.provider_response_error_policy_closeout")),
         ),
         (
+            "pull_request",
             "scope-requirement-history",
-            vec![&old, &current],
-            vec![&current, &old],
+            Some(vec![&old, &current]),
+            Some(vec![&current, &old]),
             Ok((&[][..], "no effective")),
         ),
         (
+            "pull_request",
             "scope-requirement-same-text",
-            vec![&current],
-            vec![&current, &same],
+            Some(vec![&current]),
+            Some(vec![&current, &same]),
             Ok((&[][..], "no effective")),
         ),
         (
+            "pull_request",
             "scope-requirement-revoked",
-            vec![&current],
-            vec![&current, &revoked],
+            Some(vec![&current]),
+            Some(vec![&current, &revoked]),
             Ok((provider, "v3.provider_response_error_policy_closeout")),
         ),
         (
+            "pull_request",
             "scope-requirement-governance",
-            vec![],
-            vec![&governance],
+            Some(vec![]),
+            Some(vec![&governance]),
             Ok((
                 &["v3_architecture"][..],
                 "routecodex-governance-unification",
             )),
         ),
         (
+            "pull_request",
             "scope-requirement-unknown",
-            vec![&old],
-            vec![&current, &unknown],
+            Some(vec![&old]),
+            Some(vec![&current, &unknown]),
             Err("routecodex-unbound: unresolved requirement"),
         ),
         (
+            "pull_request",
             "scope-requirement-project",
-            vec![],
-            project_changes,
+            Some(vec![]),
+            Some(project_changes),
             Ok((
                 &[
                     "v3_architecture",
@@ -366,17 +373,36 @@ fn requirements_scope_compares_committed_effective_results() {
                 "v3.virtual_router_target_interpreter",
             )),
         ),
+        (
+            "push",
+            "scope-first-push-requirement",
+            Some(vec![&governance]),
+            Some(vec![&current]),
+            Ok((provider, "v3.provider_response_error_policy_closeout")),
+        ),
+        (
+            "push",
+            "scope-first-push-requirement-removed",
+            Some(vec![&current]),
+            None,
+            Ok((&[][..], "no effective")),
+        ),
     ];
     let mut failures = Vec::new();
-    for (id, before, after, expected) in rows {
+    for (event, id, before, after, expected) in rows {
         let repo = Repo::new();
-        let [base, head] = [before, after].map(|changes| {
-            repo.write(PATH, json!({"changes":changes}).to_string());
-            repo.git(&["add", PATH]);
+        let [base, head] = [before, after].map(|state| {
+            if let Some(changes) = state {
+                repo.write(PATH, json!({"changes":changes}).to_string());
+                repo.git(&["add", PATH]);
+            } else {
+                repo.git(&["rm", "-q", PATH]);
+            }
             repo.commit()
         });
+        let base = if event == "push" { NEW_REF } else { &base };
         repo.write(PATH, "invalid unstaged content");
-        let result = run_scope(&repo, &base, &head, "pull_request");
+        let result = run_scope(&repo, base, &head, event);
         let output = fs::read_to_string(repo.path().join("outputs")).unwrap();
         let log = combined(&result);
         match expected {
