@@ -29,6 +29,7 @@ provider-compat-core.workspace = true
 reqwest.workspace = true
 regex.workspace = true
 serde.workspace = true
+sha2.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml.workspace = true
 toml.workspace = true
