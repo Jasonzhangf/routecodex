@@ -730,7 +730,17 @@ fn c8bc12f_manifest(
     server_port: u16,
     provider_a_port: u16,
     provider_b_port: u16,
+    provider_c_port: Option<u16>,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
+    if provider_c_port.is_some() {
+        return c8bc12f_manifest_with_successor(
+            server_port,
+            provider_a_port,
+            provider_b_port,
+            true,
+            provider_c_port,
+        );
+    }
     c8bc12f_manifest_with_provider_count(server_port, provider_a_port, provider_b_port, true)
 }
 
@@ -739,6 +749,22 @@ fn c8bc12f_manifest_with_provider_count(
     provider_a_port: u16,
     provider_b_port: u16,
     include_provider_b: bool,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
+    c8bc12f_manifest_with_successor(
+        server_port,
+        provider_a_port,
+        provider_b_port,
+        include_provider_b,
+        None,
+    )
+}
+
+fn c8bc12f_manifest_with_successor(
+    server_port: u16,
+    provider_a_port: u16,
+    provider_b_port: u16,
+    include_provider_b: bool,
+    provider_c_port: Option<u16>,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
     let direct_binding = r#"{ entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Responses endpoint must not fall through to relay or pending runtime.", runtime_owner_symbol = "execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/kernel.rs" }"#;
     let relay_binding = r#"{ entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "relay", protocol_profile_owner = "v3.hub_relay_runtime_closeout", implemented = true, forbidden_reentry_behavior = "Responses endpoint must enter Hub Relay runtime and must not fall through to Direct/P6 or pending runtime.", runtime_owner_symbol = "execute_v3_responses_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs" }"#;
@@ -777,6 +803,28 @@ capabilities = ["text"]
             wire_model = C8BC12F_WIRE_MODEL,
         )
     });
+    let (provider_c, provider_c_target) = match provider_c_port {
+        Some(port) => (
+            format!(
+                r#"[providers.c8bc12f_c]
+type = "openai_chat"
+base_url = "http://127.0.0.1:{port}/v1"
+default_model = "{C8BC12F_WIRE_MODEL}"
+auth = {{ type = "api_key", entries = [{{ alias = "c", env = "{C8BC12F_AUTH_ENV}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+[providers.c8bc12f_c.models.{C8BC12F_WIRE_MODEL}]
+wire_name = "{C8BC12F_WIRE_MODEL}"
+aliases = ["{C8BC12F_CLIENT_MODEL}"]
+supports_streaming = true
+capabilities = ["text"]
+"#
+            ),
+            format!(
+                r#", {{ kind = "provider_model", provider = "c8bc12f_c", model = "{C8BC12F_WIRE_MODEL}", key = "c", priority = 0 }}"#
+            ),
+        ),
+        None => Default::default(),
+    };
     let source = format!(
         r#"
 version = 3
@@ -799,10 +847,12 @@ aliases = ["{client_model}"]
 supports_streaming = true
 capabilities = ["text"]
 {provider_b}
+{provider_c}
 [route_groups.c8bc12f.pools.default]
 selection = {{ strategy = "priority" }}
 targets = [
   {{ kind = "provider_model", provider = "{provider_a}", model = "{wire_model}", key = "a", priority = 2 }}{provider_b_target}
+{provider_c_target}
 ]
 [debug]
 log_console = false
@@ -821,19 +871,49 @@ snapshots = true
 }
 
 async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant) {
+    run_c8bc12f_responses_relay(variant, false).await;
+}
+
+#[tokio::test]
+async fn evidence_responses_body_decode_http200_planner_exhaustion() {
+    run_c8bc12f_responses_relay(C8bc12fResponseVariant::MalformedJson, true).await;
+}
+
+async fn run_c8bc12f_responses_relay(variant: C8bc12fResponseVariant, exhaust_planner: bool) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     let (captures_tx, mut captures_rx) = mpsc::unbounded_channel();
     let (provider_a_port, shutdown_a, task_a) =
         start_c8bc12f_provider(C8BC12F_PROVIDER_A, None, captures_tx.clone()).await;
+    // With only A and B, the policy closes B immediately. Offer a healthy C
+    // so the failure sink can block it for this session before replanning.
+    let mut headers = reqwest::header::HeaderMap::new();
+    let provider_c = if exhaust_planner {
+        headers.insert("session-id", "proof-exhausted-session".parse().unwrap());
+        Some(
+            start_c8bc12f_provider(
+                "c8bc12f_c",
+                Some(C8bc12fResponseVariant::Completed),
+                captures_tx.clone(),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     let (provider_b_port, shutdown_b, task_b) =
         start_c8bc12f_provider(C8BC12F_PROVIDER_B, Some(variant), captures_tx).await;
     let _cleanup = C8bc12fCleanupGuard::new(vec![task_a.abort_handle(), task_b.abort_handle()]);
+    let mut cleanup = _cleanup;
+    if let Some((_, _, task)) = &provider_c {
+        cleanup.provider_tasks.push(task.abort_handle());
+    }
     let server_port = test_ports::free_port();
     let handle: V3ServerAggregateHandle = spawn_v3_server_aggregate(c8bc12f_manifest(
         server_port,
         provider_a_port,
         provider_b_port,
+        provider_c.as_ref().map(|(port, _, _)| *port),
     ))
     .await
     .unwrap();
@@ -850,6 +930,7 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
     });
     let client_result = client
         .post(format!("{base}/v1/responses"))
+        .headers(headers)
         .json(&request)
         .send()
         .await;
@@ -1106,6 +1187,31 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
         .await
         .unwrap()
         .unwrap();
+    if let Some((_, shutdown_c, task_c)) = provider_c {
+        shutdown_c.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task_c)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            captures_rx.try_recv().is_err(),
+            "C must never be dispatched"
+        );
+        let terminal = terminal_rows[0];
+        let b = b_attempt_rows[0];
+        assert_eq!(terminal["request_key"], a_attempt_rows[0]["request_key"]);
+        assert_eq!(terminal["request_key"], b["request_key"]);
+        assert_eq!(b["meta"]["observed_error"]["action"], "switch_provider");
+        assert_eq!(
+            b["meta"]["observed_error"]["next_provider_key"],
+            "c8bc12f_c:default:c:c8bc12f-wire"
+        );
+        assert_eq!(
+            terminal["meta"]["observed_error"]["external_error_code"],
+            "PROVIDER_RESPONSE_BODY"
+        );
+        assert_eq!(terminal["meta"]["error_detail"], b["meta"]["error_detail"]);
+    }
     drop(home_guard);
 }
 

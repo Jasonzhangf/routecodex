@@ -238,6 +238,30 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
+    // The isolated ledger fixture withdraws C after selection, before the next plan.
+    #[cfg(feature = "test-hooks")]
+    let provider_failure_event_sink: Option<V3RuntimeProviderFailureEventSink> = if input.server_id
+        == "c8bc12f"
+        && input.failure_session_scope.session_id() == "proof-exhausted-session"
+    {
+        let original = provider_failure_event_sink.expect("Server event sink");
+        let health = provider_health.runtime_health();
+        let scope = input.failure_session_scope.clone();
+        Some(Arc::new(
+            move |obs: &V3RuntimeObservability, event: &V3RuntimeProviderFailureObservation| {
+                original(obs, event);
+                if event.provider_id == "c8bc12f_b"
+                    && event.action == "switch_provider"
+                    && event.next_provider_key.as_deref()
+                        == Some("c8bc12f_c:default:c:c8bc12f-wire")
+                {
+                    health.record_session_turn_limit(&scope, "c8bc12f_c");
+                }
+            },
+        ))
+    } else {
+        provider_failure_event_sink
+    };
     let transport = V3LiveSnapResponsesTransport::with_default_transport();
     let snapshots = transport.snapshots();
     let control = match initial_relay_seeds.request_execution_control.clone() {
