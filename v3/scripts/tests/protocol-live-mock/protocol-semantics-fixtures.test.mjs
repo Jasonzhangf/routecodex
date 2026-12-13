@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { assertClientResult, assertProviderCaptures } from './assertions.mjs';
+import { COMPLETE_RECEIPT } from './assertions-test-support.mjs';
 import {
   parseClientBody,
   parseSse,
@@ -15,6 +16,36 @@ import {
   loadSseFixture,
 } from './protocol-semantics-test-support.mjs';
 import { extractToolCalls } from './tool-consumer.mjs';
+
+const recoveredChoice = { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' };
+const recoveredChat = {
+  id: 'chatcmpl_recovered', object: 'chat.completion', choices: [recoveredChoice],
+  usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9 },
+};
+const rateLimit = { error: { type: 'rate_limit_error', message: 'controlled rate limit' } };
+const recovery = 'provider-fault-stream-cut';
+const exhausted = 'provider-error-exhaustion';
+for (const { id, fixture, status, body, diagnostic } of [
+  { id: 'single-recovery', fixture: recovery, status: 200, body: recoveredChat },
+  { id: 'recovery-as-close', fixture: recovery, status: null, body: null, diagnostic: /client status missing/ },
+  { id: 'duplicate-choice', fixture: recovery, status: 200,
+    body: { ...recoveredChat, choices: [recoveredChoice, recoveredChoice] }, diagnostic: /body_exact/ },
+  { id: 'cut-prefix', fixture: recovery, status: 200,
+    body: { ...recoveredChat, id: 'chatcmpl_cut' }, diagnostic: /forbidden chatcmpl_cut/ },
+  { id: 'final-http', fixture: exhausted, status: 429, body: rateLimit },
+  { id: 'wrong-witness', fixture: exhausted, status: 429,
+    body: { error: { ...rateLimit.error, message: 'earlier provider' } }, diagnostic: /body_exact/ },
+]) {
+  test(`${fixture}/${id}`, () => {
+    const { expected_client: expected } = JSON.parse(readFileSync(fixturePath(`${fixture}.json`), 'utf8'));
+    const receipt = body === null
+      ? { closed: true, complete: false, response_ended: false, bodyText: '' }
+      : { ...COMPLETE_RECEIPT, headers: { 'content-type': 'application/json' }, bodyText: JSON.stringify(body) };
+    const result = assertClientResult({ ...receipt, status }, expected, 'openai_chat', { parseClientBody, findSemanticTerminal });
+    assert.equal(result.ok, diagnostic === undefined, result.diagnostics.join('; '));
+    if (diagnostic) assert.match(result.diagnostics.join('; '), diagnostic);
+  });
+}
 
 test('Responses message snapshots expose text once and retain complete content metadata', () => {
   const content = [{ type: 'output_text', text: 'first', annotations: [{ type: 'url_citation', url: 'https://example.com' }] }, { type: 'output_text', text: 'second' }];
