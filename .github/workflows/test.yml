@@ -52,7 +52,8 @@ jobs:
       - name: Changed-path fast gate and scope classification
         id: changed
         env:
-          ROUTECODEX_GATE_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # Manual dispatch has no push "before". Compare the selected commit to its first parent.
+          ROUTECODEX_GATE_DIFF_BASE: ${{ github.event_name == 'workflow_dispatch' && 'HEAD^' || github.event.pull_request.base.sha || github.event.before }}
           ROUTECODEX_GATE_DIFF_HEAD: ${{ github.sha }}
           ROUTECODEX_GATE_REMOTE_NAME: origin
           ROUTECODEX_GATE_SCOPE_ONLY: '1'
@@ -79,6 +80,8 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Repo sanity (no root junk)
         run: npm run verify:repo-sanity
+      - name: CI scheduling and verdict regressions
+        run: node --test v3/ci/verdict.test.mjs
 
   v3-fast-gates:
     needs: scope
@@ -166,9 +169,14 @@ jobs:
 
   test:
     needs: scope
-    if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.full_ci == 'true'
+    if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.full_ci == 'true' || needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      matrix_artifact: ${{ steps.upload_matrix.outputs.artifact-id }}
+    env:
+      # Cargo and host defaults also exist on paths that only selected the matrix.
+      RUN_INSTALL_TESTS: ${{ needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.full_ci == 'true' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -190,21 +198,21 @@ jobs:
       - name: Fetch Rust dependencies for V3 checks
         run: cargo fetch --locked --manifest-path v3/Cargo.toml
       - name: Cache native previous-release migration fixture
-        if: needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true'
+        if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
         id: cache_prev_release
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/rcc-v3-previous-release-3ee73753
           key: ${{ runner.os }}-prev-release-3ee73753f5b638c863f0870994b9aea57ae15e87
       - name: Prepare native previous-release migration fixture
-        if: (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true') && steps.cache_prev_release.outputs.cache-hit != 'true'
+        if: steps.cache_prev_release.outcome == 'success' && steps.cache_prev_release.outputs.cache-hit != 'true'
         run: |
           node v3/scripts/prepare-v3-previous-release-fixture.mjs | tee /tmp/prev-release.log
           PREV_BIN="$(grep -E '^ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY=' /tmp/prev-release.log | tail -n1 | cut -d= -f2-)"
           mkdir -p "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753"
           cp "$PREV_BIN" "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3"
       - name: Export cached previous-release migration binary
-        if: needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true'
+        if: steps.cache_prev_release.outcome == 'success'
         run: echo "ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY=$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3" >> "$GITHUB_ENV"
       - name: Build and install direct V3 CLI binary
         env:
@@ -229,25 +237,49 @@ jobs:
           node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs \
             --binary "$HOME/.local/bin/rccv3" \
             --binary-kind installed \
-            --evidence "$RUNNER_TEMP/v3-installed-protocol-matrix" \
-            --allow-capability-skips
+            --evidence "$RUNNER_TEMP/v3-installed-protocol-matrix"
+          test -s "$RUNNER_TEMP/v3-installed-protocol-matrix/baseline-report.json"
       - name: Upload V3 protocol matrix evidence
+        id: upload_matrix
         if: ${{ !cancelled() && (steps.v3_protocol_matrix.outcome == 'success' || steps.v3_protocol_matrix.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: v3-installed-protocol-matrix
           path: ${{ runner.temp }}/v3-installed-protocol-matrix
-          if-no-files-found: warn
+          if-no-files-found: error
       - name: Run scoped tests after install
-        if: needs.scope.outputs.v3_test_args != ''
+        if: env.RUN_INSTALL_TESTS == 'true' && needs.scope.outputs.v3_test_args != ''
         env:
           V3_TEST_ARGS: ${{ needs.scope.outputs.v3_test_args }}
         run: |
           read -r -a test_args <<< "$V3_TEST_ARGS"
           node v3/scripts/run-v3-cargo-test.mjs "${test_args[@]}" -- --nocapture
       - name: Run host tests after install
-        if: needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true'
+        if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
         run: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-cli -p routecodex-v3-lifecycle -- --test-threads=1 --nocapture
       - name: V3 cargo test stack environment regression
         if: needs.scope.outputs.v3_build == 'true'
         run: npm --prefix v3 run --silent test:v3-cargo-test-stack-env-regression
+
+  summarize:
+    needs: [scope, repo-sanity, v3-fast-gates, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Download this test job's matrix evidence
+        if: needs.test.outputs.matrix_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test.outputs.matrix_artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/matrix-evidence
+      - name: Reconcile applicable jobs and installed protocol cases
+        if: always()
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node v3/ci/verdict.mjs "$RUNNER_TEMP/matrix-evidence/baseline-report.json"
