@@ -275,12 +275,13 @@ fn effective_requirement_versions() {
     }
 }
 
-// A change may require both a feature-specific gate and the installed matrix.
-type Binding = (&'static str, &'static str, &'static [&'static str]);
+// The last field marks a script that the workflow must run explicitly.
+type Binding = (&'static str, &'static str, &'static [&'static str], bool);
 const MATRIX: Binding = (
     "v3.unified_operation_runner_design",
     "run:v3-protocol-live-mock-matrix",
     &["v3_protocol_matrix"],
+    false,
 );
 const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
     (
@@ -304,6 +305,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
                 "v3.provider_response_error_policy_closeout",
                 "test:v3-provider-action-gate",
                 &["v3_provider"],
+                false,
             ),
             MATRIX,
         ],
@@ -315,6 +317,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
                 "v3.protocol_conversion_field_parity",
                 "test:v3-protocol-conversion-field-parity",
                 &["v3_rust"],
+                true,
             ),
             MATRIX,
         ],
@@ -330,6 +333,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
                 "v3.hub_relay_runtime_closeout",
                 "test:v3-5520-duplicate-tool-identity",
                 &["v3_tool"],
+                false,
             ),
             MATRIX,
         ],
@@ -343,6 +347,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
             "v3.provider_key_health_model_granularity",
             "test:v3-provider-health-contract",
             &["v3_provider", "v3_build"],
+            false,
         )],
     ),
     (
@@ -351,6 +356,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
             "v3.virtual_router_target_interpreter",
             "test:v3-active-key-selection",
             &["v3_router", "v3_build"],
+            false,
         )],
     ),
     (
@@ -359,6 +365,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
             "v3.responses_session_inflight_admission",
             "test:v3-responses-session-admission",
             &["v3_session", "v3_provider"],
+            false,
         )],
     ),
     (
@@ -367,6 +374,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
             "v3.managed_server_lifecycle",
             "test:v3-managed-server-lifecycle",
             &["v3_build", "v3_lifecycle_install"],
+            false,
         )],
     ),
     (
@@ -375,6 +383,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
             "v3.hub_pipeline_static_skeleton",
             "verify:v3-stage-protocol-shapes",
             &[],
+            true,
         )],
     ),
 ];
@@ -437,6 +446,7 @@ fn requirement_scope(
     diff: &Diff,
     entry: &Entry,
     active: &mut BTreeSet<&'static str>,
+    scripts: &mut BTreeSet<&'static str>,
 ) -> Result<()> {
     use crate::diff::output;
     use std::process::Command;
@@ -482,13 +492,16 @@ fn requirement_scope(
         };
         active.insert("v3_architecture");
         eprintln!("[verify:scope] {id} -> v3_architecture");
-        for &(feature, script, gates) in bindings {
+        for &(feature, script, gates, run_explicitly) in bindings {
             if let Err(error) = verify_binding(feature, script) {
                 unresolved.push(format!("{id}: {error}"));
                 continue;
             }
             eprintln!("[verify:scope] {id} -> {feature} -> {script} {gates:?}");
             active.extend(gates);
+            if run_explicitly {
+                scripts.insert(script);
+            }
         }
     }
     if unresolved.is_empty() {
@@ -505,12 +518,14 @@ pub fn write_scope(
     pull_request: bool,
 ) -> Result<()> {
     let mut active = BTreeSet::new();
+    let mut scripts = BTreeSet::new();
     let mut v3 = false;
     if let Some(entry) = entries
         .iter()
         .find(|e| e.path == std::path::Path::new(REQUIREMENTS))
     {
-        requirement_scope(diff, entry, &mut active).map_err(|e| format!("{REQUIREMENTS}: {e}"))?;
+        requirement_scope(diff, entry, &mut active, &mut scripts)
+            .map_err(|e| format!("{REQUIREMENTS}: {e}"))?;
     }
     for entry in entries {
         let path = entry.path.to_string_lossy();
@@ -592,7 +607,10 @@ pub fn write_scope(
         .as_deref()
         .unwrap_or("--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle");
     writeln!(output, "v3_test_args={test_args}").map_err(|e| e.to_string())?;
-    writeln!(output, "v3_test_run_host={run_host}").map_err(|e| e.to_string())
+    writeln!(output, "v3_test_run_host={run_host}").map_err(|e| e.to_string())?;
+    let value = scripts.into_iter().collect::<Vec<_>>().join(" ");
+    writeln!(output, "v3_requirement_scripts={value}").map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 mod cargo_impact;

@@ -438,6 +438,67 @@ fn requirements_scope_compares_committed_effective_results() {
 }
 
 #[test]
+fn requirement_only_scripts_are_scoped_and_run_by_the_workflow() {
+    use serde_json::json;
+    const PATH: &str = ".appsdk/requirements.json";
+    let active = |id: &str| {
+        json!({"result": {
+            "requirement_id": id, "version": 1, "status": "active", "text": "changed"
+        }})
+    };
+    let rows: &[(&str, &[&str], &[&str])] = &[
+        (
+            "scope-requirement-protocol-field-parity",
+            &["routecodex-protocol-compatibility-normalization"],
+            &["test:v3-protocol-conversion-field-parity"],
+        ),
+        (
+            "scope-requirement-stage-protocol-shapes",
+            &["routecodex-no-implicit-fallback-bypass-payload-tunneling"],
+            &["verify:v3-stage-protocol-shapes"],
+        ),
+        (
+            "scope-requirement-combined-scripts-deduplicate",
+            &[
+                "routecodex-protocol-compatibility-normalization",
+                "routecodex-no-implicit-fallback-bypass-payload-tunneling",
+            ],
+            &[
+                "test:v3-protocol-conversion-field-parity",
+                "verify:v3-stage-protocol-shapes",
+            ],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case_id, requirements, expected_scripts) in rows {
+        let repo = Repo::new();
+        repo.write(PATH, json!({"changes": []}).to_string());
+        repo.git(&["add", PATH]);
+        let base = repo.commit();
+        let changes: Vec<_> = requirements.iter().map(|id| active(id)).collect();
+        repo.write(PATH, json!({"changes": changes}).to_string());
+        repo.git(&["add", PATH]);
+        let head = repo.commit();
+        let output = workflow_scope(&repo, &base, &head, "pull_request");
+        let scripts = output
+            .get("v3_requirement_scripts")
+            .expect("scope must publish the plan");
+        let actual: Vec<_> = scripts.split_whitespace().collect();
+        if !output.get("v3").is_some_and(|value| value == "true") || actual != *expected_scripts {
+            failures.push(format!(
+                "{case_id}: expected {expected_scripts:?}, got {actual:?}"
+            ));
+        }
+    }
+    let workflow = fs::read_to_string(format!("{SOURCE}/.github/workflows/test.yml")).unwrap();
+    let step = step(&workflow, "Requirement scoped scripts");
+    if !step.contains("v3_requirement_scripts") || !step.contains("npm run \"$script\"") {
+        failures.push("workflow does not execute the v3-fast-gates closed script list".into());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn package_and_workflow_changes_select_their_own_gates() {
     let repo = Repo::new();
     let base = repo.commit();
