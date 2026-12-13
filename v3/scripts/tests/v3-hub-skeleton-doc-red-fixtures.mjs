@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { cargoReportFailure } from '../architecture/verify-v3-architecture-docs.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const verifier = resolve(repoRoot, 'v3/scripts/architecture/verify-v3-architecture-docs.mjs');
@@ -14,7 +15,67 @@ const files = [
   'docs/architecture/v3-verification-map.yml',
 ];
 const originals = new Map(files.map((file) => [file, readFileSync(join(repoRoot, file), 'utf8')]));
+const functions = 'docs/architecture/v3-function-map.yml';
+const verification = 'docs/architecture/v3-verification-map.yml';
+const protocolGate = 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables';
+const protocolTest = 'protocol_tables::tests::all_tables_load';
+const passed = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out';
+const reports = [
+  ['executed', `test ${protocolTest} ... ok\n${passed}`, null],
+  ['serial-nocapture', `test ${protocolTest} ... fixture output\ncleanup done\nok\n\n${passed}`, null],
+  ['next-test-cannot-pass-previous', `test ${protocolTest} ... fixture output\ntest unrelated ... output\nok\n${passed}`, 'missing pass'],
+  ['after-summary', `test unrelated ... ok\n${passed}\ntest ${protocolTest} ... ok`, 'missing pass'],
+  ['multiple-targets', `test ${protocolTest} ... ok\n${passed}\n${passed}`, 'multiple targets'],
+  ['unrelated-pass', `test ${protocolTest} ... interrupted\ntest unrelated ... ok\n${passed}`, 'missing pass'],
+  ['missing-report', null, 'missing Cargo report'],
+  ['list-only', `${protocolTest}: test\n1 test, 0 benchmarks`, 'missing libtest result'],
+  ['zero-match', 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out', 'zero tests'],
+  ['all-ignored', `test ${protocolTest} ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored`, 'ignored'],
+  ['other-test', `test other ... ok\n${passed}`, 'missing pass'],
+  ['failed-run', `test ${protocolTest} ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored`, 'failed'],
+];
 const fixtures = [
+  ...[functions, verification].flatMap((file) => [
+    {
+      name: `${file} rejects a YAML object as a gate`, file,
+      from: '  - npm run test:v3-p5-router-target\n',
+      to: "  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime nodes::tests:': -- --nocapture\n",
+      diagnostic: /required_gates\[\d+\] must be a nonempty string/,
+    },
+    {
+      name: `${file} rejects a protocol test in the old runtime package`, file,
+      from: protocolGate,
+      to: 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib protocol_tables',
+      diagnostic: /v3\.protocol_tables.*missing.*routecodex-v3-protocols --lib protocol_tables/,
+    },
+  ]),
+  { name: 'protocol-missing-owner', file: functions, from: 'feature_id: v3.protocol_tables',
+    to: 'feature_id: v3.unowned_tables', diagnostic: /function map missing v3\.protocol_tables/ },
+  { name: 'protocol-stale-path', file: verification, from: 'routecodex-v3-protocols/src/protocol_tables.rs',
+    to: 'routecodex-v3-runtime/src/protocol_tables.rs', diagnostic: /v3\.protocol_tables.*owner_modules/ },
+  { name: 'protocol-unknown-executor', file: verification, from: protocolGate,
+    to: 'mystery test protocol_tables', diagnostic: /unsupported gate executor/ },
+  { name: 'protocol-zero-filter', file: verification, from: protocolGate,
+    to: protocolGate + '_absent', diagnostic: /v3\.protocol_tables.*missing.*--lib protocol_tables/ },
+  { name: 'routing-binding-removed', file: verification, from: 'node: routing_facts\n',
+    to: 'node: removed_routing_facts\n', diagnostic: /missing.*routing_facts/ },
+  { name: 'stream-cut-missing-target', file: verification,
+    from: '--test no_response_adjudication_blackbox chat_sse_provider_stream_cut_exhaustion_public',
+    to: '--test nonexistent chat_sse_provider_stream_cut_exhaustion_public',
+    diagnostic: /missing.*no_response_adjudication_blackbox/ },
+  { name: 'stream-cut-list-only', file: verification,
+    from: 'chat_sse_provider_stream_cut_exhaustion_public -- --exact --nocapture',
+    to: 'chat_sse_provider_stream_cut_exhaustion_public -- --exact --list',
+    diagnostic: /missing.*no_response_adjudication_blackbox/ },
+  { name: 'context-old-filter', file: functions,
+    from: 'routecodex-v3-target context_admission_estimate_is_advisory_ordering -- --nocapture',
+    to: 'routecodex-v3-target context_admission_filters_over_limit_candidates -- --nocapture',
+    diagnostic: /missing.*context_admission_estimate_is_advisory_ordering/ },
+  { name: 'stream-cut-recovery-as-exhaustion', file: verification,
+    from: 'fixtures: [provider-fault-stream-cut]', to: 'fixtures: [provider-error-exhaustion]',
+    diagnostic: /provider_stream_cut_recovery.*provider-fault-stream-cut/ },
+  { name: 'stream-cut-wrong-level', file: verification, from: 'node: provider_stream_cut_exhaustion\n    level: public_blackbox',
+    to: 'node: provider_stream_cut_exhaustion\n    level: whitebox', diagnostic: /provider_stream_cut_exhaustion.*public_blackbox/ },
   {
     name: 'bound Hub edge removed',
     file: 'docs/architecture/v3-mainline-call-map.yml',
@@ -39,10 +100,11 @@ const fixtures = [
 ];
 const root = mkdtempSync(join(tmpdir(), 'routecodex-v3-hub-data-red-'));
 const failures = [];
-const run = () => spawnSync(process.execPath, [verifier], {
+const run = (...args) => spawnSync(process.execPath, [verifier, ...args], {
   cwd: root, encoding: 'utf8', env: { ...process.env, ROUTECODEX_V3_SOURCE_ROOT: root },
 });
 try {
+  for (const entry of ['v3', 'package.json']) symlinkSync(join(repoRoot, entry), join(root, entry));
   for (const [file, source] of originals) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), source);
@@ -59,6 +121,20 @@ try {
       failures.push(`${fixture.name}: wrong exit/diagnostic (${result.status}): ${output.slice(-800)}`);
     }
     writeFileSync(join(root, fixture.file), source);
+  }
+  for (const [id, report, expected] of reports) {
+    if (report !== null) {
+      const actual = cargoReportFailure(report, [protocolTest]);
+      if (expected === null ? actual !== null : !actual?.includes(expected)) {
+        failures.push(`${id}: expected ${expected ?? 'pass'}, got ${actual ?? 'pass'}`);
+      }
+    }
+    const file = join(root, id + '.log');
+    if (report !== null) writeFileSync(file, report);
+    const result = run('--cargo-report', 'protocol_tables', file);
+    if (result.status !== (expected ? 1 : 0) || !result.stderr.includes(expected ?? '')) {
+      failures.push(`${id}: expected ${expected ?? 'pass'}, got ${result.status} ${result.stderr}`);
+    }
   }
 } finally {
   rmSync(root, { recursive: true, force: true });
