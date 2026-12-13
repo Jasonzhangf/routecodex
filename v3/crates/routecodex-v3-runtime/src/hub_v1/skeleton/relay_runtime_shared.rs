@@ -1085,6 +1085,7 @@ pub fn provider_runtime_failure(
         // 保留下游，健康策略才能把它和 transport hang 区分开。不能降成通用
         // provider_error，否则 relay 会按 transient 同 provider 重试后直接投影给客户端。
         V3ProviderError::MalformedSse { .. } => "provider_response_sse_event_invalid".to_string(),
+        V3ProviderError::ResponseBody { .. } => "provider_response_body_error".to_string(),
         _ => "provider_error".to_string(),
     };
     let (terminal_projection, error_operator_fault) =
@@ -1558,7 +1559,12 @@ pub(crate) trait V3RelaySseOutcome {
         auth_alias: String,
         model_id: String,
         recorded: bool,
+        response_control: super::responses_relay_runtime::V3RuntimeStreamObservation,
     ) -> Self;
+
+    fn record_codec_failure(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl V3RelaySseOutcome for () {
@@ -1570,6 +1576,7 @@ impl V3RelaySseOutcome for () {
         _: String,
         _: String,
         _: bool,
+        _: super::responses_relay_runtime::V3RuntimeStreamObservation,
     ) -> Self {
     }
 }
@@ -1583,6 +1590,7 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
         auth_alias: String,
         model_id: String,
         recorded: bool,
+        response_control: super::responses_relay_runtime::V3RuntimeStreamObservation,
     ) -> Self {
         Self::from_parts(
             provider_health,
@@ -1592,7 +1600,12 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
             auth_alias,
             model_id,
             recorded,
+            response_control,
         )
+    }
+
+    fn record_codec_failure(&mut self) -> Result<(), String> {
+        self.response_control.record_codec_failure()
     }
 }
 
@@ -1617,9 +1630,10 @@ impl V3RelaySseProviderOutcome {
         auth_alias: String,
         model_id: String,
         recorded: bool,
+        response_control: V3RuntimeStreamObservation,
     ) -> Self {
         Self {
-            response_control: V3RuntimeStreamObservation::default(),
+            response_control,
             provider_health: provider_health.clone(),
             failure_session_scope: failure_session_scope.clone(),
             provider_id,
@@ -1971,13 +1985,19 @@ where
                 }
             }
             .and_then(|frames| {
-                (state.on_frames)(
+                let res = (state.on_frames)(
                     &mut state.user_state,
                     &state.provider_outcome,
                     &mut state.pending,
                     &mut state.terminal,
                     frames,
-                )
+                );
+                if res.is_err() {
+                    if let Err(observation_error) = state.provider_outcome.record_codec_failure() {
+                        return Err(observation_error);
+                    }
+                }
+                res
             });
                 if let Err(error) = result {
                     state.done = true;

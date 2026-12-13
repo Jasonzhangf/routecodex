@@ -95,6 +95,7 @@ fn upsert_manual_probe_cooldown(
                 .as_ref()
                 .is_some_and(|probe| probe.rescue_probe_attempted),
             advisory_probe: existing.as_ref().is_some_and(|probe| probe.advisory_probe),
+            manual_hold: true,
         },
     );
     blocked_until_ms

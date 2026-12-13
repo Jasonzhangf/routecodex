@@ -43,6 +43,15 @@ impl V3ProviderSchedulingReader for V3ProviderHealthStore {
         self.cooldown_until_ms_for_key_with_interface(key_ref, interface_id)
     }
 
+    fn scheduling_is_manual_hold_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+        now_ms: u64,
+    ) -> bool {
+        self.is_manual_cooldown_hold_for_interface(key_ref, interface_id, now_ms)
+    }
+
     fn scheduling_projection(
         &self,
         provider_id: &str,
@@ -482,6 +491,7 @@ fn upsert_provider_cooldown_probe_with_interval(
             probe_model_id: model_id.map(str::to_string),
             rescue_probe_attempted,
             advisory_probe,
+            manual_hold: false,
         },
     );
 }

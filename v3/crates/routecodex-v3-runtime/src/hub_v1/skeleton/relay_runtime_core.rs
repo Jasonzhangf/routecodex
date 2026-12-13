@@ -1036,7 +1036,18 @@ pub(crate) enum V3RelayMaterializedResponseError {
 }
 
 pub(crate) type V3RelayMaterializeSseFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<Value, V3RelayProviderFailure>> + Send + 'a>,
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    Value,
+                    (
+                        V3RelayProviderFailure,
+                        Option<routecodex_v3_error::V3InternalErrorCode>,
+                    ),
+                >,
+            > + Send
+            + 'a,
+    >,
 >;
 
 pub(crate) type V3RelayBufferedSseFuture<'a> = std::pin::Pin<
@@ -1272,10 +1283,13 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _provider_id: &'a str,
     ) -> V3RelayMaterializeSseFuture<'a> {
         Box::pin(async {
-            Err(provider_request_failure(
-                "V3ProviderRespInbound01Raw",
-                "provider_response_error",
-                "materialized SSE is not enabled for this codec",
+            Err((
+                provider_request_failure(
+                    "V3ProviderRespInbound01Raw",
+                    "provider_response_error",
+                    "materialized SSE is not enabled for this codec",
+                ),
+                None,
             ))
         })
     }
@@ -1910,6 +1924,9 @@ where
         };
         ($selected:expr, $failure:expr, observation: $obs:expr) => {
             fail_or_continue_relay!($selected, $failure, None, false, false, Some($obs))
+        };
+        ($selected:expr, $failure:expr, $code:expr, observation: $obs:expr) => {
+            fail_or_continue_relay!($selected, $failure, $code, false, false, Some($obs))
         };
         (deadline: $selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, true, false, None)
@@ -2674,9 +2691,14 @@ where
                 }
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
-                    Err(mut failure) => {
+                    Err((mut failure, response_processing_code)) => {
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
-                        fail_or_continue_relay!(selected, failure, observation: stream_observation);
+                        fail_or_continue_relay!(
+                            selected,
+                            failure,
+                            response_processing_code,
+                            observation: stream_observation
+                        );
                     }
                 };
                 let receipt =
@@ -2994,6 +3016,7 @@ where
                         selected_target_auth_alias.clone(),
                         selected_target_model_id.clone(),
                         true,
+                        stream_observation.clone(),
                     ),
                 ) {
                     Ok(sse) => sse,
@@ -3071,6 +3094,14 @@ where
                             {
                                 break Some(V3RelayAttemptCollectFailure::ResponseGovernance(
                                     error,
+                                ));
+                            }
+                            if stream_observation
+                                .take_codec_failure()
+                                .map_err(V3RelayCoreError::Target)?
+                            {
+                                break Some(V3RelayAttemptCollectFailure::ProviderResponseBody(
+                                    reason,
                                 ));
                             }
                             // Governance interception is a control-plane decision,
@@ -3202,17 +3233,12 @@ where
                                 )));
                             }
                             V3RelayAttemptCollectFailure::ProviderResponseBody(reason) => (
-                                provider_runtime_failure(
-                                    V3ProviderError::ResponseBody {
-                                        request_id: request_id.to_string(),
-                                        provider_id: selected_target_provider_id.clone(),
-                                        reason: format!(
-                                            "provider response event codec failed: {reason}"
-                                        ),
-                                    },
-                                    &selected_target_provider_id,
+                                provider_request_failure(
+                                    "V3ProviderResp14Raw",
+                                    "provider_response_event_codec_failure",
+                                    format!("provider response event codec failed: {reason}"),
                                 ),
-                                None,
+                                Some(routecodex_v3_error::V3InternalErrorCode::V3ProviderResp14Raw),
                             ),
                             V3RelayAttemptCollectFailure::ProviderTransport(reason) => (
                                 provider_runtime_failure(

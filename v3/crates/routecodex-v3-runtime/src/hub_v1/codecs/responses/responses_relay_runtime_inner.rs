@@ -421,7 +421,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                                 None,
                             )
                         });
-                responses_failure_to_relay_failure(failure).0
+                responses_failure_to_relay_failure(failure)
             })
         })
     }

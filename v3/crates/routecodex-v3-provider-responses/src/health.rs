@@ -640,6 +640,7 @@ impl V3ProviderHealthStore {
                             .failure_policies
                             .get(&key.provider_id)
                             .is_some_and(|policy| policy.advisory_probe),
+                        manual_hold: false,
                     },
                 );
             }
@@ -2029,6 +2030,40 @@ impl V3ProviderHealthStore {
             .get(&auth_key)
             .and_then(|cooldown| cooldown.until_ms);
         [probe_until, auth_until].into_iter().flatten().max()
+    }
+
+    pub fn is_manual_cooldown_hold_for_interface(
+        &self,
+        key_ref: V3ProviderKeyRef<'_>,
+        interface_id: &str,
+        now_ms: u64,
+    ) -> bool {
+        let Ok(state) = self.state.read() else {
+            return false;
+        };
+        let key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            Some(key_ref.model_id),
+        );
+        let auth_key = provider_cooldown_probe_key_for_interface(
+            key_ref.provider_id,
+            interface_id,
+            Some(key_ref.auth_alias),
+            None,
+        );
+        let is_manual = [&key, &auth_key].into_iter().any(|probe_key| {
+            state
+                .provider_cooldown_probes
+                .get(probe_key)
+                .is_some_and(|probe| {
+                    probe.manual_hold
+                        && (probe.blocked_until_ms.is_some_and(|until| until > now_ms)
+                            || probe.next_probe_at_ms.is_some_and(|next| next > now_ms))
+                })
+        });
+        is_manual
     }
 
     pub fn scheduling_projection(

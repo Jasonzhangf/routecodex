@@ -1201,6 +1201,16 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
             .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
     }
 
+    fn scheduling_is_manual_hold_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+        now_ms: u64,
+    ) -> bool {
+        self.global
+            .scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms)
+    }
+
     fn scheduling_projection(
         &self,
         provider_id: &str,
@@ -1385,6 +1395,16 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
     ) -> Option<u64> {
         self.store
             .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
+    }
+
+    fn scheduling_is_manual_hold_for_interface(
+        &self,
+        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        interface_id: &str,
+        now_ms: u64,
+    ) -> bool {
+        self.store
+            .scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms)
     }
 
     fn scheduling_projection(
@@ -2064,7 +2084,10 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     // the Error05 decision consumes it, so a later target-resolution failure
     // cannot erase the provider cause that actually began this attempt.
     let (mut attempt_source_projection, mut attempt_source) =
-        if let Some(source) = attempt_source {
+        if let Some(mut source) = attempt_source {
+            if let Some(external) = source.external_error.as_mut() {
+                external.status = external.status.or(provider_status);
+            }
             serde_json::to_value(&source)
                 .map(|projection| (projection, source.clone()))
                 .map_err(|error| {

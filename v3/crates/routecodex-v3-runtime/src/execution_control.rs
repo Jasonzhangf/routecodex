@@ -241,6 +241,13 @@ impl V3RequestExecutionControl {
             .clone()
     }
 
+    pub fn is_provider_excluded(&self, provider_id: &str) -> bool {
+        self.dispatched_failed_providers
+            .lock()
+            .expect("dispatched failed providers custody")
+            .contains(provider_id)
+    }
+
     pub(crate) fn record_undispatched_identity_skip(&self, identity: V3ActiveKeyIdentity) {
         self.undispatched_skipped_identities
             .lock()

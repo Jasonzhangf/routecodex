@@ -484,7 +484,7 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
                     .is_some_and(|attempts| attempts.len() == 1)
                 && source["source_kind"] == "provider_failure"
                 && source["source_stage"] == "V3ProviderReqOutbound09TransportRequest"
-                && source["code"] == "provider_error"
+                && source["code"] == "provider_transport_error"
                 && source["message"]
                     .as_str()
                     .is_some_and(|message| message.contains("error sending request"))
@@ -608,7 +608,7 @@ async fn fa22072_chat_noresponse_cause_public_entry() {
                 output.diagnostic_source.as_ref().is_some_and(|source| {
                     source.source_kind == V3ErrorSourceKind::ProviderFailure
                         && source.source_stage == "V3ProviderReqOutbound09TransportRequest"
-                        && source.code == "provider_error"
+                        && source.code == "provider_transport_error"
                         && source.message.contains("error sending request")
                 })
             }),

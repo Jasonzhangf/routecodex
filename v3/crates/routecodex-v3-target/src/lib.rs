@@ -552,7 +552,13 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     let cooldown_until_ms = scheduling
         .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
         .unwrap_or(0);
-    let health_block_kind = classify_health_block_kind(&projection, Some(cooldown_until_ms));
+    let is_manual_hold =
+        scheduling.scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms);
+    let health_block_kind = if is_manual_hold {
+        V3HealthBlockKind::HardBlocked
+    } else {
+        classify_health_block_kind(&projection, Some(cooldown_until_ms))
+    };
     let facts = V3CandidateLiveFacts {
         provider_enabled: true,
         interface_enabled: true,
@@ -788,7 +794,7 @@ impl V3TargetInterpreter {
                         attempt_count,
                         until_ms.max(cooldown_until_ms),
                         now_ms,
-                        true,
+                        admitted_count > 1,
                     );
                     if admitted_count == 1 {
                         eligible.push(occurrence_item);

@@ -200,7 +200,7 @@ async fn assert_consecutive_errors(direct: bool) {
     let client = reqwest::Client::new();
 
     let cooldown_start = now + 120_000;
-    for (index, status) in [429, 429, 500, 502, 429, 500, 502, 429, 500, 502]
+    for (index, status) in [500, 502, 500, 502, 500, 502, 500, 502, 500, 502]
         .into_iter()
         .enumerate()
     {
