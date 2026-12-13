@@ -635,13 +635,29 @@ impl V3ProviderUsagePersistenceStore {
     }
 
     pub fn backfill_detail(&mut self) -> Result<(), V3WebuiObservabilityStoreError> {
-        let lenient =
-            v3_webui_observability_read_rows_bounded_lenient(&self.observability_path, usize::MAX);
-        let detail_listeners = lenient
-            .raw_rows
-            .iter()
-            .filter_map(provider_usage_row_listener)
-            .collect::<BTreeSet<_>>();
+        let mut detail_listeners = BTreeSet::new();
+        let mut latest_detail = BTreeMap::new();
+        let mut candidates = Ok(BTreeMap::new());
+        let mut had_skipped = false;
+        visit_observability_rows_lenient(
+            &self.observability_path,
+            |key, row| {
+                if let Some(listener_id) = provider_usage_row_listener(&row) {
+                    detail_listeners.insert(listener_id);
+                }
+                // Coverage uses only the last row for each key, even if it
+                // removes a timestamp. Facts use every event in file order.
+                latest_detail.insert(key, provider_usage_row_listener_and_start(&row));
+                // Finish listener discovery on failure before reporting the
+                // first bad identity, without committing partial candidates.
+                if let Ok(facts) = &mut candidates {
+                    if let Err(error) = fold_provider_usage_backfill_row(&row, facts) {
+                        candidates = Err(error);
+                    }
+                }
+            },
+            |_| had_skipped = true,
+        );
         if !detail_listeners.is_empty() {
             let repair_gaps = std::mem::take(&mut self.pending_repair_gaps);
             for listener_id in detail_listeners {
@@ -650,9 +666,15 @@ impl V3ProviderUsagePersistenceStore {
                 }
             }
         }
-        let mut appended = false;
+        let has_detail = !latest_detail.is_empty();
         let mut earliest_detail = BTreeMap::<u16, u64>::new();
-        for (identity, mut fact) in provider_usage_backfill_candidates(&lenient.raw_rows)? {
+        for (listener_id, started) in latest_detail.into_values().flatten() {
+            earliest_detail
+                .entry(listener_id)
+                .and_modify(|value| *value = (*value).min(started))
+                .or_insert(started);
+        }
+        for (identity, mut fact) in candidates? {
             if let Some(existing) = self.facts.get(&identity) {
                 // Durable terminal facts are newer than the retained detail.
                 // In particular, a later terminal correction must not be
@@ -666,17 +688,8 @@ impl V3ProviderUsagePersistenceStore {
                 }
             }
             self.append_fact(fact)?;
-            appended = true;
         }
-        for row in &lenient.rows {
-            if let Some((listener_id, started)) = provider_usage_row_listener_and_start(row) {
-                earliest_detail
-                    .entry(listener_id)
-                    .and_modify(|value| *value = (*value).min(started))
-                    .or_insert(started);
-            }
-        }
-        for (listener_id, started) in earliest_detail {
+        for (&listener_id, &started) in &earliest_detail {
             self.apply_pending_repair_gaps_for(listener_id);
             self.ensure_statistics_started(listener_id, started);
             let entry = self.ensure_coverage_entry(listener_id);
@@ -687,15 +700,15 @@ impl V3ProviderUsagePersistenceStore {
             );
             normalize_coverage(entry);
         }
-        if !lenient.skipped.is_empty() {
+        if had_skipped {
             let listeners = self.coverage.keys().copied().collect::<Vec<_>>();
             for listener_id in listeners {
                 self.mark_coverage_gap(listener_id, "incomplete_detail_tail", true);
             }
         }
-        if appended || !lenient.rows.is_empty() {
+        if has_detail {
             for (listener_id, coverage) in &mut self.coverage {
-                if !earliest_detail_contains(*listener_id, &lenient.rows) {
+                if !earliest_detail.contains_key(listener_id) {
                     coverage.detail_incomplete = true;
                     coverage.gaps.push("detail_unavailable".to_string());
                     normalize_coverage(coverage);
@@ -909,41 +922,33 @@ impl V3ProviderUsagePersistenceStore {
     }
 }
 
-fn provider_usage_backfill_candidates(
-    rows: &[Value],
-) -> Result<BTreeMap<String, V3ProviderUsageFact>, V3WebuiObservabilityStoreError> {
-    let mut candidates = BTreeMap::<String, V3ProviderUsageFact>::new();
-    for row in rows {
-        let Some(event_type) = row.get("event_type").and_then(Value::as_str) else {
-            continue;
-        };
-        if !provider_usage_row_is_fact_event(event_type, row) {
-            continue;
-        }
-        let failed_attempt = event_type == "request.provider_attempt_failed";
-        let ordinal = failed_attempt
-            .then(|| {
-                row.get("meta")
-                    .and_then(|meta| meta.get("observed_error"))
-                    .and_then(|error| error.get("attempt_index"))
-                    .and_then(Value::as_u64)
-            })
-            .flatten();
-        let gaps = if failed_attempt && ordinal.is_none() {
-            vec!["missing_attempt_ordinal".to_string()]
-        } else {
-            Vec::new()
-        };
-        let Some(mut fact) = V3ProviderUsageFact::from_row(row, ordinal, gaps)? else {
-            continue;
-        };
-        let identity = fact.target_identity()?;
-        if let Some(previous) = candidates.get(&identity) {
-            merge_provider_usage_fact(previous, &mut fact);
-        }
-        candidates.insert(identity, fact);
+fn fold_provider_usage_backfill_row(
+    row: &Value,
+    candidates: &mut BTreeMap<String, V3ProviderUsageFact>,
+) -> Result<(), V3WebuiObservabilityStoreError> {
+    let Some(event_type) = row.get("event_type").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if !provider_usage_row_is_fact_event(event_type, row) {
+        return Ok(());
     }
-    Ok(candidates)
+    let ordinal = (event_type == "request.provider_attempt_failed")
+        .then(|| {
+            row.get("meta")
+                .and_then(|meta| meta.get("observed_error"))
+                .and_then(|error| error.get("attempt_index"))
+                .and_then(Value::as_u64)
+        })
+        .flatten();
+    let Some(mut fact) = V3ProviderUsageFact::from_row(row, ordinal, [])? else {
+        return Ok(());
+    };
+    let identity = fact.target_identity()?;
+    if let Some(previous) = candidates.get(&identity) {
+        merge_provider_usage_fact(previous, &mut fact);
+    }
+    candidates.insert(identity, fact);
+    Ok(())
 }
 
 fn provider_usage_fact_result_is_terminal(result: V3ProviderUsageFactResult) -> bool {
@@ -978,12 +983,6 @@ fn provider_usage_row_listener(row: &Value) -> Option<u16> {
         .and_then(|scope| scope.get("port"))
         .and_then(Value::as_u64)
         .and_then(|port| u16::try_from(port).ok())
-}
-
-fn earliest_detail_contains(listener_id: u16, rows: &[Value]) -> bool {
-    rows.iter().any(|row| {
-        provider_usage_row_listener_and_start(row).is_some_and(|(id, _)| id == listener_id)
-    })
 }
 
 fn merge_provider_usage_fact(previous: &V3ProviderUsageFact, incoming: &mut V3ProviderUsageFact) {
@@ -1725,7 +1724,11 @@ pub fn v3_provider_usage_backfill_detail(
         .into_iter()
         .map(|(identity, fact)| (identity, fact.clone()))
         .collect::<BTreeMap<_, _>>();
-    for (identity, mut fact) in provider_usage_backfill_candidates(&lenient.raw_rows)? {
+    let mut candidates = BTreeMap::new();
+    for row in &lenient.raw_rows {
+        fold_provider_usage_backfill_row(row, &mut candidates)?;
+    }
+    for (identity, mut fact) in candidates {
         if let Some(previous) = existing_facts.get(&identity) {
             if provider_usage_fact_result_is_terminal(previous.result) {
                 continue;
@@ -2240,21 +2243,49 @@ pub fn v3_webui_observability_read_rows_bounded_lenient(
     if max_rows == 0 {
         return report;
     }
+    let mut latest_by_key = BTreeMap::<String, Value>::new();
+    let mut order = VecDeque::<String>::new();
+    visit_observability_rows_lenient(
+        path,
+        |key, row| {
+            report.raw_rows.push(row.clone());
+            if latest_by_key.contains_key(&key) {
+                order.retain(|existing| existing != &key);
+            } else if latest_by_key.len() >= max_rows {
+                if let Some(oldest) = order.pop_front() {
+                    latest_by_key.remove(&oldest);
+                }
+            }
+            order.push_back(key.clone());
+            latest_by_key.insert(key, row);
+        },
+        |note| report.skipped.push(note),
+    );
+    report.rows = order
+        .into_iter()
+        .filter_map(|key| latest_by_key.remove(&key))
+        .collect();
+    report
+}
+
+fn visit_observability_rows_lenient(
+    path: &Path,
+    mut visit: impl FnMut(String, Value),
+    mut skip: impl FnMut(String),
+) {
     if !path.exists() {
-        return report;
+        return;
     }
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) => {
-            report.skipped.push(format!(
+            skip(format!(
                 "open observability store {}: {error}",
                 path.display()
             ));
-            return report;
+            return;
         }
     };
-    let mut latest_by_key = BTreeMap::<String, Value>::new();
-    let mut order = VecDeque::<String>::new();
     for (line_number, line) in BufReader::new(file).lines().enumerate() {
         let skipped_note = |reason: String| {
             format!(
@@ -2266,39 +2297,23 @@ pub fn v3_webui_observability_read_rows_bounded_lenient(
         let line = match line {
             Ok(line) => line,
             Err(error) => {
-                report.skipped.push(skipped_note(error.to_string()));
+                skip(skipped_note(error.to_string()));
                 continue;
             }
         };
         let row = match decode_observability_row(path, line_number, line) {
             Ok(row) => row,
             Err(error) => {
-                report.skipped.push(skipped_note(error.to_string()));
+                skip(skipped_note(error.to_string()));
                 continue;
             }
         };
         let Some(key) = row.get("request_key").and_then(Value::as_str) else {
-            report
-                .skipped
-                .push(skipped_note("has no request_key".to_string()));
+            skip(skipped_note("has no request_key".to_string()));
             continue;
         };
-        report.raw_rows.push(row.clone());
-        if latest_by_key.contains_key(key) {
-            order.retain(|existing| existing != key);
-        } else if latest_by_key.len() >= max_rows {
-            if let Some(oldest) = order.pop_front() {
-                latest_by_key.remove(&oldest);
-            }
-        }
-        order.push_back(key.to_string());
-        latest_by_key.insert(key.to_string(), row);
+        visit(key.to_owned(), row);
     }
-    report.rows = order
-        .into_iter()
-        .filter_map(|key| latest_by_key.remove(&key))
-        .collect();
-    report
 }
 
 /// Reads the store in file order without folding lifecycle rows by request_key.
