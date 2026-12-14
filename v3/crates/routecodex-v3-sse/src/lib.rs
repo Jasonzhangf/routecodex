@@ -208,8 +208,6 @@ pub struct SseTransportIn01RawChunk<'a> {
     bytes: &'a [u8],
 }
 
-pub type V3SseTransportIn01RawChunk<'a> = SseTransportIn01RawChunk<'a>;
-
 pub fn build_v3_sse_transport_in_01_raw_chunk(bytes: &[u8]) -> SseTransportIn01RawChunk<'_> {
     SseTransportIn01RawChunk { bytes }
 }
@@ -226,8 +224,6 @@ pub struct SseTransportIn02DecodedFrame {
     /// 载荷错误”（codec 归属）与“帧字节本身非法 UTF-8”（transport 归属）。
     raw_utf8_valid: bool,
 }
-
-pub type V3SseTransportIn02DecodedFrame = SseTransportIn02DecodedFrame;
 
 impl SseTransportIn02DecodedFrame {
     pub fn fields(&self) -> &[SseField] {
@@ -265,8 +261,6 @@ impl SseTransportIn03ValidatedFrameStream {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseTransportOut04EncodedChunk(bytes::Bytes);
-
-pub type V3SseTransportOut04EncodedChunk = SseTransportOut04EncodedChunk;
 
 impl SseTransportOut04EncodedChunk {
     pub fn from_shared_bytes(bytes: bytes::Bytes) -> Self {
@@ -438,16 +432,10 @@ pub fn build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(
     build_sse_transport_in_03_from_sse_transport_in_02(frame)
 }
 
-pub fn build_sse_transport_out_04_keepalive_comment(
-    comment: &str,
-) -> SseTransportOut04EncodedChunk {
-    SseTransportOut04EncodedChunk(format!(":{}\n\n", comment).into_bytes().into())
-}
-
 pub fn build_v3_sse_transport_out_04_keepalive_comment(
     comment: &str,
 ) -> SseTransportOut04EncodedChunk {
-    build_sse_transport_out_04_keepalive_comment(comment)
+    SseTransportOut04EncodedChunk(format!(":{}\n\n", comment).into_bytes().into())
 }
 
 fn build_sse_transport_in_02_from_sse_transport_in_01(

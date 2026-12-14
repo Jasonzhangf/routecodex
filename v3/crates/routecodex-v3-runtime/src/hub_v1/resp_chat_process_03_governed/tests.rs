@@ -1413,7 +1413,7 @@ fn refill_continuation_native_history_keeps_ordinary_tool_error() {
             .any(|message| message["tool_calls"][0]["id"] == "call_1"));
 
         for messages in [accepted.messages, next.messages] {
-            let source = super::super::request_outbound_format::build_v3_anthropic_provider_request_source_from_chat_canonical(
+            let (source, _) = super::super::request_outbound_format::build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
             &json!({"model":"MiniMax-M3","max_tokens":64,"messages":messages}),
             V3HubEntryProtocol::Responses,
         ).expect("Anthropic provider source accepts the refill history");

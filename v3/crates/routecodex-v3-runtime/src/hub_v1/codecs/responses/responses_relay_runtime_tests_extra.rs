@@ -1,4 +1,4 @@
-use super::request_outbound_format::build_v3_openai_chat_standard_request_from_chat_canonical;
+use super::request_outbound_format::build_v3_openai_chat_standard_request_from_chat_canonical_recording;
 use super::*;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
@@ -25,7 +25,12 @@ fn namespace_target_bindings_keep_kind_choice_history_and_inverse() {
             )
             .unwrap();
         let wire = if protocol == "openai-chat" {
-            build_v3_openai_chat_standard_request_from_chat_canonical(&request).unwrap()
+            build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+                &request,
+                &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+            )
+            .unwrap()
+            .0
         } else {
             super::super::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(
                 request.clone(),
@@ -207,8 +212,11 @@ fn responses_tool_search_output_provider_call_restores_identity_for_tool_followu
             &followup,
         )
         .expect("client followup must canonicalize the discovered MCP tool result");
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("client followup must project back to the provider MCP identity");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("client followup must project back to the provider MCP identity");
 
     let messages = chat["messages"]
         .as_array()
@@ -499,8 +507,11 @@ fn responses_provider_json_restores_declared_mcp_identity_for_tool_followup() {
             &followup,
         )
         .expect("client followup must canonicalize with the restored tool identity");
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("client followup must project back to the declared provider tool identity");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("client followup must project back to the declared provider tool identity");
 
     assert_eq!(
         chat["messages"][0]["tool_calls"][0]["id"],
@@ -653,8 +664,11 @@ async fn responses_provider_sse_restores_declared_mcp_identity_for_tool_followup
             &followup,
         )
         .expect("client followup must canonicalize with the restored tool identity");
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("client followup must project back to the declared provider tool identity");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("client followup must project back to the declared provider tool identity");
 
     assert_eq!(chat["messages"][0]["tool_calls"][0]["id"], "call_mcpx_read");
     assert_eq!(
@@ -695,8 +709,11 @@ fn unsupported_provider_tool_call_keeps_identity_through_client_error_and_next_t
             &followup,
         )
         .expect("client error must canonicalize with the failed call");
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("failed call and result must project into the next provider request");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("failed call and result must project into the next provider request");
     assert_eq!(chat["messages"][0]["tool_calls"][0]["id"], "call_read1");
     assert_eq!(
         chat["messages"][0]["tool_calls"][0]["function"]["name"],

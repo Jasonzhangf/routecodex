@@ -15,7 +15,6 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-pub type V3GeminiRelayClientStream = V3RelayProjectedSseStream;
 pub type V3GeminiRelayCommittedStream = V3RelayCommittedSseStream;
 
 pub enum V3GeminiRelayClientBody {

@@ -18,8 +18,9 @@ fn responses_openai_chat_field_parity_responses_wire_projects_fc_item_ids() {
             {"role": "tool", "tool_call_id": "call_6b0251fee24f41b2b045b04e", "content": "ok"}
         ]
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must succeed");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must succeed");
     let input = request["input"]
         .as_array()
         .expect("Responses wire input array");
@@ -35,8 +36,9 @@ fn responses_openai_chat_field_parity_responses_wire_projects_fc_item_ids() {
 fn responses_wire_wraps_apply_patch_custom_tool_without_retired_schema() {
     let payload = json!({"model": "gpt-test", "messages": [{"role": "user", "content": "patch"}], "tools": [{"type": "custom", "name": "apply_patch", "description": "Apply a patch", "format": {"type":"grammar","syntax":"lark","definition":"start: patch"}}]});
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire must wrap custom apply_patch as a function schema");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire must wrap custom apply_patch as a function schema");
     let tool = &request["tools"][0];
     assert_eq!(tool["type"], "function");
     assert_eq!(tool["function"]["name"], "apply_patch");
@@ -56,8 +58,9 @@ fn responses_wire_wraps_apply_patch_custom_tool_without_retired_schema() {
 fn responses_wire_normalizes_system_text_parts_to_input_text() {
     let payload = json!({"model": "gpt-test", "messages": [{"role": "system", "content": [{"type": "text", "text": "system guidance"}]}, {"role": "assistant", "content": [{"type": "text", "text": "assistant output", "opaque": {"keep": true}}]}]});
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire must normalize system content parts");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire must normalize system content parts");
     assert_eq!(request["input"][0]["content"][0]["type"], "input_text");
     assert_eq!(
         request["input"][1]["content"][0],
@@ -74,8 +77,9 @@ fn responses_openai_chat_field_parity_assistant_text_representations() {
     ] {
         let payload =
             json!({"model":"gpt-test","messages":[{"role":"assistant","content":content}]});
-        let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-            .expect("assistant text must be representable in Responses");
+        let (request, _) =
+            build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+                .expect("assistant text must be representable in Responses");
         assert_eq!(
             request["input"][0]["content"],
             json!([{"type":"output_text","text":" preserved assistant text \n"}])
@@ -90,8 +94,9 @@ fn responses_openai_chat_field_parity_responses_wire_generates_collision_resista
         "model": "gpt-test",
         "messages": [{"role": "assistant", "content": null, "tool_calls": [{"id": format!("{repeated_prefix}_left"), "type": "function", "function": {"name": "exec_command", "arguments": "{}"}}, {"id": format!("{repeated_prefix}_right"), "type": "function", "function": {"name": "exec_command", "arguments": "{}"}}]}]
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must succeed");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must succeed");
     let input = request["input"]
         .as_array()
         .expect("Responses wire input array");
@@ -129,8 +134,9 @@ fn responses_openai_chat_field_parity_responses_wire_hashes_sanitized_collisions
             "tool_calls": tool_calls
         }]
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must succeed");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must succeed");
     let input = request["input"]
         .as_array()
         .expect("Responses wire input array");
@@ -172,8 +178,9 @@ fn responses_wire_reuses_chat_extension_responses_item_id() {
         ]
     });
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must preserve adjacent codec item id");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must preserve adjacent codec item id");
     let input = request["input"].as_array().expect("Responses input array");
 
     assert_eq!(input[0]["type"], "function_call");
@@ -208,8 +215,9 @@ fn responses_wire_projects_non_fc_function_item_ids_to_matching_fc_ids() {
         ]
     });
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projects function item ids at the adjacent codec");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projects function item ids at the adjacent codec");
     let input = request["input"].as_array().expect("Responses input array");
 
     assert!(input[0]["id"].as_str().unwrap().starts_with("fc_"));
@@ -248,8 +256,9 @@ fn responses_wire_preserves_custom_tool_item_ids() {
         ]
     });
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire must preserve opaque custom-tool item identity");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire must preserve opaque custom-tool item identity");
     let input = request["input"].as_array().expect("Responses input array");
 
     assert_eq!(input[0]["type"], "custom_tool_call");
@@ -268,8 +277,11 @@ fn openai_chat_wire_passes_through_same_protocol_thinking_field() {
         "thinking": {"type": "enabled", "budget_tokens": 1024}
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("same-protocol OpenAI Chat wire must pass through client thinking field");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("same-protocol OpenAI Chat wire must pass through client thinking field");
     assert_eq!(request["thinking"]["type"], "enabled");
     assert_eq!(request["thinking"]["budget_tokens"], 1024);
 }
@@ -282,8 +294,11 @@ fn responses_openai_chat_field_parity_include_is_preserved_opaquely_in_chat_wire
         "include": ["reasoning.encrypted_content"]
     });
 
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("Responses include remains opaque business data in Chat wire");
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("Responses include remains opaque business data in Chat wire");
 
     assert_eq!(wire["include"], payload["include"]);
 }
@@ -296,8 +311,11 @@ fn outbound_projection_preserves_business_fields_with_control_names() {
         "metadata_center": {"route": "internal"}
     });
 
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("business spelling cannot establish control provenance");
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("business spelling cannot establish control provenance");
     assert_eq!(wire["metadata_center"], payload["metadata_center"]);
     assert_eq!(wire["messages"], payload["messages"]);
 }
@@ -306,8 +324,11 @@ fn outbound_projection_preserves_business_fields_with_control_names() {
 fn outbound_projection_preserves_tool_search_output_underscore_schema_names() {
     let content = "[{\"type\":\"namespace\",\"name\":\"mcp\",\"tools\":[{\"type\":\"function\",\"name\":\"_patch_page\",\"parameters\":{\"$defs\":{\"_ReplaceBlock\":{\"type\":\"object\"}},\"properties\":{\"replace_block\":{\"$ref\":\"#/$defs/_ReplaceBlock\"}}}}]}]";
     let payload = json!({"model":"gpt-test","messages":[{"role":"tool","tool_call_id":"call_search","content":content}]});
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("tool-search JSON Schema underscore names are business data");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("tool-search JSON Schema underscore names are business data");
     let outbound_content = request["messages"][0]["content"]
         .as_str()
         .expect("tool output remains stringified");
@@ -328,8 +349,11 @@ fn openai_chat_wire_consumes_registered_codex_client_metadata_as_local_context()
         }
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("registered Codex client metadata is local request context");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("registered Codex client metadata is local request context");
 
     assert!(
         request.get("client_metadata").is_none(),
@@ -390,8 +414,11 @@ fn openai_chat_wire_projects_exact_client_metadata_user_id() {
         "client_metadata": {"user_id":"client-user"}
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("OpenAI Chat can project exact client_metadata.user_id");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("OpenAI Chat can project exact client_metadata.user_id");
 
     assert!(request.get("client_metadata").is_none(), "{request}");
     assert_eq!(request["metadata"], json!({"user_id":"client-user"}));
@@ -431,8 +458,11 @@ fn openai_chat_wire_metadata_malformed_and_conflicting_controls() {
         if !metadata.is_null() {
             payload["metadata"] = metadata;
         }
-        let error = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-            .expect_err("malformed/conflicting mapping must retain its boundary");
+        let error = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+            &payload,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+        )
+        .expect_err("malformed/conflicting mapping must retain its boundary");
         assert!(error.contains(expected), "{payload}: {error}");
         eprintln!("METADATA_BOUNDARY_BASELINE {payload} => {error}");
     }
@@ -466,8 +496,11 @@ fn openai_chat_wire_maps_responses_text_json_schema_to_chat_response_format() {
         }
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("Responses text.format json_schema must map to Chat response_format shape");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("Responses text.format json_schema must map to Chat response_format shape");
 
     assert_eq!(
         request["response_format"],
@@ -529,8 +562,11 @@ fn openai_chat_wire_projects_complete_codex_tool_declaration_matrix() {
         ]
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("every Codex tool declaration must reach legal OpenAI Chat wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("every Codex tool declaration must reach legal OpenAI Chat wire");
 
     let tools = request["tools"].as_array().expect("Chat tools array");
     assert_eq!(tools.len(), 3);
@@ -583,8 +619,11 @@ fn openai_chat_wire_preserves_preflattened_apply_patch_function_schema() {
         }]
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("pre-flattened apply_patch must remain a legal function tool");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("pre-flattened apply_patch must remain a legal function tool");
     assert_eq!(
         request["tools"][0]["function"]["parameters"],
         json!({
@@ -656,8 +695,11 @@ fn openai_chat_wire_omits_retired_hosted_search_with_drop_record() {
 fn openai_chat_wire_flattens_custom_grammar_to_function_tool() {
     let payload = json!({"model": "gpt-test", "messages": [{"role": "user", "content": "patch"}], "tools": [{"type": "custom", "name": "apply_patch", "description": "Apply a patch", "format": {"type":"grammar","syntax":"lark","definition":"start: patch"}}]});
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("custom grammar must flatten to the legal OpenAI Chat function tool shape");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("custom grammar must flatten to the legal OpenAI Chat function tool shape");
 
     assert_eq!(request["tools"][0]["type"], "function");
     assert_eq!(request["tools"][0]["function"]["name"], "apply_patch");
@@ -692,9 +734,11 @@ fn openai_chat_wire_flattens_any_custom_format_to_function_tool() {
         }]
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload).expect(
-        "the chat wire cannot express custom formats; every custom tool flattens to function",
-    );
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("the chat wire cannot express custom formats; every custom tool flattens to function");
     assert_eq!(request["tools"][0]["type"], "function");
     assert_eq!(request["tools"][0]["function"]["name"], "apply_patch");
     assert_eq!(
@@ -727,8 +771,11 @@ fn openai_chat_wire_rejects_raw_responses_text_json_schema_shape() {
         }
     });
 
-    let error = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect_err("Responses json_schema format without Chat-required name must fail");
+    let error = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect_err("Responses json_schema format without Chat-required name must fail");
 
     assert!(error.contains("MalformedOutboundField"), "{error}");
     assert!(error.contains("$.request.text.format.name"), "{error}");
@@ -743,8 +790,11 @@ fn openai_chat_wire_projects_reasoning_summary_policy_without_wire_loss() {
         "reasoning_summary_policy": "detailed"
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("summary policy must use the registered compatible effort projection");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("summary policy must use the registered compatible effort projection");
 
     assert_eq!(request["reasoning_effort"], "high");
     assert!(request.get("reasoning_summary_policy").is_none());
@@ -759,8 +809,11 @@ fn openai_chat_wire_normalizes_explicit_effort_when_it_wins_summary_merge() {
         "reasoning_summary_policy": "detailed"
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("accepted explicit effort must use the canonical wire token");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("accepted explicit effort must use the canonical wire token");
 
     assert_eq!(request["reasoning_effort"], "xhigh");
     assert!(request.get("reasoning_summary_policy").is_none());
@@ -778,8 +831,11 @@ fn openai_chat_wire_projects_extension_reasoning_summary_policy() {
         }
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("Responses summary extension must project to Chat reasoning effort");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("Responses summary extension must project to Chat reasoning effort");
 
     assert_eq!(request["reasoning_effort"], "high");
     assert!(request.get("reasoning_summary_policy").is_none());
@@ -793,8 +849,11 @@ fn openai_chat_wire_rejects_invalid_reasoning_summary_policy() {
         "reasoning_summary_policy": "verbose"
     });
 
-    let error = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect_err("invalid summary policy must fail before provider send");
+    let error = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect_err("invalid summary policy must fail before provider send");
 
     assert!(error.contains("MalformedOutboundField"), "{error}");
     assert!(error.contains("reasoning_summary_policy"), "{error}");
@@ -808,8 +867,11 @@ fn openai_chat_wire_consumes_reasoning_context_policy_before_wire() {
         "reasoning_context_policy": "all_turns"
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("source-roundtrip context policy must be consumed before OpenAI Chat wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("source-roundtrip context policy must be consumed before OpenAI Chat wire");
 
     assert!(
         request.get("reasoning_context_policy").is_none(),
@@ -829,8 +891,11 @@ fn openai_chat_wire_consumes_extension_reasoning_context_policy() {
         }
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("Responses context extension must be consumed before OpenAI Chat wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("Responses context extension must be consumed before OpenAI Chat wire");
 
     assert!(
         request.get("reasoning_context_policy").is_none(),
@@ -850,8 +915,11 @@ fn openai_chat_wire_rejects_invalid_reasoning_context_policy() {
         "reasoning_context_policy": "last_turn"
     });
 
-    let error = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect_err("invalid context policy must fail before provider send");
+    let error = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect_err("invalid context policy must fail before provider send");
 
     assert!(error.contains("MalformedOutboundField"), "{error}");
     assert!(error.contains("reasoning_context_policy"), "{error}");
@@ -859,14 +927,15 @@ fn openai_chat_wire_rejects_invalid_reasoning_context_policy() {
 
 #[test]
 fn issue4a0b3aa_chat_custom_output_keeps_generated_responses_id() {
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&json!({
-        "model":"gpt-test",
-        "messages":[{
-            "role":"tool","tool_call_id":"call_custom","content":"ok",
-            "routecodex_chat_extension":{"responses_tool_output_type":"custom_tool_call_output"}
-        }]
-    }))
-    .unwrap();
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&json!({
+            "model":"gpt-test",
+            "messages":[{
+                "role":"tool","tool_call_id":"call_custom","content":"ok",
+                "routecodex_chat_extension":{"responses_tool_output_type":"custom_tool_call_output"}
+            }]
+        }))
+        .unwrap();
     let output = &request["input"][0];
     assert_eq!(output["type"], "custom_tool_call_output");
     assert_eq!(output["call_id"], "call_custom");
@@ -897,8 +966,11 @@ fn openai_chat_wire_consumes_routecodex_chat_extension_before_provider_send() {
         ]
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("OpenAI Chat wire projection must consume internal chat extension");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("OpenAI Chat wire projection must consume internal chat extension");
 
     let serialized = request.to_string();
     assert!(
@@ -930,8 +1002,11 @@ fn outbound_projection_allows_payload_owned_underscore_fields() {
         "metadata": {"_tenant":"client-owned"}
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("payload-owned underscore fields are not RouteCodex control fields");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("payload-owned underscore fields are not RouteCodex control fields");
 
     assert_eq!(
         request["tools"][0]["function"]["parameters"]["properties"]["_id"]["type"],
@@ -956,8 +1031,11 @@ fn openai_chat_wire_preserves_same_protocol_request_fields() {
         "web_search_options": {"search_context_size":"low"}
     });
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("same-protocol Chat fields must reach provider wire unchanged");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("same-protocol Chat fields must reach provider wire unchanged");
 
     for key in [
         "audio",
@@ -982,9 +1060,11 @@ fn anthropic_wire_consumes_chat_store_false_without_projecting_it() {
         "store": false
     });
 
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Anthropic)
-            .expect("store=false has the same no-storage meaning on Anthropic");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Anthropic,
+    )
+    .expect("store=false has the same no-storage meaning on Anthropic");
     assert!(request.get("store").is_none());
 }
 
@@ -996,9 +1076,11 @@ fn anthropic_wire_preserves_service_tier_request_field() {
         "service_tier": "priority"
     });
 
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Anthropic)
-            .expect("service_tier is a registered target-specific Anthropic request field");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Anthropic,
+    )
+    .expect("service_tier is a registered target-specific Anthropic request field");
     assert_eq!(request["service_tier"], "priority");
 }
 
@@ -1094,8 +1176,9 @@ fn responses_wire_preserves_compacted_assistant_reasoning_without_tool_calls() {
         ]
     });
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must preserve compacted reasoning");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must preserve compacted reasoning");
 
     assert_eq!(
         request["input"][1],
@@ -1140,8 +1223,9 @@ fn responses_wire_keeps_ordered_reasoning_text_without_fabricating_summary() {
         ]
     });
 
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("ordered Responses reasoning text must project");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("ordered Responses reasoning text must project");
     let input = request["input"]
         .as_array()
         .expect("Responses wire input array");
@@ -1184,8 +1268,9 @@ fn responses_openai_chat_field_parity_responses_wire_preserves_include_projectio
         "messages": [{"role": "user", "content": "hello"}],
         "include": ["reasoning.encrypted_content"]
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must succeed");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must succeed");
     assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));
 }
 
@@ -1197,8 +1282,9 @@ fn openai_responses_wire_does_not_leak_client_metadata_and_projects_reasoning_ef
         "client_metadata": {"session_id":"codex-review"},
         "reasoning_effort": "medium"
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses wire projection must preserve supported protocol fields");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses wire projection must preserve supported protocol fields");
     assert!(request.get("client_metadata").is_none(), "{request}");
     assert!(request.get("reasoning_effort").is_none(), "{request}");
     assert!(request.get("metadata").is_none(), "{request}");
@@ -1212,8 +1298,9 @@ fn openai_responses_wire_preserves_unknown_non_empty_reasoning_effort() {
         "messages": [{"role": "user", "content": "hello"}],
         "reasoning_effort": "definitely_invalid"
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("same-protocol Responses wire must preserve an unknown effort value");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("same-protocol Responses wire must preserve an unknown effort value");
 
     assert_eq!(request["reasoning"], json!({"effort":"definitely_invalid"}));
     assert!(request.get("reasoning_effort").is_none(), "{request}");
@@ -1226,7 +1313,7 @@ fn openai_responses_wire_rejects_empty_reasoning_effort() {
         "messages": [{"role": "user", "content": "hello"}],
         "reasoning_effort": "   "
     });
-    let error = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
+    let error = build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
         .expect_err("empty effort must not reach provider wire");
 
     assert_eq!(
@@ -1245,8 +1332,9 @@ fn openai_responses_wire_rebuilds_registered_reasoning_fields_only() {
         "reasoning_context_policy": "current_turn",
         "reasoning_mode": "standard"
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("registered Chat reasoning fields must project to Responses reasoning");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("registered Chat reasoning fields must project to Responses reasoning");
     assert_eq!(
         request["reasoning"],
         json!({"effort":"max","summary":"detailed","context":"current_turn","mode":"standard"})
@@ -1277,10 +1365,11 @@ fn openai_responses_wire_drops_non_responses_reasoning_extensions() {
             .as_object_mut()
             .unwrap()
             .insert(field.to_string(), json!(2048));
-        let wire = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-            .unwrap_or_else(|error| {
-                panic!("non-Responses reasoning semantic {field} must drop, not fail: {error}")
-            });
+        let (wire, _) =
+            build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+                .unwrap_or_else(|error| {
+                    panic!("non-Responses reasoning semantic {field} must drop, not fail: {error}")
+                });
         assert!(wire.get(field).is_none(), "{field} must be dropped: {wire}");
     }
 }
@@ -1293,8 +1382,10 @@ fn anthropic_thinking_chat_fields_are_dropped_for_responses_wire() {
         "reasoning_thinking_mode": "enabled",
         "reasoning_budget_tokens": 1024
     });
-    let wire = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Anthropic thinking mode and numeric budget have no Responses field: drop them");
+    let (wire, _) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(
+        &payload,
+    )
+    .expect("Anthropic thinking mode and numeric budget have no Responses field: drop them");
     assert!(wire.get("reasoning_thinking_mode").is_none(), "{wire}");
     assert!(wire.get("reasoning_budget_tokens").is_none(), "{wire}");
 }
@@ -1320,8 +1411,9 @@ fn openai_responses_metadata_limits_fail_before_wire() {
             "messages": [{"role": "user", "content": "hello"}],
             "metadata": metadata
         });
-        let error = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-            .expect_err("invalid OpenAI metadata must fail before wire");
+        let error =
+            build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+                .expect_err("invalid OpenAI metadata must fail before wire");
         assert!(error.contains(expected), "{error}");
     }
 }
@@ -1361,8 +1453,9 @@ fn codex_client_metadata_does_not_reach_responses_wire() {
         }
     });
 
-    let wire = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("Responses outbound must keep client_metadata local");
+    let (wire, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("Responses outbound must keep client_metadata local");
 
     assert!(wire.get("client_metadata").is_none(), "{wire}");
     assert!(wire.get("metadata").is_none(), "{wire}");
@@ -1398,8 +1491,9 @@ fn relay_responses_wire_preserves_non_continuation_provider_fields() {
         "moderation": {"mode":"auto"},
         "stream_options": {"include_obfuscation":false}
     });
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("ordinary Responses provider fields must survive Relay projection");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("ordinary Responses provider fields must survive Relay projection");
     assert_eq!(request["safety_identifier"], "safety-client");
     assert_eq!(request["moderation"], json!({"mode":"auto"}));
     assert_eq!(
@@ -1422,9 +1516,11 @@ fn gemini_wire_consumes_stream_as_transport_intent() {
         "stream": false
     });
 
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("Gemini outbound must consume stream as transport intent");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("Gemini outbound must consume stream as transport intent");
 
     assert!(request.get("stream").is_none(), "{request}");
     assert_eq!(
@@ -1445,9 +1541,11 @@ fn gemini_wire_rejects_malformed_stream_transport_intent() {
         "stream": "false"
     });
 
-    let error =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect_err("Gemini stream transport intent must remain boolean");
+    let error = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect_err("Gemini stream transport intent must remain boolean");
 
     assert!(error.contains("$.request.stream"), "{error}");
 }
@@ -1465,10 +1563,9 @@ fn openai_chat_wire_does_not_synthesize_hosted_options_on_capable_provider() {
             }
         ]
     });
-    let request = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::None,
-        true,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect("retired Hosted Search must not block the request");
     assert!(
@@ -1497,10 +1594,9 @@ fn openai_chat_wire_removes_web_search_for_gpt_without_capability() {
             {"type": "function", "function": {"name": "read_file"}}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::None,
-        false,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect("no-capability provider must strip web_search cleanly");
     assert!(
@@ -1538,10 +1634,9 @@ fn openai_chat_wire_mode_a_removes_web_search_for_provider_without_capability() 
             {"type": "function", "function": {"name": "read_file"}}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        false,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect("Mode A without capability must strip web_search cleanly");
     assert!(
@@ -1574,10 +1669,9 @@ fn openai_chat_wire_omits_retired_text_image_search_declaration() {
             }
         ]
     });
-    let request = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        true,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect("a retired search declaration must not block the Chat request");
     assert!(
@@ -1602,10 +1696,9 @@ fn openai_chat_wire_removes_websearch_for_non_gpt_without_capability() {
             {"type": "function", "function": {"name": "read_file"}}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::None,
-        false,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect("default provider must keep ordinary tools");
     assert!(
@@ -1629,11 +1722,15 @@ fn continuation_history_prefix_renders_byte_identical_across_requests() {
     let build_wire = |current: &str| {
         let mut messages = history.clone();
         messages.push(json!({"role": "user", "content": current}));
-        build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-            "model": "deepseek-v4-flash",
-            "messages": messages
-        }))
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+            &json!({
+                "model": "deepseek-v4-flash",
+                "messages": messages
+            }),
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+        )
         .expect("OpenAI Chat wire build")
+        .0
     };
     let wire_a = build_wire("Reply with exactly: CONTINUE_A");
     let wire_b = build_wire("Reply with exactly: CONTINUE_B");
@@ -1654,8 +1751,11 @@ fn openai_chat_wire_leaves_normal_history_without_synthetic_followup() {
             {"role": "assistant", "content": "hi"}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("OpenAI Chat wire build");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("OpenAI Chat wire build");
     assert_eq!(request["messages"].as_array().unwrap().len(), 2);
 }
 
@@ -1671,8 +1771,11 @@ fn continuation_assistant_reasoning_round_trips_to_wire_reasoning_content() {
             {"role": "user", "content": "Reply with exactly: CONTINUE_B"}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("OpenAI Chat wire build");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("OpenAI Chat wire build");
     assert_eq!(
         request["messages"][1]["reasoning_content"], reasoning,
         "client-echoed assistant reasoning must pass to wire reasoning_content untouched"
@@ -1696,8 +1799,11 @@ fn anthropic_system_extension_consumes_text_without_replaying_or_dropping_residu
             source["routecodex_chat_extension"]["responses_request"] = value;
         }
         let original = source.clone();
-        let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&source)
-            .expect("known system mapping must not reject retained business extensions");
+        let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+            &source,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+        )
+        .expect("known system mapping must not reject retained business extensions");
         assert_eq!(wire["messages"], source["messages"]);
         assert_eq!(
             wire["routecodex_chat_extension"]["future_namespace"],
@@ -1725,10 +1831,9 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
         "messages": [{"role": "user", "content": "search"}],
         "tools": [{"type": "web_search", "external_web_access": "yes"}]
     });
-    let err = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let err = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &bad_external,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        true,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect_err("non-bool external_web_access must remain MalformedOutboundField");
     assert!(err.contains("external_web_access"), "{err}");
@@ -1738,10 +1843,9 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
         "messages": [{"role": "user", "content": "search"}],
         "tools": [{"type": "web_search", "search_content_types": ["text", 123]}]
     });
-    let without_search = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (without_search, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &bad_content_types,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        true,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect("retired search options are omitted with their declaration");
     assert!(without_search.get("web_search_options").is_none());
@@ -1751,16 +1855,15 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
         "messages": [{"role": "user", "content": "search tools"}],
         "tools": [{"type": "tool_search", "execution": 7}]
     });
-    let err = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let err = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &bad_tool_search_exec,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        true,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .expect_err("non-string tool_search.execution must fail MalformedOutboundField");
     assert!(err.contains("execution"), "{err}");
 
     let (text_image_wire, text_image_drops) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "gpt-5.5",
                 "messages": [{"role": "user", "content": "search"}],
@@ -1770,8 +1873,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                     "search_content_types": ["text", "image"]
                 }]
             }),
-            V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-            true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("retired text+image Hosted Search must not block the request");
@@ -1784,7 +1885,7 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
     );
 
     let (offline_search_wire, offline_search_drops) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "gpt-5.5",
                 "messages": [{"role": "user", "content": "search"}],
@@ -1794,8 +1895,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                 ],
                 "tool_choice": {"type": "web_search"}
             }),
-            V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-            true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("external_web_access=false must omit hosted web_search cleanly without blocking remaining tools");
@@ -1822,7 +1921,7 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
     );
 
     let (offline_with_preexisting_wire, offline_with_preexisting_drops) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "gpt-5.5",
                 "messages": [{"role": "user", "content": "search"}],
@@ -1830,8 +1929,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                 "tools": [{"type": "web_search", "external_web_access": false}],
                 "tool_choice": "required"
             }),
-            V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-            true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("external_web_access=false must remove preexisting web_search_options and unsatisfiable required choice");
@@ -1857,7 +1954,7 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
     );
 
     let (offline_with_fn_required_wire, _) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "gpt-5.5",
                 "messages": [{"role": "user", "content": "search"}],
@@ -1867,8 +1964,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                 ],
                 "tool_choice": "required"
             }),
-            V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-            true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("tool_choice='required' remains valid when another callable function tool survives");
@@ -1989,7 +2084,7 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
     // `external_web_access = false` and omit preexisting `web_search_options`
     // and orphaned `tool_choice = "required"` while recording both drops.
     let (incapable_offline_wire, incapable_offline_drops) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "deepseek-chat",
                 "messages": [{"role": "user", "content": "answer offline"}],
@@ -1997,8 +2092,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                 "tools": [{"type": "web_search", "external_web_access": false}],
                 "tool_choice": "required"
             }),
-            V3WebSearchExecutionMode::None,
-            false,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("incapable target with external_web_access=false must omit preexisting web_search_options");
@@ -2022,7 +2115,7 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
     // (before or after conflicting live declarations), record every omitted hosted
     // declaration, and preserve the colocated callable `read_file` function.
     let (offline_after_conflict_wire, offline_after_conflict_drops) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "gpt-5.5",
                 "messages": [{"role": "user", "content": "read file offline"}],
@@ -2034,8 +2127,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                 ],
                 "tool_choice": "required"
             }),
-            V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-            true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("offline declaration after conflicting live sizes must still omit all hosted searches");
@@ -2064,7 +2155,7 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
     }
 
     let (offline_first_wire, offline_first_drops) =
-        build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &json!({
                 "model": "gpt-5.5",
                 "messages": [{"role": "user", "content": "read file offline"}],
@@ -2075,8 +2166,6 @@ fn openai_chat_builtin_tool_projection_rejects_malformed_types_before_drop() {
                 ],
                 "tool_choice": "required"
             }),
-            V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-            true,
             &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("offline declaration first must omit all later hosted declarations with drops");

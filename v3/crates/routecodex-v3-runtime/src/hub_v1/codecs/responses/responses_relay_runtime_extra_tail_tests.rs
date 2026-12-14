@@ -706,7 +706,7 @@ fn anthropic_dotted_custom_name_survives_request_entry_and_hooks() {
             ["responses_tool_call_type"],
         "custom_tool_call"
     );
-    let source = super::super::request_outbound_format::build_v3_anthropic_provider_request_source_from_chat_canonical(
+    let (source, _) = super::super::request_outbound_format::build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
         semantic,
         V3HubEntryProtocol::Responses,
     )

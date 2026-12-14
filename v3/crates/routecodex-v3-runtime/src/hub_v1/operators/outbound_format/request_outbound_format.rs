@@ -47,16 +47,6 @@ use self::request_outbound_responses_items::{
     chat_content_to_responses_content, chat_tool_call_to_responses_input_item,
     chat_tool_result_to_responses_input_item,
 };
-#[cfg(test)]
-pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical(
-    payload: &Value,
-) -> Result<Value, String> {
-    build_v3_openai_chat_standard_request_from_chat_canonical_recording(
-        payload,
-        &V3ProjectionDropContext::disabled(),
-    )
-    .map(|(value, _drops)| value)
-}
 
 /// stage-3 openai_chat 出站投影的 non-error carrier 版本：返回投影值 + 丢弃记录。
 pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical_recording(
@@ -67,48 +57,6 @@ pub(crate) fn build_v3_openai_chat_standard_request_from_chat_canonical_recordin
         return Err("OpenAI Chat provider wire requires Chat canonical messages".to_string());
     }
     normalize_openai_chat_messages_payload(payload)
-}
-#[cfg(test)]
-pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode(
-    payload: &Value,
-    web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode,
-    has_web_search_capability: bool,
-) -> Result<Value, String> {
-    build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
-        payload,
-        web_search_execution_mode,
-        has_web_search_capability,
-        &V3ProjectionDropContext::disabled(),
-    )
-    .map(|(value, _drops)| value)
-}
-
-#[cfg(test)]
-pub(crate) fn build_v3_openai_chat_standard_request_for_selected_web_search_mode_recording(
-    payload: &Value,
-    _web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode,
-    _has_web_search_capability: bool,
-    drop_context: &V3ProjectionDropContext,
-) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    build_v3_openai_chat_standard_request_from_chat_canonical_recording(payload, drop_context)
-}
-#[cfg(test)]
-pub(crate) fn build_v3_openai_responses_standard_request_from_chat_canonical(
-    payload: &Value,
-) -> Result<Value, String> {
-    build_v3_openai_responses_standard_request_for_selected_target(payload, true)
-}
-
-#[cfg(test)]
-pub(crate) fn build_v3_openai_responses_standard_request_for_selected_target(
-    payload: &Value,
-    _has_web_search_capability: bool,
-) -> Result<Value, String> {
-    let drop_context = V3ProjectionDropContext::disabled();
-    let (value, mut drops) =
-        build_v3_openai_responses_standard_request_for_selected_target_with_drops(payload)?;
-    drop_context.restamp_and_emit(&mut drops);
-    Ok(value)
 }
 
 /// non-error carrier：把投影阶段的丢弃记录交给请求作用域盖章落盘。
@@ -374,21 +322,6 @@ fn normalize_responses_target_token_and_logprob_fields(payload: &mut Value) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn build_v3_anthropic_provider_request_source_from_chat_canonical(
-    payload: &Value,
-    entry_protocol: V3HubEntryProtocol,
-) -> Result<Value, String> {
-    let drop_context = V3ProjectionDropContext::disabled();
-    let (value, mut drops) =
-        build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
-            payload,
-            entry_protocol,
-        )?;
-    drop_context.restamp_and_emit(&mut drops);
-    Ok(value)
-}
-
 /// non-error carrier：把投影阶段的丢弃记录交给请求作用域盖章落盘。
 pub(crate) fn build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
     payload: &Value,
@@ -448,18 +381,6 @@ impl V3OutboundTargetProtocol {
             Self::Gemini => "gemini",
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn project_outbound_payload_for_target_protocol(
-    source: &Value,
-    target_protocol: V3OutboundTargetProtocol,
-) -> Result<Value, String> {
-    let drop_context = V3ProjectionDropContext::disabled();
-    let (value, mut drops) =
-        project_outbound_payload_for_target_protocol_with_drops(source, target_protocol)?;
-    drop_context.restamp_and_emit(&mut drops);
-    Ok(value)
 }
 
 /// stage-3 target output-protocol whitelist projection 的 non-error carrier：
@@ -572,22 +493,6 @@ pub(crate) fn project_outbound_payload_for_target_protocol_preserving_custom_too
         None,
         true,
     )
-}
-
-#[cfg(test)]
-pub(crate) fn project_outbound_payload_for_selected_target_protocol(
-    source: &Value,
-    target_protocol: V3OutboundTargetProtocol,
-    model_capabilities: &[String],
-) -> Result<Value, String> {
-    let drop_context = V3ProjectionDropContext::disabled();
-    let (value, mut drops) = project_outbound_payload_for_selected_target_protocol_with_drops(
-        source,
-        target_protocol,
-        model_capabilities,
-    )?;
-    drop_context.restamp_and_emit(&mut drops);
-    Ok(value)
 }
 
 /// 选中目标能力的 non-error carrier：丢弃记录交给请求作用域盖章落盘，

@@ -1,4 +1,4 @@
-use super::request_outbound_format::build_v3_openai_chat_standard_request_from_chat_canonical;
+use super::request_outbound_format::build_v3_openai_chat_standard_request_from_chat_canonical_recording;
 use super::responses_relay_dry_run::execute_v3_responses_relay_dry_run_runtime;
 use super::responses_relay_runtime_inner::find_responses_tool_output_ids;
 use super::*;
@@ -889,17 +889,20 @@ fn openai_chat_declared_namespace_function_call_restores_namespace_for_responses
     assert_eq!(response["output"][0]["namespace"], "mcp__mcpx");
     assert_eq!(response["output"][0]["name"], "workspace");
     assert_eq!(response["output"][0]["call_id"], "call_mcpx_workspace");
-    let followup = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model":"deepseek-v4.1-flash",
-        "messages":[
-            {"role":"user","content":"list workspaces"},
-            {"role":"assistant","tool_calls":[{"id":"call_mcpx_workspace","type":"function","function":{"name":"mcp__mcpx__workspace","arguments":"{}"}}]},
-            {"role":"tool","tool_call_id":"call_mcpx_workspace","content":"workspace result"}
-        ],
-        "tools":[{"type":"namespace","name":"mcp__mcpx","tools":[
-            {"type":"function","name":"workspace","parameters":{"type":"object"}}
-        ]}]
-    }))
+    let (followup, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model":"deepseek-v4.1-flash",
+            "messages":[
+                {"role":"user","content":"list workspaces"},
+                {"role":"assistant","tool_calls":[{"id":"call_mcpx_workspace","type":"function","function":{"name":"mcp__mcpx__workspace","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_mcpx_workspace","content":"workspace result"}
+            ],
+            "tools":[{"type":"namespace","name":"mcp__mcpx","tools":[
+                {"type":"function","name":"workspace","parameters":{"type":"object"}}
+            ]}]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("the declared MCP namespace must accept the client tool result");
     assert_eq!(followup["tools"].as_array().unwrap().len(), 1);
     assert_eq!(

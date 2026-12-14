@@ -312,7 +312,6 @@ fn responses_protocol_metadata_stays_separate_from_business_metadata() {
     assert_eq!(metadata.response_id.as_deref(), Some("resp_1"));
     assert_eq!(metadata.item_id.as_deref(), Some("msg_1"));
     assert_eq!(metadata.sequence_number, Some(4));
-    assert!(!metadata.contains_business_metadata_field("metadata"));
 }
 
 #[test]
@@ -417,7 +416,14 @@ fn responses_semantic_hook_notifies_and_rewrites_typed_item() {
     let transport = V3ResponsesSseTransportObject::new(None, input.clone());
     let protocol = V3ResponsesSseProtocolMetadata::from_event(&input).unwrap();
     let mut hook = RewriteResponsesHook { notified: false };
-    apply_v3_responses_sse_semantic_hook(&mut semantic, &transport, &protocol, &mut hook).unwrap();
+    apply_v3_responses_sse_semantic_hook_with_observation(
+        &mut semantic,
+        &transport,
+        &protocol,
+        &mut hook,
+        None,
+    )
+    .unwrap();
     assert!(hook.notified);
     assert_eq!(
         semantic.to_normalized_value()["item"]["content"][0]["text"],

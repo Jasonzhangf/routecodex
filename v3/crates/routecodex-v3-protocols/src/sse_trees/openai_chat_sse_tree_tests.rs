@@ -368,8 +368,14 @@ fn chat_semantic_hook_notifies_and_rewrites_typed_choice() {
     let transport = V3OpenAiChatSseTransportObject::new(None, input.clone());
     let protocol = V3OpenAiChatSseProtocolMetadata::from_chunk(&input).unwrap();
     let mut hook = RewriteChatHook { notified: false };
-    apply_v3_openai_chat_sse_semantic_hook(&mut semantic, &transport, &protocol, &mut hook)
-        .unwrap();
+    apply_v3_openai_chat_sse_semantic_hook_with_observation(
+        &mut semantic,
+        &transport,
+        &protocol,
+        &mut hook,
+        None,
+    )
+    .unwrap();
     assert!(hook.notified);
     assert_eq!(
         semantic.to_normalized_value()["choices"][0]["delta"]["content"],

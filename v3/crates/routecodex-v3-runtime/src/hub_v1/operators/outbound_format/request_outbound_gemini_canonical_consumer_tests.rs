@@ -38,7 +38,7 @@ fn gemini_explicit_thinking_budgets_reach_anthropic_standard_consumer() {
         });
         let canonical = crate::hub_v1::build_v3_chat_canonical_request_from_gemini_payload(&source)
             .expect("Gemini source normalizes");
-        let standard = build_v3_anthropic_provider_request_source_from_chat_canonical(
+        let (standard, _) = build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
             &canonical, V3HubEntryProtocol::Gemini).expect("standard source projection");
         let wire = crate::hub_v1::encode_v3_responses_semantic_as_anthropic_request(standard)
             .expect("mapped Gemini thinking reaches the existing Anthropic consumer");
@@ -67,7 +67,7 @@ fn gemini_thinking_anthropic_preserves_native_residual() {
             record["fields"].as_object_mut().unwrap().remove("stream");
         }
     }
-    let standard = build_v3_anthropic_provider_request_source_from_chat_canonical(
+    let (standard, _) = build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
         &canonical, V3HubEntryProtocol::Gemini).unwrap();
     let wire = crate::hub_v1::encode_v3_responses_semantic_as_anthropic_request(standard).unwrap();
     assert_eq!(wire["thinking"], json!({"type":"enabled","budget_tokens":4096}));
@@ -95,7 +95,11 @@ fn gemini_tool_media_lift_preserves_json_text_and_complete_result_group() {
         {"role":"user","parts":[{"text":"continue"}]}
     ]});
     let canonical = crate::hub_v1::build_v3_chat_canonical_request_from_gemini_payload(&source).unwrap();
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical).unwrap();
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .unwrap();
     let messages = wire["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 5);
     assert_eq!(messages[0]["tool_calls"][0]["id"], "c1");
@@ -118,7 +122,11 @@ fn chat_native_tool_media_lift_keeps_source_text_array_shape() {
         {"type":"text","text":"{\"output\":\"read it\"}"},
         {"type":"file","file":{"file_data":"data:application/pdf;base64,UERG"}}
     ]}]});
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&source).unwrap();
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &source,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .unwrap();
     assert_eq!(wire["messages"][0]["content"], json!([
         {"type":"text","text":"{\"output\":\"read it\"}"}
     ]));
@@ -135,7 +143,11 @@ fn gemini_root_carrier_preserves_residual_without_replaying_source_tools() {
     let residual = canonical["routecodex_chat_extension"].clone();
     canonical["tools"][0]["function"]["name"] = json!("governed");
     canonical["tools"][0]["function"]["parameters"] = json!({"const":"governed"});
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical).unwrap();
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .unwrap();
     assert_eq!(wire["tools"][0]["function"]["name"], "governed");
     assert_eq!(wire["tools"][0]["function"]["parameters"], json!({"const":"governed"}));
     assert_eq!(wire["routecodex_chat_extension"], residual);
@@ -147,7 +159,11 @@ fn gemini_root_carrier_never_restores_a_removed_declaration() {
         "tools":[{"functionDeclarations":[{"name":"removed","parameters":{"type":"object"}}]}]});
     let mut canonical = crate::hub_v1::build_v3_chat_canonical_request_from_gemini_payload(&source).unwrap();
     canonical.as_object_mut().unwrap().remove("tools");
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical).unwrap();
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .unwrap();
     assert!(wire.get("tools").is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)));
 }
 
@@ -190,8 +206,11 @@ fn gemini_text_request_is_consumed_by_every_standard_outbound_builder() {
     assert_eq!(assistant_parts[0]["text"], "hi");
     assert!(canonical.get("contents").is_none());
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must consume Gemini canonical");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must consume Gemini canonical");
     println!("[gemini-canonical][openai_chat] wire={chat}");
     assert_eq!(canonical_text(&chat["messages"][0]["content"]), "hello");
     assert_eq!(chat["messages"][0]["role"], "user");
@@ -202,7 +221,7 @@ fn gemini_text_request_is_consumed_by_every_standard_outbound_builder() {
     assert_eq!(chat["model"], "gemini-2.5-pro");
     assert_eq!(chat["max_completion_tokens"], 64);
 
-    let responses = build_v3_openai_responses_standard_request_from_chat_canonical(&canonical)
+    let (responses, _) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(&canonical)
         .expect("standard Responses builder must consume Gemini canonical");
     println!("[gemini-canonical][responses] wire={responses}");
     assert_eq!(responses["input"][0]["role"], "user");
@@ -210,7 +229,7 @@ fn gemini_text_request_is_consumed_by_every_standard_outbound_builder() {
 
     // Gemini entry 曾在 Anthropic 出站被本地拒绝；归一化后必须复用标准 Anthropic
     // projection，不再因 entry protocol 产生成对 converter 或本地 502。
-    let anthropic_entry = build_v3_anthropic_provider_request_source_from_chat_canonical(
+    let (anthropic_entry, _) = build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops(
         &canonical,
         V3HubEntryProtocol::Gemini,
     )
@@ -240,8 +259,11 @@ fn gemini_openai_chat_singleton_plain_text_consumes_part_carrier_without_folding
         "test precondition: canonical text part must carry Gemini source association"
     );
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must consume the Gemini text association");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must consume the Gemini text association");
     println!("[gemini-canonical][openai_chat][singleton-array] wire={chat}");
 
     assert_eq!(chat["messages"][0]["content"], json!([{"type":"text","text":"hello"}]));
@@ -262,8 +284,11 @@ fn gemini_openai_chat_part_carrier_consumption_preserves_residuals_and_other_ext
     canonical["messages"][0]["content"][0]["routecodex_chat_extension"]["custom_member"] =
         json!({"keep": true});
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must consume only the known Gemini carrier");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must consume only the known Gemini carrier");
     println!("[gemini-canonical][openai_chat][residual] wire={chat}");
     let part = &chat["messages"][0]["content"][0];
 
@@ -300,8 +325,11 @@ fn gemini_openai_chat_multiple_and_media_parts_remain_ordered_arrays() {
         }]
     }));
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must preserve multi-part Gemini content");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must preserve multi-part Gemini content");
     println!("[gemini-canonical][openai_chat][multiple] wire={chat}");
     let parts = chat["messages"][0]["content"]
         .as_array()
@@ -332,8 +360,11 @@ fn responses_origin_content_arrays_without_gemini_carrier_remain_arrays() {
         }]
     });
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must preserve Responses-origin arrays");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must preserve Responses-origin arrays");
     println!("[gemini-canonical][openai_chat][responses-array] wire={chat}");
 
     assert_eq!(
@@ -370,8 +401,11 @@ fn gemini_function_response_media_reaches_chat_tool_history_and_followup_user_me
         "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ"
     );
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must consume Gemini canonical tool history");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must consume Gemini canonical tool history");
     println!("[gemini-canonical][media][openai_chat] wire={chat}");
     let chat_messages = chat["messages"].as_array().expect("Chat wire messages");
     let tool_message = chat_messages
@@ -391,7 +425,7 @@ fn gemini_function_response_media_reaches_chat_tool_history_and_followup_user_me
         "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ"
     );
 
-    let responses = build_v3_openai_responses_standard_request_from_chat_canonical(&canonical)
+    let (responses, _) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(&canonical)
         .expect("standard Responses builder must consume Gemini canonical tool history");
     println!("[gemini-canonical][media][responses] wire={responses}");
     let responses_input = responses["input"].as_array().expect("Responses input");
@@ -577,12 +611,15 @@ fn gemini_thinking_config_maps_to_consumed_canonical_reasoning_fields() {
         "reasoning_level has no standard outbound consumer: {canonical}"
     );
 
-    let chat = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("standard OpenAI Chat builder must consume Gemini thinking canonical");
+    let (chat, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("standard OpenAI Chat builder must consume Gemini thinking canonical");
     println!("[gemini-canonical][thinking][openai_chat] wire={chat}");
     assert_eq!(chat["reasoning_effort"], "high");
 
-    let responses = build_v3_openai_responses_standard_request_from_chat_canonical(&canonical)
+    let (responses, _) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(&canonical)
         .expect("standard Responses builder must consume Gemini thinking canonical");
     println!("[gemini-canonical][thinking][responses] wire={responses}");
     assert_eq!(responses["reasoning"]["effort"], "high");

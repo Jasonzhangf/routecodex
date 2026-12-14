@@ -29,17 +29,6 @@ impl V3ToolThinkingTurnContext {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn inject_v3_tool_thinking_guidance_at_req04(
-    payload: &mut Value,
-    current_payload_start: usize,
-    enabled: bool,
-) -> Result<(), V3HubRelayRequestError> {
-    let _ =
-        compile_v3_tool_thinking_turn_context_at_req04(payload, current_payload_start, enabled)?;
-    Ok(())
-}
-
 pub(crate) fn compile_v3_tool_thinking_turn_context_at_req04(
     payload: &mut Value,
     current_payload_start: usize,

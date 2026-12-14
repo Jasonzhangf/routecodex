@@ -61,9 +61,11 @@ fn gemini_table_consumer_generation_config_scalars_follow_field_map() {
         json!({"nested": ["preserved"]})
     );
 
-    let projected =
-        project_outbound_payload_for_target_protocol(&canonical, V3OutboundTargetProtocol::Gemini)
-            .expect("Gemini native restore must consume the declared scalar fields");
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &canonical,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("Gemini native restore must consume the declared scalar fields");
     assert_eq!(projected["generationConfig"][temperature], json!(0.25));
     assert_eq!(projected["generationConfig"][max_output_tokens], json!(0));
     assert_eq!(
@@ -89,7 +91,7 @@ fn gemini_table_consumer_tool_choice_aliases_follow_tool_choice_map() {
             "contents": [{"role": "user", "parts": [{"text": "go"}]}],
             "tool_choice": value
         });
-        let projected = project_outbound_payload_for_target_protocol(
+        let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
             &payload,
             V3OutboundTargetProtocol::Gemini,
         )
@@ -163,9 +165,11 @@ fn gemini_standard_projection_preserves_opaque_tools_beside_shared_declarations(
         opaque,
         {"type":"namespace","name":"declared","tools":[{"type":"function","name":"leaf","parameters":{"type":"object"}}]}
     ],"tool_choice":{"type":"function","name":"declared.leaf"}});
-    let projected =
-        project_outbound_payload_for_target_protocol(&source, V3OutboundTargetProtocol::Gemini)
-            .unwrap();
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &source,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .unwrap();
     assert_eq!(projected["tools"][0], opaque);
     let name = &projected["tools"][1]["functionDeclarations"][0]["name"];
     assert_eq!(
@@ -190,9 +194,11 @@ fn gemini_wire_projects_reasoning_effort_and_tool_choice() {
         "reasoning_effort": "high",
         "tool_choice": "required"
     });
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("Gemini outbound must project compatible fields");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("Gemini outbound must project compatible fields");
     assert_eq!(
         request.pointer("/generationConfig/thinkingConfig/thinkingLevel"),
         Some(&json!("HIGH"))
@@ -221,9 +227,11 @@ fn gemini_wire_reasoning_effort_overrides_existing_thinking_level() {
         },
         "reasoning_effort": "high"
     });
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("canonical Chat reasoning_effort must own the outbound thinking level");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("canonical Chat reasoning_effort must own the outbound thinking level");
     assert_eq!(
         request.pointer("/generationConfig/thinkingConfig/thinkingLevel"),
         Some(&json!("HIGH"))
@@ -300,7 +308,7 @@ fn gemini_selected_target_projects_reasoning_with_reasoning_capability() {
         "contents": [{"role": "user", "parts": [{"text": "think"}]}],
         "reasoning_effort": "high"
     });
-    let request = project_outbound_payload_for_selected_target_protocol(
+    let (request, _) = project_outbound_payload_for_selected_target_protocol_with_drops(
         &payload,
         V3OutboundTargetProtocol::Gemini,
         &["text".to_string(), "reasoning".to_string()],
@@ -346,9 +354,11 @@ fn gemini_wire_preserves_reasoning_summary_policy_opaquely() {
         "contents": [{"role": "user", "parts": [{"text": "think"}]}],
         "reasoning_summary_policy": "detailed"
     });
-    let projected =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("unknown policy fields remain opaque business data");
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("unknown policy fields remain opaque business data");
     assert_eq!(
         projected["reasoning_summary_policy"],
         payload["reasoning_summary_policy"]
@@ -362,9 +372,11 @@ fn gemini_wire_preserves_unknown_reasoning_summary_policy_opaquely() {
         "contents": [{"role": "user", "parts": [{"text": "think"}]}],
         "reasoning_summary_policy": "verbose"
     });
-    let projected =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("unknown policy values remain opaque business data");
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("unknown policy values remain opaque business data");
     assert_eq!(
         projected["reasoning_summary_policy"],
         payload["reasoning_summary_policy"]
@@ -378,9 +390,11 @@ fn gemini_wire_preserves_parallel_tool_calls_true_opaquely() {
         "contents": [{"role": "user", "parts": [{"text": "think"}]}],
         "parallel_tool_calls": true
     });
-    let projected =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("parallel tool intent remains opaque business data");
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("parallel tool intent remains opaque business data");
     assert_eq!(
         projected["parallel_tool_calls"],
         payload["parallel_tool_calls"]
@@ -394,9 +408,11 @@ fn gemini_wire_preserves_parallel_tool_calls_false_opaquely() {
         "contents": [{"role": "user", "parts": [{"text": "think"}]}],
         "parallel_tool_calls": false
     });
-    let projected =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("parallel tool intent remains opaque business data");
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("parallel tool intent remains opaque business data");
     assert_eq!(
         projected["parallel_tool_calls"],
         payload["parallel_tool_calls"]
@@ -435,9 +451,11 @@ fn gemini_wire_projects_function_tool_choice_names() {
         "contents": [{"role": "user", "parts": [{"text": "go"}]}],
         "tool_choice": {"type": "function", "function": {"name": "lookup"}}
     });
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("function tool_choice must project onto functionCallingConfig");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("function tool_choice must project onto functionCallingConfig");
     assert_eq!(
         request.pointer("/toolConfig/functionCallingConfig/mode"),
         Some(&json!("ANY"))
@@ -455,9 +473,11 @@ fn gemini_wire_rejects_malformed_function_tool_choice_name() {
         "contents": [{"role": "user", "parts": [{"text": "go"}]}],
         "tool_choice": {"type": "function", "function": {"name": 123}}
     });
-    let error =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect_err("malformed function names must not be dropped");
+    let error = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect_err("malformed function names must not be dropped");
     assert_eq!(
         error,
         "MalformedOutboundField target_protocol=gemini path=$.tool_choice.function.name"
@@ -471,9 +491,11 @@ fn gemini_wire_rejects_function_tool_choice_missing_name() {
         "contents": [{"role": "user", "parts": [{"text": "go"}]}],
         "tool_choice": {"type": "function", "function": {}}
     });
-    let error =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect_err("function-specific tool_choice must name the function");
+    let error = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect_err("function-specific tool_choice must name the function");
     assert_eq!(
         error,
         "MalformedOutboundField target_protocol=gemini path=$.tool_choice.function.name"
@@ -518,9 +540,11 @@ fn gemini_wire_rejects_malformed_allowed_function_names() {
             "allowedFunctionNames": ["lookup", 123]
         }
     });
-    let error =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect_err("malformed allowed function names must not be dropped");
+    let error = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect_err("malformed allowed function names must not be dropped");
     assert_eq!(
         error,
         "MalformedOutboundField target_protocol=gemini path=$.tool_choice.allowedFunctionNames[1]"
@@ -547,9 +571,11 @@ fn gemini_wire_preserves_user_owned_routecodex_chat_extension_schema_property() 
             }]
         }]
     });
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("user-owned schema properties must not be treated as Chat extensions");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("user-owned schema properties must not be treated as Chat extensions");
     assert_eq!(
         request.pointer(
             "/tools/0/functionDeclarations/0/parameters/properties/routecodex_chat_extension/type"
@@ -573,9 +599,11 @@ fn gemini_wire_preserves_unmapped_responses_origin_fields_opaquely() {
         "tool_choice": "auto",
         "stream": true
     });
-    let projected =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("unmapped Responses-origin Chat fields retain their original values");
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("unmapped Responses-origin Chat fields retain their original values");
     assert_eq!(
         projected["parallel_tool_calls"],
         payload["parallel_tool_calls"]
@@ -594,9 +622,11 @@ fn gemini_wire_consumes_false_responses_store_extension() {
         "routecodex_chat_extension": {"responses_request": {"store": false}},
         "stream": true
     });
-    let request =
-        project_outbound_payload_for_target_protocol(&payload, V3OutboundTargetProtocol::Gemini)
-            .expect("store=false is a no-op persistence request and must not leak to Gemini");
+    let (request, _) = project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("store=false is a no-op persistence request and must not leak to Gemini");
     assert!(
         request.get("routecodex_chat_extension").is_none(),
         "RouteCodex extension must not reach Gemini wire: {request}"

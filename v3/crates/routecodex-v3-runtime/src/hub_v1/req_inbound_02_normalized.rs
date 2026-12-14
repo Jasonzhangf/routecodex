@@ -507,16 +507,5 @@ fn v3_hub_responses_effective_tool_declarations(
     Ok((!declarations.is_empty()).then_some(Value::Array(declarations)))
 }
 
-pub fn build_v3_hub_req_inbound_02_responses_chat_canonical_from_v3_hub_req_inbound_01(
-    input: V3HubReqInbound01ClientRaw,
-) -> Result<V3HubReqInbound02Normalized, String> {
-    if input.entry_protocol != V3HubEntryProtocol::Responses {
-        return Err(
-            "Responses inbound canonicalization requires the Responses entry protocol".to_string(),
-        );
-    }
-    build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(input)
-}
-
 #[cfg(test)]
 mod tests;
