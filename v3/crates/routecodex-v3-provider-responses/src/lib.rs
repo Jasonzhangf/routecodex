@@ -26,16 +26,14 @@ pub use health::{
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
     V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
     V3ProviderAvailabilityRegistry, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
-    V3ProviderFailureRecord, V3ProviderGlobalSubscriptionDecision,
-    V3ProviderGlobalSubscriptionPolicy, V3ProviderHealthError, V3ProviderHealthListenerScope,
+    V3ProviderFailureRecord, V3ProviderHealthError, V3ProviderHealthListenerScope,
     V3ProviderHealthStore, V3ProviderMatchedPolicyRule, V3ProviderSessionAvailabilityReader,
     V3_COOLDOWN_MANUAL_MAX_MS,
 };
 pub use key_health::{
     V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthProbePermit,
     V3ProviderKeyHealthProjection, V3ProviderKeyHealthStore, V3ProviderPrecoolObservationOutcome,
-    V3ProviderProbePurpose, V3ProviderRateLimitProbeDisposition, V3ProviderSchedulingProjection,
-    V3ProviderSchedulingReader,
+    V3ProviderProbePurpose, V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
 };
 pub use opencode_zen_headers::stamp_opencode_zen_dynamic_request_headers;
 pub use probe::{build_v3_provider_global_probe_request, build_v3_provider_global_request};

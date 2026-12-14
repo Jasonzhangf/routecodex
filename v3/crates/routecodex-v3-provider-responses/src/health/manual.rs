@@ -781,4 +781,69 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
                 .available
         );
     }
+
+    #[tokio::test]
+    async fn rejected_manual_and_trial_transitions_perform_zero_state_writes() {
+        let store = V3ProviderHealthStore::default();
+        store
+            .add_cooldown_entry("p", Some("k"), Some("m"), "probe", 10_000, 1_000)
+            .unwrap();
+        let trial_permit = match store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                11_000,
+            )
+            .unwrap()
+        {
+            crate::key_health::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) => permit,
+            other => panic!("expected business recovery permit, got {other:?}"),
+        };
+        let stores = [store.clone()];
+        store
+            .assert_health_unchanged_during(&stores, async {
+                assert!(matches!(
+                    store.add_cooldown_entry("p", Some("k"), Some("m"), "session", 1_000, 11_000),
+                    Err(V3ProviderHealthError::InvalidManualCooldown(_))
+                ));
+                assert!(matches!(
+                    store.add_cooldown_entry("p", Some("k"), Some("m"), "probe", 0, 11_000),
+                    Err(V3ProviderHealthError::InvalidManualCooldown(_))
+                ));
+                assert!(matches!(
+                    store.add_cooldown_entry(
+                        "p",
+                        Some("k"),
+                        Some("m"),
+                        "probe",
+                        V3_COOLDOWN_MANUAL_MAX_MS + 1,
+                        11_000
+                    ),
+                    Err(V3ProviderHealthError::InvalidManualCooldown(_))
+                ));
+                assert!(!store
+                    .trigger_probe_now("unknown", Some("k"), Some("m"), 11_000)
+                    .unwrap());
+                assert!(!store
+                    .remove_cooldown_entry_for_interface(
+                        "p",
+                        "default",
+                        Some("k"),
+                        Some("m"),
+                        "invalid_kind"
+                    )
+                    .unwrap());
+                // CooldownRecovery check against an active BusinessRecovery permit must reject with zero writes.
+                assert!(matches!(
+                    store.complete_provider_cooldown_probe_success_if_current_with_permit(
+                        &trial_permit,
+                        11_000
+                    ),
+                    Err(V3ProviderHealthError::ProbePurposeMismatch)
+                ));
+            })
+            .await;
+    }
 }

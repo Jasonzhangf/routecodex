@@ -42,8 +42,6 @@ struct V3ProviderHealthDecisionSnapshot {
         crate::provider_cooldown_probe::V3ProviderCooldownProbeKey,
         super::V3ProviderAdaptiveHistory,
     >,
-    quotas: std::collections::BTreeMap<String, super::V3ProviderQuotaState>,
-    concurrency: std::collections::BTreeMap<String, super::V3ProviderConcurrencyState>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,8 +69,6 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
             provider_cooldown_probes,
             precool_observation_probes,
             adaptive_history,
-            quotas,
-            concurrency,
         } = &*state;
         (
             V3ProviderHealthDecisionSnapshot {
@@ -85,8 +81,6 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
                 provider_cooldown_probes: provider_cooldown_probes.clone(),
                 precool_observation_probes: precool_observation_probes.clone(),
                 adaptive_history: adaptive_history.clone(),
-                quotas: quotas.clone(),
-                concurrency: concurrency.clone(),
             },
             persistence.is_some(),
         )
@@ -123,10 +117,6 @@ fn differing_component(
         Some("precool_observation_probes")
     } else if left.adaptive_history != right.adaptive_history {
         Some("adaptive_history")
-    } else if left.quotas != right.quotas {
-        Some("quotas")
-    } else if left.concurrency != right.concurrency {
-        Some("concurrency")
     } else if before.availability_generation != after.availability_generation {
         Some("availability_generation")
     } else if before.persistence_present != after.persistence_present {
