@@ -356,6 +356,19 @@
         ".githooks/pre-commit",
         ".githooks/pre-push"
       ]
+    },
+    {
+      "id": "v3-wave1-dead-gate-and-legacy-ablation",
+      "description": "Retired Wave 1 waiting-queue gate, runtime internal defaults, and legacy health API files stay physically deleted",
+      "mustNotExist": [
+        "v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs",
+        "v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs",
+        "v3/crates/routecodex-v3-runtime/src/internal.rs",
+        "v3/crates/routecodex-v3-runtime/src/internal.toml",
+        "v3/crates/routecodex-v3-runtime/tests/provider_action_gate_contract.rs",
+        "v3/crates/routecodex-v3-runtime/tests/provider_action_gate_session_isolation_contract.rs",
+        "v3/crates/routecodex-v3-provider-responses/src/health/legacy_api.rs"
+      ]
     }
   ]
 }

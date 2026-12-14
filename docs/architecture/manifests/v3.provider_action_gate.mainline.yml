@@ -5,9 +5,9 @@ canonical_docs:
   - docs/architecture/wiki/v3-provider-action-gate.md
 entrypoint: ProviderReqCompat06ProviderCompat
 return_path:
-  - V3ProviderActionGateTerminalCommitted
   - V3ProviderActionSuccessRecorded
   - V3ProviderActionFailureRecorded
+  - V3Error05ExecutionDecision
 nodes:
   - node_id: ProviderReqCompat06ProviderCompat
     owner: routecodex-v3-runtime
@@ -19,8 +19,6 @@ nodes:
     owner: routecodex-v3-error
   - node_id: V3Error06ClientProjected
     owner: routecodex-v3-error
-  - node_id: V3ProviderActionGateTerminalCommitted
-    owner: routecodex-v3-runtime
   - node_id: V3ProviderActionSuccessObserved
     owner: routecodex-v3-runtime
   - node_id: V3ProviderActionFailureObserved
@@ -67,15 +65,6 @@ edges:
     caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
     callee_symbol: terminal_projection_for
     callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - step_id: v3-provider-action-gate-06
-    from: V3Error05ExecutionDecision
-    to: V3ProviderActionGateTerminalCommitted
-    status: anchored
-    owner_feature_id: v3.provider_action_gate
-    caller_symbol: V3ProviderActionGate::record_failure_and_commit_terminal_projection
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
-    callee_symbol: V3ProviderActionGate::commit_terminal_generation_locked
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   - step_id: v3-provider-action-gate-14
     from: V3Error01SourceRaised
     to: V3Error05ExecutionDecision
@@ -195,7 +184,6 @@ edges:
     callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
 resources:
   - v3.error.execution_decision
-  - v3.error.provider_action_gate
   - v3.provider.health_state
 request_independence:
   business_scope: request_local
@@ -206,7 +194,6 @@ request_independence:
   precool_and_429_state_owner: existing_exact_identity_owner
 terminal_transition:
   request_path_terminal: immediate
-  atomic_commit_operation: V3ProviderActionGate::commit_terminal_generation_locked
   provider_action_gate_witness: none
 downstream_projection:
   owner_crate: routecodex-v3-error

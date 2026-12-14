@@ -17,7 +17,6 @@ flowchart TD
   E01[V3Error01SourceRaised]
   E05[V3Error05ExecutionDecision]
   E06[V3Error06ClientProjected]
-  TerminalCommit[V3ProviderActionGateTerminalCommitted]
   SuccessObserved[V3ProviderActionSuccessObserved]
   FailureObserved[V3ProviderActionFailureObserved]
   AnthropicRelay[V3AnthropicRelayRuntime]
@@ -31,7 +30,6 @@ flowchart TD
   Compat -->|v3-provider-action-gate-01| E05
   Wire -->|v3-provider-action-gate-02| E05
   E05 -->|v3-provider-action-gate-05| E06
-  E05 -->|v3-provider-action-gate-06| TerminalCommit
   E01 -->|v3-provider-action-gate-14| E05
   E01 -->|v3-provider-action-gate-15| E05
   E01 -->|v3-provider-action-gate-16| E05

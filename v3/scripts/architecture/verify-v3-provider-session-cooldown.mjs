@@ -25,7 +25,7 @@ const availability = resource('v3.provider.availability_projection');
 const http = resource('v3.server.validated_http_input');
 const scope = resource('v3.provider.failure_session_scope');
 requireValue(isDeepStrictEqual(health?.identity, ['serverId', 'routingGroup', 'sessionId', 'providerRuntimeIdentity']), 'Resource map must bind provider health state identity to server+routing_group+session+runtime identity');
-requireValue(includesAll(health?.allowed_writers, ['V3ProviderHealthStore::record_provider_failure_in_session', 'V3ProviderHealthStore::record_provider_success_in_session', 'V3ProviderHealthStore::acquire_provider_cooldown_rescue_probe']), 'Provider health writers must bind scoped Health owners');
+requireValue(includesAll(health?.allowed_writers, ['V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface', 'V3ProviderHealthStore::record_provider_success_in_session', 'V3ProviderHealthStore::acquire_provider_cooldown_rescue_probe']), 'Provider health writers must bind scoped Health owners');
 requireValue(includesAll(health?.allowed_readers, ['V3ProviderHealthStore::availability_for_session', 'V3ProviderSessionAvailabilityReader::availability']), 'Provider health readers must bind scoped availability');
 requireValue(!health?.allowed_writers?.includes('V3ProviderFailureRuntimeHealth::record_provider_failure_record'), 'Runtime wrappers must not own provider health writes');
 for (const operation of ['record_provider_failure', 'record_provider_success']) {
@@ -42,14 +42,12 @@ requireValue(scope?.resource_kind === 'side_channel' && scope?.owner_crate === '
 requireValue(isDeepStrictEqual(scope?.identity, ['serverId', 'routingGroup', 'sessionId']), 'Failure session scope identity must bind server/group/session');
 requireValue(isDeepStrictEqual(scope?.allowed_writers, ['V3ProviderFailureSessionScope::new']), 'Failure session scope writer must be only the typed constructor');
 requireValue(includesAll(scope?.allowed_readers, [
-  'V3Error05RecoveryAdmissionWitness::new',
   'V3ProviderFailureRuntimeHealth::record_provider_failure_record',
   'V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope',
   'V3ProviderFailureRuntimeHealth::session_bound_availability',
-  'V3ProviderActionProviderScope::new',
   'V3ProviderSessionAvailabilityReader::availability',
   'run_v3_relay_provider_failure_policy_with_response_source',
-]), 'Failure session scope must bind typed Error/Runtime/action/availability consumers');
+]), 'Failure session scope must bind typed Error/Runtime/availability consumers');
 const feature = functions.features?.find((row) => row.feature_id === 'v3.debug_error_foundation');
 requireValue(feature?.resource_bindings?.includes('v3.provider.failure_session_scope'), 'Function owner must bind failure session scope resource');
 requireValue(includesAll(feature?.entry_symbols, [
@@ -57,7 +55,7 @@ requireValue(includesAll(feature?.entry_symbols, [
   'V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope',
   'V3ProviderFailureRuntimeHealth::session_bound_availability',
   'V3ProviderSessionAvailabilityReader::availability',
-  'V3ProviderHealthStore::record_provider_failure_in_session',
+  'V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface',
   'V3ProviderHealthStore::record_provider_success_in_session',
   'V3ProviderHealthStore::availability_for_session',
   'build_v3_provider_failure_session_scope_for_request',
@@ -69,7 +67,7 @@ const chain = mainline.chains?.find((row) => row.chain_id === 'v3.debug_error_fo
 const edges = new Map((chain?.edges ?? []).map((edge) => [edge.step_id, edge]));
 for (const [id, caller, callee] of [
   ['v3-de-13', 'V3ProviderSessionAvailabilityReader::availability', 'V3ProviderHealthStore::availability_for_session'],
-  ['v3-de-14', 'V3ProviderFailureRuntimeHealth::record_provider_failure_record', 'V3ProviderHealthStore::record_provider_failure_in_session'],
+  ['v3-de-14', 'V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface', 'V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface'],
   ['v3-de-15', 'V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope', 'V3ProviderHealthStore::record_provider_success_in_session'],
 ]) {
   const edge = edges.get(id);

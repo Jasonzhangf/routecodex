@@ -1305,7 +1305,7 @@ resources:
     owner_node: V3Error01SourceRaised
     identity: [sourceStage, code, sourceKind]
     allowed_writers: [build_v3_error_01_source_raised, build_v3_error_01_source_raised_external, raise_v3_source_via_err01, run_v3_err01_source_raised_operator]
-    allowed_readers: [V3Error02Classified, build_v3_error_02_classified_from_v3_error_01, build_v3_error_06_client_projected_from_v3_error_05, build_v3_runtime_provider_failure_observation_from_policy_event, persist_v3_chat_failure_evidence, projected_error_output_with_observability_and_snapshots, execute_v3_openai_chat_direct_server_outcome, persist_v3_chat_failure_evidence_sources, project_v3_server_boundary_error_via_sdk, foundation_output_from_error_sdk_result, project_v3_relay_error_source, run_v3_error_02_to_05_decision_operators, run_v3_error_02_to_05_decision_operators_with_target_recovery, V3ModelClientNoResponse]
+    allowed_readers: [V3Error02Classified, build_v3_error_02_classified_from_v3_error_01, build_v3_error_06_client_projected_from_v3_error_05, build_v3_runtime_provider_failure_observation_from_policy_event, persist_v3_chat_failure_evidence, projected_error_output_with_observability_and_snapshots, execute_v3_openai_chat_direct_server_outcome, persist_v3_chat_failure_evidence_sources, project_v3_server_boundary_error_via_sdk, foundation_output_from_error_sdk_result, project_v3_relay_error_source, run_v3_error_02_to_05_decision_operators, V3ModelClientNoResponse]
     forbidden_writers: [routecodex-v3-server, routecodex-v3-provider-responses]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1316,8 +1316,8 @@ resources:
     owner_crate: routecodex-v3-error
     owner_node: V3Error02Classified
     identity: [sourceStage, code, class]
-    allowed_writers: [build_v3_error_02_classified_from_v3_error_01, build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy, run_v3_err02_classified_operator, run_v3_error_02_to_05_decision_operators_with_target_recovery]
-    allowed_readers: [V3Error03TargetLocalAction, V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error, build_v3_error_03_target_local_action_from_v3_error_02, run_v3_error_02_to_05_decision_operators_with_target_recovery]
+    allowed_writers: [build_v3_error_02_classified_from_v3_error_01, try_build_v3_error_02_classified_from_v3_error_01, run_v3_err02_classified_operator, run_v3_error_02_to_05_decision_operators]
+    allowed_readers: [V3Error03TargetLocalAction, V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error, build_v3_error_03_target_local_action_from_v3_error_02, run_v3_error_02_to_05_decision_operators]
     forbidden_writers: [routecodex-v3-server, routecodex-v3-provider-responses]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1340,8 +1340,8 @@ resources:
     owner_crate: routecodex-v3-error
     owner_node: V3Error03TargetLocalAction
     identity: [scope, reason, retryEligible, healthAffecting]
-    allowed_writers: [build_v3_error_03_target_local_action_from_v3_error_02, run_v3_error_02_to_05_decision_operators_with_target_recovery]
-    allowed_readers: [V3Error04TargetExhaustionDecision, V3ProviderHealthStateMutated, select_v3_target_with_session_then_global, build_v3_error_04_target_exhaustion_decision_with_target_recovery, run_v3_error_02_to_05_decision_operators_with_target_recovery]
+    allowed_writers: [build_v3_error_03_target_local_action_from_v3_error_02, run_v3_error_02_to_05_decision_operators]
+    allowed_readers: [V3Error04TargetExhaustionDecision, V3ProviderHealthStateMutated, select_v3_target_with_session_then_global, build_v3_error_04_target_exhaustion_decision_with_provider_availability, run_v3_error_02_to_05_decision_operators]
     forbidden_writers: [routecodex-v3-server, routecodex-v3-provider-responses]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1351,11 +1351,9 @@ resources:
     lifecycle: v3.debug_error_foundation.mainline
     owner_crate: routecodex-v3-error
     owner_node: V3Error04TargetExhaustionDecision
-    identity: [candidatesRemaining, targetRecoveryPending, targetExhausted]
-    semantic_contract:
-      pending_recovery: zero currently available candidates remains zero; typed target_recovery_pending defers terminalization to captured target planning without inventing provider admission or changing the original error
-    allowed_writers: [build_v3_error_04_target_exhaustion_decision_with_provider_availability, build_v3_error_04_target_exhaustion_decision_with_target_recovery, run_v3_error_02_to_05_decision_operators_with_target_recovery]
-    allowed_readers: [V3Error05ExecutionDecision, build_v3_error_05_execution_decision_from_v3_error_04, run_v3_error_02_to_05_decision_operators_with_target_recovery]
+    identity: [candidatesRemaining, targetExhausted]
+    allowed_writers: [build_v3_error_04_target_exhaustion_decision_with_provider_availability, run_v3_error_02_to_05_decision_operators]
+    allowed_readers: [V3Error05ExecutionDecision, build_v3_error_05_execution_decision_from_v3_error_04, run_v3_error_02_to_05_decision_operators]
     forbidden_writers: [routecodex-v3-server, routecodex-v3-provider-responses]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1372,8 +1370,7 @@ resources:
       retry_rule: recoverable retry/reselect decisions exit at Error05 without invoking Error06; RuntimeRetryLaunch consumes the decision and runs typed attempt_cleanup, then launches a new attempt outside the static graph without client SSE commit and without RuntimeRequestFinalizer
       terminal_rule: the legacy terminal_client_error value means terminal no-commit. Err06 may emit the existing v3.error.final_external_http_projection_eligibility resource only for a complete real non-2xx response from the actual exhausted final identity before business commit; Server then projects that qualified response through the client entry protocol. Every other terminal source retains internal diagnostic evidence only, and Server ends only the affected transport without error bytes or success completion. RuntimeAttemptCleanup releases attempt scope before RuntimeRequestFinalizer releases request scope; cleanup and finalizer paths cannot manufacture terminal payloads.
       payload_rule: this decision is typed control resource; it is never reconstructed from response payload or debug state
-      target_recovery_rule: ReevaluateTarget carries no provider-action witness; runtime excludes the failed identity and re-enters captured target admission for bounded waiting, probes and final exhaustion
-    allowed_writers: [build_v3_error_05_execution_decision_from_v3_error_04, run_v3_error_02_to_05_decision_operators_with_target_recovery]
+    allowed_writers: [build_v3_error_05_execution_decision_from_v3_error_04, run_v3_error_02_to_05_decision_operators]
     allowed_readers: [V3Error06ClientProjected, RuntimeClientCommit, RuntimeRetryLaunch, RuntimeAttemptCleanup, RuntimeRequestFinalizer, execute_v3_operation_runner_error_err06_client_projected, run_v3_error_06_terminal_projection_operator]
     forbidden_writers: [routecodex-v3-server, routecodex-v3-provider-responses]
     may_enter_provider_body: false
@@ -1414,8 +1411,8 @@ resources:
     owner_node: V3ProviderFailureSessionScope
     identity: [serverId, routingGroup, sessionId]
     allowed_writers: [V3ProviderFailureSessionScope::new]
-    allowed_readers: [V3Server03HttpRequestRaw, V3Error05RecoveryAdmissionWitness::new, V3ProviderFailureRuntimeHealth::record_provider_failure_record, V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope, V3ProviderFailureRuntimeHealth::session_bound_availability, V3ProviderActionProviderScope::new, V3ProviderSessionAvailabilityReader::availability, run_v3_relay_provider_failure_policy_with_response_source]
-    forbidden_writers: [routecodex-v3-provider-responses, V3ProviderHealthStore::record_provider_failure_in_session, V3ProviderHealthStore::record_provider_success_in_session, routecodex-v3-virtual-router, routecodex-v3-target]
+    allowed_readers: [V3Server03HttpRequestRaw, V3ProviderFailureRuntimeHealth::record_provider_failure_record, V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope, V3ProviderFailureRuntimeHealth::session_bound_availability, V3ProviderSessionAvailabilityReader::availability, run_v3_relay_provider_failure_policy_with_response_source]
+    forbidden_writers: [routecodex-v3-provider-responses, V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface, V3ProviderHealthStore::record_provider_success_in_session, routecodex-v3-virtual-router, routecodex-v3-target]
     may_enter_provider_body: false
     may_enter_client_body: false
     binding_status: anchored
@@ -1426,7 +1423,7 @@ resources:
     owner_node: V3ProviderHealthStateMutated
     listener_scope: [serverId, bind, port]
     identity: [serverId, routingGroup, sessionId, providerRuntimeIdentity]
-    allowed_writers: [V3ProviderHealthStore::record_provider_failure_in_session, V3ProviderHealthStore::record_provider_success_in_session, V3ProviderHealthStore::acquire_provider_cooldown_probe, V3ProviderHealthStore::acquire_provider_cooldown_probe_if_due, V3ProviderHealthStore::acquire_provider_cooldown_rescue_probe, V3ProviderHealthStore::cancel_provider_cooldown_probe, V3ProviderHealthStore::complete_provider_cooldown_probe_success_with_permit, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
+    allowed_writers: [V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_with_matched_policy_for_interface, V3ProviderHealthStore::record_provider_success_in_session, V3ProviderHealthStore::acquire_provider_cooldown_probe, V3ProviderHealthStore::acquire_provider_cooldown_probe_if_due, V3ProviderHealthStore::acquire_provider_cooldown_rescue_probe, V3ProviderHealthStore::cancel_provider_cooldown_probe, V3ProviderHealthStore::complete_provider_cooldown_probe_success_with_permit, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
     allowed_readers: [V3ProviderHealthStore::availability_for_session, V3ProviderSessionAvailabilityReader::availability, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-runtime, routecodex-v3-server, routecodex-v3-virtual-router, routecodex-v3-target]
     may_enter_provider_body: false
@@ -1519,7 +1516,7 @@ resources:
       cooldown_deadline: The duration runs from the committing health observation. The 15-second cooldown expires without a recovery probe.
       revival_rule: Matching business success resets observations. After both deadlines only the current exclusive trial with a governed Runtime success receipt can clear its one-hour episode. Cancellation releases ownership. Explicit diagnostics and stale trials cannot change this episode.
       dry_run_rule: dry-run never acquires or sends an auth-key health probe
-    allowed_writers: [V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy, V3ProviderHealthStore::record_provider_failure_in_session_with_policy, V3ProviderHealthStore::acquire_provider_cooldown_probe, V3ProviderHealthStore::acquire_provider_cooldown_probe_if_due, V3ProviderHealthStore::complete_provider_cooldown_probe_success_with_permit, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
+    allowed_writers: [V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_with_matched_policy_for_interface, V3ProviderHealthStore::acquire_provider_cooldown_probe, V3ProviderHealthStore::acquire_provider_cooldown_probe_if_due, V3ProviderHealthStore::complete_provider_cooldown_probe_success_with_permit, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
     allowed_readers: [V3ProviderHealthStore::scheduling_projection, V3ProviderHealthStore::availability_for_session, V3ProviderHealthStore::provider_cooldown_probe_keys, V3ProviderHealthStore::provider_cooldown_probe_keys_due, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-virtual-router, routecodex-v3-target, request.normal_payload, response.client_payload, MetadataCenter.payload]
     may_enter_provider_body: false
@@ -2183,40 +2180,6 @@ resources:
     retention: failed_attempts_including_recovered_requests
     binding_status: anchored
     required_gates: [npm run verify:v3-resource-map]
-
-  - resource_id: v3.error.provider_action_gate
-    resource_kind: process_local_background_observation
-    lifecycle: v3.provider_action_gate.mainline
-    owner_crate: routecodex-v3-runtime
-    owner_node: V3ProviderActionFailureRecorded
-    semantic_contract:
-      rate_limit_scope: HTTP 429 observations remain exact provider-runtime-identity scoped within the owning listener; they never form a request admission lane
-      precool: Non429 failures with an eligible alternative may record typed background health evidence; current and fresh requests never wait for the observation
-      success: matching real business success records background success evidence and cannot clear unrelated key eligibility
-      request_path: request selection never reads a permit, waiter ticket, FIFO queue or terminal admission state from this resource
-      request_independence: different complete identities never share request mutation, cancellation or terminal generations; background probe state remains exact-identity scoped
-      terminal: terminal Error05 projection commits its internal disposition without waiting for this observation resource
-    identity:
-      - provider_action_scope
-      - generation
-    allowed_writers:
-      - V3ProviderFailureRuntimeHealth::defer_provider_health_action
-      - V3ProviderActionGate::commit_terminal_admission
-      - V3ProviderActionGate::record_failure_and_commit_terminal_projection
-    allowed_readers:
-      - V3ProviderFailureRuntimeHealth
-      - V3ProviderActionGate
-    forbidden_writers:
-      - routecodex-v3-server
-      - routecodex-v3-sse
-      - routecodex-v3-provider-responses
-    may_enter_provider_body: false
-    may_enter_client_body: false
-    binding_status: anchored
-    required_gates:
-      - npm run verify:v3-provider-action-gate
-      - npm run test:v3-provider-action-gate-red-fixtures
-      - npm run verify:v3-resource-map
 
   - resource_id: v3.build.test_artifact_store
     resource_kind: generated_build_artifact

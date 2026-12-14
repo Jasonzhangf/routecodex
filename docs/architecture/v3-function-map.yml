@@ -810,7 +810,6 @@ features:
   - V3RelayErrorOperatorFault
   - run_v3_err01_source_raised_operator
   - run_v3_error_02_to_05_decision_operators
-  - run_v3_error_02_to_05_decision_operators_with_target_recovery
   - run_v3_error_06_terminal_projection_operator
   - run_v3_err02_classified_operator
   - execute_v3_operation_runner_error_err06_client_projected
@@ -825,19 +824,18 @@ features:
   - build_v3_error_02_classified_from_v3_error_01
   - build_v3_error_03_target_local_action_from_v3_error_02
   - build_v3_error_04_target_exhaustion_decision_with_provider_availability
-  - build_v3_error_04_target_exhaustion_decision_with_target_recovery
   - build_v3_error_05_execution_decision_from_v3_error_04
   - build_v3_error_06_client_projected_from_v3_error_05
   - V3ProviderFailureRuntimeHealth::record_provider_failure_record
-  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy
+  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface
+  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface
   - V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope
   - V3ProviderFailureRuntimeHealth::session_bound_availability
   - V3ProviderSessionAvailabilityReader::availability
-  - V3ProviderHealthStore::record_provider_failure_in_session
+  - V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
   - V3ProviderHealthStore::record_provider_success_in_session
   - V3ProviderHealthStore::availability
   - V3ProviderHealthStore::availability_for_session
-  - V3ProviderHealthStore::record_provider_failure_in_session_with_policy
   - V3ProviderHealthStore::acquire_provider_cooldown_probe
   - V3ProviderHealthStore::cancel_provider_cooldown_probe
   - V3ProviderHealthStore::complete_provider_cooldown_probe_success_with_permit
@@ -4370,16 +4368,14 @@ features:
   status: background_observation_only
   runtime_status: source_active_live_verification_required
   owner_crate: routecodex-v3-runtime
-  owner_file: v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
+  owner_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   resource_bindings:
   - v3.error.execution_decision
-  - v3.error.provider_action_gate
   - v3.provider.health_state
   mainline_bindings:
   - v3-provider-action-gate-01
   - v3-provider-action-gate-02
   - v3-provider-action-gate-05
-  - v3-provider-action-gate-06
   - v3-provider-action-gate-14
   - v3-provider-action-gate-15
   - v3-provider-action-gate-16
@@ -4394,32 +4390,30 @@ features:
   - v3-provider-action-gate-50
   - v3-provider-action-gate-51
   entry_symbols:
-  - V3ProviderActionGate
   - V3ProviderFailureRuntimeHealth::defer_provider_health_action
   - V3ProviderFailureRuntimeHealth::record_post_commit_provider_stream_failure
   - provider_failure_runtime_policy::tests::post_commit_response_stream_failure_updates_global_key_health
   - provider_failure_runtime_policy::tests::post_commit_transient_stream_failures_count_toward_global_cooldown
-  - V3ProviderActionGate::commit_terminal_admission
-  - V3ProviderActionGate::record_failure_and_commit_terminal_projection
   allowed_paths:
-  - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
-  - v3/crates/routecodex-v3-runtime/tests/provider_action_gate_contract.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_sse_provider_outcome.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
+  - v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs
   - v3/crates/routecodex-v3-error/src/lib.rs
-  - scripts/architecture/v3-provider-action-gate-lib.mjs
+  - v3/scripts/architecture/v3-provider-action-gate-lib.mjs
   required_gates:
   - npm run test:v3-provider-action-gate
-  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test provider_action_gate_contract isolated_terminal_projection_commits_without_waiting_for_provider_action_admission -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime transient_terminal_projection_releases_action_admission -- --exact --nocapture
   - npm run verify:v3-provider-action-gate
   - npm run test:v3-provider-action-gate-red-fixtures
   - npm run test:v3-provider-session-cooldown
@@ -5005,13 +4999,12 @@ features:
   entry_symbols:
   - build_v3_provider_global_error_fingerprint
   - build_v3_provider_global_error_fingerprint_from_classified
-  - build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy
+  - build_v3_error_02_classified_from_v3_error_01
   - build_v3_error_01_source_raised_external
-  - build_v3_provider_global_failure_policy
   - V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error
   - V3ProviderFailureRuntimeHealth::record_post_commit_provider_stream_failure_from_source
-  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy
-  - V3ProviderHealthStore::record_provider_failure_in_session_with_policy
+  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface
+  - V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
   - V3ProviderHealthStore::record_provider_key_success
   - V3ProviderHealthStore::acquire_provider_cooldown_probe
   - V3ProviderHealthStore::acquire_provider_cooldown_probe_if_due
@@ -5185,12 +5178,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   resource_bindings:
   - v3.response.provider_raw
   - v3.error.source
   - v3.error.execution_decision
-  - v3.error.provider_action_gate
   - v3.provider.health_state
   - v3.provider.auth_key_cooldown_state
   mainline_bindings:
@@ -5202,7 +5193,6 @@ features:
   - V3ProviderSemanticErrorPolicyAuthoringConfig
   - V3ProviderFailureDirective
   - run_v3_relay_provider_failure_policy
-  - V3ProviderActionGate::record_failure_with_minimum_delay
   - v3_provider_attempt_has_deliverable_business_content
   - v3_provider_json_attempt_has_deliverable_business_content
   - V3ProviderAttemptBusinessContent
@@ -5245,7 +5235,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   - v3/crates/routecodex-v3-runtime/tests
   - docs/architecture
   - docs/goals/v3-provider-response-error-policy-test-design.md

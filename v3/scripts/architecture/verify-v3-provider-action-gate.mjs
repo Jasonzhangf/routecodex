@@ -162,9 +162,7 @@ function verifyEdgeContract({ mapDoc, manifestDoc, chainId, requiredEdges, mapRe
     if (manifestFrom !== mapFrom || manifestTo !== mapTo) {
       failures.push(`${manifestRel}: ${required.step_id} endpoints are out of sync with ${mapRel}`);
     }
-    if (!required.skip_source_call_check) {
-      assertCallerInvokesCallee(required);
-    }
+    assertCallerInvokesCallee(required);
   }
 }
 
@@ -434,6 +432,14 @@ for (const token of [
   'terminal: V3Error05TerminalDecision',
 ]) {
   requireText(text.error, files.error, token);
+}
+for (const retiredToken of [
+  'V3Error05RecoveryAdmissionWitness',
+  'ReevaluateTarget',
+]) {
+  if (text.error.includes(retiredToken) || text.requestFsm.includes(retiredToken)) {
+    failures.push(`${files.error} + ${files.requestFsm}: retired gate symbol ${retiredToken} must remain absent`);
+  }
 }
 requireOccurrenceCount(
   text.error,
@@ -762,7 +768,7 @@ for (const [nodeId, owner] of [
   ['V3ProviderReqOutbound08WirePayload', 'routecodex-v3-runtime'],
   ['V3Error01SourceRaised', 'routecodex-v3-error'],
   ['V3Error05ExecutionDecision', 'routecodex-v3-error'],
-  ['V3ProviderActionGateTerminalCommitted', 'routecodex-v3-runtime'],
+  ['V3Error06ClientProjected', 'routecodex-v3-error'],
   ['V3ProviderActionSuccessObserved', 'routecodex-v3-runtime'],
   ['V3ProviderActionFailureObserved', 'routecodex-v3-runtime'],
   ['V3AnthropicRelayRuntime', 'routecodex-v3-runtime'],
@@ -780,15 +786,15 @@ for (const [nodeId, owner] of [
 }
 assertExactStrings(
   manifest?.resources,
-  ['v3.error.execution_decision', 'v3.error.provider_action_gate', 'v3.provider.health_state'],
+  ['v3.error.execution_decision', 'v3.provider.health_state'],
   `${files.manifest}: resources`,
 );
 assertExactStrings(
   manifest?.return_path,
   [
-    'V3ProviderActionGateTerminalCommitted',
     'V3ProviderActionSuccessRecorded',
     'V3ProviderActionFailureRecorded',
+    'V3Error05ExecutionDecision',
   ],
   `${files.manifest}: return_path`,
 );
@@ -797,9 +803,12 @@ const feature = asArray(functionMap.features).find((row) => row?.feature_id === 
 const verification = asArray(verificationMap.features).find(
   (row) => row?.feature_id === 'v3.provider_action_gate',
 );
-const resource = asArray(resourceMap.resources).find(
+const retiredResource = asArray(resourceMap.resources).find(
   (row) => row?.resource_id === 'v3.error.provider_action_gate',
 );
+if (retiredResource) {
+  failures.push(`${files.resourceMap}: retired resource v3.error.provider_action_gate must stay deleted`);
+}
 const v3Chain = asArray(mainlineMap.chains).find(
   (row) => row?.chain_id === 'v3.provider_action_gate.mainline',
 );
@@ -808,7 +817,7 @@ if (feature?.status !== 'background_observation_only' || feature?.runtime_status
 }
 if (
   feature?.owner_crate !== 'routecodex-v3-runtime'
-  || feature?.owner_file !== 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs'
+  || feature?.owner_file !== files.policy
 ) {
   failures.push(`${files.functionMap}: v3.provider_action_gate owner must remain routecodex-v3-runtime`);
 }
@@ -819,7 +828,7 @@ assertExactStrings(
 );
 assertIncludes(
   feature?.resource_bindings,
-  ['v3.error.execution_decision', 'v3.error.provider_action_gate', 'v3.provider.health_state'],
+  ['v3.error.execution_decision', 'v3.provider.health_state'],
   `${files.functionMap}: v3.provider_action_gate.resource_bindings`,
 );
 if (verification?.status !== 'background_observation_only') {
@@ -842,20 +851,13 @@ assertIncludes(
   [files.manifest, files.resourceMap, files.functionMap, files.mainlineMap, files.wiki],
   `${files.verificationMap}: v3.provider_action_gate.contract`,
 );
-if (resource?.binding_status !== 'anchored') {
-  failures.push(`${files.resourceMap}: V3 provider action gate resource must be anchored`);
-}
 if (
-  resource?.resource_kind !== 'process_local_background_observation'
-  || resource?.owner_crate !== 'routecodex-v3-runtime'
-  || resource?.owner_node !== 'V3ProviderActionFailureRecorded'
-  || resource?.lifecycle !== 'v3.provider_action_gate.mainline'
-  || v3Chain?.owner_feature_id !== 'v3.provider_action_gate'
+  v3Chain?.owner_feature_id !== 'v3.provider_action_gate'
   || manifest?.lifecycle_id !== 'v3.provider_action_gate.mainline'
   || manifest?.owner_feature !== 'v3.provider_action_gate'
 ) {
   failures.push(
-    `${files.resourceMap} + ${files.mainlineMap} + ${files.manifest}: V3 lifecycle/chain/owner binding drift`,
+    `${files.mainlineMap} + ${files.manifest}: V3 lifecycle/chain/owner binding drift`,
   );
 }
 if (
@@ -866,30 +868,12 @@ if (
 ) {
   failures.push(`${files.manifest}: downstream Error06 projection must remain routecodex-v3-error owned with no gate witness`);
 }
-assertIncludes(
-  resource?.allowed_writers,
-  [
-    'V3ProviderFailureRuntimeHealth::defer_provider_health_action',
-    'V3ProviderActionGate::commit_terminal_admission',
-    'V3ProviderActionGate::record_failure_and_commit_terminal_projection',
-  ],
-  `${files.resourceMap}: v3.error.provider_action_gate.allowed_writers`,
-);
 if (Object.hasOwn(manifest, 'admission_permit') || Object.hasOwn(manifest, 'admission_lease')) {
   failures.push(`${files.manifest}: request-path admission contracts must be physically removed`);
 }
 if (manifest?.request_independence?.request_path_admission_or_wait !== 'forbidden') {
   failures.push(`${files.manifest}: request-path admission and wait must stay forbidden`);
 }
-assertIncludes(
-  resource?.required_gates,
-  [
-    'npm run verify:v3-provider-action-gate',
-    'npm run test:v3-provider-action-gate-red-fixtures',
-    'npm run verify:v3-resource-map',
-  ],
-  `${files.resourceMap}: v3.error.provider_action_gate.required_gates`,
-);
 if (manifest.status !== 'background_observation_only') {
   failures.push('provider action gate V3 manifest must remain background observation only');
 }
@@ -903,7 +887,6 @@ for (const [stepId, fromAlias, toAlias] of [
   ['v3-provider-action-gate-01', 'Compat', 'E05'],
   ['v3-provider-action-gate-02', 'Wire', 'E05'],
   ['v3-provider-action-gate-05', 'E05', 'E06'],
-  ['v3-provider-action-gate-06', 'E05', 'TerminalCommit'],
   ['v3-provider-action-gate-14', 'E01', 'E05'],
   ['v3-provider-action-gate-15', 'E01', 'E05'],
   ['v3-provider-action-gate-16', 'E01', 'E05'],
@@ -919,9 +902,6 @@ for (const [stepId, fromAlias, toAlias] of [
   ['v3-provider-action-gate-51', 'ProviderCodec', 'ProviderOutcome'],
 ]) {
   assertWikiEdge(v3WikiMermaid, files.wiki, stepId, fromAlias, toAlias);
-}
-if (/^\s*TerminalCommit\s*-->/mu.test(v3WikiMermaid)) {
-  failures.push(`${files.wiki}: terminal commit cannot claim a downstream machine edge`);
 }
 
 let packageJson = {};

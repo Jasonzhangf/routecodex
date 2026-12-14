@@ -291,18 +291,6 @@ const requiredV3Edges = [
     owner_feature_id: 'v3.provider_action_gate',
   },
   {
-    step_id: 'v3-provider-action-gate-06',
-    from_node: 'V3Error05ExecutionDecision',
-    to_node: 'V3ProviderActionGateTerminalCommitted',
-    caller_symbol: 'V3ProviderActionGate::record_failure_and_commit_terminal_projection',
-    caller_file: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    callee_symbol: 'V3ProviderActionGate::commit_terminal_generation_locked',
-    callee_file: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    skip_source_call_check: true,
-    status: 'anchored',
-    owner_feature_id: 'v3.provider_action_gate',
-  },
-  {
     step_id: 'v3-provider-action-gate-14',
     from_node: 'V3Error01SourceRaised',
     to_node: 'V3Error05ExecutionDecision',
