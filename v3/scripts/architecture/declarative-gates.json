@@ -102,12 +102,20 @@
     },
     {
       "id": "v3-kernel-direct-hook-binding",
-      "description": "kernel.rs keeps direct binding to responses_direct_prepare_before_send",
+      "description": "kernel.rs keeps resident responses direct entrypoint while v3_direct_protocol_codec.rs owns responses_direct_prepare_before_send",
       "assertions": [
         {
           "file": "v3/crates/routecodex-v3-runtime/src/kernel.rs",
           "mustContain": [
-            "execute_v3_responses_direct_runtime_kernel_core_resident",
+            "execute_v3_responses_direct_runtime_kernel_core_resident"
+          ],
+          "mustNotContain": [
+            "crate::hooks::responses_direct_prepare_before_send"
+          ]
+        },
+        {
+          "file": "v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs",
+          "mustContain": [
             "crate::hooks::responses_direct_prepare_before_send"
           ]
         }
@@ -187,11 +195,15 @@
     },
     {
       "id": "v3-runtime-tool-markup-harvest-split",
-      "description": "tool_markup_harvest stays modularized",
+      "description": "tool_markup stays modularized under routecodex-v3-protocols without old runtime directory",
       "mustExist": [
-        "v3/crates/routecodex-v3-runtime/src/tool_markup/mod.rs",
-        "v3/crates/routecodex-v3-runtime/src/tool_markup/harvest.rs",
-        "v3/crates/routecodex-v3-runtime/src/tool_markup/sse_rewrite.rs"
+        "v3/crates/routecodex-v3-protocols/src/tool_markup/mod.rs",
+        "v3/crates/routecodex-v3-protocols/src/tool_markup/harvest.rs",
+        "v3/crates/routecodex-v3-protocols/src/tool_markup/parser.rs",
+        "v3/crates/routecodex-v3-protocols/src/tool_markup/sse_rewrite.rs"
+      ],
+      "mustNotExist": [
+        "v3/crates/routecodex-v3-runtime/src/tool_markup"
       ]
     },
     {
