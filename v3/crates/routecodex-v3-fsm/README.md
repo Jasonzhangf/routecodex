@@ -72,3 +72,5 @@ fn main() -> Result<(), &'static str> {
     Ok(())
 }
 ```
+
+For Swift on macOS see the [in-process binding](../../bindings/swift/README.md).
