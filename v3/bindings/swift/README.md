@@ -17,8 +17,10 @@ Swift module and link commands.
 
 Distribute `target/AppSDK` as a unit. Verify the manifest against a trusted
 build before use. `build.txt` records the binding revision, local changes,
-source hashes and tool versions. The bundled Cargo.lock records the core Git
-source and transitive checksums. The standalone Cargo.toml pins the shared
+source hashes and tool versions. The bundled Cargo.lock is the `v3/Cargo.lock`
+workspace lock, which is the only lock cargo reads for this build and records
+the core Git source plus transitive checksums. This crate has no separate lock
+file. The standalone Cargo.toml pins the shared
 [core](https://github.com/Jasonzhangf/routecodex/tree/ae45194cbfd7a55b6878e9078e9730a4e0630902/v3/crates/routecodex-v3-fsm)
 for tests, CI and release with `--locked`. Only the shared maintainer updates it.
 

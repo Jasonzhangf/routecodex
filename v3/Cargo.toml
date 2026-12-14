@@ -4,7 +4,6 @@ members = [
   "crates/provider-compat-core",
   "crates/routecodex-v3-fsm",
   "bindings/swift",
-  "bindings/swift",
   "crates/routecodex-v3-config",
   "crates/routecodex-v3-debug",
   "crates/routecodex-v3-error",

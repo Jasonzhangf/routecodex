@@ -8,7 +8,8 @@ mkdir -p "$out/include"
 cargo test --locked
 cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
 cp include/{AppSDK.h,module.modulemap} "$out/include/"
-cp TableEngine.swift Cargo.lock "$out/"
+# The v3 workspace lock decides this build; a nested lock here is not read by cargo.
+cp TableEngine.swift ../../Cargo.lock "$out/"
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/libappsdk_swift.a -output "$out/libappsdk_swift.a"
 lipo -info "$out/libappsdk_swift.a"
 {
