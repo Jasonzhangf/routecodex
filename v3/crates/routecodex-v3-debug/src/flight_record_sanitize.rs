@@ -586,8 +586,7 @@ fn collect_redaction_spans(input: &str) -> Vec<(usize, usize)> {
                 // contain an auth scheme followed by a token.
                 if let Some(n) = input[begin..end].find([' ', '\t']) {
                     let first = &input[begin..begin + n];
-                    if !first.eq_ignore_ascii_case("bearer")
-                        && !first.eq_ignore_ascii_case("basic")
+                    if !first.eq_ignore_ascii_case("bearer") && !first.eq_ignore_ascii_case("basic")
                     {
                         end = begin + n;
                     }
@@ -1052,9 +1051,10 @@ mod tests {
                     while sep < bytes.len() && b" \t\"'".contains(&bytes[sep]) {
                         sep += 1;
                     }
-                    let query_parameter = input[..start]
-                        .rfind(['?', '&'])
-                        .is_some_and(|delimiter| input[delimiter..].find([' ', '\n', '\r']).is_none());
+                    let query_parameter =
+                        input[..start].rfind(['?', '&']).is_some_and(|delimiter| {
+                            input[delimiter..].find([' ', '\n', '\r']).is_none()
+                        });
                     let generic_query_secret = query_parameter
                         && matches!(
                             key.to_ascii_lowercase().as_str(),
@@ -1159,7 +1159,16 @@ mod tests {
         let mut legacy = ReferenceSanitizer::default();
 
         // Overlapping secrets (longest-first + tie-breaks + self-overlap).
-        for secret in ["WXYZA", "YZAB", "B", "secret-longer", "secret", "ABA", "XY", "YZ"] {
+        for secret in [
+            "WXYZA",
+            "YZAB",
+            "B",
+            "secret-longer",
+            "secret",
+            "ABA",
+            "XY",
+            "YZ",
+        ] {
             fast.insert_secret(secret);
             legacy.secrets.insert(secret.to_string());
         }
@@ -1199,7 +1208,10 @@ mod tests {
                 "parity mismatch for: {sample}"
             );
         }
-        assert_eq!(fast.clean_text("sk-token=secret_val"), "[REDACTED]=[REDACTED]");
+        assert_eq!(
+            fast.clean_text("sk-token=secret_val"),
+            "[REDACTED]=[REDACTED]"
+        );
         assert_eq!(
             fast.clean_text("https://u:p@h/x?sk-key=val"),
             "https://[REDACTED]@h/x?[REDACTED]=[REDACTED]"
@@ -1215,7 +1227,10 @@ mod tests {
         assert_eq!(json_val["key"], REDACTED);
         assert_eq!(json_val["key_alias"], "keep_alias");
         assert_eq!(json_val["max_tokens"], 128);
-        assert_eq!(json_val["url"], "https://[REDACTED]@h/x?signature=[REDACTED]");
+        assert_eq!(
+            json_val["url"],
+            "https://[REDACTED]@h/x?signature=[REDACTED]"
+        );
         assert_eq!(
             json_val["echo"],
             "echo [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
@@ -1231,10 +1246,14 @@ mod tests {
             "data: {\"delta\":\"echo sk-sse-secret\"}\n\n",
             "data: [DONE]\n\n"
         );
-        let sanitized_sse = String::from_utf8(discovery.sse(sse_payload.as_bytes()).unwrap()).unwrap();
+        let sanitized_sse =
+            String::from_utf8(discovery.sse(sse_payload.as_bytes()).unwrap()).unwrap();
         assert!(!sanitized_sse.contains("comment_tok"), "{sanitized_sse}");
         assert!(!sanitized_sse.contains("sk-sse-secret"), "{sanitized_sse}");
-        assert!(sanitized_sse.contains("data: [DONE]\n\n"), "{sanitized_sse}");
+        assert!(
+            sanitized_sse.contains("data: [DONE]\n\n"),
+            "{sanitized_sse}"
+        );
         assert!(sanitized_sse.contains("\r\n\r\n"), "{sanitized_sse}");
     }
 
@@ -1245,10 +1264,7 @@ mod tests {
             "url=https://u1:p1@example.test?key=qsecret1&ok=1 Bearer btok1 sk-disc_123",
         );
         let cleaned = sanitizer.clean_text("echo u1:p1 qsecret1 btok1 sk-disc_123");
-        assert_eq!(
-            cleaned,
-            "echo [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
-        );
+        assert_eq!(cleaned, "echo [REDACTED] [REDACTED] [REDACTED] [REDACTED]");
     }
 
     #[test]
@@ -1258,14 +1274,26 @@ mod tests {
             sanitizer.insert_secret(&format!("echoed-secret-token-{idx:02}-abcdefghijkl"));
         }
 
-        // 2.5 MiB payload with thousands of URLs, query delimiters, auth tokens, and echoed secrets.
+        // Compare 256 KiB vs 2.5 MiB (10x) to verify near-linear scaling and
+        // stay well under a 1s unoptimized debug-build ceiling on CI runners.
         let unit = "https://user:pass@example.test/v1?a=1&b=2&c=3&key=val_trailing Bearer tok_abc123 rk-unit_999 echoed-secret-token-07-abcdefghijkl ?&?&?&?& padding_payload_content_block ";
-        let repeat_count = (2560 * 1024) / unit.len();
-        let mut payload = String::with_capacity(repeat_count * unit.len() + 64);
-        for _ in 0..repeat_count {
-            payload.push_str(unit);
-        }
-        payload.push_str("https://final:pw@example.test/v1?x=1&key=final_query_secret");
+        let build_payload = |target_bytes: usize| {
+            let repeat_count = target_bytes / unit.len();
+            let mut buf = String::with_capacity(repeat_count * unit.len() + 64);
+            for _ in 0..repeat_count {
+                buf.push_str(unit);
+            }
+            buf.push_str("https://final:pw@example.test/v1?x=1&key=final_query_secret");
+            buf
+        };
+
+        let small_payload = build_payload(256 * 1024);
+        let small_started = std::time::Instant::now();
+        sanitizer.discover_text(&small_payload);
+        let _ = sanitizer.clean_text(&small_payload);
+        let small_elapsed = small_started.elapsed();
+
+        let payload = build_payload(2560 * 1024);
         assert!(payload.len() >= 2 * 1024 * 1024);
 
         let started = std::time::Instant::now();
@@ -1274,9 +1302,19 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(
-            elapsed < std::time::Duration::from_millis(200),
-            "multi-MB discover+clean took {:?} (expected < 200ms)",
+            elapsed < std::time::Duration::from_millis(1000),
+            "multi-MB discover+clean took {:?} (expected < 1000ms)",
             elapsed
+        );
+        let linear_ceiling = small_elapsed
+            .saturating_mul(30)
+            .max(std::time::Duration::from_millis(300));
+        assert!(
+            elapsed <= linear_ceiling,
+            "multi-MB discover+clean ({:?}) scaled superlinearly vs 256 KiB ({:?}, ceiling {:?})",
+            elapsed,
+            small_elapsed,
+            linear_ceiling
         );
         assert!(!cleaned.contains("user:pass"));
         assert!(!cleaned.contains("tok_abc123"));

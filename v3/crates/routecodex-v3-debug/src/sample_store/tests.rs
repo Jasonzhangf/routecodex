@@ -1210,12 +1210,14 @@ async fn quiesce_for_exec_timeout_and_failure_preserve_samples_and_resume_admiss
             let dir = receipt.directory.unwrap();
             let read = FlightRecordStore::read(&dir).unwrap();
             assert!(read.manifest.replay_complete);
-            assert!(!String::from_utf8_lossy(&read.artifacts["client-request.json"])
-                .contains("sk-before-timeout"));
-            assert!(!String::from_utf8_lossy(
-                &read.artifacts["attempts/1/provider-response.sse"]
-            )
-            .contains("sk-before-timeout"));
+            assert!(
+                !String::from_utf8_lossy(&read.artifacts["client-request.json"])
+                    .contains("sk-before-timeout")
+            );
+            assert!(
+                !String::from_utf8_lossy(&read.artifacts["attempts/1/provider-response.sse"])
+                    .contains("sk-before-timeout")
+            );
 
             let guard = worker.quiesce_for_exec().await.unwrap();
             assert!(sample_dir(&home_base)
