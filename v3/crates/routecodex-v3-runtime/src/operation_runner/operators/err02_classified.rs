@@ -8,12 +8,14 @@ use serde_json::Value;
 pub(crate) fn run_v3_err02_classified_operator(
     source_projection: Value,
     source: V3Error01SourceRaised,
-    provider_global_policy: Option<(Option<u64>, String)>,
+    provider_global_semantic_signature: Option<String>,
 ) -> Result<(Value, V3Error02Classified), OperationRunnerError> {
     ErrorStage::Classify.run(source_projection, move |_| {
-        let typed_output =
-            try_build_v3_error_02_classified_from_v3_error_01(source, provider_global_policy)
-                .map_err(OperationRunnerError::new)?;
+        let typed_output = try_build_v3_error_02_classified_from_v3_error_01(
+            source,
+            provider_global_semantic_signature,
+        )
+        .map_err(OperationRunnerError::new)?;
         let payload = serde_json::to_value(&typed_output).map_err(|error| {
             OperationRunnerError::new(format!("serialize Err02 classified: {error}"))
         })?;
@@ -52,7 +54,7 @@ mod tests {
         let (payload, classified) = run_v3_err02_classified_operator(
             source_projection,
             source,
-            Some((Some(5_000), "recoverable_upstream:429".to_string())),
+            Some("recoverable_upstream:429".to_string()),
         )
         .expect("Err02 must execute the global policy builder");
 
@@ -72,12 +74,10 @@ mod tests {
             classified.terminal_state,
             "non_terminal_if_candidates_remain"
         );
-        assert_eq!(classified.provider_global_cooldown_ms, Some(5_000));
         assert_eq!(
             classified.provider_global_semantic_signature.as_deref(),
             Some("recoverable_upstream:429")
         );
-        assert_eq!(payload["provider_global_cooldown_ms"], 5_000);
         assert_eq!(
             payload["provider_global_semantic_signature"],
             "recoverable_upstream:429"
@@ -117,14 +117,12 @@ mod tests {
                 .map(|internal| internal.internal_code),
             Some("500-150")
         );
-        assert!(classified.provider_global_cooldown_ms.is_none());
         assert!(classified.provider_global_semantic_signature.is_none());
-        assert!(payload.get("provider_global_cooldown_ms").is_none());
         assert!(payload.get("provider_global_semantic_signature").is_none());
     }
 
     #[test]
-    fn provider_global_policy_keeps_optional_cooldown_without_admission_checks() {
+    fn provider_global_policy_keeps_semantic_signature_without_admission_checks() {
         let (source_projection, source) = run_v3_err01_source_raised_operator(
             V3ErrorSourceKind::ProviderFailure,
             "V3ProviderResp14Raw",
@@ -136,16 +134,14 @@ mod tests {
         let (payload, classified) = run_v3_err02_classified_operator(
             source_projection,
             source,
-            Some((None, "recoverable_upstream:503".to_string())),
+            Some("recoverable_upstream:503".to_string()),
         )
-        .expect("optional provider global cooldown must use the actual policy builder");
+        .expect("optional provider global signature must use the actual policy builder");
 
-        assert!(classified.provider_global_cooldown_ms.is_none());
         assert_eq!(
             classified.provider_global_semantic_signature.as_deref(),
             Some("recoverable_upstream:503")
         );
-        assert!(payload.get("provider_global_cooldown_ms").is_none());
         assert_eq!(
             payload["provider_global_semantic_signature"],
             "recoverable_upstream:503"

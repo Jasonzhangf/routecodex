@@ -370,7 +370,6 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
     recovery: super::V3ProviderRecoveryKind,
     scope: super::V3ProviderHealthScope,
     http_status: Option<u16>,
-    action_score_delta_milli: i32,
     matched_policy: Option<super::V3ProviderMatchedPolicyRule<'a>>,
     default_cooldown_ms: u64,
 ) -> V3HealthFailureRule<'a> {
@@ -379,7 +378,6 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
         recovery,
         scope,
         http_status,
-        action_score_delta_milli,
         matched_policy,
         default_cooldown_ms,
     )
@@ -390,7 +388,6 @@ fn resolve_provider_failure_health_rule_from_rules<'a>(
     recovery: super::V3ProviderRecoveryKind,
     scope: super::V3ProviderHealthScope,
     http_status: Option<u16>,
-    action_score_delta_milli: i32,
     matched_policy: Option<super::V3ProviderMatchedPolicyRule<'a>>,
     default_cooldown_ms: u64,
 ) -> V3HealthFailureRule<'a> {
@@ -407,7 +404,7 @@ fn resolve_provider_failure_health_rule_from_rules<'a>(
             V3HealthFailureRule {
                 failure_threshold: rule.failure_threshold,
                 cooldown_duration_ms: rule.cooldown_ms.max(1),
-                score_delta_milli: action_score_delta_milli,
+                score_delta_milli: policy.recoverable_score_delta_milli,
                 streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
                 updates_history: true,
             }
@@ -422,21 +419,22 @@ fn resolve_provider_failure_health_rule_from_rules<'a>(
         HealthParameters::ImmediateAuth => V3HealthFailureRule {
             failure_threshold: 1,
             cooldown_duration_ms: policy.auth_quota_cooldown_ms,
-            score_delta_milli: action_score_delta_milli,
+            score_delta_milli: policy.auth_quota_score_delta_milli,
             streak_mode: V3HealthFailureStreakMode::ImmediateAuth,
             updates_history: true,
         },
         HealthParameters::Http403(streak_mode) => V3HealthFailureRule {
             failure_threshold: policy.http_403_streak_threshold,
             cooldown_duration_ms: policy.auth_quota_cooldown_ms,
-            score_delta_milli: action_score_delta_milli,
+            score_delta_milli: policy.recoverable_score_delta_milli,
             streak_mode,
             updates_history: true,
         },
         HealthParameters::RateLimit => V3HealthFailureRule {
             failure_threshold: policy.recoverable_streak_threshold,
             cooldown_duration_ms: policy.recoverable_cooldown_ms,
-            score_delta_milli: action_score_delta_milli
+            score_delta_milli: policy
+                .recoverable_score_delta_milli
                 .min(policy.rate_limit_429_score_delta_milli),
             streak_mode: V3HealthFailureStreakMode::RateLimit,
             updates_history: true,
@@ -444,7 +442,7 @@ fn resolve_provider_failure_health_rule_from_rules<'a>(
         HealthParameters::Recoverable(streak_mode) => V3HealthFailureRule {
             failure_threshold: policy.recoverable_streak_threshold,
             cooldown_duration_ms: policy.recoverable_cooldown_ms,
-            score_delta_milli: action_score_delta_milli,
+            score_delta_milli: policy.recoverable_score_delta_milli,
             streak_mode,
             updates_history: true,
         },
@@ -561,7 +559,7 @@ mod tests {
             ),
         ] {
             let rule =
-                resolve_provider_failure_health_rule(kind, scope, Some(status), -5, policy, 1_000);
+                resolve_provider_failure_health_rule(kind, scope, Some(status), policy, 1_000);
             assert_eq!(rule.streak_mode, expected, "{kind:?} {scope:?} {status}");
         }
     }
@@ -669,17 +667,9 @@ mod tests {
                 failure_fingerprint: None,
                 recovery: routecodex_v3_error::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
                 scope: routecodex_v3_error::V3ProviderHealthScope::GlobalProviderKey,
-                score_delta_milli: -20,
-                failure_threshold: 1,
-                cooldown_ms: 3_600_000,
-                long_probe_backoff: true,
-                advisory_probe: false,
             }
         } else {
-            let mut act = routecodex_v3_error::V3ProviderFailureAction::recoverable(code);
-            act.failure_threshold = 10;
-            act.cooldown_ms = 3_600_000;
-            act
+            routecodex_v3_error::V3ProviderFailureAction::recoverable(code)
         };
         action.failure_fingerprint =
             routecodex_v3_error::build_v3_provider_global_error_fingerprint(status).unwrap();
@@ -806,18 +796,18 @@ mod tests {
         use super::super::V3ProviderRecoveryKind::RecoverableCounted;
         use routecodex_v3_config::table_fsm::DecisionError;
 
-        // 1. Mutate ProviderFailure table row: 429 switches from RateLimit (10) -> ImmediateAuth (1).
+        // 1. Mutate ProviderFailure table row: 429 switches from RateLimit (10, -30) -> ImmediateAuth (1, -20).
         let base_rule = resolve_provider_failure_health_rule_from_rules(
             HEALTH_PARAMETERS_RULES,
             RecoverableCounted,
             GlobalProviderKey,
             Some(429),
-            -5,
             None,
             3_600_000,
         );
         assert_eq!(base_rule.streak_mode, V3HealthFailureStreakMode::RateLimit);
         assert_eq!(base_rule.failure_threshold, 10);
+        assert_eq!(base_rule.score_delta_milli, -30);
 
         let mut mutated_health_rules = HEALTH_PARAMETERS_RULES.to_vec();
         mutated_health_rules[5].4 = HealthParameters::ImmediateAuth;
@@ -826,7 +816,6 @@ mod tests {
             RecoverableCounted,
             GlobalProviderKey,
             Some(429),
-            -5,
             None,
             3_600_000,
         );
@@ -835,6 +824,7 @@ mod tests {
             V3HealthFailureStreakMode::ImmediateAuth
         );
         assert_eq!(mutated_rule.failure_threshold, 1);
+        assert_eq!(mutated_rule.score_delta_milli, -20);
 
         // 2. Mutate ProviderEpisodeStart table row and verify ambiguous conflict rejection.
         let rule = V3HealthFailureRule {

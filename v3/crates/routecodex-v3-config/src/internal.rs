@@ -77,20 +77,14 @@ struct ErrorHandling {
     #[serde(default)]
     recoverable_http_statuses: Vec<u16>,
     #[serde(default)]
-    recoverable_probe_interval_ms: u64,
-    #[serde(default)]
     unrecoverable_http_statuses: Vec<u16>,
-    #[serde(default)]
-    unrecoverable_probe_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3InternalErrorHandlingPolicy {
     pub transient_stages: Vec<String>,
     pub recoverable_http_statuses: Vec<u16>,
-    pub recoverable_probe_interval_ms: u64,
     pub unrecoverable_http_statuses: Vec<u16>,
-    pub unrecoverable_probe_interval_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -98,8 +92,10 @@ pub struct V3InternalErrorHandlingPolicy {
 pub struct V3InternalHealthPolicy {
     pub http_403_streak_threshold: u32,
     pub auth_quota_cooldown_ms: u64,
+    pub auth_quota_score_delta_milli: i32,
     pub recoverable_streak_threshold: u32,
     pub recoverable_cooldown_ms: u64,
+    pub recoverable_score_delta_milli: i32,
     pub rate_limit_429_score_delta_milli: i32,
     pub success_recovery_delta_milli: i32,
     pub score_clamp_milli: [u32; 2],
@@ -210,14 +206,10 @@ pub fn v3_internal_error_handling() -> &'static V3InternalErrorHandlingPolicy {
     static POLICY: LazyLock<V3InternalErrorHandlingPolicy> = LazyLock::new(|| {
         let config = &INTERNAL_CONFIG.error_handling;
         assert!(!config.transient_stages.is_empty());
-        assert_eq!(config.recoverable_probe_interval_ms, 15 * 60_000);
-        assert_eq!(config.unrecoverable_probe_interval_ms, 30 * 60_000);
         V3InternalErrorHandlingPolicy {
             transient_stages: config.transient_stages.clone(),
             recoverable_http_statuses: config.recoverable_http_statuses.clone(),
-            recoverable_probe_interval_ms: config.recoverable_probe_interval_ms,
             unrecoverable_http_statuses: config.unrecoverable_http_statuses.clone(),
-            unrecoverable_probe_interval_ms: config.unrecoverable_probe_interval_ms,
         }
     });
     &POLICY
@@ -449,7 +441,10 @@ fn validate_internal_config(config: &InternalConfig) {
     assert!(health.auth_quota_cooldown_ms > 0);
     assert!(health.rate_limit_short_cooldown_ms > 0);
     assert!(health.rate_limit_short_cooldown_ms < health.recoverable_cooldown_ms);
+    assert!(health.auth_quota_score_delta_milli < 0);
+    assert!(health.recoverable_score_delta_milli < 0);
     assert!(health.rate_limit_429_score_delta_milli <= -30);
+    assert!(health.rate_limit_429_score_delta_milli <= health.recoverable_score_delta_milli);
     assert!(health.success_recovery_delta_milli > 0);
     assert_eq!(health.score_clamp_milli, [10, 150]);
 }
@@ -669,6 +664,40 @@ mod tests {
             toml::from_str::<InternalConfig>(unknown_field).is_err(),
             "unknown fields must be rejected"
         );
+        for legacy_probe_field in [
+            "[error_handling]\nrecoverable_probe_interval_ms = 900000\n",
+            "[error_handling]\nunrecoverable_probe_interval_ms = 1800000\n",
+        ] {
+            assert!(
+                toml::from_str::<InternalConfig>(legacy_probe_field).is_err(),
+                "retired error_handling probe interval field must be rejected: {legacy_probe_field}"
+            );
+        }
+        let mut invalid_auth_delta: InternalConfig =
+            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
+        invalid_auth_delta
+            .health_policy
+            .auth_quota_score_delta_milli = 0;
+        let mut invalid_recoverable_delta: InternalConfig =
+            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
+        invalid_recoverable_delta
+            .health_policy
+            .recoverable_score_delta_milli = 1;
+        let mut invalid_rate_limit_delta: InternalConfig =
+            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
+        invalid_rate_limit_delta
+            .health_policy
+            .rate_limit_429_score_delta_milli = -10;
+        for invalid in [
+            invalid_auth_delta,
+            invalid_recoverable_delta,
+            invalid_rate_limit_delta,
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| validate_internal_config(&invalid)).is_err(),
+                "invalid health_policy score delta must fail fast"
+            );
+        }
         let missing_description = "[model_families.gpt]\nprefix = \"gpt-\"\n[builtin_catalog_models]\nids = [\"gpt-5.5\"]\n[[builtin_catalog_models.defaults]]\nmodel_id = \"gpt-5.5\"\ncapabilities = [\"text\"]\nreasoning_efforts = [\"low\"]\n[hidden_models]\nexact = [\"gpt-5.6\"]\n";
         assert!(
             toml::from_str::<InternalConfig>(missing_description).is_err(),

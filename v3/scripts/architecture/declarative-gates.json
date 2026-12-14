@@ -154,9 +154,10 @@
     {
       "id": "v3-error-identity-policy-pure",
       "description": "Request recovery actions and the active Error02 Provider failure classifier stay free of I/O. Keep the retired parallel evaluator out of both modules.",
+      "mustNotExist": ["v3/crates/routecodex-v3-error/src/identity_policy.rs"],
       "assertions": [
         {
-          "file": "v3/crates/routecodex-v3-error/src/identity_policy.rs",
+          "file": "v3/crates/routecodex-v3-error/src/lib.rs",
           "mustContain": ["pub enum V3AttemptRecoveryAction"],
           "mustNotContain": ["evaluate_identity_policy", "CompiledHealthAndQueuePolicy"],
           "forbiddenImports": ["tokio", "reqwest", "std::fs", "std::net"]

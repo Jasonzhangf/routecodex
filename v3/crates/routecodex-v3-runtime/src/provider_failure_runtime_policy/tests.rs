@@ -1775,11 +1775,6 @@ fn incomplete_key_identity_fails_before_provider_cooldown_write() {
         failure_fingerprint: None,
         recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
         scope: V3ProviderHealthScope::GlobalProviderKey,
-        score_delta_milli: -400,
-        failure_threshold: 1,
-        cooldown_ms: 60 * 60_000,
-        long_probe_backoff: false,
-        advisory_probe: false,
     };
     let scope = test_provider_failure_scope(
         "incomplete_key_identity",

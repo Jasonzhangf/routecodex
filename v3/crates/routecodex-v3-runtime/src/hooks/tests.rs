@@ -48,7 +48,6 @@ fn websocket_provider_event_403_keeps_its_account_classification() {
         action.recovery,
         routecodex_v3_error::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    assert_eq!(action.failure_threshold, 1);
     assert_eq!(action.failure_fingerprint.unwrap().http_status, 401);
 }
 

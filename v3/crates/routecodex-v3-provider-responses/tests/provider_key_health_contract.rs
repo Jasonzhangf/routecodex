@@ -1,7 +1,6 @@
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_error::{
-    build_v3_provider_global_error_fingerprint, build_v3_provider_global_failure_policy,
-    V3ProviderFailureSessionScope,
+    build_v3_provider_global_error_fingerprint, V3ProviderFailureSessionScope,
 };
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityReader, V3ProviderCooldownCoordinator, V3ProviderFailureAction,
@@ -102,12 +101,6 @@ fn record_mixed_failures(
 #[test]
 fn recoverable_429_is_counted_for_exact_identity() {
     let store = V3ProviderKeyHealthStore::default();
-    assert_eq!(
-        build_v3_provider_global_failure_policy(429)
-            .expect("429 shares the recoverable policy")
-            .failure_threshold,
-        10
-    );
     let action = real_http_429_action();
     assert_eq!(action.recovery, V3ProviderRecoveryKind::RecoverableCounted);
     for time in 100..109 {
@@ -798,43 +791,38 @@ fn hs02_score_is_clamped_per_event_without_hidden_credit() {
 #[test]
 fn hs03_zero_score_does_not_independently_cool_exact_key() {
     let store = V3ProviderKeyHealthStore::default();
-    let action = V3ProviderFailureAction {
-        recovery: V3ProviderRecoveryKind::RecoverableCounted,
-        scope: routecodex_v3_provider_responses::V3ProviderHealthScope::GlobalProviderKey,
-        score_delta_milli: -100,
-        failure_threshold: 1,
-        cooldown_ms: 5_000,
-        long_probe_backoff: false,
-        advisory_probe: false,
-        class_code: "transport".to_string(),
-        failure_fingerprint: None,
-    };
-
+    let rate_limit = real_http_429_action();
+    for now_ms in 100..102 {
+        store
+            .record_provider_failure_action("p", "k", "m", &rate_limit, now_ms)
+            .expect("429 score drop");
+    }
     let zero = store
-        .record_provider_failure_action("p", "k", "m", &action, 100)
+        .record_provider_failure_action("p", "k", "m", &rate_limit, 102)
         .expect("zero-score failure");
     assert_eq!(zero.score_milli, 10);
     assert!(!zero.cooldown);
     assert!(zero.available);
     for (provider, key, model) in [("p", "sibling-key", "m"), ("p", "k", "sibling-model")] {
         let sibling = store
-            .scheduling_projection(provider, key, model, 100, 1, 100)
+            .scheduling_projection(provider, key, model, 100, 1, 102)
             .expect("sibling projection");
         assert_eq!(sibling.score_milli, 100);
         assert!(sibling.available);
     }
 
-    for now_ms in 101..109 {
+    let action = V3ProviderFailureAction::recoverable("transport");
+    for now_ms in 103..112 {
         store
             .record_provider_failure_action("p", "k", "m", &action, now_ms)
             .expect("shared threshold failure");
     }
     let committed = store
-        .record_provider_failure_action("p", "k", "m", &action, 109)
+        .record_provider_failure_action("p", "k", "m", &action, 112)
         .expect("tenth shared failure");
     assert!(committed.cooldown);
     assert!(!committed.available);
-    assert_eq!(committed.cooldown_until_ms, Some(3_600_109));
+    assert_eq!(committed.cooldown_until_ms, Some(3_600_112));
 }
 
 #[test]
@@ -1730,11 +1718,6 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
     let irrecoverable = V3ProviderFailureAction {
         recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
         scope: routecodex_v3_provider_responses::V3ProviderHealthScope::GlobalProviderKey,
-        score_delta_milli: -20,
-        failure_threshold: 0,
-        cooldown_ms: 60_000,
-        long_probe_backoff: false,
-        advisory_probe: false,
         class_code: "invalid_api_key".to_string(),
         failure_fingerprint: None,
     };
@@ -1852,11 +1835,6 @@ fn account_error_reaches_cooldown_at_zero() {
     let action = V3ProviderFailureAction {
         recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
         scope: routecodex_v3_provider_responses::V3ProviderHealthScope::GlobalProviderKey,
-        score_delta_milli: -20,
-        failure_threshold: 0,
-        cooldown_ms: 60_000,
-        long_probe_backoff: false,
-        advisory_probe: false,
         class_code: "invalid_api_key".to_string(),
         failure_fingerprint: None,
     };
@@ -2175,11 +2153,19 @@ fn precool_observation_is_mutually_exclusive_with_cooldown_and_across_purposes()
         .expect("second observation")
         .is_none());
     // A cooled identity cannot also open an observation, and vice versa.
-    let mut action = V3ProviderFailureAction::recoverable("transport");
-    action.failure_threshold = 1;
-    store
-        .record_provider_failure_action_for_interface("p", "responses", "k", "m", &action, 100)
-        .expect("cool identity");
+    let action = V3ProviderFailureAction::recoverable("transport");
+    for now_ms in 100..110 {
+        store
+            .record_provider_failure_action_for_interface(
+                "p",
+                "responses",
+                "k",
+                "m",
+                &action,
+                now_ms,
+            )
+            .expect("cool identity");
+    }
     // The held observation keeps the physical slot, so the cooldown probe for
     // the same complete identity cannot also claim it.
     assert!(store
@@ -2425,8 +2411,6 @@ fn a_later_non_rate_limit_failure_does_not_relabel_a_subthreshold_streak() {
     // (total 429 episode count stays 2, not 3).
     let mut upstream = V3ProviderFailureAction::recoverable("recoverable_upstream");
     upstream.recovery = V3ProviderRecoveryKind::RecoverableCounted;
-    upstream.failure_threshold = 1;
-    upstream.cooldown_ms = 5_000;
     upstream.failure_fingerprint = build_v3_provider_global_error_fingerprint(500).unwrap();
     let later = store
         .record_provider_failure_action("p", "a", "m", &upstream, 122_000)
@@ -2555,9 +2539,7 @@ fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_
     let store = V3ProviderKeyHealthStore::default();
     let http_403 = V3ProviderFailureAction {
         recovery: V3ProviderRecoveryKind::RecoverableCounted,
-        failure_threshold: 10,
         failure_fingerprint: build_v3_provider_global_error_fingerprint(403).unwrap(),
-        cooldown_ms: 3_600_000,
         ..V3ProviderFailureAction::recoverable("http_403")
     };
     for step in 0..9_u64 {
@@ -2571,9 +2553,7 @@ fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_
     // A transport failure is not a different HTTP response.
     let conn_closed_action = V3ProviderFailureAction {
         recovery: V3ProviderRecoveryKind::RecoverableCounted,
-        failure_threshold: 3,
         failure_fingerprint: None,
-        cooldown_ms: 5_000,
         ..V3ProviderFailureAction::recoverable("connection_closed")
     };
     let policy_rule = V3ProviderMatchedPolicyRule {
@@ -2627,9 +2607,7 @@ fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_
     }
     let http_500 = V3ProviderFailureAction {
         recovery: V3ProviderRecoveryKind::RecoverableCounted,
-        failure_threshold: 10,
         failure_fingerprint: build_v3_provider_global_error_fingerprint(500).unwrap(),
-        cooldown_ms: 3_600_000,
         ..V3ProviderFailureAction::recoverable("http_500")
     };
     let after_500 = store2

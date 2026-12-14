@@ -764,11 +764,7 @@ impl V3ProviderHealthStore {
             if let (Some(alias), Some(model)) = (auth_alias, model_id) {
                 drop(state);
                 let mut action = V3ProviderFailureAction::recoverable("provider_failure");
-                action.failure_threshold = policy.failure_threshold;
                 action.failure_fingerprint = failure_fingerprint;
-                action.cooldown_ms = policy.cooldown_ms;
-                action.long_probe_backoff = policy.long_probe_backoff;
-                action.advisory_probe = policy.advisory_probe;
                 let matched_rule =
                     matched_policy_id
                         .zip(policy_override)
@@ -1663,7 +1659,6 @@ impl V3ProviderHealthStore {
                 .failure_fingerprint
                 .as_ref()
                 .map(|fingerprint| fingerprint.http_status),
-            action.score_delta_milli,
             matched_policy,
             V3_PROVIDER_HEALTH_COOLDOWN_MS,
         );
@@ -1678,11 +1673,10 @@ impl V3ProviderHealthStore {
         // failure action for that provider. Callers only carry the typed
         // classification; the store is the single owner that stamps configured
         // policy onto the probe state it creates.
-        let advisory_probe = action.advisory_probe
-            || state
-                .failure_policies
-                .get(provider_id)
-                .is_some_and(|policy| policy.advisory_probe);
+        let advisory_probe = state
+            .failure_policies
+            .get(provider_id)
+            .is_some_and(|policy| policy.advisory_probe);
         let probe_cooldown_active = state
             .provider_cooldown_probes
             .get(&key)
@@ -1790,7 +1784,7 @@ impl V3ProviderHealthStore {
                 now_ms,
                 blocked_until_ms,
                 interval,
-                action.long_probe_backoff,
+                false,
                 advisory_probe,
             );
         }
