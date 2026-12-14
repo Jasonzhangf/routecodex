@@ -55,8 +55,11 @@ fn responses_namespace_custom_tool_projects_to_chat_provider_function() {
             }),
         )
         .expect("Responses namespace custom declaration must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("namespace custom declaration must project to Chat function wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("namespace custom declaration must project to Chat function wire");
     assert_eq!(request["tools"][0]["type"], "function");
     assert_eq!(request["tools"][0]["function"]["name"], "functions__exec");
     assert_eq!(
@@ -83,8 +86,11 @@ fn responses_additional_tools_refreshes_same_namespace_tool_before_chat_projecti
             }),
         )
         .expect("Responses tool declarations with one client identity must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("later additional_tools declaration must refresh the provider schema");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("later additional_tools declaration must refresh the provider schema");
     assert_eq!(request["tools"].as_array().unwrap().len(), 1);
     assert_eq!(
         request["tools"][0]["function"]["name"],
@@ -122,8 +128,11 @@ fn responses_additional_tools_refreshes_nested_mcpx_alias_before_chat_projection
             }),
         )
         .expect("nested namespace and plain name remain distinct identities");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("additional plain declaration must not refresh the namespace schema");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("additional plain declaration must not refresh the namespace schema");
     let tools = request["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
     let current = tools
@@ -165,8 +174,11 @@ fn responses_additional_tools_refreshes_functions_exec_shell_wrapper() {
             }),
         )
         .expect("Responses shell tool declarations with one identity must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("repeated shell tool declaration must project as one Chat function");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("repeated shell tool declaration must project as one Chat function");
     assert_eq!(request["tools"].as_array().unwrap().len(), 1);
     assert_eq!(request["tools"][0]["function"]["name"], "functions__exec");
     assert_eq!(
@@ -192,8 +204,11 @@ fn responses_namespace_custom_history_uses_provider_name_on_followup() {
             }),
         )
         .expect("Responses custom tool followup must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("custom tool followup must project to Chat wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("custom tool followup must project to Chat wire");
     assert_eq!(
         request["messages"][1]["tool_calls"][0]["function"]["name"],
         "functions__exec"
@@ -223,8 +238,11 @@ fn responses_nested_namespace_custom_history_uses_declared_provider_name() {
             }),
         )
         .expect("nested custom tool followup must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("nested custom tool followup must project to Chat wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("nested custom tool followup must project to Chat wire");
     assert_eq!(
         request["messages"][1]["tool_calls"][0]["function"]["name"],
         "functions__inner__exec"
@@ -263,8 +281,11 @@ fn responses_namespace_custom_tool_choice_uses_declared_chat_provider_name() {
                 ]}]
             }),
         ).expect("Responses tool choice must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("namespace custom choice must project");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("namespace custom choice must project");
     assert_eq!(request["tools"][0]["function"]["name"], "functions__exec");
     assert_eq!(
         request["tool_choice"]["function"]["name"],
@@ -274,9 +295,13 @@ fn responses_namespace_custom_tool_choice_uses_declared_chat_provider_name() {
 
 #[test]
 fn openai_chat_provider_normalizes_dotted_mcp_history_content_names() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model":"glm-5.3","messages":[{"role":"tool","tool_call_id":"call_search","content":[{"type":"tool_result","name":"mcp__mcpx.workspace","content":"{}"}]}]
-    })).expect("dotted MCP history names must be legal on provider wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model":"glm-5.3","messages":[{"role":"tool","tool_call_id":"call_search","content":[{"type":"tool_result","name":"mcp__mcpx.workspace","content":"{}"}]}]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("dotted MCP history names must be legal on provider wire");
     assert_eq!(
         request["messages"][0]["content"][0]["name"],
         "mcp__mcpx.workspace"
@@ -285,31 +310,34 @@ fn openai_chat_provider_normalizes_dotted_mcp_history_content_names() {
 
 #[test]
 fn openai_chat_provider_strips_functions_prefix_from_history_names() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.3",
-        "messages": [
-            {
-                "role": "assistant",
-                "tool_calls": [{
-                    "id": "call_search",
-                    "type": "function",
-                    "function": {
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.3",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_search",
+                        "type": "function",
+                        "function": {
+                            "name": "functions.mcp__codex_review__review_start",
+                            "arguments": "{}"
+                        }
+                    }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_search",
+                    "content": [{
+                        "type": "tool_result",
                         "name": "functions.mcp__codex_review__review_start",
-                        "arguments": "{}"
-                    }
-                }]
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "call_search",
-                "content": [{
-                    "type": "tool_result",
-                    "name": "functions.mcp__codex_review__review_start",
-                    "content": "{}"
-                }]
-            }
-        ]
-    }))
+                        "content": "{}"
+                    }]
+                }
+            ]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("functions-prefixed MCP history names must be legal on provider wire");
     assert_eq!(
         request["messages"][0]["tool_calls"][0]["function"]["name"],
@@ -323,39 +351,42 @@ fn openai_chat_provider_strips_functions_prefix_from_history_names() {
 
 #[test]
 fn openai_chat_provider_normalizes_mcp_declaration_and_history_names_consistently() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.3",
-        "tools": [{
-            "type": "function",
-            "function": {
-                "name": "functions.mcp__codex_review__review_start",
-                "description": "Start review",
-                "parameters": {"type": "object"}
-            }
-        }],
-        "messages": [
-            {
-                "role": "assistant",
-                "tool_calls": [{
-                    "id": "call_review",
-                    "type": "function",
-                    "function": {
-                        "name": "functions.mcp__codex_review__review_start",
-                        "arguments": "{}"
-                    }
-                }]
-            },
-            {
-                "role": "tool",
-                "tool_call_id": "call_review",
-                "content": [{
-                    "type": "tool_result",
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.3",
+            "tools": [{
+                "type": "function",
+                "function": {
                     "name": "functions.mcp__codex_review__review_start",
-                    "content": "{}"
-                }]
-            }
-        ]
-    }))
+                    "description": "Start review",
+                    "parameters": {"type": "object"}
+                }
+            }],
+            "messages": [
+                {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "call_review",
+                        "type": "function",
+                        "function": {
+                            "name": "functions.mcp__codex_review__review_start",
+                            "arguments": "{}"
+                        }
+                    }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_review",
+                    "content": [{
+                        "type": "tool_result",
+                        "name": "functions.mcp__codex_review__review_start",
+                        "content": "{}"
+                    }]
+                }
+            ]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("MCP declaration and history names must share the provider identity");
     let expected = json!("functions.mcp__codex_review__review_start");
     assert_eq!(request["tools"][0]["function"]["name"], expected);
@@ -368,28 +399,31 @@ fn openai_chat_provider_normalizes_mcp_declaration_and_history_names_consistentl
 
 #[test]
 fn openai_chat_provider_deduplicates_legacy_and_dotted_mcp_tools_after_normalization() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "deepseek-v4.1-flash",
-        "tools": [
-            {
-                "type": "function",
-                "function": {
-                    "name": "functions.mcp__mcpx__workspace",
-                    "description": "List workspaces",
-                    "parameters": {"type": "object"}
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "deepseek-v4.1-flash",
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "functions.mcp__mcpx__workspace",
+                        "description": "List workspaces",
+                        "parameters": {"type": "object"}
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "mcp__mcpx.workspace",
+                        "description": "List workspaces",
+                        "parameters": {"type": "object"}
+                    }
                 }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "mcp__mcpx.workspace",
-                    "description": "List workspaces",
-                    "parameters": {"type": "object"}
-                }
-            }
-        ],
-        "messages": [{"role": "user", "content": "list workspaces"}]
-    }))
+            ],
+            "messages": [{"role": "user", "content": "list workspaces"}]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("equivalent MCP declarations must project to one provider identity");
 
     let tools = request["tools"].as_array().expect("provider tools");
@@ -460,8 +494,11 @@ fn responses_tool_search_output_dedupes_same_flattened_provider_tool_name() {
             }),
         )
         .expect("Responses tool search history must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("duplicate discovered provider tools must remain projectable");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("duplicate discovered provider tools must remain projectable");
 
     let tools = request["tools"].as_array().expect("provider tools");
     let workspace_tools = tools
@@ -494,8 +531,11 @@ fn openai_chat_provider_tools_reject_conflicting_same_source_mcp_identity() {
             }
         ]
     });
-    let error = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect_err("same-source declarations with conflicting schemas are ambiguous");
+    let error = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect_err("same-source declarations with conflicting schemas are ambiguous");
     assert!(
         error.contains("ConflictingOutboundFields") && error.contains("mcp__mcpx__workspace"),
         "unexpected error: {error}"
@@ -522,8 +562,11 @@ fn openai_chat_aliases_distinct_custom_tools_with_same_provider_name() {
             {"type": "custom", "name": "functions__exec", "description":"plain", "format": {"type": "text"}}
         ]
     });
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("distinct declared identities must receive unique dispatch names");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("distinct declared identities must receive unique dispatch names");
     let tools = request["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 2);
     let nested = tools
@@ -593,31 +636,39 @@ fn openai_chat_aliases_distinct_custom_tools_with_same_provider_name() {
         ])
     );
     assert_eq!(
-        build_v3_openai_chat_standard_request_from_chat_canonical(&payload).unwrap(),
+        build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+            &payload,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+        )
+        .unwrap()
+        .0,
         request
     );
 }
 
 #[test]
 fn openai_chat_provider_preserves_non_mcp_functions_prefix() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.3",
-        "tools": [{
-            "type": "function",
-            "function": {
-                "name": "functions.exec_command",
-                "parameters": {"type": "object"}
-            }
-        }],
-        "messages": [{
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "call_exec",
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.3",
+            "tools": [{
                 "type": "function",
-                "function": {"name": "functions.exec_command", "arguments": "{}"}
+                "function": {
+                    "name": "functions.exec_command",
+                    "parameters": {"type": "object"}
+                }
+            }],
+            "messages": [{
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call_exec",
+                    "type": "function",
+                    "function": {"name": "functions.exec_command", "arguments": "{}"}
+                }]
             }]
-        }]
-    }))
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("non-MCP function names must not use the MCP legacy rewrite");
     assert_eq!(
         request["tools"][0]["function"]["name"],
@@ -631,9 +682,13 @@ fn openai_chat_provider_preserves_non_mcp_functions_prefix() {
 
 #[test]
 fn openai_chat_provider_preserves_tool_search_control_history_names() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model":"glm-5.3","messages":[{"role":"assistant","tool_calls":[{"id":"search_1","type":"function","function":{"name":"mcp__mcpx.workspace","arguments":"{}"}}],"routecodex_chat_extension":{"responses_tool_call_type":"tool_search_call"}}]
-    })).expect("tool_search history must remain projectable");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model":"glm-5.3","messages":[{"role":"assistant","tool_calls":[{"id":"search_1","type":"function","function":{"name":"mcp__mcpx.workspace","arguments":"{}"}}],"routecodex_chat_extension":{"responses_tool_call_type":"tool_search_call"}}]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("tool_search history must remain projectable");
     assert_eq!(
         request["messages"][0]["tool_calls"][0]["function"]["name"],
         "mcp__mcpx.workspace"
@@ -669,8 +724,11 @@ fn responses_function_call_history_keeps_mcp_namespace_on_openai_chat_provider_w
             }),
         )
         .expect("Responses MCP namespace history must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("canonical MCP namespace history must project to OpenAI Chat");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("canonical MCP namespace history must project to OpenAI Chat");
 
     assert_eq!(
         request["messages"][0]["tool_calls"][0]["function"]["name"],
@@ -715,8 +773,11 @@ fn responses_function_call_history_without_namespace_is_qualified_from_provider_
             }),
         )
         .expect("Responses MCP namespace-less history must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("canonical MCP namespace-less history must project to OpenAI Chat");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("canonical MCP namespace-less history must project to OpenAI Chat");
 
     assert_eq!(
         request["messages"][0]["tool_calls"][0]["function"]["name"],
@@ -1104,16 +1165,20 @@ fn project_namespace_history(governed: Value, entry_protocol: super::V3HubEntryP
 
 #[test]
 fn legacy_mcp_declaration_qualifies_namespace_less_continuation_history() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model":"gpt-5.5",
-        "tools":[{"type":"function","name":"functions.mcp__mcpx__session","parameters":{"type":"object"}}],
-        "messages":[{"role":"assistant","tool_calls":[{
-            "id":"call_session",
-            "type":"function",
-            "function":{"name":"session","arguments":"{}"},
-            "routecodex_chat_extension":{"responses_item_id":"fc_session"}
-        }]}]
-    })).expect("plain declaration spelling does not grant a leaf binding");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model":"gpt-5.5",
+            "tools":[{"type":"function","name":"functions.mcp__mcpx__session","parameters":{"type":"object"}}],
+            "messages":[{"role":"assistant","tool_calls":[{
+                "id":"call_session",
+                "type":"function",
+                "function":{"name":"session","arguments":"{}"},
+                "routecodex_chat_extension":{"responses_item_id":"fc_session"}
+            }]}]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("plain declaration spelling does not grant a leaf binding");
     assert_eq!(
         request["tools"][0]["function"]["name"],
         "functions.mcp__mcpx__session"
@@ -1126,26 +1191,29 @@ fn legacy_mcp_declaration_qualifies_namespace_less_continuation_history() {
 
 #[test]
 fn openai_chat_history_does_not_qualify_same_leaf_name_without_responses_origin() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.3",
-        "tools": [{
-            "type": "namespace",
-            "name": "mcp__mcpx",
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.3",
             "tools": [{
-                "type": "function",
-                "name": "session",
-                "parameters": {"type": "object"}
+                "type": "namespace",
+                "name": "mcp__mcpx",
+                "tools": [{
+                    "type": "function",
+                    "name": "session",
+                    "parameters": {"type": "object"}
+                }]
+            }],
+            "messages": [{
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call_native_session",
+                    "type": "function",
+                    "function": {"name": "session", "arguments": "{}"}
+                }]
             }]
-        }],
-        "messages": [{
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "call_native_session",
-                "type": "function",
-                "function": {"name": "session", "arguments": "{}"}
-            }]
-        }]
-    }))
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("OpenAI Chat history must remain projectable");
 
     assert_eq!(
@@ -1191,8 +1259,11 @@ fn responses_custom_tool_call_does_not_borrow_colliding_mcp_leaf_name() {
             }),
         )
         .expect("Responses custom tool history must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("canonical custom tool history must project to OpenAI Chat");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("canonical custom tool history must project to OpenAI Chat");
 
     assert_eq!(
         request["messages"][0]["tool_calls"][0]["function"]["name"],
@@ -1202,14 +1273,17 @@ fn responses_custom_tool_call_does_not_borrow_colliding_mcp_leaf_name() {
 
 #[test]
 fn openai_chat_provider_preserves_custom_tool_output_names() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model":"gpt-5.5","messages":[{
-            "role":"tool",
-            "tool_call_id":"call_custom",
-            "content":[{"type":"tool_result","name":"functions.custom.render","content":"{}"}],
-            "routecodex_chat_extension":{"responses_tool_output_type":"custom_tool_call_output"}
-        }]
-    }))
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model":"gpt-5.5","messages":[{
+                "role":"tool",
+                "tool_call_id":"call_custom",
+                "content":[{"type":"tool_result","name":"functions.custom.render","content":"{}"}],
+                "routecodex_chat_extension":{"responses_tool_output_type":"custom_tool_call_output"}
+            }]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("custom tool output names must remain exact");
     assert_eq!(
         request["messages"][0]["content"][0]["name"],
@@ -1261,8 +1335,11 @@ fn responses_native_function_does_not_borrow_colliding_mcp_leaf_name() {
             }),
         )
         .expect("Responses native function history must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("canonical native function history must project to OpenAI Chat");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("canonical native function history must project to OpenAI Chat");
 
     assert_eq!(
         request["messages"][0]["tool_calls"][0]["function"]["name"],
@@ -1272,15 +1349,19 @@ fn responses_native_function_does_not_borrow_colliding_mcp_leaf_name() {
 
 #[test]
 fn openai_chat_tool_search_history_strips_legacy_functions_mcp_prefix() {
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model":"glm-5.3",
-        "messages":[{
-            "role":"assistant",
-            "content":[{"type":"tool_use","name":"functions.mcp__codex_review__review_start","input":{}}],
-            "tool_calls":[{"id":"review_1","type":"function","function":{"name":"functions.mcp__codex_review__review_start","arguments":"{}"}}],
-            "routecodex_chat_extension":{"responses_tool_call_type":"tool_search_call"}
-        }]
-    })).expect("tool_search history must strip the legacy functions MCP prefix");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model":"glm-5.3",
+            "messages":[{
+                "role":"assistant",
+                "content":[{"type":"tool_use","name":"functions.mcp__codex_review__review_start","input":{}}],
+                "tool_calls":[{"id":"review_1","type":"function","function":{"name":"functions.mcp__codex_review__review_start","arguments":"{}"}}],
+                "routecodex_chat_extension":{"responses_tool_call_type":"tool_search_call"}
+            }]
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("tool_search history must strip the legacy functions MCP prefix");
     assert_eq!(
         request["messages"][0]["content"][0]["name"],
         "functions.mcp__codex_review__review_start"
@@ -1293,20 +1374,22 @@ fn openai_chat_tool_search_history_strips_legacy_functions_mcp_prefix() {
 
 #[test]
 fn openai_responses_provider_strips_functions_prefix_from_history_names() {
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&json!({
-        "model": "deepseek-v4.1-flash",
-        "messages": [{
-            "role": "assistant",
-            "tool_calls": [{
-                "id": "review_1",
-                "type": "function",
-                "function": {
-                    "name": "functions.mcp__codex_review__review_start",
-                    "arguments": "{}"
-                }
+    let (request, _) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(
+        &json!({
+            "model": "deepseek-v4.1-flash",
+            "messages": [{
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "review_1",
+                    "type": "function",
+                    "function": {
+                        "name": "functions.mcp__codex_review__review_start",
+                        "arguments": "{}"
+                    }
+                }]
             }]
-        }]
-    }))
+        }),
+    )
     .expect("Responses provider history names must be legal on provider wire");
     assert_eq!(
         request["input"][0]["name"],
@@ -1353,8 +1436,11 @@ fn responses_tool_search_output_promotes_namespace_to_openai_chat_provider_tools
             }),
         )
         .expect("Responses tool search history must canonicalize");
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("discovered namespace tools must remain provider-visible");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("discovered namespace tools must remain provider-visible");
 
     assert!(
         request["tools"]
@@ -1405,8 +1491,11 @@ fn responses_tool_search_output_promotes_namespace_before_chat_projection_strips
         "canonical history must carry the tool_search_output marker"
     );
 
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("discovered namespace tools must survive Chat provider projection");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("discovered namespace tools must survive Chat provider projection");
 
     assert!(
         request["tools"]
@@ -1451,8 +1540,9 @@ fn responses_provider_wire_preserves_promoted_namespace_for_wire_expansion() {
             }),
         )
         .expect("Responses tool search history must canonicalize");
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&canonical)
-        .expect("discovered namespace tools must be legal on Responses provider wire");
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&canonical)
+            .expect("discovered namespace tools must be legal on Responses provider wire");
 
     assert!(
         request["tools"].as_array().is_some_and(|tools| tools.iter().any(|tool| {
@@ -1542,10 +1632,12 @@ fn responses_relay_preserves_native_tools_independent_of_retired_capability() {
         ],
         "tool_choice": {"type": "web_search"}
     });
-    let default_wire =
-        build_v3_openai_responses_standard_request_for_selected_target(&payload, false).unwrap();
-    let hosted_wire =
-        build_v3_openai_responses_standard_request_for_selected_target(&payload, true).unwrap();
+    let (default_wire, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .unwrap();
+    let (hosted_wire, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .unwrap();
     assert_eq!(hosted_wire["tools"].as_array().unwrap().len(), 2);
     assert_eq!(hosted_wire["tool_choice"]["type"], "web_search");
     assert_eq!(default_wire, hosted_wire);
@@ -1559,10 +1651,9 @@ fn chat_default_target_drops_forced_hosted_search_choice() {
         "tools": [{"type": "web_search"}],
         "tool_choice": {"type": "web_search"}
     });
-    let wire = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        false,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .unwrap();
     assert!(wire.get("tools").is_none());
@@ -1577,10 +1668,9 @@ fn chat_default_target_drops_anthropic_hosted_search_shape() {
         "tools": [{"type": "web_search_20250305", "name": "web_search"}],
         "tool_choice": {"type": "web_search_20250305"}
     });
-    let wire = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        false,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .unwrap();
     assert!(wire.get("tools").is_none());
@@ -1598,10 +1688,9 @@ fn chat_native_remote_search_without_capability_drops_hosted_search() {
         ],
         "tool_choice": {"type": "web_search"}
     });
-    let wire = build_v3_openai_chat_standard_request_for_selected_web_search_mode(
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
         &payload,
-        V3WebSearchExecutionMode::NativeRemoteSearchToolMix,
-        false,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
     .unwrap();
     assert_eq!(wire["tools"].as_array().unwrap().len(), 1);
@@ -1618,8 +1707,11 @@ fn openai_chat_outbound_maps_developer_role_to_system() {
             {"role": "user", "content": "hello"},
         ],
     });
-    let request = build_v3_openai_chat_standard_request_from_chat_canonical(&canonical)
-        .expect("developer role must project to chat wire");
+    let (request, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &canonical,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("developer role must project to chat wire");
     assert_eq!(request["messages"][0]["role"], "system");
     assert_eq!(
         request["messages"][0]["content"],

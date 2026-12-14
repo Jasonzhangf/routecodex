@@ -214,6 +214,168 @@ impl V3DirectResponseCompatContext {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectCompatProfileKind {
+    Absent,
+    ChatOpenAi,
+    CompatPassthrough,
+    ResponsesThinking,
+    ResponsesDeepseekConsoleGo,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectCompatPlanOutcome {
+    Block(V3DirectResponseCompatBlock),
+    UnsupportedForProtocol,
+    RequiresReasoningCapability,
+}
+
+type DirectCompatPlanRule = (
+    DirectCompatProfileKind,
+    Option<V3HubProviderWireProtocol>,
+    Option<bool>,
+    DirectCompatPlanOutcome,
+);
+
+// @table:decisions object=DirectResponseCompatPlan module=direct-response-hooks
+const DIRECT_RESPONSE_COMPAT_PLAN_RULES: &[DirectCompatPlanRule] = &[
+    (
+        DirectCompatProfileKind::Absent,
+        None,
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::Passthrough),
+    ),
+    (
+        DirectCompatProfileKind::CompatPassthrough,
+        None,
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::Passthrough),
+    ),
+    (
+        DirectCompatProfileKind::ChatOpenAi,
+        Some(V3HubProviderWireProtocol::OpenAiChat),
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::Passthrough),
+    ),
+    (
+        DirectCompatProfileKind::ChatOpenAi,
+        Some(V3HubProviderWireProtocol::Responses),
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::ProviderResponseCompat),
+    ),
+    (
+        DirectCompatProfileKind::ChatOpenAi,
+        Some(V3HubProviderWireProtocol::Anthropic),
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::ProviderResponseCompat),
+    ),
+    (
+        DirectCompatProfileKind::ChatOpenAi,
+        Some(V3HubProviderWireProtocol::Gemini),
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::ProviderResponseCompat),
+    ),
+    (
+        DirectCompatProfileKind::ResponsesThinking,
+        Some(V3HubProviderWireProtocol::Responses),
+        Some(true),
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::ThinkingTags),
+    ),
+    (
+        DirectCompatProfileKind::ResponsesThinking,
+        Some(V3HubProviderWireProtocol::Responses),
+        Some(false),
+        DirectCompatPlanOutcome::RequiresReasoningCapability,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesThinking,
+        Some(V3HubProviderWireProtocol::OpenAiChat),
+        None,
+        DirectCompatPlanOutcome::UnsupportedForProtocol,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesThinking,
+        Some(V3HubProviderWireProtocol::Anthropic),
+        None,
+        DirectCompatPlanOutcome::UnsupportedForProtocol,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesThinking,
+        Some(V3HubProviderWireProtocol::Gemini),
+        None,
+        DirectCompatPlanOutcome::UnsupportedForProtocol,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesDeepseekConsoleGo,
+        Some(V3HubProviderWireProtocol::Responses),
+        Some(true),
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::DeepseekConsoleGoResponseShape),
+    ),
+    (
+        DirectCompatProfileKind::ResponsesDeepseekConsoleGo,
+        Some(V3HubProviderWireProtocol::Responses),
+        Some(false),
+        DirectCompatPlanOutcome::RequiresReasoningCapability,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesDeepseekConsoleGo,
+        Some(V3HubProviderWireProtocol::OpenAiChat),
+        None,
+        DirectCompatPlanOutcome::UnsupportedForProtocol,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesDeepseekConsoleGo,
+        Some(V3HubProviderWireProtocol::Anthropic),
+        None,
+        DirectCompatPlanOutcome::UnsupportedForProtocol,
+    ),
+    (
+        DirectCompatProfileKind::ResponsesDeepseekConsoleGo,
+        Some(V3HubProviderWireProtocol::Gemini),
+        None,
+        DirectCompatPlanOutcome::UnsupportedForProtocol,
+    ),
+    (
+        DirectCompatProfileKind::Other,
+        None,
+        None,
+        DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::ProviderResponseCompat),
+    ),
+];
+
+fn classify_direct_compat_profile(profile: Option<&str>) -> DirectCompatProfileKind {
+    match profile {
+        None => DirectCompatProfileKind::Absent,
+        Some("chat:openai") => DirectCompatProfileKind::ChatOpenAi,
+        Some("compat:passthrough") => DirectCompatProfileKind::CompatPassthrough,
+        Some("responses:thinking-tags" | "responses:cc") => {
+            DirectCompatProfileKind::ResponsesThinking
+        }
+        Some("responses:deepseek-console-go") => {
+            DirectCompatProfileKind::ResponsesDeepseekConsoleGo
+        }
+        Some(_) => DirectCompatProfileKind::Other,
+    }
+}
+
+fn evaluate_direct_response_compat_plan_rules(
+    rules: &[DirectCompatPlanRule],
+    profile_kind: DirectCompatProfileKind,
+    provider_protocol: V3HubProviderWireProtocol,
+    supports_reasoning: bool,
+) -> Result<DirectCompatPlanOutcome, routecodex_v3_config::table_fsm::DecisionError> {
+    routecodex_v3_config::table_fsm::decide_one(
+        rules,
+        |row| {
+            row.0 == profile_kind
+                && row.1.is_none_or(|protocol| protocol == provider_protocol)
+                && row.2.is_none_or(|required| required == supports_reasoning)
+        },
+        |row| row.3,
+    )
+}
+
 pub fn compile_direct_response_compat_plan(
     facts: V3DirectResponseCompatFacts<'_>,
 ) -> Result<V3DirectResponseCompatPlan, String> {
@@ -226,20 +388,22 @@ pub fn compile_direct_response_compat_plan(
         .model_capabilities
         .iter()
         .any(|capability| matches!(capability.trim(), "reasoning" | "thinking"));
-    let block = match profile.as_deref() {
-        None => V3DirectResponseCompatBlock::Passthrough,
-        // `chat:openai` is a declared Chat provider profile whose provider
-        // response compat is a no-op; keep the fast path PR #236 added so the
-        // plan stays Passthrough instead of routing a no-op through the owner.
-        Some("chat:openai") if facts.provider_protocol == V3HubProviderWireProtocol::OpenAiChat => {
-            V3DirectResponseCompatBlock::Passthrough
-        }
-        // Explicit no-op profile: resolving it through the provider response
-        // compat owner would also yield passthrough, so keep it local.
-        Some("compat:passthrough") => V3DirectResponseCompatBlock::Passthrough,
-        Some("responses:thinking-tags" | "responses:cc" | "responses:deepseek-console-go")
-            if facts.provider_protocol != V3HubProviderWireProtocol::Responses =>
-        {
+    let profile_kind = classify_direct_compat_profile(profile.as_deref());
+    let outcome = evaluate_direct_response_compat_plan_rules(
+        DIRECT_RESPONSE_COMPAT_PLAN_RULES,
+        profile_kind,
+        facts.provider_protocol,
+        supports_reasoning,
+    )
+    .map_err(|error| {
+        format!(
+            "direct response compatibility table resolution failed ({error:?}) for protocol {:?} model {}",
+            facts.provider_protocol, facts.canonical_model_id
+        )
+    })?;
+    let block = match outcome {
+        DirectCompatPlanOutcome::Block(block) => block,
+        DirectCompatPlanOutcome::UnsupportedForProtocol => {
             return Err(format!(
                 "unsupported direct response compatibility profile {} for protocol {:?} model {}",
                 profile.as_deref().unwrap_or_default(),
@@ -247,34 +411,12 @@ pub fn compile_direct_response_compat_plan(
                 facts.canonical_model_id
             ));
         }
-        Some("responses:thinking-tags" | "responses:cc")
-            if facts.provider_protocol == V3HubProviderWireProtocol::Responses
-                && supports_reasoning =>
-        {
-            V3DirectResponseCompatBlock::ThinkingTags
-        }
-        Some("responses:deepseek-console-go")
-            if facts.provider_protocol == V3HubProviderWireProtocol::Responses
-                && supports_reasoning =>
-        {
-            V3DirectResponseCompatBlock::DeepseekConsoleGoResponseShape
-        }
-        Some("responses:thinking-tags" | "responses:cc" | "responses:deepseek-console-go") => {
+        DirectCompatPlanOutcome::RequiresReasoningCapability => {
             return Err(format!(
                 "direct response compatibility profile requires reasoning capability for model {}",
                 facts.canonical_model_id
             ));
         }
-        // Everything else is provider-private compat: the `chat:*` profiles and
-        // any `responses:*` profile without a Direct-local Responses event
-        // rewriter (for example `responses:lmstudio`). Relay applies all of
-        // these through the single provider response compat owner; Direct must
-        // reach the same owner instead of rejecting the request or
-        // reimplementing the rewrite. The `responses:thinking-tags` /
-        // `responses:cc` / `responses:deepseek-console-go` rewriters above are
-        // already handled locally and never fall through, so this arm cannot
-        // double-apply them.
-        Some(_) => V3DirectResponseCompatBlock::ProviderResponseCompat,
     };
     Ok(V3DirectResponseCompatPlan {
         provider_protocol: facts.provider_protocol,
@@ -525,5 +667,64 @@ mod tests {
         );
         assert_eq!(payload["output"][0]["summary"][0]["text"], "chat reasoning");
         assert!(payload["output"][1].get("encrypted_content").is_none());
+    }
+
+    #[test]
+    fn direct_response_compat_plan_table_covers_every_variant_and_rejects_conflicts() {
+        for kind in [
+            DirectCompatProfileKind::Absent,
+            DirectCompatProfileKind::ChatOpenAi,
+            DirectCompatProfileKind::CompatPassthrough,
+            DirectCompatProfileKind::ResponsesThinking,
+            DirectCompatProfileKind::ResponsesDeepseekConsoleGo,
+            DirectCompatProfileKind::Other,
+        ] {
+            for protocol in [
+                V3HubProviderWireProtocol::Responses,
+                V3HubProviderWireProtocol::OpenAiChat,
+                V3HubProviderWireProtocol::Anthropic,
+                V3HubProviderWireProtocol::Gemini,
+            ] {
+                for supports_reasoning in [false, true] {
+                    assert!(
+                        evaluate_direct_response_compat_plan_rules(
+                            DIRECT_RESPONSE_COMPAT_PLAN_RULES,
+                            kind,
+                            protocol,
+                            supports_reasoning,
+                        )
+                        .is_ok(),
+                        "expected unique rule for ({kind:?}, {protocol:?}, {supports_reasoning})"
+                    );
+                }
+            }
+        }
+
+        let mut mutated = DIRECT_RESPONSE_COMPAT_PLAN_RULES.to_vec();
+        mutated[0].3 =
+            DirectCompatPlanOutcome::Block(V3DirectResponseCompatBlock::ProviderResponseCompat);
+        assert_eq!(
+            evaluate_direct_response_compat_plan_rules(
+                &mutated,
+                DirectCompatProfileKind::Absent,
+                V3HubProviderWireProtocol::Responses,
+                false,
+            ),
+            Ok(DirectCompatPlanOutcome::Block(
+                V3DirectResponseCompatBlock::ProviderResponseCompat,
+            ))
+        );
+
+        let mut conflicting = DIRECT_RESPONSE_COMPAT_PLAN_RULES.to_vec();
+        conflicting.push(conflicting[0]);
+        assert_eq!(
+            evaluate_direct_response_compat_plan_rules(
+                &conflicting,
+                DirectCompatProfileKind::Absent,
+                V3HubProviderWireProtocol::Responses,
+                false,
+            ),
+            Err(routecodex_v3_config::table_fsm::DecisionError::Ambiguous)
+        );
     }
 }

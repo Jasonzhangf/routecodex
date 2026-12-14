@@ -1,9 +1,7 @@
 use super::request_outbound_format::{
-    build_v3_openai_chat_standard_request_for_selected_web_search_mode,
-    build_v3_openai_chat_standard_request_from_chat_canonical,
-    build_v3_openai_responses_standard_request_for_selected_target,
-    build_v3_openai_responses_standard_request_from_chat_canonical,
-    project_outbound_payload_for_target_protocol, V3OutboundTargetProtocol,
+    build_v3_openai_chat_standard_request_from_chat_canonical_recording,
+    build_v3_openai_responses_standard_request_for_selected_target_with_drops,
+    project_outbound_payload_for_target_protocol_with_drops, V3OutboundTargetProtocol,
 };
 use super::*;
 use serde_json::json;
@@ -96,8 +94,11 @@ fn openai_chat_function_tool_redacted_schema_placeholders_pass_through() {
         }]
     });
 
-    let wire = build_v3_openai_chat_standard_request_from_chat_canonical(&payload)
-        .expect("proxy must not process the client schema placeholder");
+    let (wire, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("proxy must not process the client schema placeholder");
     assert_eq!(
         wire["tools"][0]["function"]["parameters"]["properties"]["max_output_tokens"],
         "[REDACTED]"
@@ -119,8 +120,9 @@ fn openai_responses_function_tool_redacted_schema_placeholders_pass_through() {
         }]
     });
 
-    let wire = build_v3_openai_responses_standard_request_from_chat_canonical(&payload)
-        .expect("proxy must not process the client schema placeholder");
+    let (wire, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&payload)
+            .expect("proxy must not process the client schema placeholder");
     assert_eq!(
         wire["tools"][0]["parameters"]["properties"]["token_budget"],
         "[REDACTED]"
@@ -155,11 +157,14 @@ fn openai_chat_tool_search_drops_unmapped_builtin_field_and_projects_function() 
 
 #[test]
 fn openai_chat_stream_relay_requests_include_usage_when_client_does_not_set_stream_options() {
-    let provider = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.2",
-        "messages": [{"role": "user", "content": "report usage"}],
-        "stream": true
-    }))
+    let (provider, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.2",
+            "messages": [{"role": "user", "content": "report usage"}],
+            "stream": true
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .unwrap();
 
     assert_eq!(provider["stream"], json!(true));
@@ -172,12 +177,15 @@ fn openai_chat_stream_relay_requests_include_usage_when_client_does_not_set_stre
 
 #[test]
 fn openai_chat_stream_relay_requests_preserve_explicit_stream_options() {
-    let provider = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.2",
-        "messages": [{"role": "user", "content": "report usage"}],
-        "stream": true,
-        "stream_options": {"include_usage": false}
-    }))
+    let (provider, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.2",
+            "messages": [{"role": "user", "content": "report usage"}],
+            "stream": true,
+            "stream_options": {"include_usage": false}
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .unwrap();
 
     assert_eq!(provider["stream_options"], json!({"include_usage": false}));
@@ -185,15 +193,18 @@ fn openai_chat_stream_relay_requests_preserve_explicit_stream_options() {
 
 #[test]
 fn openai_chat_provider_wire_consumes_registered_codex_client_metadata_as_local_context() {
-    let provider = build_v3_openai_chat_standard_request_from_chat_canonical(&json!({
-        "model": "glm-5.2",
-        "messages": [{"role": "user", "content": "continue"}],
-        "stream": true,
-        "client_metadata": {
-            "session_id": "client-session",
-            "x-codex-turn-metadata": "{\"workspaces\":{\"/Volumes/extension/code\":{\"has_changes\":true}}}"
-        }
-    }))
+    let (provider, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({
+            "model": "glm-5.2",
+            "messages": [{"role": "user", "content": "continue"}],
+            "stream": true,
+            "client_metadata": {
+                "session_id": "client-session",
+                "x-codex-turn-metadata": "{\"workspaces\":{\"/Volumes/extension/code\":{\"has_changes\":true}}}"
+            }
+        }),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
     .expect("registered Codex client metadata is local request context");
 
     assert!(
@@ -205,15 +216,16 @@ fn openai_chat_provider_wire_consumes_registered_codex_client_metadata_as_local_
 
 #[test]
 fn openai_responses_provider_wire_maps_chat_token_and_logprob_pairs() {
-    let provider = build_v3_openai_responses_standard_request_from_chat_canonical(&json!({
-        "model": "responses-model",
-        "messages": [{"role": "user", "content": "count tokens"}],
-        "max_completion_tokens": 77,
-        "max_tokens": 55,
-        "logprobs": true,
-        "top_logprobs": 4
-    }))
-    .unwrap();
+    let (provider, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&json!({
+            "model": "responses-model",
+            "messages": [{"role": "user", "content": "count tokens"}],
+            "max_completion_tokens": 77,
+            "max_tokens": 55,
+            "logprobs": true,
+            "top_logprobs": 4
+        }))
+        .unwrap();
 
     assert_eq!(provider["max_output_tokens"], json!(77));
     assert!(
@@ -233,13 +245,14 @@ fn openai_responses_provider_wire_maps_chat_token_and_logprob_pairs() {
 
 #[test]
 fn openai_responses_provider_wire_drops_top_logprobs_when_logprobs_disabled() {
-    let provider = build_v3_openai_responses_standard_request_from_chat_canonical(&json!({
-        "model": "responses-model",
-        "messages": [{"role": "user", "content": "count tokens"}],
-        "logprobs": false,
-        "top_logprobs": 4
-    }))
-    .unwrap();
+    let (provider, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&json!({
+            "model": "responses-model",
+            "messages": [{"role": "user", "content": "count tokens"}],
+            "logprobs": false,
+            "top_logprobs": 4
+        }))
+        .unwrap();
 
     assert!(
         provider.get("top_logprobs").is_none(),
@@ -572,7 +585,7 @@ fn bug03df769_business_aliases_are_preserved_recursively() {
                 key: {"internal": true}
             }]
         });
-        let projected = project_outbound_payload_for_target_protocol(
+        let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
             &payload,
             V3OutboundTargetProtocol::OpenAiResponses,
         )
@@ -599,7 +612,7 @@ fn protocol_data_fields_are_not_misclassified_as_routecodex_control() {
             "namespace": "multi_agent_v1"
         }]
     });
-    let projected = project_outbound_payload_for_target_protocol(
+    let (projected, _) = project_outbound_payload_for_target_protocol_with_drops(
         &payload,
         V3OutboundTargetProtocol::OpenAiResponses,
     )
@@ -661,9 +674,10 @@ fn responses_inbound_preserves_reasoning_summary_and_tool_context_without_wire_s
         messages[1]["routecodex_chat_extension"]["responses_reasoning_encrypted_content"],
         "opaque-reasoning"
     );
-    let wire =
-        super::request_outbound_format::build_v3_openai_chat_standard_request_from_chat_canonical(
+    let (wire, _) =
+        super::request_outbound_format::build_v3_openai_chat_standard_request_from_chat_canonical_recording(
             &request,
+            &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
         )
         .expect("canonical Chat must project to the provider wire");
     let serialized = serde_json::to_string(&wire).expect("OpenAI Chat provider wire JSON");
@@ -696,23 +710,24 @@ fn openai_chat_request_encoding_preserves_reasoning_content_on_assistant_tool_ca
 
 #[test]
 fn openai_responses_request_encoding_preserves_assistant_reasoning_before_tool_call() {
-    let request = build_v3_openai_responses_standard_request_from_chat_canonical(&json!({
-        "model": "client-responses",
-        "messages": [{
-            "role": "assistant",
-            "content": "",
-            "reasoning_content": "Need lookup",
-            "tool_calls": [{
-                "id": "call-2",
-                "type": "function",
-                "function": {
-                    "name": "lookup",
-                    "arguments": "{\"q\":\"alpha\"}"
-                }
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&json!({
+            "model": "client-responses",
+            "messages": [{
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "Need lookup",
+                "tool_calls": [{
+                    "id": "call-2",
+                    "type": "function",
+                    "function": {
+                        "name": "lookup",
+                        "arguments": "{\"q\":\"alpha\"}"
+                    }
+                }]
             }]
-        }]
-    }))
-    .expect("assistant reasoning plus tool call must encode into Responses wire");
+        }))
+        .expect("assistant reasoning plus tool call must encode into Responses wire");
 
     assert_eq!(request["input"][0]["type"], "reasoning");
     assert_eq!(
@@ -891,8 +906,9 @@ fn responses_reasoning_summary_survives_chat_canonical_round_trip_before_tool_ou
         "summary must project into assistant reasoning_content before tool call"
     );
 
-    let rebuilt = build_v3_openai_responses_standard_request_from_chat_canonical(&canonical)
-        .expect("Chat canonical must rebuild into Responses wire");
+    let (rebuilt, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&canonical)
+            .expect("Chat canonical must rebuild into Responses wire");
     let rebuilt_reasoning = rebuilt["input"]
         .as_array()
         .expect("rebuilt input")
@@ -1140,16 +1156,14 @@ fn provider_req_compat_does_not_inject_output_cap_without_declaration() {
 
 #[test]
 fn provider_req_compat_leaves_existing_gemini_generation_config_untouched() {
-    let mut payload = build_v3_openai_responses_standard_request_for_selected_target(
-        &build_v3_openai_chat_standard_request_for_selected_web_search_mode(
-            &json!({"messages":[{"role":"user","content":"hi"}]}),
-            routecodex_v3_config::V3WebSearchExecutionMode::None,
-            false,
-        )
-        .expect("chat canonical projection must succeed"),
-        false,
+    let (chat_payload, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({"messages":[{"role":"user","content":"hi"}]}),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
     )
-    .expect("responses projection must succeed");
+    .expect("chat canonical projection must succeed");
+    let (mut payload, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&chat_payload)
+            .expect("responses projection must succeed");
     payload["generationConfig"] = json!({"maxOutputTokens": 123});
     let selected =
         v3_output_cap_test_candidate("gemini", V3HubEntryProtocol::OpenAiChat, Some(20_000));

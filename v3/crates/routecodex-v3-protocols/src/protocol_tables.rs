@@ -11,7 +11,7 @@
 
 use routecodex_v3_config::table_fsm;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 /// 查表方向：Inbound = 协议值 -> hub 值（归一化）；Outbound = hub 值 -> 协议值（反向投影）。
@@ -112,16 +112,9 @@ const FIELD_FAMILY_RELATIONS: &[V3FieldFamilyRelation] = &[
 
 #[derive(Debug)]
 enum V3TableData {
-    Value {
-        rows: Vec<V3ValueRow>,
-    },
-    Field {
-        entries: Vec<V3FieldEntry>,
-    },
-    FieldWhitelist {
-        /// protocol -> 允许透传的顶层字段名（字段名驻留 'static，表只加载一次）。
-        whitelists: BTreeMap<String, BTreeSet<&'static str>>,
-    },
+    Value { rows: Vec<V3ValueRow> },
+    Field { entries: Vec<V3FieldEntry> },
+    FieldWhitelist,
 }
 
 #[derive(Debug)]
@@ -195,11 +188,8 @@ fn load_all_tables() -> Result<V3ProtocolTables, String> {
                 tables.insert(table_id.to_string(), V3TableData::Field { entries });
             }
             "field_whitelist_map" => {
-                let whitelists = validate_whitelist_table(table_id, &protocols, &parsed)?;
-                tables.insert(
-                    table_id.to_string(),
-                    V3TableData::FieldWhitelist { whitelists },
-                );
+                validate_whitelist_table(table_id, &protocols, &parsed)?;
+                tables.insert(table_id.to_string(), V3TableData::FieldWhitelist);
             }
             other => return Err(format!("table '{table_id}' has unsupported kind '{other}'")),
         }
@@ -347,17 +337,16 @@ fn validate_field_table(
     Ok(rows)
 }
 
-/// 校验 field_whitelist_map：protocol key 必须在声明中；每协议字段数组非空且去重。
+/// 校验 field_whitelist_map：protocol key 必须在声明中；每协议字段数组非空且元素为字符串。
 fn validate_whitelist_table(
     table_id: &str,
     protocols: &[String],
     parsed: &Value,
-) -> Result<BTreeMap<String, BTreeSet<&'static str>>, String> {
+) -> Result<(), String> {
     let whitelists = parsed
         .get("whitelists")
         .and_then(Value::as_object)
         .ok_or_else(|| format!("table '{table_id}' missing 'whitelists' object"))?;
-    let mut output: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
     for (protocol, fields) in whitelists {
         if !protocols.iter().any(|p| p == protocol) {
             return Err(format!(
@@ -372,18 +361,15 @@ fn validate_whitelist_table(
                 "table '{table_id}' whitelist '{protocol}' is empty"
             ));
         }
-        let mut set = BTreeSet::new();
         for field in fields {
-            let field = field.as_str().ok_or_else(|| {
-                format!("table '{table_id}' whitelist '{protocol}' entry is not a string")
-            })?;
-            // 字段名驻留 'static：表只加载一次，进程存活期内有效。
-            let leaked: &'static str = Box::leak(field.to_string().into_boxed_str());
-            set.insert(leaked);
+            if field.as_str().is_none() {
+                return Err(format!(
+                    "table '{table_id}' whitelist '{protocol}' entry is not a string"
+                ));
+            }
         }
-        output.insert(protocol.clone(), set);
     }
-    Ok(output)
+    Ok(())
 }
 
 fn parse_direction(
@@ -487,46 +473,6 @@ impl V3ProtocolTables {
         })
         .map(|entry| (entry.hub_field.as_str(), entry.protocol_field.as_str())))
     }
-
-    /// 顶层字段白名单查询（field_whitelist_map）：字段是否允许向该协议透传。
-    pub fn is_whitelisted(&self, protocol: &str, field: &str) -> Result<bool, String> {
-        let table = self
-            .tables
-            .get(V3TableKind::RequestField.table_id())
-            .ok_or_else(|| {
-                format!(
-                    "table '{}' not loaded",
-                    V3TableKind::RequestField.table_id()
-                )
-            })?;
-        let V3TableData::FieldWhitelist { whitelists, .. } = table else {
-            return Err("table 'request_field_map' is not a whitelist map".to_string());
-        };
-        Ok(whitelists
-            .get(protocol)
-            .map(|fields| table_fsm::member(fields, field))
-            .unwrap_or(false))
-    }
-
-    /// 顶层字段白名单查询：返回某协议的全部允许字段（'static，表驻留进程）。
-    pub fn whitelisted_fields(&self, protocol: &str) -> Result<BTreeSet<&'static str>, String> {
-        let table = self
-            .tables
-            .get(V3TableKind::RequestField.table_id())
-            .ok_or_else(|| {
-                format!(
-                    "table '{}' not loaded",
-                    V3TableKind::RequestField.table_id()
-                )
-            })?;
-        let V3TableData::FieldWhitelist { whitelists, .. } = table else {
-            return Err("table 'request_field_map' is not a whitelist map".to_string());
-        };
-        whitelists
-            .get(protocol)
-            .cloned()
-            .ok_or_else(|| format!("protocol '{protocol}' has no whitelist"))
-    }
 }
 
 /// 便捷查询：值映射（见 [`V3ProtocolTables::map_value`]）。
@@ -558,18 +504,6 @@ pub fn responses_item_extension_field_pairs(
         V3FieldFamily::ResponsesItemExtension,
         FIELD_FAMILY_RELATIONS,
     )
-}
-
-/// 便捷查询：顶层字段是否允许向协议透传（见 [`V3ProtocolTables::is_whitelisted`]）。
-pub fn is_whitelisted(protocol: &str, field: &str) -> Result<bool, String> {
-    protocol_tables()?.is_whitelisted(protocol, field)
-}
-
-/// 便捷查询：返回协议的全部允许透传字段（见 [`V3ProtocolTables::whitelisted_fields`]）。
-pub fn whitelisted_fields(
-    protocol: &str,
-) -> Result<std::collections::BTreeSet<&'static str>, String> {
-    protocol_tables()?.whitelisted_fields(protocol)
 }
 
 #[cfg(test)]
@@ -1132,29 +1066,9 @@ mod tests {
     #[test]
     fn request_field_whitelist_mapping() {
         let tables = load_or_panic();
-        // 白名单查询
-        assert!(
-            tables.is_whitelisted("responses", "model").unwrap(),
-            "responses model must be whitelisted"
-        );
-        assert!(tables
-            .is_whitelisted("openai_chat", "max_completion_tokens")
-            .unwrap());
-        assert!(tables
-            .is_whitelisted("anthropic", "stop_sequences")
-            .unwrap());
-        assert!(tables
-            .is_whitelisted("gemini", "systemInstruction")
-            .unwrap());
-        // 非白名单字段
-        assert!(!tables.is_whitelisted("responses", "no_such_field").unwrap());
-        // 未声明的协议 -> false（不 panic）
-        assert!(!tables.is_whitelisted("unknown_protocol", "model").unwrap());
-        // whitelisted_fields 与 is_whitelisted 一致
-        let responses_fields = tables.whitelisted_fields("responses").unwrap();
-        assert!(responses_fields.contains("input"));
-        assert!(responses_fields.contains("web_search_options"));
-        // anthropic 白名单曾含重复 "user"：BTreeSet 去重后仍可查询
-        assert!(tables.is_whitelisted("anthropic", "user").unwrap());
+        assert!(matches!(
+            tables.tables.get(V3TableKind::RequestField.table_id()),
+            Some(V3TableData::FieldWhitelist)
+        ));
     }
 }

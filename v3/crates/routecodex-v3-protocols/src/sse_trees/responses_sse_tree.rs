@@ -247,10 +247,6 @@ impl V3ResponsesSseProtocolMetadata {
             sequence_number: json_u64(object, "sequence_number"),
         })
     }
-
-    pub fn contains_business_metadata_field(&self, _field: &str) -> bool {
-        false
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,15 +275,6 @@ pub trait V3ResponsesSseSemanticHook {
         &mut self,
         semantic: &mut V3ResponsesSseSemanticObject,
     ) -> Result<(), V3ResponsesSseTreeError>;
-}
-
-pub fn apply_v3_responses_sse_semantic_hook(
-    semantic: &mut V3ResponsesSseSemanticObject,
-    transport: &V3ResponsesSseTransportObject,
-    protocol: &V3ResponsesSseProtocolMetadata,
-    hook: &mut impl V3ResponsesSseSemanticHook,
-) -> Result<(), V3ResponsesSseTreeError> {
-    apply_v3_responses_sse_semantic_hook_with_observation(semantic, transport, protocol, hook, None)
 }
 
 pub fn apply_v3_responses_sse_semantic_hook_with_observation(

@@ -439,17 +439,6 @@ pub trait V3OpenAiChatSseSemanticHook {
     ) -> Result<(), V3OpenAiChatSseTreeError>;
 }
 
-pub fn apply_v3_openai_chat_sse_semantic_hook(
-    semantic: &mut V3OpenAiChatSseSemanticObject,
-    transport: &V3OpenAiChatSseTransportObject,
-    protocol: &V3OpenAiChatSseProtocolMetadata,
-    hook: &mut impl V3OpenAiChatSseSemanticHook,
-) -> Result<(), V3OpenAiChatSseTreeError> {
-    apply_v3_openai_chat_sse_semantic_hook_with_observation(
-        semantic, transport, protocol, hook, None,
-    )
-}
-
 pub fn apply_v3_openai_chat_sse_semantic_hook_with_observation(
     semantic: &mut V3OpenAiChatSseSemanticObject,
     transport: &V3OpenAiChatSseTransportObject,

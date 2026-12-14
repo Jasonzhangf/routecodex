@@ -72,8 +72,7 @@ fn malformed_responses_inbound_canonicalization_failure_does_not_enter_chat_proc
         super::super::V3HubTransportIntent::Json,
     );
 
-    let result =
-        build_v3_hub_req_inbound_02_responses_chat_canonical_from_v3_hub_req_inbound_01(raw);
+    let result = build_v3_hub_req_inbound_02_result_from_v3_hub_req_inbound_01(raw);
     assert!(
         result.is_err(),
         "unsupported Responses inbound canonicalization must fail-fast before Chat Process instead of silently continuing as non-canonicalized Chat"

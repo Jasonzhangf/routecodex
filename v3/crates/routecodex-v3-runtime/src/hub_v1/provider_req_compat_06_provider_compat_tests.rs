@@ -1509,7 +1509,7 @@ fn provider_compat_preserves_absence_of_model_identity_guidance() {
             "parameters": {"type":"object","properties":{}}
         }]
     });
-    super::super::tool_thinking_hooks::inject_v3_tool_thinking_guidance_at_req04(
+    let _ = super::super::tool_thinking_hooks::compile_v3_tool_thinking_turn_context_at_req04(
         &mut payload,
         0,
         true,
