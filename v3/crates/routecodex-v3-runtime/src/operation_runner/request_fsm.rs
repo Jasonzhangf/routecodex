@@ -235,7 +235,6 @@ fn request_error_step(
     let disconnect_reason = Reason::Disconnect;
     // @table:decisions object=RequestErrorStep module=runtime
     let rows = [
-        (Action::ReevaluateTarget, None, retry(false, Planned)),
         (Action::Reselect, None, retry(true, Planned)),
         (
             Action::ClientDisconnected,
@@ -941,23 +940,10 @@ mod tests {
     }
 
     #[test]
-    fn resolve_attempt_error_unifies_reevaluate_reselect_and_terminal_directives() {
+    fn resolve_attempt_error_unifies_reselect_and_terminal_directives() {
         let mut driver =
             V3RequestExecutionDriver::start("req-4", "inv-4", V3RequestOriginKind::ClientEntry)
                 .unwrap();
-        driver.enter_attempt_cycle("attempt-1").unwrap();
-        let d1 = driver
-            .resolve_attempt_error(&V3Error05ExecutionAction::ReevaluateTarget, false)
-            .unwrap();
-        assert_eq!(
-            d1,
-            V3RequestErrorStepDirective::ContinueNextAttempt {
-                preserve_retry_selection: false,
-                cleanup_reason: V3AttemptCleanupReason::RetryLaunch,
-            }
-        );
-        assert_eq!(driver.state(), V3RequestExecutionState::Planned);
-
         driver.enter_attempt_cycle("attempt-2").unwrap();
         let d2 = driver
             .resolve_attempt_error(&V3Error05ExecutionAction::Reselect, false)
@@ -982,7 +968,7 @@ mod tests {
             }
         );
         assert!(driver.state().is_finalized());
-        assert_eq!(driver.attempt_cleanups().len(), 3);
+        assert_eq!(driver.attempt_cleanups().len(), 2);
     }
 }
 

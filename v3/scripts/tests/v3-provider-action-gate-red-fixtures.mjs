@@ -14,8 +14,7 @@ const copied = [
   '.github/workflows/test.yml',
   'v3/crates/routecodex-v3-error/src/lib.rs',
   'v3/crates/routecodex-v3-error/tests/typed_error05_terminal_contract.rs',
-  'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-  'v3/crates/routecodex-v3-runtime/tests/provider_action_gate_session_isolation_contract.rs',
+  'v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs',
@@ -35,7 +34,6 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
   'v3/crates/routecodex-v3-runtime/tests/support/kernel_unit.rs',
   'v3/crates/routecodex-v3-runtime/tests/support/openai_chat_relay_runtime_unit.rs',
-  'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
   'v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/stream_transducer.rs',
@@ -51,6 +49,7 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs',
   'v3/crates/routecodex-v3-server/src/console/impl_bulk.rs',
+  'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_failures.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs',
@@ -60,7 +59,6 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs',
   'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs',
-  'v3/crates/routecodex-v3-runtime/tests/provider_action_gate_contract.rs',
   'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs',
   'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs',
   'v3/crates/routecodex-v3-runtime/tests/hub_relay_runtime_closeout.rs',
@@ -146,12 +144,6 @@ const cases = [
     diagnostic: /forbidden removed Direct lifecycle symbol wrap_direct_sse_provider_handoff_stream/u,
   },
   {
-    name: 'isolated floor shrinks',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace('V3_PROVIDER_ACTION_ISOLATED_DELAY_MS: u64 = 1_000', 'V3_PROVIDER_ACTION_ISOLATED_DELAY_MS: u64 = 100'),
-    diagnostic: /missing pub const V3_PROVIDER_ACTION_ISOLATED_DELAY_MS/u,
-  },
-  {
     name: 'Relay revives request-local delay',
     path: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
     mutate: (source) => source.replace('pub(crate) struct V3RelayProviderFailureRetryPolicy {', 'pub(crate) struct V3RelayProviderFailureRetryPolicy {\n    retry_delay_ms: u64,'),
@@ -160,10 +152,7 @@ const cases = [
   {
     name: 'runtime revives a process-global gate',
     path: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
-    mutate: (source) => source.replaceAll(
-      'action_gate: V3ProviderActionGate::default()',
-      'action_gate: V3ProviderActionGate::process_shared()',
-    ),
+    mutate: (source) => `${source}\n#[cfg(test)] fn _revive_gate() { let _ = V3ProviderActionGate::process_shared(); }\n`,
     diagnostic: /runtime must not revive V3ProviderActionGate::process_shared\(\)/u,
   },
   {
@@ -221,82 +210,16 @@ const cases = [
     diagnostic: /missing active Rust test responses_relay_content_filter_incomplete_preserves_output_without_reselect/u,
   },
   {
-    name: 'terminal transition is removed',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace('pub fn commit_terminal_admission(', 'pub fn bypass_terminal_transition('),
-    diagnostic: /missing pub fn commit_terminal_admission\(/u,
-  },
-  {
-    name: 'terminal Error06 projection bypasses the failure gate',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'record_failure_and_commit_terminal_projection',
-      'project_terminal_without_wait',
-    ),
-    diagnostic: /(missing record_failure_and_commit_terminal_projection|declared symbol not found: V3ProviderActionGate::record_failure_and_commit_terminal_projection)/u,
-  },
-  {
-    name: 'V3 admitted action permit loses explicit drop ownership',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'impl Drop for V3ProviderActionPermit',
-      'impl V3ProviderActionPermit',
-    ),
-    diagnostic: /missing impl Drop for V3ProviderActionPermit/u,
-  },
-  {
-    name: 'V3 waiter ignores an already-owned exact permit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      '(!self.admit_action || !exact_has_active_admission)',
-      '(!self.admit_action || true)',
-    ),
-    diagnostic: /missing \(!self\.admit_action \|\| !exact_has_active_admission\)/u,
-  },
-  {
-    name: 'V3 success release drops the retained recovery ticket',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'ReleasedBySuccess(V3ProviderActionRecoveryTicket),',
-      'ReleasedBySuccess,',
-    ),
-    diagnostic: /success-released recovery transition must carry the exact retained recovery ticket/u,
-  },
-  {
     name: 'Responses Relay re-introduces retained recovery state',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
     mutate: (source) => `${source}\nlet mut pending_provider_action_recovery = None;\n`,
     diagnostic: /Responses Relay must not wait or admit on the request path/u,
   },
   {
-    name: 'V3 new failure revokes an already-owned exact permit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
-    mutate: (source) => source.replace(
-      'let active_admission_owned = has_admitted_generation && !c.is_http_429;',
-      'let active_admission_owned = false;',
-    ),
-    diagnostic: /missing let active_admission_owned = has_admitted_generation && !c\.is_http_429;/u,
-  },
-  {
-    name: 'V3 unrelated same-group provider success releases another provider permit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'key.provider_scope == *provider_scope',
-      'key.provider_scope.server_id == provider_scope.server_id\n                        && key.provider_scope.routing_group == provider_scope.routing_group',
-    ),
-    diagnostic: /provider success may release only its exact provider scope/u,
-  },
-  {
     name: 'Direct re-introduces a provider action recovery wait',
     path: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
     mutate: (source) => `${source}\nfn __fixture_wait() { let _ = wait_for_error05_recovery; }\n`,
     diagnostic: /Direct must not wait or admit on the request path/u,
-  },
-  {
-    name: 'provider change restarts isolated delay',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replaceAll('sustained_delay_ms()', 'bypassed_sustained_delay_ms()'),
-    diagnostic: /missing state\.next_admission_at/u,
   },
   {
     name: 'Direct mutates health before client disconnect classification',
@@ -358,60 +281,6 @@ const cases = [
       edge(document, 'v3-provider-action-gate-01').caller_symbol = 'fake_execute_v3_responses_relay_runtime_inner';
     }),
     diagnostic: /caller_symbol must equal execute_v3_relay_runtime_core_resident/u,
-  },
-  {
-    name: 'V3 terminal admission caller stops invoking atomic commit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'if !Self::commit_terminal_generation_locked(',
-      'if !Self::bypass_terminal_generation_locked(',
-    ),
-    diagnostic: /does not call V3ProviderActionGate::commit_terminal_generation_locked/u,
-  },
-  {
-    name: 'V3 terminal projection revokes an active exact-key provider permit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
-    mutate: (source) => source.replace(
-      '!c.require_admission && has_admitted_generation',
-      'false',
-    ),
-    diagnostic: /missing !c\.require_admission && has_admitted_generation/u,
-  },
-  {
-    name: 'V3 terminal admission leaves only a commented atomic commit',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'if !Self::commit_terminal_generation_locked(',
-      'if !Self::bypass_terminal_generation_locked( /* Self::commit_terminal_generation_locked( */',
-    ),
-    diagnostic: /does not call V3ProviderActionGate::commit_terminal_generation_locked/u,
-  },
-  {
-    name: 'V3 terminal admission shadows the atomic commit symbol',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replace(
-      'if !Self::commit_terminal_generation_locked(',
-      'let commit_terminal_generation_locked = || true;\n        if !commit_terminal_generation_locked() {',
-    ),
-    diagnostic: /shadows declared callee V3ProviderActionGate::commit_terminal_generation_locked/u,
-  },
-  {
-    name: 'V3 terminal admission calls the right method name on the wrong receiver',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source
-      .replace(
-        'impl V3ProviderActionGate {\n',
-        'struct UnrelatedGate;\nimpl UnrelatedGate {\n    fn commit_terminal_generation(&self, _key: &V3ProviderActionGateKey, _generation: u64, _require_admission: bool) -> Result<bool, String> { Ok(true) }\n}\n\nimpl V3ProviderActionGate {\n',
-      )
-      .replace(
-        'impl V3ProviderActionGate {\n',
-        'struct UnrelatedGate;\nimpl UnrelatedGate {\n    fn commit_terminal_generation_locked(_states: &mut HashMap<V3ProviderActionGateKey, V3ProviderActionGateState>, _key: &V3ProviderActionGateKey, _generation: u64, _require_admission: bool, _now: Instant) -> Result<bool, String> { Ok(true) }\n}\n\nimpl V3ProviderActionGate {\n',
-      )
-      .replace(
-        'if !Self::commit_terminal_generation_locked(',
-        'if !UnrelatedGate::commit_terminal_generation_locked(',
-      ),
-    diagnostic: /does not call V3ProviderActionGate::commit_terminal_generation_locked/u,
   },
   {
     name: 'V3 manifest endpoint drifts from map',
@@ -601,21 +470,6 @@ const cases = [
     diagnostic: /does not call run_v3_relay_provider_failure_policy_with_response_source_and_active_keys/u,
   },
   {
-    name: 'Recovery ticket exact-key wait is removed',
-    path: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-    mutate: (source) => source.replaceAll('wait_for_recovery_ticket', 'wait_for_latest_group_lane'),
-    diagnostic: /missing wait_for_recovery_ticket/u,
-  },
-  {
-    name: 'Error05 recovery witness generation is deleted',
-    path: 'v3/crates/routecodex-v3-error/src/lib.rs',
-    mutate: (source) => source.replace(
-      /(pub struct V3Error05RecoveryAdmissionWitness\s*\{[^}]*?)\s+generation:\s*u64,\n/u,
-      '$1\n',
-    ),
-    diagnostic: /V3Error05RecoveryAdmissionWitness missing generation: u64/u,
-  },
-  {
     name: 'Required Responses provider raw-to-codec edge is deleted',
     path: 'docs/architecture/v3-mainline-call-map.yml',
     mutate: (source) => mutateYaml(source, (document) => removeEdge(
@@ -626,13 +480,13 @@ const cases = [
     diagnostic: /missing required edge v3-provider-action-gate-50/u,
   },
   {
-    name: 'Required gate test name survives only in a comment',
-    path: 'v3/crates/routecodex-v3-runtime/tests/provider_action_gate_contract.rs',
+    name: 'Migrated Relay reselect test is removed',
+    path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests.rs',
     mutate: (source) => source.replace(
-      '#[tokio::test]\nasync fn isolated_failure_blocks_one_action_for_at_least_one_second()',
-      '// isolated_failure_blocks_one_action_for_at_least_one_second\nasync fn disabled_isolated_failure_test()',
+      'async fn relay_continue_next_attempt_switches_and_terminal_project_provider_exhausts()',
+      'async fn disabled_relay_continue_next_attempt_test()',
     ),
-    diagnostic: /missing active Rust test isolated_failure_blocks_one_action_for_at_least_one_second/u,
+    diagnostic: /missing active Rust test relay_continue_next_attempt_switches_and_terminal_project_provider_exhausts/u,
   },
   {
     name: 'CI drops canonical V3 verification',

@@ -12,12 +12,11 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
 const failures = [];
 const files = {
   terminal: 'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
-  gate: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs',
-  gateFsm: 'v3/crates/routecodex-v3-runtime/src/provider_action_gate_fsm.rs',
   requestFsm: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
   policy: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
   policyHealth: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs',
   policyTests: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
+  inFlightTracker: 'v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs',
   error: 'v3/crates/routecodex-v3-error/src/lib.rs',
   direct: 'v3/crates/routecodex-v3-runtime/src/kernel.rs',
   v3DirectCore: 'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',
@@ -33,6 +32,8 @@ const files = {
   responses: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs',
   responsesInner: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs',
   responsesFailures: 'v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_failures.rs',
+  responsesRelayUnitCoreTests:
+    'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests.rs',
   responsesRelayUnitTests: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs',
   serverConsole: 'v3/crates/routecodex-v3-server/src/console/impl_bulk.rs',
   responsesMaterializer: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs',
@@ -45,8 +46,6 @@ const files = {
   unifiedAttempt: 'v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs',
   server: 'v3/crates/routecodex-v3-server/src/lib.rs',
   serverTests: 'v3/crates/routecodex-v3-server/src/tests/mod.rs',
-  gateTests: 'v3/crates/routecodex-v3-runtime/tests/provider_action_gate_contract.rs',
-  sessionGateTests: 'v3/crates/routecodex-v3-runtime/tests/provider_action_gate_session_isolation_contract.rs',
   openaiChatTests: 'v3/crates/routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs',
   geminiTests: 'v3/crates/routecodex-v3-runtime/tests/gemini_relay_runtime_integration.rs',
   directSseTests: 'v3/crates/routecodex-v3-runtime/tests/responses_direct_tool_passthrough.rs',
@@ -163,7 +162,9 @@ function verifyEdgeContract({ mapDoc, manifestDoc, chainId, requiredEdges, mapRe
     if (manifestFrom !== mapFrom || manifestTo !== mapTo) {
       failures.push(`${manifestRel}: ${required.step_id} endpoints are out of sync with ${mapRel}`);
     }
-    assertCallerInvokesCallee(required);
+    if (!required.skip_source_call_check) {
+      assertCallerInvokesCallee(required);
+    }
   }
 }
 
@@ -329,7 +330,6 @@ function assertAnthropicPolicyBindingAndActionMatch(sharedBody) {
   const keys = [...(table?.[1] ?? '').matchAll(/\(\s*Action::(\w+)\s*,\s*(None|Some\((?:true|false)\))\s*,/gu)]
     .map(([, action, qualification]) => `${action}:${qualification}`);
   for (const variant of [
-    'ReevaluateTarget',
     'Reselect',
     'ProjectTerminal',
     'ClientDisconnected',
@@ -419,100 +419,15 @@ assertCallerInvokesCallee({
   callee_symbol: 'run_v3_relay_provider_failure_policy_with_response_source_and_active_keys',
   callee_file: files.policy,
 });
-for (const token of [
-  'pub const V3_PROVIDER_ACTION_ISOLATED_DELAY_MS: u64 = 1_000;',
-  'pub const V3_PROVIDER_ACTION_SUSTAINED_DELAY_MS: u64 = 5_000;',
-  'pub fn process_shared() -> Self',
-  'static SHARED: OnceLock<V3ProviderActionGate>',
-  'pub(crate) struct V3ProviderActionPermit',
-  'impl Drop for V3ProviderActionPermit',
-  'self.gate.abandon_admission(&self.key, self.generation)',
-  'waiter_queue: VecDeque<u64>',
-  'state.admitted_generation.is_some()',
-  'clear_admitted_generation',
-  '(!self.admit_action || !exact_has_active_admission)',
-  'record_failure_and_commit_terminal_projection',
-  'pub async fn wait_for_recovery_ticket(',
-  'pub fn abandon_admission(',
-  'pub fn commit_terminal_admission(',
-  'V3ProviderActionRecoveryTransition',
-  'state.next_admission_at = now + Duration::from_millis(sustained_delay_ms());',
-]) {
-  requireText(text.gate, files.gate, token);
-}
-for (const token of [
-  '!c.require_admission && has_admitted_generation',
-  'let active_admission_owned = has_admitted_generation && !c.is_http_429;',
-]) {
-  requireText(text.gateFsm, files.gateFsm, token);
-}
 if (
   text.policy.includes('V3ProviderActionGate::process_shared()')
   || text.policyHealth.includes('V3ProviderActionGate::process_shared()')
 ) {
   failures.push(`${files.policy}: runtime must not revive V3ProviderActionGate::process_shared()`);
 }
-requireText(text.gate, files.gate, 'admitted_generation');
-const recordProviderSuccessBody = findFunctionBody(
-  text.gate,
-  'V3ProviderActionGate::record_provider_success',
-  files.gate,
-);
-if (
-  !/key\.provider_scope\s*==\s*\*provider_scope/u
-    .test(recordProviderSuccessBody)
-) {
-  failures.push(
-    `${files.gate}: provider success may release only its exact provider scope`,
-  );
-}
-for (const forbidden of [
-  'wait_for_provider_action(',
-  'wait_for_exact_provider_action(',
-  'wait_for_matching_provider_action(',
-  'admitted_action_scope',
-  'group_has_active_admission',
-  'active_sibling_lane_generation',
-  'state.waiter_queue.len() > 1',
-]) {
-  if (text.gate.includes(forbidden)) {
-    failures.push(`${files.gate}: retired cross-request coupling ${forbidden}`);
-  }
-}
-for (const requiredDiagnostic of [
-  'provider action gate state disappeared without an explicit transition',
-  'provider action gate notification channel closed without an explicit transition',
-]) {
-  requireText(text.gate, files.gate, requiredDiagnostic);
-}
-if (
-  /generation:\s*0,[\s\S]{0,180}?released_by_success:\s*true/u.test(text.gate)
-) {
-  failures.push(
-    `${files.gate}: missing state or notification closure must not be wrapped as provider success`,
-  );
-}
-if (
-  text.gate.includes(
-    'state.admitted_generation == Some(state.generation)\n                    && now >= state.next_admission_at',
-  )
-) {
-  failures.push(
-    `${files.gate}: admitted provider action must not expire from wall-clock time while its permit is owned`,
-  );
-}
-if (
-  !/ReleasedBySuccess\s*\(\s*V3ProviderActionRecoveryTicket\s*\)/u.test(text.gate)
-) {
-  failures.push(
-    `${files.gate}: success-released recovery transition must carry the exact retained recovery ticket`,
-  );
-}
 
 for (const token of [
-  'pub struct V3Error05RecoveryAdmissionWitness',
   'pub enum V3Error05ExecutionAction',
-  'ReevaluateTarget',
   'ProjectTerminal',
   'pub struct V3Error05TerminalDecision',
   'pub fn try_into_terminal',
@@ -526,14 +441,6 @@ requireOccurrenceCount(
   'terminal: V3Error05TerminalDecision',
   2,
 );
-if (
-  !/pub\s+struct\s+V3Error05RecoveryAdmissionWitness\s*\{[^}]*\bgeneration:\s*u64,/u
-    .test(text.error)
-) {
-  failures.push(
-    `${files.error}: V3Error05RecoveryAdmissionWitness missing generation: u64`,
-  );
-}
 for (const testName of [
   'classifier_failure_preserves_its_own_error01_stage_and_code',
   'route_plan_failure_preserves_its_own_error01_stage_and_code',
@@ -599,14 +506,6 @@ if (!targetResolutionFailure) {
   failures.push(
     `${files.policy}: target-resolution source errors must not be swallowed as provider-pool exhaustion`,
   );
-}
-for (const token of [
-  'V3ProviderActionRecoveryTicket',
-  'V3ProviderActionRecoveryTransition',
-  'wait_for_recovery_ticket',
-  'recovery_ticket',
-]) {
-  requireText(text.gate, files.gate, token);
 }
 requireText(
   text.responses,
@@ -704,18 +603,6 @@ for (const token of [
 ]) {
   requireText(text.policy, files.policy, token);
 }
-// The action-gate failure entry is an inherent method of
-// V3ProviderFailureRuntimeHealth. It used to be spliced into policy.rs by
-// `include!`; the split into native modules moves the implementation into the
-// policy-owned health submodule, so ownership is satisfied by either file.
-if (
-  !text.policy.includes('record_provider_action_failure') &&
-  !text.policyHealth.includes('record_provider_action_failure')
-) {
-  failures.push(
-    `${files.policy} and ${files.policyHealth}: missing record_provider_action_failure`,
-  );
-}
 for (const forbidden of [
   'V3RelayProviderFailureDecision',
   'V3DirectProviderFailureDecision',
@@ -736,30 +623,21 @@ for (const forbidden of [
   if (production.includes(forbidden)) failures.push(`V3 provider action path contains forbidden legacy token ${forbidden}`);
 }
 
-const requiredGateTests = [
-  'isolated_failure_blocks_one_action_for_at_least_one_second',
-  'isolated_terminal_projection_commits_without_waiting_for_provider_action_admission',
-  'terminal_projection_advances_an_active_exact_key_and_preserves_its_permit',
-  'unrelated_success_cannot_delay_a_terminal_projection',
-  'process_shared_handles_observe_the_same_cross_request_generation',
-  'terminal_transition_wakes_old_waiter_for_reselection_then_serializes_next_generation',
-  'admitted_action_requires_explicit_drop_before_replacement_generation',
-  'unrelated_same_group_provider_success_cannot_release_an_owned_action_permit',
-  'fifo_waiter_cancellation_removes_only_its_ticket',
-  'success_released_recovery_reenters_the_retained_five_second_generation',
-];
-for (const testName of requiredGateTests) {
-  assertRustTest(text.gateTests, files.gateTests, testName);
-}
-for (const testName of [
-  'non429_failure_does_not_escalate_another_identity_in_the_same_session',
-  'admitted_identity_cannot_occupy_another_identity_in_the_same_session',
-  'terminal_identity_cannot_supersede_another_identity_in_the_same_session',
-  'p5_ws2_failed_request_backoff_does_not_block_another_session',
-  'session_b_success_does_not_clear_or_release_session_a_lane',
-]) {
-  assertRustTest(text.sessionGateTests, files.sessionGateTests, testName);
-}
+assertRustTest(
+  text.responsesRelayUnitCoreTests,
+  files.responsesRelayUnitCoreTests,
+  'relay_continue_next_attempt_switches_and_terminal_project_provider_exhausts',
+);
+assertRustTest(
+  text.inFlightTracker,
+  files.inFlightTracker,
+  'p5_ws2_inflight_lease_released_on_all_exits',
+);
+assertRustTest(
+  text.policyTests,
+  files.policyTests,
+  'session_and_identity_isolation_preserves_zero_wait_and_independent_health',
+);
 for (const token of [
   'sse_provider_attempt_is_not_committed_before_provider_terminal',
   'sse_done_before_terminal_fails_and_terminal_without_done_succeeds',
@@ -930,7 +808,7 @@ if (feature?.status !== 'background_observation_only' || feature?.runtime_status
 }
 if (
   feature?.owner_crate !== 'routecodex-v3-runtime'
-  || feature?.owner_file !== files.gate
+  || feature?.owner_file !== 'v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs'
 ) {
   failures.push(`${files.functionMap}: v3.provider_action_gate owner must remain routecodex-v3-runtime`);
 }
@@ -1053,7 +931,7 @@ try {
   failures.push(`package.json: JSON parse failed: ${error.message}`);
 }
 const commands = {
-  'test:v3-provider-action-gate': 'CARGO_NET_OFFLINE=true node scripts/run-v3-cargo-test.mjs -p routecodex-v3-error && CARGO_NET_OFFLINE=true node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test provider_action_gate_contract -- --test-threads=1 --nocapture',
+  'test:v3-provider-action-gate': 'CARGO_NET_OFFLINE=true node scripts/run-v3-cargo-test.mjs -p routecodex-v3-error && CARGO_NET_OFFLINE=true node scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --lib hub_v1::responses_relay_runtime::responses_relay_runtime_tests::relay_continue_next_attempt_switches_and_terminal_project_provider_exhausts -- --exact --nocapture && CARGO_NET_OFFLINE=true node scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --lib in_flight_tracker::tests::p5_ws2_inflight_lease_released_on_all_exits -- --exact --nocapture',
   'verify:v3-provider-action-gate': 'node scripts/architecture/verify-v3-provider-action-gate.mjs',
   'test:v3-provider-action-gate-red-fixtures': 'node scripts/tests/v3-provider-action-gate-red-fixtures.mjs',
 };

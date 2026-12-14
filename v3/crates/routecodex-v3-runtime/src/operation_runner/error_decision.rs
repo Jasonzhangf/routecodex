@@ -7,7 +7,7 @@ use super::{OperationRunnerError, V3OperationGraph};
 use pipeline_runtime::Operator;
 use routecodex_v3_error::{
     build_v3_error_03_target_local_action_from_v3_error_02,
-    build_v3_error_04_target_exhaustion_decision_with_target_recovery,
+    build_v3_error_04_target_exhaustion_decision_with_provider_availability,
     build_v3_error_05_execution_decision_from_v3_error_04,
     try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised,
     V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
@@ -162,24 +162,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators(
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    run_v3_error_02_to_05_decision_operators_with_target_recovery(
-        source_projection,
-        source,
-        scope,
-        route_pool_remaining_after_exclusion,
-        default_pool_available,
-        false,
-    )
-}
-
-pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
-    source_projection: Value,
-    source: V3Error01SourceRaised,
-    scope: V3ErrorActionScope,
-    route_pool_remaining_after_exclusion: usize,
-    default_pool_available: bool,
-    target_recovery_pending: bool,
-) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
     let failure = Arc::new(Mutex::new(None));
     let fsm = Arc::new(Mutex::new(super::V3ErrorPipelineDriver::new(
         super::V3ErrorPipelineSlice::Decision02To05,
@@ -200,11 +182,10 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     let (exhaustion, exhausted) =
         bind_decision_stage(ErrorStage::Exhaustion, &fsm, &failure, move || {
             Ok(
-                build_v3_error_04_target_exhaustion_decision_with_target_recovery(
+                build_v3_error_04_target_exhaustion_decision_with_provider_availability(
                     take_decision_output(local)?,
                     route_pool_remaining_after_exclusion,
                     default_pool_available,
-                    target_recovery_pending,
                 ),
             )
         });
@@ -331,31 +312,6 @@ mod tests {
         assert_eq!(decision.exhaustion.route_pool_remaining_after_exclusion, 1);
         assert!(!decision.exhaustion.default_pool_available);
         assert!(!decision.exhaustion.target_exhausted);
-    }
-
-    #[test]
-    fn cooled_target_handoff_keeps_zero_available_without_fabricating_provider_admission() {
-        let (projection, source) = provider_source();
-        let original_source = source.clone();
-        let (_, decision) = run_v3_error_02_to_05_decision_operators_with_target_recovery(
-            projection,
-            source,
-            provider_scope(),
-            0,
-            false,
-            true,
-        )
-        .unwrap();
-        assert_eq!(
-            decision.exhaustion.local_action.classified.source,
-            original_source
-        );
-        assert_eq!(decision.exhaustion.route_pool_remaining_after_exclusion, 0);
-        assert!(!decision.exhaustion.default_pool_available);
-        assert!(decision.exhaustion.target_recovery_pending);
-        assert!(!decision.exhaustion.target_exhausted);
-        assert_eq!(decision.action, V3Error05ExecutionAction::ReevaluateTarget);
-        assert!(decision.try_into_terminal().is_err());
     }
 
     #[test]

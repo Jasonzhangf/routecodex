@@ -4570,3 +4570,240 @@ fn concurrency_saturation_switches_provider_and_restores_after_release() {
         .expect("a again after release");
     assert_eq!(selected_released.candidate.provider_id, "a");
 }
+
+#[test]
+fn low_tier_affinity_ttl_refresh_past_30min_does_not_block_immediate_high_tier_failback() {
+    struct ToggleHighTier {
+        high_available: std::sync::atomic::AtomicBool,
+    }
+    impl V3ProviderSchedulingReader for ToggleHighTier {
+        fn scheduling_projection(
+            &self,
+            provider_id: &str,
+            auth_alias: &str,
+            model_id: &str,
+            priority: i32,
+            base_weight: u32,
+            _now_ms: u64,
+        ) -> V3ProviderSchedulingProjection {
+            let mut p = V3ProviderSchedulingProjection::new(
+                provider_id,
+                "default",
+                auth_alias,
+                model_id,
+                priority,
+                100,
+                base_weight,
+            );
+            p.available = provider_id != "a"
+                || self
+                    .high_available
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            p
+        }
+    }
+
+    let mut manifest = sticky_pool_manifest();
+    let pool = manifest
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap();
+    pool.selection.strategy = V3SelectionStrategy::Priority;
+    pool.targets[0].priority = Some(20);
+    pool.targets[1].priority = Some(10);
+
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let scheduling = ToggleHighTier {
+        high_available: std::sync::atomic::AtomicBool::new(true),
+    };
+    let select_at = |now_ms: u64| {
+        target
+            .select_available_with_health_active(
+                expanded_with(&manifest, &target, 0),
+                &scheduling,
+                now_ms,
+                0,
+                &V3ActiveKeySelectionContext {
+                    listener_id: "s",
+                    session_id: Some("failback-ttl-sess"),
+                    state: &state,
+                    excluded: &BTreeSet::new(),
+                },
+            )
+            .expect("candidate selected")
+            .candidate
+            .active_key_identity()
+    };
+
+    // High tier healthy -> always selects high tier and records affinity.
+    let high_id = select_at(1_000);
+    assert_eq!(high_id.provider_id, "a");
+    state.record_route_affinity_success("s", "g", "default", "failback-ttl-sess", &high_id, 1_000);
+
+    // High tier unavailable -> degrades immediately to low tier.
+    scheduling
+        .high_available
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let low_id = select_at(2_000);
+    assert_eq!(low_id.provider_id, "b");
+
+    // Low tier succeeds continuously past the 30-minute default affinity TTL
+    // with continuous TTL refreshes keeping low_id fresh in the affinity store.
+    for step in 1..=9u64 {
+        let now_ms = step * 300_000; // up to 45 minutes (2_700_000 > 1_800_000)
+        assert_eq!(select_at(now_ms), low_id);
+        state.record_route_affinity_success(
+            "s",
+            "g",
+            "default",
+            "failback-ttl-sess",
+            &low_id,
+            now_ms,
+        );
+    }
+
+    // High tier recovers -> next eligible request fails back immediately
+    // despite fresh low-tier session affinity.
+    scheduling
+        .high_available
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(select_at(2_700_001), high_id);
+}
+
+#[test]
+fn changing_only_tier_config_changes_priority_routing_without_code_edits() {
+    let mut manifest = sticky_pool_manifest();
+    manifest
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap()
+        .selection
+        .strategy = V3SelectionStrategy::Priority;
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+
+    let pick = |m: &V3Config05ManifestPublished| {
+        target
+            .select_available_with_health_active(
+                expanded_with(m, &target, 0),
+                &AlwaysHealthy,
+                1_000,
+                0,
+                &V3ActiveKeySelectionContext {
+                    listener_id: "s",
+                    session_id: Some("tier-config-only"),
+                    state: &state,
+                    excluded: &BTreeSet::new(),
+                },
+            )
+            .expect("candidate")
+            .candidate
+            .provider_id
+    };
+
+    {
+        let targets = &mut manifest
+            .route_groups
+            .get_mut("g")
+            .unwrap()
+            .pools
+            .get_mut("default")
+            .unwrap()
+            .targets;
+        targets[0].priority = Some(20);
+        targets[1].priority = Some(10);
+    }
+    assert_eq!(pick(&manifest), "a");
+
+    {
+        let targets = &mut manifest
+            .route_groups
+            .get_mut("g")
+            .unwrap()
+            .pools
+            .get_mut("default")
+            .unwrap()
+            .targets;
+        targets[0].priority = Some(10);
+        targets[1].priority = Some(20);
+    }
+    assert_eq!(pick(&manifest), "b");
+}
+
+#[test]
+fn same_tier_sibling_switches_before_lower_tier_on_failure() {
+    let mut manifest = sticky_pool_manifest();
+    let c_provider = manifest.providers.get("b").unwrap().clone();
+    manifest.providers.insert("c".to_string(), c_provider);
+    let pool = manifest
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap();
+    pool.selection.strategy = V3SelectionStrategy::Priority;
+    pool.targets[0].priority = Some(20);
+    pool.targets[1].priority = Some(20);
+    let mut low_tier = pool.targets[1].clone();
+    low_tier.provider = Some("c".to_string());
+    low_tier.priority = Some(10);
+    pool.targets.push(low_tier);
+
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+
+    let pick = |excluded_providers: &BTreeSet<String>| {
+        let empty_identities = BTreeSet::new();
+        let empty_compact = BTreeSet::new();
+        let empty_attempts = BTreeMap::new();
+        let scope = V3RequestFactScope {
+            excluded_provider_ids: excluded_providers,
+            undispatched_skipped_identities: &empty_identities,
+            blocked_compact_providers: &empty_compact,
+            attempt_counts: &empty_attempts,
+        };
+        target
+            .select_available_with_health_and_request_scope(
+                expanded_with(&manifest, &target, 0),
+                &AlwaysHealthy,
+                1_000,
+                0,
+                Some(&V3ActiveKeySelectionContext {
+                    listener_id: "s",
+                    session_id: Some("tier-sibling-sess"),
+                    state: &state,
+                    excluded: &empty_identities,
+                }),
+                &scope,
+            )
+            .expect("candidate")
+            .candidate
+            .active_key_identity()
+    };
+
+    let first = pick(&BTreeSet::new());
+    assert!(first.provider_id == "a" || first.provider_id == "b");
+    state.record_route_affinity_success("s", "g", "default", "tier-sibling-sess", &first, 1_000);
+    // Repeated healthy selections keep sticky session affinity with zero rotation.
+    for _ in 0..4 {
+        assert_eq!(pick(&BTreeSet::new()), first);
+    }
+
+    // Current Tier-1 provider excluded -> switches to sibling in same Tier 1, NOT Tier-2 `c`.
+    let failed_first = BTreeSet::from([first.provider_id.clone()]);
+    let second = pick(&failed_first);
+    assert_ne!(second.provider_id, first.provider_id);
+    assert!(second.provider_id == "a" || second.provider_id == "b");
+    assert_ne!(second.provider_id, "c");
+}

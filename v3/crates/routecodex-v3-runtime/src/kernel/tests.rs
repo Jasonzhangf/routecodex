@@ -500,10 +500,7 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
     )
     .await
     .expect("first-byte timeout policy");
-    let matches_reselect = matches!(
-        result.decision.action,
-        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::ReevaluateTarget
-    );
+    let matches_reselect = matches!(result.decision.action, V3Error05ExecutionAction::Reselect);
     if !matches_reselect {
         panic!(
             "{code} must reselect away from the failed provider: {:?}",
@@ -757,7 +754,7 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));
     let event = result.event.expect("typed failure observation");
-    assert_eq!(event.status, 599);
+    assert_eq!(event.status, 502);
     assert_eq!(event.external_error_status, Some(200));
     assert_eq!(event.internal_code.as_deref(), Some("500-211"));
     assert_eq!(event.failure_count, 0);

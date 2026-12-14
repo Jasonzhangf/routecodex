@@ -168,17 +168,15 @@ fn run_v3_direct_policy_error_02_to_05_decision(
     scope: V3ErrorActionScope,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    target_recovery_pending: bool,
 ) -> Result<V3Error05ExecutionDecision, DirectPolicyFailure> {
     let source_projection = serde_json::to_value(original_source)
         .map_err(|error| direct_policy_failure(original_source, "V3Error02Classified", error))?;
-    crate::operation_runner::run_v3_error_02_to_05_decision_operators_with_target_recovery(
+    crate::operation_runner::run_v3_error_02_to_05_decision_operators(
         source_projection,
         original_source.clone(),
         scope,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        target_recovery_pending,
     )
     .map(|(_, decision)| decision)
     .map_err(|error| direct_policy_failure(original_source, "V3Error05ExecutionDecision", error))
@@ -602,7 +600,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
             },
             0,
             false,
-            false,
         )?;
         return Ok(V3DirectProviderFailurePolicyResult {
             decision,
@@ -614,12 +611,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
     let failure_now_ms = v3_direct_selection_now_ms(context.provider_health).map_err(|error| {
         direct_policy_failure(&source, "V3Target10ConcreteProviderSelected", error)
     })?;
-    let observed_status = source
-        .external_error
-        .as_ref()
-        .and_then(|error| error.status)
-        .filter(|external_status| *external_status >= 400)
-        .unwrap_or(status);
     let is_response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(&source);
     let frame_failure = is_response_processing_failure
@@ -637,18 +628,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
     let session_turn_limit_rejected = ordinary_request
         && provider_http_status == Some(400)
         && witness.is_some_and(V3ExternalHttpWitness::is_session_turn_limit_rejection);
-    let is_health_neutral_failure =
-        crate::provider_failure_runtime_policy::is_health_neutral_request_compat_failure(
-            source.source_stage,
-            source
-                .external_error
-                .as_ref()
-                .and_then(|error| error.code.as_deref()),
-            provider_http_status,
-            session_turn_limit_rejected,
-            is_response_processing_failure,
-            false,
-        );
     let failed_key = candidate_key(&selected.candidate);
     let Some(expanded) = context.expanded else {
         return Err(direct_policy_failure(
@@ -702,7 +681,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         provider_key_model_scope,
         remaining,
         false,
-        false,
     )?;
     state
         .trace
@@ -715,8 +693,13 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
             candidate_key: &failed_key,
             source_kind: &source.source_kind,
             provider_http_status,
+            source_stage: source.source_stage,
+            error_type: source
+                .external_error
+                .as_ref()
+                .and_then(|error| error.code.as_deref()),
+            body_read_failure: false,
             is_response_processing_failure,
-            is_health_neutral_failure,
             session_turn_limit_rejected,
             cancel_recovery_trial: session_turn_limit_rejected || frame_failure,
             decision: &decision,
@@ -733,8 +716,8 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
     state.trace.push(settled.trace_stage);
     let event = Some(build_v3_direct_provider_failure_observation(
         selected,
-        observed_status,
-        &source,
+        status,
+        &decision.exhaustion.local_action.classified,
         &settled.health_record,
         settled.action_label,
         settled.next_provider_key,
@@ -751,31 +734,18 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
 fn build_v3_direct_provider_failure_observation(
     selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
     status: u16,
-    source: &V3Error01SourceRaised,
+    classified: &routecodex_v3_error::V3Error02Classified,
     health_record: &V3ProviderFailureRecord,
     action: &str,
     next_provider_key: Option<String>,
     wait_ms: Option<u64>,
 ) -> V3RuntimeProviderFailureObservation {
+    let source = &classified.source;
     let response_processing_failure =
         routecodex_v3_error::is_v3_recoverable_response_processing_source(source);
     let empty_response = source.source_kind == V3ErrorSourceKind::ProviderFailure
         && source.code == "provider_response_empty";
-    let observed_status = if empty_response {
-        502
-    } else if response_processing_failure {
-        match source.internal_error.as_ref().map(|error| error.lane) {
-            Some(routecodex_v3_error::V3InternalErrorLane::Request) => 598,
-            _ => 599,
-        }
-    } else {
-        source
-            .external_error
-            .as_ref()
-            .and_then(|external| external.status)
-            .filter(|external_status| *external_status >= 400)
-            .unwrap_or(status)
-    };
+    let observed_status = classified.diagnostic_status(Some(status));
     V3RuntimeProviderFailureObservation {
         provider_key: candidate_key(&selected.candidate),
         provider_id: selected.candidate.provider_id.clone(),

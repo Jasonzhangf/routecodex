@@ -379,6 +379,22 @@ pub struct V3Error02Classified {
     pub provider_global_semantic_signature: Option<String>,
 }
 
+impl V3Error02Classified {
+    /// Authoritative internal/external diagnostic status declared in `error_table`.
+    pub fn diagnostic_status(&self, fallback_status: Option<u16>) -> u16 {
+        let external_or_fallback = self
+            .source
+            .external_error
+            .as_ref()
+            .and_then(|error| error.status)
+            .filter(|status| *status >= 400)
+            .or(fallback_status);
+        error_table::source_status(&self.source.source_kind, external_or_fallback).unwrap_or_else(
+            || error_table::source_rule(&self.source.source_kind).diagnostic_status(&self.source),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "scope", rename_all = "snake_case")]
 pub enum V3ErrorActionScope {
@@ -419,7 +435,6 @@ pub struct V3Error04TargetExhaustionDecision {
     authorization: Box<policy_table::Authorization>,
     pub route_pool_remaining_after_exclusion: usize,
     pub default_pool_available: bool,
-    pub target_recovery_pending: bool,
     pub target_exhausted: bool,
 }
 
@@ -520,78 +535,8 @@ impl V3ProviderFailureSessionScope {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct V3Error05RecoveryAdmissionWitness {
-    failure_session_scope: V3ProviderFailureSessionScope,
-    provider_runtime_identity: String,
-    normalized_error_family: String,
-    generation: u64,
-}
-
-impl V3Error05RecoveryAdmissionWitness {
-    pub fn new(
-        failure_session_scope: V3ProviderFailureSessionScope,
-        provider_runtime_identity: impl Into<String>,
-        normalized_error_family: impl Into<String>,
-        generation: u64,
-    ) -> Result<Self, String> {
-        fn required(value: String, field: &str) -> Result<String, String> {
-            let value = value.trim();
-            if value.is_empty() {
-                return Err(format!("Error05 recovery witness {field} cannot be empty"));
-            }
-            Ok(value.to_string())
-        }
-
-        if generation == 0 {
-            return Err("Error05 recovery witness generation must be positive".to_string());
-        }
-        Ok(Self {
-            failure_session_scope,
-            provider_runtime_identity: required(
-                provider_runtime_identity.into(),
-                "provider_runtime_identity",
-            )?,
-            normalized_error_family: required(
-                normalized_error_family.into(),
-                "normalized_error_family",
-            )?,
-            generation,
-        })
-    }
-
-    pub fn server_id(&self) -> &str {
-        self.failure_session_scope.server_id()
-    }
-
-    pub fn routing_group(&self) -> &str {
-        self.failure_session_scope.routing_group()
-    }
-
-    pub fn session_id(&self) -> &str {
-        self.failure_session_scope.session_id()
-    }
-
-    pub fn failure_session_scope(&self) -> &V3ProviderFailureSessionScope {
-        &self.failure_session_scope
-    }
-
-    pub fn provider_runtime_identity(&self) -> &str {
-        &self.provider_runtime_identity
-    }
-
-    pub fn normalized_error_family(&self) -> &str {
-        &self.normalized_error_family
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3Error05ExecutionAction {
-    ReevaluateTarget,
     Reselect,
     ProjectTerminal,
     ClientDisconnected,
@@ -976,25 +921,10 @@ pub fn build_v3_error_04_target_exhaustion_decision_with_provider_availability(
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
 ) -> V3Error04TargetExhaustionDecision {
-    build_v3_error_04_target_exhaustion_decision_with_target_recovery(
-        local_action,
-        route_pool_remaining_after_exclusion,
-        default_pool_available,
-        false,
-    )
-}
-
-pub fn build_v3_error_04_target_exhaustion_decision_with_target_recovery(
-    local_action: V3Error03TargetLocalAction,
-    route_pool_remaining_after_exclusion: usize,
-    default_pool_available: bool,
-    target_recovery_pending: bool,
-) -> V3Error04TargetExhaustionDecision {
     let authorization = policy_table::Authorization::issue(
         &local_action.classified,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        target_recovery_pending,
     );
     V3Error04TargetExhaustionDecision {
         local_action,
@@ -1002,7 +932,6 @@ pub fn build_v3_error_04_target_exhaustion_decision_with_target_recovery(
         authorization: Box::new(authorization),
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        target_recovery_pending,
     }
 }
 

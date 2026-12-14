@@ -1,10 +1,4 @@
-#[cfg(test)]
-use super::v3_relay_provider_candidate_key_parts;
 use crate::operation_runner::V3Err01SourceInput;
-#[cfg(test)]
-use crate::provider_action_gate::{
-    V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
-};
 use crate::provider_failure_runtime_policy::{
     complete_v3_provider_health_probe, configured_retry_backoff_ms, execute_provider_health_probe,
     provider_failure_policy_from_error_policy_directive, raise_v3_source_via_err01,
@@ -153,8 +147,6 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest_without_persistence(manifest);
         Self {
             store,
-            #[cfg(test)]
-            action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
@@ -166,8 +158,6 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest_without_persistence(manifest);
         Self {
             store,
-            #[cfg(test)]
-            action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
@@ -178,9 +168,7 @@ impl V3ProviderFailureRuntimeHealth {
     /// Build the runtime health owned by one business listener.
     ///
     /// The listener owns its own store, availability generation, failure and
-    /// action state, and recovery scheduler owner. A listener-scoped handle
-    /// must not share the process-wide action gate, otherwise one port's
-    /// failure admission would still gate another port.
+    /// action state, and recovery scheduler owner.
     pub fn from_manifest_for_listener(
         manifest: &V3Config05ManifestPublished,
         listener: &V3ProviderHealthListenerScope,
@@ -188,8 +176,6 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest_for_listener(manifest, listener);
         Self {
             store,
-            #[cfg(test)]
-            action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
@@ -207,8 +193,6 @@ impl V3ProviderFailureRuntimeHealth {
         let store = V3ProviderHealthStore::from_manifest(manifest);
         Self {
             store,
-            #[cfg(test)]
-            action_gate: V3ProviderActionGate::default(),
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
@@ -772,72 +756,6 @@ impl V3ProviderFailureRuntimeHealth {
                 self.observation_now_ms(now_ms),
             )
             .map_err(|error| error.to_string())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_provider_action_failure_in_scope(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        error_family: &str,
-    ) -> Result<V3ProviderActionFailureRecorded, String> {
-        self.record_provider_action_failure_in_scope_for_interface(
-            failure_session_scope,
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            error_family,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_provider_action_failure_in_scope_for_interface(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        error_family: &str,
-    ) -> Result<V3ProviderActionFailureRecorded, String> {
-        self.record_provider_action_failure_in_scope_with_minimum_delay_for_interface(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            error_family,
-            0,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_provider_action_failure_in_scope_with_minimum_delay_for_interface(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        error_family: &str,
-        minimum_delay_ms: u64,
-    ) -> Result<V3ProviderActionFailureRecorded, String> {
-        self.action_gate.record_failure_with_minimum_delay(
-            &V3ProviderActionGateKey::new(
-                failure_session_scope,
-                v3_relay_provider_candidate_key_parts(
-                    provider_id,
-                    Some(interface_id),
-                    auth_alias,
-                    model_id,
-                ),
-                error_family,
-            )?,
-            minimum_delay_ms,
-        )
     }
 
     #[cfg(test)]
