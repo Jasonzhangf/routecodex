@@ -218,7 +218,13 @@ impl V3ProviderHealthStore {
         model_id: Option<&str>,
         now_ms: u64,
     ) -> Result<Option<V3ProviderHealthProbePermit>, V3ProviderHealthError> {
-        self.acquire_provider_cooldown_probe_at(provider_id, auth_alias, model_id, Some(now_ms))
+        self.acquire_provider_cooldown_probe_if_due_for_interface(
+            provider_id,
+            "default",
+            auth_alias,
+            model_id,
+            now_ms,
+        )
     }
 
     pub fn acquire_provider_cooldown_probe_if_due_for_interface(
@@ -235,22 +241,6 @@ impl V3ProviderHealthStore {
             auth_alias,
             model_id,
             Some(now_ms),
-        )
-    }
-
-    pub(super) fn acquire_provider_cooldown_probe_at(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        due_at_or_before_ms: Option<u64>,
-    ) -> Result<Option<V3ProviderHealthProbePermit>, V3ProviderHealthError> {
-        self.acquire_provider_cooldown_probe_at_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            due_at_or_before_ms,
         )
     }
 

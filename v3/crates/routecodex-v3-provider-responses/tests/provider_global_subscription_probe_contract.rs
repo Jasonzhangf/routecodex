@@ -26,13 +26,16 @@ fn scope(session_id: &str) -> V3ProviderFailureSessionScope {
 
 fn fail(store: &V3ProviderHealthStore, session_id: &str, model_id: &str, now_ms: u64) {
     store
-        .record_provider_failure_in_session(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &scope(session_id),
             "provider-a",
+            "default",
             Some("key-a"),
             Some(model_id),
             Some("subscription_invalid"),
+            None,
             now_ms,
+            None,
         )
         .unwrap();
 }

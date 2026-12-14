@@ -47,13 +47,16 @@ fn record_shared_failure(
     now_ms: u64,
 ) -> V3ProviderFailureRecord {
     store
-        .record_provider_failure_in_session(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session(session_id),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("controlled failure"),
+            None,
             now_ms,
+            None,
         )
         .unwrap()
 }
@@ -431,25 +434,31 @@ fn session_cooldown_projection_preserves_interface_identity() {
 fn failures_in_other_session_share_provider_key_cooldown() {
     let store = V3ProviderHealthStore::default();
     let first = store
-        .record_provider_failure_in_session(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-a"),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("controlled failure"),
+            None,
             100,
+            None,
         )
         .unwrap();
     assert_eq!(first.state, "healthy");
     assert_eq!(first.failure_count, 1);
     let repeated = store
-        .record_provider_failure_in_session(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-b"),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("controlled failure"),
+            None,
             101,
+            None,
         )
         .unwrap();
     assert_eq!(repeated.state, "healthy");
@@ -478,9 +487,10 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         ..Default::default()
     };
     let first = store
-        .record_provider_failure_in_session_with_policy(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-a"),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("HTTP_401"),
@@ -491,9 +501,10 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         .unwrap();
     assert_eq!(first.failure_count, 1);
     let second = store
-        .record_provider_failure_in_session_with_policy(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-b"),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("HTTP_401"),
@@ -506,13 +517,14 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
     assert_eq!(second.cooldown_until_ms, None);
     for now_ms in 102..109 {
         store
-            .record_provider_failure_in_session_with_policy(
+            .record_provider_failure_in_session_with_policy_for_interface(
                 &session(if now_ms % 2 == 0 {
                     "session-a"
                 } else {
                     "session-b"
                 }),
                 "provider-a",
+                "default",
                 Some("key-a"),
                 Some("gpt-5.5"),
                 Some("HTTP_401"),
@@ -523,9 +535,10 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
             .unwrap();
     }
     let tenth = store
-        .record_provider_failure_in_session_with_policy(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-b"),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("HTTP_401"),
@@ -721,13 +734,16 @@ fn success_in_one_session_clears_sibling_session_cooldown_for_exact_key_model() 
 async fn success_in_any_session_publishes_availability_change_for_waiters() {
     let store = V3ProviderHealthStore::default();
     store
-        .record_provider_failure_in_session(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-a"),
             "provider-a",
+            "default",
             Some("key-a"),
             Some("gpt-5.5"),
             Some("controlled failure"),
+            None,
             100,
+            None,
         )
         .unwrap();
     let observed_generation = store.availability_generation();
@@ -1005,13 +1021,16 @@ fn failure_count_is_provider_key_scoped_for_default_policy() {
             "session-b"
         };
         let record = store
-            .record_provider_failure_in_session(
+            .record_provider_failure_in_session_with_policy_for_interface(
                 &session(session_id),
                 "provider-a",
+                "default",
                 Some("key-a"),
                 Some("gpt-5.5"),
                 None,
+                None,
                 100,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -1087,9 +1106,10 @@ fn real_success_resets_pre_cooldown_failure_window_for_declared_policy() {
         };
         let record = |now| {
             store
-                .record_provider_failure_in_session_with_policy(
+                .record_provider_failure_in_session_with_policy_for_interface(
                     &scope,
                     "provider-a",
+                    "default",
                     Some("key-a"),
                     Some("model-a"),
                     Some("real failure"),

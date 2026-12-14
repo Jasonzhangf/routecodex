@@ -7,8 +7,8 @@ use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityReader, V3ProviderCooldownCoordinator, V3ProviderFailureAction,
     V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderHealthStore,
     V3ProviderKeyHealthProjection, V3ProviderKeyHealthStore, V3ProviderKeyRef,
-    V3ProviderPrecoolObservationOutcome, V3ProviderProbePurpose,
-    V3ProviderRateLimitProbeDisposition, V3ProviderRecoveryKind, V3ProviderSchedulingProjection,
+    V3ProviderPrecoolObservationOutcome, V3ProviderProbePurpose, V3ProviderRecoveryKind,
+    V3ProviderSchedulingProjection,
 };
 
 fn real_http_provider_action(status: u16, code: &str) -> V3ProviderFailureAction {
@@ -354,30 +354,24 @@ fn early_qualified_success_cannot_shorten_429_minimum() {
 
 #[test]
 fn probe_http_503_changes_only_probe_cadence() {
+    use routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired;
+
     let store = V3ProviderHealthStore::default();
     record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
-    let permit = store
+    // An explicit diagnostic probe failure cannot move the committed 1h minimum
+    // or advance business-recovery cadence when a business trial is required.
+    let diagnostic = store
         .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
         .unwrap()
         .expect("hour lock owns the physical probe slot");
-    let action_503 = real_http_provider_action(503, "service_unavailable");
-    assert_eq!(
-        store
-            .record_provider_rate_limit_probe_status_with_permit(
-                &permit,
-                503,
-                &action_503,
-                3_601_001,
-            )
-            .unwrap(),
-        V3ProviderRateLimitProbeDisposition::Retained,
-        "a non-2xx probe failure must remain a probe-failure outcome"
-    );
+    store
+        .complete_provider_cooldown_probe_failure_with_permit(&diagnostic, 3_601_001)
+        .unwrap();
     assert!(
         !store
             .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_002)
             .available,
-        "a 503 probe result must not publish a healthy interval"
+        "a 503 diagnostic probe result must not publish a healthy interval"
     );
     assert!(
         store
@@ -396,7 +390,6 @@ fn probe_http_503_changes_only_probe_cadence() {
             .available,
         "a sibling identity is not affected"
     );
-    // A manual diagnostic cannot move the business recovery deadline.
     assert_eq!(
         store
             .provider_cooldown_probe_next_deadline_ms_for_interface(
@@ -408,33 +401,61 @@ fn probe_http_503_changes_only_probe_cadence() {
             .unwrap(),
         Some(6_009)
     );
-    let current = store
-        .acquire_provider_cooldown_probe_if_due_for_interface(
+
+    // An owned BusinessRecovery trial failure at minimum expiry advances only the
+    // recovery cadence (5s -> 10s), keeping the identity excluded until the next due step.
+    let Acquired(trial) = store
+        .acquire_provider_business_recovery_trial_for_interface(
             "p",
             "responses",
             Some("k"),
             Some("m"),
-            3_611_001,
+            3_601_009,
         )
         .unwrap()
-        .expect("diagnostics leave the original deadline due");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&current, 3_611_001)
-        .unwrap());
-    complete_http_trial(&store, "responses", "k", 3_611_001);
+    else {
+        panic!("minimum expiry must allow one owned BusinessRecovery trial");
+    };
+    store
+        .complete_provider_cooldown_probe_failure_with_permit(&trial, 3_601_009)
+        .unwrap();
+    assert_eq!(
+        store
+            .provider_cooldown_probe_next_deadline_ms_for_interface(
+                "p",
+                "responses",
+                Some("k"),
+                Some("m")
+            )
+            .unwrap(),
+        Some(3_611_009)
+    );
+    assert!(
+        !store
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_611_008)
+            .available
+    );
+    complete_http_trial(&store, "responses", "k", 3_611_009);
     assert!(
         store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_611_001)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_611_009)
             .available
     );
 }
 
 #[test]
 fn stale_probe_permit_cannot_clear_429_lock() {
+    use routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::{
+        Acquired, Contended,
+    };
+
     let store = V3ProviderHealthStore::default();
     let action_429 = real_http_429_action();
     record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
-    let stale = store
+
+    // 1. A CooldownRecovery permit whose generation was superseded by a newer 429
+    // failure cannot clear or alter the 429 lock.
+    let stale_diag = store
         .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
         .unwrap()
         .expect("hour lock owns the physical probe slot");
@@ -445,34 +466,74 @@ fn stale_probe_permit_cannot_clear_429_lock() {
             "k",
             "m",
             &action_429,
-            3_602_000,
+            3_601_008,
         )
         .unwrap();
-    let action_503 = real_http_provider_action(503, "service_unavailable");
-    assert_eq!(
+    assert!(!store
+        .complete_provider_cooldown_probe_success_if_current_with_permit(&stale_diag, 3_601_009)
+        .unwrap());
+    store
+        .complete_provider_cooldown_probe_failure_with_permit(&stale_diag, 3_601_009)
+        .unwrap();
+    store.cancel_provider_cooldown_probe(&stale_diag).unwrap();
+
+    // 2. A stale BusinessRecovery permit (cancelled & replaced by a newer owner)
+    // cannot complete, fail, or cancel the active BusinessRecovery trial.
+    let Acquired(stale_trial) = store
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "responses",
+            Some("k"),
+            Some("m"),
+            3_601_009,
+        )
+        .unwrap()
+    else {
+        panic!("minimum expiry must allow an owned BusinessRecovery trial");
+    };
+    store.cancel_provider_cooldown_probe(&stale_trial).unwrap();
+    let Acquired(current_trial) = store
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "responses",
+            Some("k"),
+            Some("m"),
+            3_601_009,
+        )
+        .unwrap()
+    else {
+        panic!("cancelled trial frees the slot for the replacement BusinessRecovery trial");
+    };
+    assert!(!store
+        .complete_provider_business_recovery_success_with_permit(&stale_trial, 3_601_010)
+        .unwrap());
+    store
+        .complete_provider_cooldown_probe_failure_with_permit(&stale_trial, 3_601_010)
+        .unwrap();
+    store.cancel_provider_cooldown_probe(&stale_trial).unwrap();
+    assert!(matches!(
         store
-            .record_provider_rate_limit_probe_status_with_permit(
-                &stale,
-                503,
-                &action_503,
-                3_602_001,
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "responses",
+                Some("k"),
+                Some("m"),
+                3_601_010,
             )
             .unwrap(),
-        V3ProviderRateLimitProbeDisposition::Superseded,
-        "a stale acquisition cannot reclassify or clear the current 429 state"
+        Contended
+    ));
+    assert!(
+        !store
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_010)
+            .available
     );
-    store.cancel_provider_cooldown_probe(&stale).unwrap();
-    let current = store
-        .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .unwrap()
-        .expect("stale completion releases the physical probe slot");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&current, 3_602_002)
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&current_trial, 3_601_010)
         .unwrap());
-    complete_http_trial(&store, "responses", "k", 3_602_002);
     assert!(
         store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_602_002)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_010)
             .available,
         "only the current business trial clears the remaining lock"
     );
@@ -923,9 +984,10 @@ fn dynamic_probe_ladder_starts_at_5s_after_the_first_cooldown() {
     };
     for now_ms in 100..109 {
         store
-            .record_provider_failure_in_session_with_policy(
+            .record_provider_failure_in_session_with_policy_for_interface(
                 &session,
                 "provider-a",
+                "default",
                 Some("key-a"),
                 Some("model-a"),
                 Some("transport"),
@@ -936,9 +998,10 @@ fn dynamic_probe_ladder_starts_at_5s_after_the_first_cooldown() {
             .expect("same-key failure");
     }
     store
-        .record_provider_failure_in_session_with_policy(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session,
             "provider-a",
+            "default",
             Some("key-a"),
             Some("model-a"),
             Some("transport"),
@@ -983,9 +1046,10 @@ fn mixed_recoverable_fingerprints_do_not_share_an_identity() {
     };
     let record = |model_id: &'static str, status: u16, now_ms: u64| {
         store
-            .record_provider_failure_in_session_with_policy(
+            .record_provider_failure_in_session_with_policy_for_interface(
                 &session,
                 "provider-a",
+                "default",
                 Some("key-a"),
                 Some(model_id),
                 Some("transport"),

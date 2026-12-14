@@ -266,55 +266,97 @@ enum HealthParameters {
     Recoverable(V3HealthFailureStreakMode<'static>),
 }
 
+type HealthParametersRow = (
+    Option<super::V3ProviderRecoveryKind>,
+    Option<super::V3ProviderHealthScope>,
+    Option<u16>,
+    bool,
+    HealthParameters,
+);
+
+const GLOBAL_SCOPE: Option<super::V3ProviderHealthScope> =
+    Some(super::V3ProviderHealthScope::GlobalProviderKey);
+const COUNTED_RECOVERY: Option<super::V3ProviderRecoveryKind> =
+    Some(super::V3ProviderRecoveryKind::RecoverableCounted);
+
+// @table:decisions object=ProviderFailure module=provider-health
+const HEALTH_PARAMETERS_RULES: &[HealthParametersRow] = &[
+    (None, GLOBAL_SCOPE, None, true, HealthParameters::Matched),
+    (
+        Some(super::V3ProviderRecoveryKind::NotProviderHealth),
+        None,
+        None,
+        true,
+        HealthParameters::Matched,
+    ),
+    (
+        Some(super::V3ProviderRecoveryKind::NotProviderHealth),
+        None,
+        None,
+        false,
+        HealthParameters::Neutral,
+    ),
+    (
+        Some(super::V3ProviderRecoveryKind::HealthNeutralTransient),
+        None,
+        None,
+        false,
+        HealthParameters::Neutral,
+    ),
+    (
+        Some(super::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown),
+        None,
+        None,
+        false,
+        HealthParameters::ImmediateAuth,
+    ),
+    (
+        COUNTED_RECOVERY,
+        None,
+        Some(429),
+        false,
+        HealthParameters::RateLimit,
+    ),
+    (
+        COUNTED_RECOVERY,
+        GLOBAL_SCOPE,
+        Some(403),
+        false,
+        HealthParameters::Http403(V3HealthFailureStreakMode::Http403),
+    ),
+    (
+        COUNTED_RECOVERY,
+        None,
+        Some(403),
+        false,
+        HealthParameters::Http403(V3HealthFailureStreakMode::None),
+    ),
+    (
+        COUNTED_RECOVERY,
+        GLOBAL_SCOPE,
+        None,
+        false,
+        HealthParameters::Recoverable(V3HealthFailureStreakMode::GenericRecoverable),
+    ),
+    (
+        COUNTED_RECOVERY,
+        None,
+        None,
+        false,
+        HealthParameters::Recoverable(V3HealthFailureStreakMode::None),
+    ),
+];
+
 /// Explicit directives precede classification, and status-specific rows
 /// precede the generic recoverable action. None in an input column means any.
-fn health_parameters(
+fn health_parameters_from_rules(
+    rules: &[HealthParametersRow],
     recovery: super::V3ProviderRecoveryKind,
     scope: super::V3ProviderHealthScope,
     status: Option<u16>,
     has_policy: bool,
 ) -> HealthParameters {
-    use super::{V3ProviderHealthScope as Scope, V3ProviderRecoveryKind as Recovery};
-    use HealthParameters::{Http403, ImmediateAuth, Matched, Neutral, RateLimit, Recoverable};
-    use Recovery::{
-        HealthNeutralTransient, IrrecoverableGlobalCooldown, NotProviderHealth, RecoverableCounted,
-    };
-    use V3HealthFailureStreakMode as Mode;
-    type Row = (
-        Option<Recovery>,
-        Option<Scope>,
-        Option<u16>,
-        bool,
-        HealthParameters,
-    );
-    const GLOBAL: Option<Scope> = Some(Scope::GlobalProviderKey);
-    const COUNTED: Option<Recovery> = Some(RecoverableCounted);
-    // @table:decisions object=ProviderFailure module=provider-health
-    const RULES: &[Row] = &[
-        (None, GLOBAL, None, true, Matched),
-        (Some(NotProviderHealth), None, None, true, Matched),
-        (Some(NotProviderHealth), None, None, false, Neutral),
-        (Some(HealthNeutralTransient), None, None, false, Neutral),
-        (
-            Some(IrrecoverableGlobalCooldown),
-            None,
-            None,
-            false,
-            ImmediateAuth,
-        ),
-        (COUNTED, None, Some(429), false, RateLimit),
-        (COUNTED, GLOBAL, Some(403), false, Http403(Mode::Http403)),
-        (COUNTED, None, Some(403), false, Http403(Mode::None)),
-        (
-            COUNTED,
-            GLOBAL,
-            None,
-            false,
-            Recoverable(Mode::GenericRecoverable),
-        ),
-        (COUNTED, None, None, false, Recoverable(Mode::None)),
-    ];
-    routecodex_v3_config::table_fsm::ordered(RULES, |(kind, target, http, needs_policy, _)| {
+    routecodex_v3_config::table_fsm::ordered(rules, |(kind, target, http, needs_policy, _)| {
         kind.is_none_or(|k| k == recovery)
             && target.is_none_or(|s| s == scope)
             && http.is_none_or(|code| Some(code) == status)
@@ -332,8 +374,34 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
     matched_policy: Option<super::V3ProviderMatchedPolicyRule<'a>>,
     default_cooldown_ms: u64,
 ) -> V3HealthFailureRule<'a> {
+    resolve_provider_failure_health_rule_from_rules(
+        HEALTH_PARAMETERS_RULES,
+        recovery,
+        scope,
+        http_status,
+        action_score_delta_milli,
+        matched_policy,
+        default_cooldown_ms,
+    )
+}
+
+fn resolve_provider_failure_health_rule_from_rules<'a>(
+    rules: &[HealthParametersRow],
+    recovery: super::V3ProviderRecoveryKind,
+    scope: super::V3ProviderHealthScope,
+    http_status: Option<u16>,
+    action_score_delta_milli: i32,
+    matched_policy: Option<super::V3ProviderMatchedPolicyRule<'a>>,
+    default_cooldown_ms: u64,
+) -> V3HealthFailureRule<'a> {
     let policy = routecodex_v3_config::internal::v3_internal_health_policy();
-    match health_parameters(recovery, scope, http_status, matched_policy.is_some()) {
+    match health_parameters_from_rules(
+        rules,
+        recovery,
+        scope,
+        http_status,
+        matched_policy.is_some(),
+    ) {
         HealthParameters::Matched => {
             let rule = matched_policy.expect("matched health directive must be present");
             V3HealthFailureRule {
@@ -389,6 +457,27 @@ pub(super) enum EpisodePlan {
     Start { business_trial: bool },
 }
 
+type EpisodePlanRow = (
+    bool,
+    Option<bool>,
+    Option<Option<bool>>,
+    Option<bool>,
+    Option<bool>,
+    EpisodePlan,
+);
+
+// @table:decisions object=ProviderEpisodeStart module=provider-health
+#[rustfmt::skip]
+const EPISODE_PLAN_RULES: &[EpisodePlanRow] = &[
+    (false, None,        None,              None,        None,        EpisodePlan::Observe),
+    (true,  Some(true),  None,              None,        None,        EpisodePlan::Observe),
+    (true,  Some(false), Some(Some(false)), None,        None,        EpisodePlan::Observe),
+    (true,  Some(false), Some(Some(true)),  None,        None,        EpisodePlan::Start { business_trial: true }),
+    (true,  Some(false), Some(None),        Some(false), None,        EpisodePlan::Observe),
+    (true,  Some(false), Some(None),        Some(true),  Some(false), EpisodePlan::Start { business_trial: false }),
+    (true,  Some(false), Some(None),        Some(true),  Some(true),  EpisodePlan::Start { business_trial: true }),
+];
+
 /// A rate-limit observation has its own clock and count. Only the absence
 /// of that observation makes the ordinary or policy streak authoritative.
 pub(super) fn episode_plan(
@@ -398,21 +487,21 @@ pub(super) fn episode_plan(
     streak: u32,
     rule: &V3HealthFailureRule<'_>,
 ) -> EpisodePlan {
+    episode_plan_from_rules(EPISODE_PLAN_RULES, scope, active, rate_limit, streak, rule)
+        .expect("each provider observation has exactly one episode plan")
+}
+
+fn episode_plan_from_rules(
+    rules: &[EpisodePlanRow],
+    scope: super::V3ProviderHealthScope,
+    active: bool,
+    rate_limit: Option<bool>,
+    streak: u32,
+    rule: &V3HealthFailureRule<'_>,
+) -> Result<EpisodePlan, routecodex_v3_config::table_fsm::DecisionError> {
     use super::V3ProviderHealthScope::GlobalProviderKey;
-    use EpisodePlan::*;
-    // @table:decisions object=ProviderEpisodeStart module=provider-health
-    #[rustfmt::skip]
-    const RULES: &[(bool, Option<bool>, Option<Option<bool>>, Option<bool>, Option<bool>, EpisodePlan)] = &[
-        (false, None,        None,              None,        None,        Observe),
-        (true,  Some(true),  None,              None,        None,        Observe),
-        (true,  Some(false), Some(Some(false)), None,        None,        Observe),
-        (true,  Some(false), Some(Some(true)),  None,        None,        Start { business_trial: true }),
-        (true,  Some(false), Some(None),        Some(false), None,        Observe),
-        (true,  Some(false), Some(None),        Some(true),  Some(false), Start { business_trial: false }),
-        (true,  Some(false), Some(None),        Some(true),  Some(true),  Start { business_trial: true }),
-    ];
     routecodex_v3_config::table_fsm::decide_one(
-        RULES,
+        rules,
         |(global, existing, rate, threshold, long, _)| {
             *global == (scope == GlobalProviderKey)
                 && existing.is_none_or(|v| v == active)
@@ -424,7 +513,6 @@ pub(super) fn episode_plan(
         },
         |row| row.5,
     )
-    .expect("each provider observation has exactly one episode plan")
 }
 
 #[cfg(test)]
@@ -710,5 +798,164 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn table_mutation_drives_cooldown_fsm_failure_rule_and_episode_plan_and_conflicts_reject() {
+        use super::super::V3ProviderHealthScope::GlobalProviderKey;
+        use super::super::V3ProviderRecoveryKind::RecoverableCounted;
+        use routecodex_v3_config::table_fsm::DecisionError;
+
+        // 1. Mutate ProviderFailure table row: 429 switches from RateLimit (10) -> ImmediateAuth (1).
+        let base_rule = resolve_provider_failure_health_rule_from_rules(
+            HEALTH_PARAMETERS_RULES,
+            RecoverableCounted,
+            GlobalProviderKey,
+            Some(429),
+            -5,
+            None,
+            3_600_000,
+        );
+        assert_eq!(base_rule.streak_mode, V3HealthFailureStreakMode::RateLimit);
+        assert_eq!(base_rule.failure_threshold, 10);
+
+        let mut mutated_health_rules = HEALTH_PARAMETERS_RULES.to_vec();
+        mutated_health_rules[5].4 = HealthParameters::ImmediateAuth;
+        let mutated_rule = resolve_provider_failure_health_rule_from_rules(
+            &mutated_health_rules,
+            RecoverableCounted,
+            GlobalProviderKey,
+            Some(429),
+            -5,
+            None,
+            3_600_000,
+        );
+        assert_eq!(
+            mutated_rule.streak_mode,
+            V3HealthFailureStreakMode::ImmediateAuth
+        );
+        assert_eq!(mutated_rule.failure_threshold, 1);
+
+        // 2. Mutate ProviderEpisodeStart table row and verify ambiguous conflict rejection.
+        let rule = V3HealthFailureRule {
+            failure_threshold: 10,
+            cooldown_duration_ms: 3_600_000,
+            score_delta_milli: -30,
+            streak_mode: V3HealthFailureStreakMode::RateLimit,
+            updates_history: true,
+        };
+        assert_eq!(
+            episode_plan_from_rules(
+                EPISODE_PLAN_RULES,
+                GlobalProviderKey,
+                false,
+                Some(true),
+                11,
+                &rule
+            ),
+            Ok(EpisodePlan::Start {
+                business_trial: true
+            })
+        );
+        let mut mutated_episode_rules = EPISODE_PLAN_RULES.to_vec();
+        mutated_episode_rules[3].5 = EpisodePlan::Observe;
+        assert_eq!(
+            episode_plan_from_rules(
+                &mutated_episode_rules,
+                GlobalProviderKey,
+                false,
+                Some(true),
+                11,
+                &rule
+            ),
+            Ok(EpisodePlan::Observe)
+        );
+        let mut ambiguous_episode_rules = EPISODE_PLAN_RULES.to_vec();
+        ambiguous_episode_rules.push(EPISODE_PLAN_RULES[3]);
+        assert_eq!(
+            episode_plan_from_rules(
+                &ambiguous_episode_rules,
+                GlobalProviderKey,
+                false,
+                Some(true),
+                11,
+                &rule
+            ),
+            Err(DecisionError::Ambiguous)
+        );
+
+        // 3. Mutate COOLDOWN_FSM TableFsmSpec and verify duplicate-op conflict rejection.
+        const MUTATED_RULES: &[TableFsmOpRule<
+            V3CooldownLifecycleState,
+            V3CooldownOp,
+            V3CooldownOpContext,
+            V3CooldownTransitionPlan,
+        >] = &[TableFsmOpRule {
+            op: V3CooldownOp::Add,
+            guard: |_, _| Ok(()),
+            plan: |_, c| V3CooldownTransitionPlan::AddCooldown {
+                kind: c.kind.unwrap_or(V3CooldownEntryKind::Probe),
+                duration_ms: c.duration_ms.unwrap_or(0),
+                next_state: V3CooldownLifecycleState::Waiting,
+            },
+        }];
+        let mutated_spec = TableFsmSpec {
+            is_terminal: |_| false,
+            terminal_reason: "",
+            rules: MUTATED_RULES,
+            apply: COOLDOWN_FSM.apply,
+        };
+        let valid_ctx = V3CooldownOpContext {
+            kind: Some(V3CooldownEntryKind::Probe),
+            has_auth_alias: true,
+            has_model_id: true,
+            duration_ms: Some(60_000),
+        };
+        let mutated_plan = mutated_spec
+            .evaluate(
+                V3CooldownLifecycleState::Routable,
+                V3CooldownOp::Add,
+                &valid_ctx,
+            )
+            .unwrap();
+        assert_eq!(
+            mutated_spec.apply(V3CooldownLifecycleState::Routable, &mutated_plan),
+            V3CooldownLifecycleState::Waiting
+        );
+        const DUPLICATE_RULES: &[TableFsmOpRule<
+            V3CooldownLifecycleState,
+            V3CooldownOp,
+            V3CooldownOpContext,
+            V3CooldownTransitionPlan,
+        >] = &[
+            TableFsmOpRule {
+                op: V3CooldownOp::Add,
+                guard: |_, _| Ok(()),
+                plan: |_, _| V3CooldownTransitionPlan::ScheduleNextTrial {
+                    next_state: V3CooldownLifecycleState::Waiting,
+                },
+            },
+            TableFsmOpRule {
+                op: V3CooldownOp::Add,
+                guard: |_, _| Ok(()),
+                plan: |_, _| V3CooldownTransitionPlan::ScheduleNextTrial {
+                    next_state: V3CooldownLifecycleState::Blocked,
+                },
+            },
+        ];
+        let ambiguous_spec = TableFsmSpec {
+            is_terminal: |_| false,
+            terminal_reason: "",
+            rules: DUPLICATE_RULES,
+            apply: COOLDOWN_FSM.apply,
+        };
+        assert_eq!(
+            ambiguous_spec.evaluate(
+                V3CooldownLifecycleState::Routable,
+                V3CooldownOp::Add,
+                &valid_ctx
+            ),
+            Err("TABLE_RULE_AMBIGUOUS".to_string())
+        );
     }
 }

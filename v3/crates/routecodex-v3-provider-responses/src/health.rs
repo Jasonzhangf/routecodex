@@ -56,20 +56,6 @@ pub struct V3ProviderAvailabilityProjection {
     pub blocked_scopes: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct V3ProviderQuotaState {
-    pub scope_label: String,
-    pub remaining: u64,
-    pub reset_at_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct V3ProviderConcurrencyState {
-    pub provider_id: String,
-    pub in_flight: u32,
-    pub limit: u32,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum V3ProviderFailureCooldownScope {
     Session,
@@ -115,29 +101,6 @@ pub struct V3ProviderFailureRecord {
     pub failure_count: u32,
     pub cooldown_until_ms: Option<u64>,
     pub reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct V3ProviderGlobalSubscriptionPolicy {
-    pub failure_threshold: u32,
-    pub cooldown_ms: u64,
-    pub probe_interval_ms: u64,
-}
-
-impl Default for V3ProviderGlobalSubscriptionPolicy {
-    fn default() -> Self {
-        Self {
-            failure_threshold: V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
-            cooldown_ms: V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
-            probe_interval_ms: V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ProviderGlobalSubscriptionDecision {
-    ProviderBlocked { blocked_until_ms: u64 },
-    SessionFailure { count: u32 },
 }
 
 pub trait V3ProviderAvailabilityReader {
@@ -334,8 +297,6 @@ pub(super) struct V3ProviderHealthState {
     precool_observation_probes:
         BTreeMap<V3ProviderCooldownProbeKey, crate::key_health::V3ProbeAcquisitionId>,
     adaptive_history: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderAdaptiveHistory>,
-    quotas: BTreeMap<String, V3ProviderQuotaState>,
-    concurrency: BTreeMap<String, V3ProviderConcurrencyState>,
 }
 
 #[derive(Debug, Clone)]
@@ -2624,7 +2585,6 @@ fn global_availability_projection(
     model_id: Option<&str>,
     now_ms: u64,
 ) -> V3ProviderAvailabilityProjection {
-    let keys = availability_scope_keys(provider_id, interface_id, auth_alias, model_id);
     let mut blocked_scopes = Vec::new();
     if table_fsm::member(&state.configured_disabled, provider_id) {
         blocked_scopes.push(format!(
@@ -2635,27 +2595,6 @@ fn global_availability_projection(
     // （失败不记录、不冷却、不阻断，与 record_provider_failure 的
     // health_disabled 短路一致），而不是"被 health 禁用"。只有
     // `provider.enabled=false`（configured_disabled）才是真正的禁用。
-    blocked_scopes.extend(
-        keys.iter()
-            .filter(|key| {
-                state.quotas.get(*key).is_some_and(|quota| {
-                    quota.remaining == 0
-                        && quota
-                            .reset_at_ms
-                            .is_none_or(|reset_at_ms| reset_at_ms > now_ms)
-                })
-            })
-            .map(|key| format!("quota:{key}")),
-    );
-    if state
-        .concurrency
-        .get(provider_id)
-        .is_some_and(|concurrency| {
-            concurrency.limit > 0 && concurrency.in_flight >= concurrency.limit
-        })
-    {
-        blocked_scopes.push(format!("concurrency:provider_instance:{provider_id}"));
-    }
     let exact_probe_key =
         provider_cooldown_probe_key_for_interface(provider_id, interface_id, auth_alias, model_id);
     let key_without_model =
@@ -2696,15 +2635,14 @@ fn global_availability_projection(
     }
 }
 
-mod legacy_api;
 mod runtime_projection;
 
 use runtime_projection::{
-    availability_scope_keys, complete_provider_probe_success_at_generation,
-    has_expired_session_state, key_blocks_availability, key_health_projection,
-    provider_failure_session_key_for_interface, provider_failure_session_scope_label,
-    provider_key_label, record_adaptive_success, record_health_delta, remove_expired_session_state,
-    upsert_provider_cooldown_probe, upsert_provider_cooldown_probe_with_interval,
+    complete_provider_probe_success_at_generation, has_expired_session_state,
+    key_blocks_availability, key_health_projection, provider_failure_session_key_for_interface,
+    provider_failure_session_scope_label, provider_key_label, record_adaptive_success,
+    record_health_delta, remove_expired_session_state, upsert_provider_cooldown_probe,
+    upsert_provider_cooldown_probe_with_interval,
 };
 
 #[cfg(any(test, feature = "test-health-observer"))]

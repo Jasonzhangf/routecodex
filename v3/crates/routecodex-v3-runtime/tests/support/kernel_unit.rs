@@ -891,9 +891,10 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     for offset in 0..routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD {
         provider_health
             .store()
-            .record_provider_failure_in_session_with_policy(
+            .record_provider_failure_in_session_with_policy_for_interface(
                 &session_a,
                 "first",
+                "default",
                 Some("key"),
                 Some("test"),
                 Some("controlled protocol plan cooldown"),
