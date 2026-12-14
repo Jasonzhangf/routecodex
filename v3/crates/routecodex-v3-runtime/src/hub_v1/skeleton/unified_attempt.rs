@@ -1,8 +1,7 @@
 //! Request-local attempt state shared by Direct and Relay. Target and Error
 //! remain the policy owners; protocol stages remain in their existing callers.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::marker::PhantomData;
-use std::ops::{Deref, DerefMut};
 
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 #[cfg(test)]
@@ -10,8 +9,6 @@ use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 
 use crate::nodes::{V3AttemptSuccessReceipt, V3RequestExecutionControl};
-#[cfg(test)]
-use crate::provider_failure_runtime_policy::record_candidate_attempt_failure;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 
 pub(crate) trait V3WireDialect {
@@ -58,36 +55,20 @@ impl V3WireDialect for V3SelectedWireDialect {
 }
 
 pub(crate) struct V3UnifiedAttemptSkeleton<D: V3WireDialect> {
-    failures: BTreeMap<String, u8>,
     pub(crate) busy_candidates: BTreeSet<String>,
     dialect: PhantomData<D>,
 }
 
 impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
-    pub(crate) fn new(failures: BTreeMap<String, u8>, busy_candidates: BTreeSet<String>) -> Self {
+    pub(crate) fn new(busy_candidates: BTreeSet<String>) -> Self {
         Self {
-            failures,
             busy_candidates,
             dialect: PhantomData,
         }
     }
 
-    pub(crate) fn apply_plan_exclusions(&mut self, failures: BTreeMap<String, u8>) {
-        self.failures = failures;
+    pub(crate) fn clear_busy_candidates(&mut self) {
         self.busy_candidates.clear();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_failure(&mut self, selected: &V3Target10ConcreteProviderSelected) -> u8 {
-        record_candidate_attempt_failure(&mut self.failures, D::candidate_key(selected))
-    }
-
-    pub(crate) fn remove_failure(&mut self, selected: &V3Target10ConcreteProviderSelected) {
-        self.failures.remove(&D::candidate_key(selected));
-    }
-
-    pub(crate) fn into_failures(self) -> BTreeMap<String, u8> {
-        self.failures
     }
 
     #[cfg(test)]
@@ -125,7 +106,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
             Some(&selected.candidate.model_id),
             now_ms,
         )?;
-        self.remove_failure(selected);
         self.busy_candidates.remove(&D::candidate_key(selected));
         Ok(())
     }
@@ -207,7 +187,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
             request_execution_control,
             provider_health,
             failure_session_scope,
-            self,
             now_ms,
             transport.is_offline(),
         )? {
@@ -250,7 +229,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
             active_keys.map(std::sync::Arc::as_ref),
             request_execution_control,
             rotation_started.as_deref(),
-            self,
         )? {
             runtime_timing.finish_external_nonfatal(request_id, timing_stage);
             return Ok(V3SharedDispatchOutcome::SkipCandidate);
@@ -365,7 +343,7 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
     scope: &V3ProviderFailureSessionScope,
     health: &V3ProviderFailureRuntimeHealth,
     active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    failed_candidates: &mut V3UnifiedAttemptSkeleton<D>,
+    attempt_skeleton: &mut V3UnifiedAttemptSkeleton<D>,
     request_execution_control: Option<V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
@@ -395,8 +373,7 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
                 scope,
                 health,
                 active_keys,
-                failed_candidates,
-                &failed_candidates.busy_candidates,
+                &attempt_skeleton.busy_candidates,
                 request_execution_control,
                 now_ms,
                 deterministic_sample,
@@ -407,7 +384,7 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
             ),
         )
         .await?;
-    failed_candidates.apply_plan_exclusions(plan.request_local_excluded_candidates.clone());
+    attempt_skeleton.clear_busy_candidates();
     Ok((planned_request, plan))
 }
 
@@ -504,17 +481,5 @@ pub(crate) fn settle_transport_result_witness(
         }
     }
 }
-impl<D: V3WireDialect> Deref for V3UnifiedAttemptSkeleton<D> {
-    type Target = BTreeMap<String, u8>;
-    fn deref(&self) -> &Self::Target {
-        &self.failures
-    }
-}
-impl<D: V3WireDialect> DerefMut for V3UnifiedAttemptSkeleton<D> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.failures
-    }
-}
-
 #[cfg(test)]
 mod tests;

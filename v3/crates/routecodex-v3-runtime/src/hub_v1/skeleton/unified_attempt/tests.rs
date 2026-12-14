@@ -1,13 +1,13 @@
 use super::*;
-use crate::provider_failure_runtime_policy::{
-    candidate_attempt_counts_for_target, resolve_v3_relay_opaque_target_once,
-};
+use crate::provider_failure_runtime_policy::resolve_v3_relay_opaque_target_once;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityReader, V3ProviderIdentityRef, V3ProviderKeyRef,
     V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
 };
-use routecodex_v3_target::{V3Target09CandidateSetExpanded, V3TargetInterpreter};
+use routecodex_v3_target::{
+    V3RequestFactScope, V3Target09CandidateSetExpanded, V3TargetInterpreter,
+};
 
 #[test]
 fn request_fsm_failure_after_dispatch_is_not_a_successful_attempt() {
@@ -42,7 +42,7 @@ fn request_fsm_failure_after_dispatch_is_not_a_successful_attempt() {
 }
 
 fn skeleton() -> V3UnifiedAttemptSkeleton<V3SelectedWireDialect> {
-    V3UnifiedAttemptSkeleton::new(BTreeMap::new(), BTreeSet::new())
+    V3UnifiedAttemptSkeleton::new(BTreeSet::new())
 }
 
 fn fixture() -> (
@@ -121,7 +121,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "model", key
 
 #[derive(Default)]
 struct Scheduling {
-    cooldown: BTreeMap<String, u64>,
+    cooldown: std::collections::BTreeMap<String, u64>,
 }
 impl V3ProviderSchedulingReader for Scheduling {
     fn scheduling_projection(
@@ -154,16 +154,24 @@ impl V3ProviderSchedulingReader for Scheduling {
 fn select(
     expanded: &V3Target09CandidateSetExpanded,
     scheduling: &Scheduling,
-    state: &V3UnifiedAttemptSkeleton<V3SelectedWireDialect>,
+    control: &V3RequestExecutionControl,
 ) -> V3Target10ConcreteProviderSelected {
+    let excluded_providers = control.dispatched_failed_providers();
+    let skipped_identities = control.undispatched_skipped_identities();
+    let blocked_compact = BTreeSet::new();
+    let request_scope = V3RequestFactScope {
+        excluded_provider_ids: &excluded_providers,
+        undispatched_skipped_identities: &skipped_identities,
+        blocked_compact_providers: &blocked_compact,
+    };
     V3TargetInterpreter::default()
-        .select_available_with_health_attempts(
+        .select_available_with_health_and_request_scope(
             expanded.clone(),
             scheduling,
             0,
             0,
             None,
-            &candidate_attempt_counts_for_target(expanded, state),
+            &request_scope,
         )
         .unwrap()
 }
@@ -171,32 +179,39 @@ fn select(
 #[test]
 fn p5_ws1_four_layer_selection_uses_shared_policy_input() {
     let (_, expanded) = fixture();
-    let mut state = skeleton();
+    let control = V3RequestExecutionControl::for_isolated_tests();
     let mut scheduling = Scheduling::default();
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "b"
     );
     scheduling
         .cooldown
         .extend([("a".into(), 10), ("b".into(), 20)]);
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "d"
     );
     scheduling
         .cooldown
         .extend([("c".into(), 30), ("d".into(), 40)]);
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "a"
     );
-    for _ in 0..3 {
-        let selected = select(&expanded, &scheduling, &state);
-        state.record_failure(&selected);
-    }
+    control.record_dispatched_provider_failure("a");
+    control.record_dispatched_provider_failure("b");
+    control.record_dispatched_provider_failure("c");
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "d"
     );
 }
@@ -204,50 +219,51 @@ fn p5_ws1_four_layer_selection_uses_shared_policy_input() {
 #[test]
 fn p5_ws1_cooldown_rotation_tuple_order() {
     let (_, expanded) = fixture();
-    let mut state = skeleton();
+    let control = V3RequestExecutionControl::for_isolated_tests();
     let mut scheduling = Scheduling {
         cooldown: [("a", 20), ("b", 20), ("c", 10), ("d", 10)]
             .into_iter()
             .map(|(id, time)| (id.into(), time))
             .collect(),
     };
-    let d = select(&expanded, &scheduling, &state);
+    let d = select(&expanded, &scheduling, &control);
     assert_eq!(
         d.candidate.provider_id, "d",
         "earlier cooldown, then higher priority"
     );
-    state.record_failure(&d);
+    control.record_dispatched_provider_failure(&d.candidate.provider_id);
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "c",
-        "fewer request failures wins first"
+        "excluding d leaves c in the earlier cooldown group"
     );
     scheduling.cooldown.values_mut().for_each(|time| *time = 10);
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "b",
         "higher tier, then higher priority"
     );
-    let b = select(&expanded, &scheduling, &state);
-    state.record_failure(&b);
+    let b = select(&expanded, &scheduling, &control);
+    control.record_dispatched_provider_failure(&b.candidate.provider_id);
     assert_eq!(
-        select(&expanded, &scheduling, &state).candidate.provider_id,
+        select(&expanded, &scheduling, &control)
+            .candidate
+            .provider_id,
         "a",
         "tier wins over lower-tier priority"
     );
 }
 
 #[test]
-fn p5_ws1_attempt_plan_exclusions_are_the_shared_control_input() {
+fn p5_ws1_attempt_busy_candidates_reset_between_plans() {
     let mut skeleton = skeleton();
-    skeleton.apply_plan_exclusions(BTreeMap::from([
-        ("candidate-b".to_string(), 1),
-        ("candidate-a".to_string(), 2),
-    ]));
-    assert_eq!(skeleton.get("candidate-a"), Some(&2));
-    assert_eq!(skeleton.get("candidate-b"), Some(&1));
     skeleton.busy_candidates.insert("candidate-b".into());
-    skeleton.apply_plan_exclusions(BTreeMap::new());
+    assert!(skeleton.busy_candidates.contains("candidate-b"));
+    skeleton.clear_busy_candidates();
     assert!(skeleton.busy_candidates.is_empty());
 }
 
@@ -257,7 +273,7 @@ fn p5_ws1_complete_business_success_settles_only_matching_identity() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let control = V3RequestExecutionControl::from_manifest(&manifest, "attempt").unwrap();
     let scope = V3ProviderFailureSessionScope::new("attempt", "attempt", "success").unwrap();
-    let selected = select(&expanded, &Scheduling::default(), &skeleton());
+    let selected = select(&expanded, &Scheduling::default(), &control);
     let candidate = &selected.candidate;
     let mut state = skeleton();
     let initial_facts = state.candidate_facts(&selected, &health, 2000);
@@ -290,14 +306,9 @@ fn p5_ws1_complete_business_success_settles_only_matching_identity() {
             2000
         )
         .unwrap());
-    state.record_failure(&selected);
     let mut incomplete = crate::nodes::V3CommittedClientSseBuilder::new();
     incomplete.push(b"data: first-delta\n\n".to_vec()).unwrap();
     assert!(incomplete.seal_after_validated_terminal().is_err());
-    assert_eq!(
-        state.get(&V3SelectedWireDialect::candidate_key(&selected)),
-        Some(&1)
-    );
     assert!(
         !health
             .availability_for_interface(
@@ -324,5 +335,4 @@ fn p5_ws1_complete_business_success_settles_only_matching_identity() {
             )
             .available
     );
-    assert!(state.is_empty());
 }

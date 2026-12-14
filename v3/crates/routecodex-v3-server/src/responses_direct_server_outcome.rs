@@ -423,7 +423,6 @@ async fn execute_responses_direct_server_outcome_inner(
                     .map(std::sync::Arc::clone),
                 Some(handoff.target),
                 Some(handoff.expanded),
-                handoff.request_local_excluded_candidates,
                 relay_runtime_seeds,
             )
             .await
@@ -441,7 +440,6 @@ async fn execute_responses_direct_server_outcome_inner(
                     .map(std::sync::Arc::clone),
                 Some(handoff.target),
                 Some(handoff.expanded),
-                handoff.request_local_excluded_candidates,
                 relay_runtime_seeds,
             )
             .await

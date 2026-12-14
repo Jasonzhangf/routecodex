@@ -13,7 +13,7 @@ use super::direct_runtime_helpers_stream::{
 };
 use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
-    build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeMap, BTreeSet,
+    build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeSet,
     ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec,
     V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
@@ -87,7 +87,6 @@ pub(crate) struct V3DirectExecutionOptions<S> {
     pub(crate) initial_standardized_request: Option<S>,
     pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
     pub(crate) initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    pub(crate) initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     pub(crate) initial_route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
     pub(crate) initial_route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub(crate) observability_accumulator: Option<V3RuntimeObservabilityAccumulator>,
@@ -105,7 +104,6 @@ impl<S> Default for V3DirectExecutionOptions<S> {
             initial_standardized_request: None,
             request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
             initial_expanded: None,
-            initial_request_local_excluded_candidates: BTreeMap::new(),
             initial_route_policy_scope: None,
             initial_route_policy_pending: None,
             observability_accumulator: None,
@@ -304,7 +302,6 @@ where
         initial_standardized_request,
         request_origin_kind,
         initial_expanded,
-        initial_request_local_excluded_candidates,
         initial_route_policy_scope,
         initial_route_policy_pending,
         observability_accumulator,
@@ -640,21 +637,9 @@ where
     } else {
         (None, None)
     };
-    let mut initial_excluded = initial_request_local_excluded_candidates;
-    match request_execution_control.take_refill_excluded_candidates() {
-        Ok(excluded) => initial_excluded.extend(excluded),
-        Err(error) => {
-            return direct_runtime_helpers_stream::source_failure_output(
-                runtime_source("V3ExecutionAttemptBudget", error.to_string()),
-                None,
-                trace,
-                &hook_registry,
-            );
-        }
-    }
     let mut failed_candidates = crate::hub_v1::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
         crate::hub_v1::skeleton::unified_attempt::V3SelectedWireDialect,
-    >::new(initial_excluded, BTreeSet::new());
+    >::new(BTreeSet::new());
     let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
     let mut active_episode = None::<V3ActiveKeyEpisode>;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
@@ -916,7 +901,6 @@ where
             return relay_handoff_output(
                 decision.target,
                 captured_target_09,
-                failed_candidates.clone(),
                 failed_candidates.busy_candidates.clone(),
                 route_policy_pending.clone(),
                 route_policy_scope.clone(),
@@ -999,10 +983,7 @@ where
                     C::policy_target(&policy),
                     $source,
                     $status,
-                    &mut V3DirectProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
-                        trace: &mut trace,
-                    },
+                    &mut V3DirectProviderFailurePolicyState { trace: &mut trace },
                     active_keys.as_deref(),
                     active_episode.as_mut(),
                     $witness,
@@ -2093,16 +2074,6 @@ where
                         &hook_registry,
                     );
                 }
-            }
-            if let Err(error) = request_execution_control
-                .store_refill_excluded_candidates((*failed_candidates).clone())
-            {
-                return direct_runtime_helpers_stream::source_failure_output(
-                    runtime_source("V3ExecutionAttemptBudget", error.to_string()),
-                    None,
-                    trace,
-                    &hook_registry,
-                );
             }
             if !live_client_sse {
                 crate::hub_v1::skeleton::unified_attempt::record_attempt_images_success(

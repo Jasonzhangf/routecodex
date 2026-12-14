@@ -65,10 +65,6 @@ async fn planning_residence_timeout_executes_error01() {
     );
 }
 
-fn candidate_key(candidate: &routecodex_v3_target::V3TargetCandidate) -> String {
-    crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(candidate)
-}
-
 pub(crate) fn test_manifest(provider_id: &str) -> V3Config05ManifestPublished {
     let authoring = parse_v3_config_02_authoring(
             r#"
@@ -242,7 +238,6 @@ fn direct_reselection_ignores_a_preferred_candidate_after_its_window_closes() {
         V3PlanExecutionTargetSource::Expanded(expanded.clone()),
         scope.clone(),
         health.clone(),
-        BTreeMap::new(),
         0,
         0,
         None,
@@ -258,7 +253,6 @@ fn direct_reselection_ignores_a_preferred_candidate_after_its_window_closes() {
         V3PlanExecutionTargetSource::Expanded(expanded),
         scope,
         health,
-        BTreeMap::new(),
         120_000,
         0,
         Some(plan.selected),
@@ -312,7 +306,6 @@ fn plan_execution_operator_selects_and_decides_mode_without_admission() {
         V3PlanExecutionTargetSource::OpaqueHit(hit),
         scope,
         health,
-        BTreeMap::new(),
         now_ms,
         0,
         None,
@@ -331,7 +324,6 @@ fn plan_execution_operator_selects_and_decides_mode_without_admission() {
     assert!(plan.selected.candidate_count > 0);
     assert_eq!(plan.selected.candidate.provider_id, "r05_sdk_success");
     assert_eq!(plan.execution_mode, V3HubExecutionMode::Direct);
-    assert!(plan.request_local_excluded_candidates.is_empty());
 }
 
 #[test]
@@ -364,19 +356,23 @@ fn immediate_selection_reaches_tenth_declared_candidate(
     assert_eq!(expanded.candidates.len(), 10);
     let now_ms = crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
         .expect("clock");
-    let mut excluded = BTreeMap::new();
+    let control =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
+            .expect("control");
     for (index, expected) in provider_ids.iter().enumerate() {
-        let outcome = run_v3_plan_execution_operator(
+        let outcome = run_v3_plan_execution_operator_with_selection_state(
             request.clone(),
             manifest.clone(),
             V3PlanExecutionTargetSource::Expanded(expanded.clone()),
             scope.clone(),
             health.clone(),
-            excluded.clone(),
+            None,
+            Some(control.clone()),
             now_ms,
             0,
             None,
             mode_policy.clone(),
+            false,
         )
         .unwrap_or_else(|error| {
             panic!("candidate {index} ({expected}) must be reachable: {error:?}")
@@ -389,10 +385,7 @@ fn immediate_selection_reaches_tenth_declared_candidate(
             "declared candidate order must follow the pool priority order"
         );
         assert_eq!(plan.execution_mode, expected_mode);
-        excluded.insert(
-            candidate_key(&plan.selected.candidate),
-            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        );
+        control.record_dispatched_provider_failure(&plan.selected.candidate.provider_id);
     }
 }
 
@@ -436,7 +429,6 @@ fn cooldown_only_exhaustion_returns_without_waiting_for_probes() {
                     V3PlanExecutionTargetSource::Expanded(expanded),
                     &scope,
                     &health,
-                    &BTreeMap::new(),
                     &BTreeSet::new(),
                     now_ms,
                     0,
@@ -495,39 +487,42 @@ fn held_preceding_probe_does_not_block_healthy_candidate_selection() {
             )
             .unwrap();
     }
-    let held_permit = health
-        .store()
-        .acquire_provider_cooldown_rescue_probe_for_interface(
+    let trial_now_ms = now_ms + routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
+    let trial_control =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
+            .unwrap();
+    assert!(trial_control
+        .acquire_business_recovery_trial(
+            &health.store(),
             "r05_held_cooled",
             "default",
-            Some("key1"),
-            Some("gpt-test"),
+            "key1",
+            "gpt-test",
+            trial_now_ms,
         )
-        .unwrap()
-        .expect("the test must own the cooled identity probe permit");
+        .unwrap());
     let outcome = run_v3_plan_execution_operator(
         request,
         manifest,
         V3PlanExecutionTargetSource::Expanded(expanded),
         scope,
         health,
-        BTreeMap::new(),
-        now_ms,
+        trial_now_ms,
         0,
         None,
         direct_policy(),
     )
     .unwrap();
     let V3PlanExecutionOutcome::Selected { plan, .. } = outcome else {
-        panic!("a held preceding probe must not replace the healthy candidate");
+        panic!("a held preceding trial must not replace the healthy candidate");
     };
     assert_eq!(plan.selected.candidate.provider_id, "r05_healthy_sibling");
-    drop(held_permit);
+    drop(trial_control);
 }
 
 #[test]
-fn preferred_candidate_still_respects_request_local_exclusion() {
-    let manifest = test_manifest("preferred_exclusion");
+fn preferred_candidate_still_respects_request_local_exclusion_and_turn_limit() {
+    let mut manifest = test_manifest("preferred_exclusion");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let scope =
         V3ProviderFailureSessionScope::new("test", "default", "preferred-exclusion").unwrap();
@@ -542,7 +537,6 @@ fn preferred_candidate_still_respects_request_local_exclusion() {
         V3PlanExecutionTargetSource::Expanded(expanded.clone()),
         scope.clone(),
         health.clone(),
-        BTreeMap::new(),
         now_ms,
         0,
         None,
@@ -554,17 +548,48 @@ fn preferred_candidate_still_respects_request_local_exclusion() {
     };
     let preferred = plan.selected.clone();
     drop(plan);
-    let exclusion = BTreeMap::from([(
-        candidate_key(&preferred.candidate),
-        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-    )]);
-    let masked = run_v3_plan_execution_operator(
+    let control =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
+            .expect("control");
+    control.record_dispatched_provider_failure(&preferred.candidate.provider_id);
+    let masked = run_v3_plan_execution_operator_with_selection_state(
+        request.clone(),
+        manifest.clone(),
+        V3PlanExecutionTargetSource::Expanded(expanded.clone()),
+        scope.clone(),
+        health.clone(),
+        None,
+        Some(control),
+        now_ms,
+        0,
+        Some(V3PreferredSelection::Fresh(preferred.clone())),
+        direct_policy(),
+        false,
+    )
+    .unwrap();
+    assert!(
+        matches!(masked, V3PlanExecutionOutcome::Exhausted { .. }),
+        "an excluded preferred candidate must not be reselected"
+    );
+
+    // Also verify preferred candidate exceeding max_history_turns is rejected by
+    // TargetCandidate via refresh_selected_dispatch without a post-selection filter.
+    let mut turn_expanded = expanded;
+    turn_expanded.route.estimated_history_turns = Some(5);
+    manifest
+        .providers
+        .get_mut("preferred_exclusion")
+        .unwrap()
+        .models
+        .get_mut("gpt-test")
+        .unwrap()
+        .exclude_at_estimated_turns = Some(std::num::NonZeroU64::new(2).unwrap());
+    let turn_limited = run_v3_plan_execution_operator(
         request,
         manifest,
-        V3PlanExecutionTargetSource::Expanded(expanded),
+        V3PlanExecutionTargetSource::Expanded(turn_expanded),
         scope,
         health,
-        exclusion,
         now_ms,
         0,
         Some(preferred),
@@ -572,8 +597,8 @@ fn preferred_candidate_still_respects_request_local_exclusion() {
     )
     .unwrap();
     assert!(
-        matches!(masked, V3PlanExecutionOutcome::Exhausted { .. }),
-        "an excluded preferred candidate must not be reselected"
+        matches!(turn_limited, V3PlanExecutionOutcome::Exhausted { .. }),
+        "a preferred candidate exceeding max_history_turns must be rejected via TargetCandidate"
     );
 }
 
@@ -600,7 +625,6 @@ fn preplan_uses_the_request_derived_nonzero_selection_sample() {
             &scope,
             &health.session_bound_availability(&scope),
             &health,
-            &BTreeMap::new(),
             None,
             now_ms,
             sample,
@@ -617,7 +641,6 @@ fn preplan_uses_the_request_derived_nonzero_selection_sample() {
         V3PlanExecutionTargetSource::OpaqueHit(hit),
         scope,
         health,
-        BTreeMap::new(),
         now_ms,
         deterministic_sample,
         direct_policy(),
@@ -659,7 +682,6 @@ fn typed_planning_failure_is_sdk_error_and_keeps_original_source() {
         V3PlanExecutionTargetSource::Expanded(expanded.clone()),
         scope.clone(),
         health.clone(),
-        BTreeMap::new(),
         now_ms,
         0,
         None,
@@ -688,7 +710,6 @@ fn typed_planning_failure_is_sdk_error_and_keeps_original_source() {
         V3PlanExecutionTargetSource::Expanded(expanded.clone()),
         scope.clone(),
         health.clone(),
-        BTreeMap::new(),
         now_ms,
         0,
         disallowed_policy.clone(),
@@ -707,7 +728,6 @@ fn typed_planning_failure_is_sdk_error_and_keeps_original_source() {
         V3PlanExecutionTargetSource::Expanded(expanded),
         scope,
         health,
-        BTreeMap::new(),
         now_ms,
         0,
         None,

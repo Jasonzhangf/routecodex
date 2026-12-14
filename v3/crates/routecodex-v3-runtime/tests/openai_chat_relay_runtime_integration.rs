@@ -10,15 +10,13 @@ use routecodex_v3_provider_responses::{
 };
 use routecodex_v3_runtime::{
     build_v3_provider_global_probe_target,
-    execute_v3_openai_chat_relay_runtime_with_provider_health, probe_v3_provider_global_target,
-    V3OpenAiChatRelayClientBody, V3OpenAiChatRelayRuntimeError, V3OpenAiChatRelayRuntimeInput,
-    V3OpenAiChatRelayRuntimeOutput, V3ResponsesRelayProviderHealthHandle,
+    execute_v3_openai_chat_relay_runtime_with_provider_health, V3OpenAiChatRelayClientBody,
+    V3OpenAiChatRelayRuntimeError, V3OpenAiChatRelayRuntimeInput, V3OpenAiChatRelayRuntimeOutput,
+    V3ResponsesRelayProviderHealthHandle,
 };
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 fn ensure_openai_chat_relay_test_state_dir() {
     static INITIALIZE: std::sync::Once = std::sync::Once::new();
@@ -44,41 +42,6 @@ fn ensure_openai_chat_relay_test_state_dir() {
             state_dir.join("provider-cooldowns.json"),
         );
     });
-}
-
-async fn serve_one_openai_chat_probe(
-    listener: &TcpListener,
-    status_line: &'static str,
-    body: &'static str,
-) -> String {
-    let (mut socket, _) = listener
-        .accept()
-        .await
-        .expect("provider probe listener must accept one request");
-    let mut request = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    loop {
-        let read = tokio::time::timeout(Duration::from_secs(1), socket.read(&mut chunk))
-            .await
-            .expect("provider probe request headers must arrive")
-            .expect("provider probe request must be readable");
-        if read == 0 {
-            break;
-        }
-        request.extend_from_slice(&chunk[..read]);
-        if request.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let response = format!(
-        "HTTP/1.1 {status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    socket
-        .write_all(response.as_bytes())
-        .await
-        .expect("provider probe response must be writable");
-    String::from_utf8_lossy(&request).into_owned()
 }
 
 fn probe_now_ms() -> u64 {
@@ -2408,19 +2371,11 @@ async fn failed_sse_attempt_projects_only_error06_after_pool_exhaustion() {
 }
 
 #[tokio::test]
-async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_rescue_probe() {
+async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_business_trial() {
     let scope = "openai_chat_pool_exhausted_network_error";
     let primary = format!("{scope}_primary");
     let secondary = format!("{scope}_secondary");
-    let listener = std::sync::Arc::new(
-        TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("provider probe listener must bind"),
-    );
-    let base_url = format!(
-        "http://{}/v1",
-        listener.local_addr().expect("probe listener address")
-    );
+    let base_url = "http://primary.invalid/v1".to_string();
     let mut manifest = manifest_with_two_providers_for_scope(scope, false);
     let provider = manifest
         .providers
@@ -2468,62 +2423,6 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
     assert!(
         !seeded.available,
         "the fixture must start with the exact provider identity cooled: {seeded:?}"
-    );
-    // A real eligible sibling makes this a multi-candidate health fixture. The
-    // independent recovery probe fails; the following request must use the
-    // eligible sibling without waiting for another probe.
-    let failed_probe_listener = listener.clone();
-    let failed_probe_server = tokio::spawn(async move {
-        serve_one_openai_chat_probe(
-            &failed_probe_listener,
-            "503 Service Unavailable",
-            r#"{"error":{"message":"probe temporarily unavailable"}}"#,
-        )
-        .await
-    });
-    let probe_health = provider_health.runtime_health();
-    probe_health
-        .run_due_provider_health_probes(
-            u64::MAX,
-            true,
-            |provider_id, interface_id, auth_alias, model_id| {
-                let manifest = manifest.clone();
-                async move {
-                    let target = build_v3_provider_global_probe_target(
-                        &manifest,
-                        &provider_id,
-                        &interface_id,
-                        auth_alias.as_deref(),
-                        model_id.as_deref(),
-                    )
-                    .map_err(routecodex_v3_runtime::V3ProviderHealthProbeFailure::Internal)?;
-                    probe_v3_provider_global_target(target).await
-                }
-            },
-        )
-        .await
-        .expect("the controlled provider probe failure must stay provider-local");
-    let failed_probe_request = tokio::time::timeout(Duration::from_secs(4), failed_probe_server)
-        .await
-        .expect("the failed recovery probe must reach the local provider listener")
-        .expect("provider probe task must not panic");
-    assert!(
-        failed_probe_request.starts_with("POST /v1/chat/completions HTTP/1.1"),
-        "the recovery probe must use the provider HTTP endpoint: {failed_probe_request:?}"
-    );
-    assert!(
-        failed_probe_request.contains("routecodex-test-key"),
-        "the recovery probe must carry the declared provider auth: {failed_probe_request:?}"
-    );
-    let post_probe_availability = provider_health.store().availability(
-        &primary,
-        Some(&primary),
-        Some("chat-wire-model"),
-        probe_now_ms(),
-    );
-    assert!(
-        !post_probe_availability.available,
-        "the failed recovery probe must keep the exact provider identity cooled: {post_probe_availability:?}"
     );
 
     let transport = FailSecondaryThenRecoverPrimaryTransport {
@@ -2631,69 +2530,15 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         .store()
         .provider_cooldown_probe_next_deadline_ms(&primary, Some(&primary), Some("chat-wire-model"))
         .expect("probe deadline readable")
-        .expect("failed probe retains its recovery deadline");
+        .expect("cooldown retains its recovery deadline");
     let now = probe_now_ms();
-    // A deadline already due does not require another wait.
     tokio::time::sleep(Duration::from_millis(deadline.saturating_sub(now) + 50)).await;
-    let due_probe_listener = listener.clone();
-    let due_probe_server = tokio::spawn(async move {
-        serve_one_openai_chat_probe(
-            &due_probe_listener,
-            "200 OK",
-            r#"{"id":"probe","choices":[{"finish_reason":"stop"}]}"#,
-        )
-        .await
-    });
-    probe_health
-        .run_due_provider_health_probes(
-            probe_now_ms(),
-            false,
-            |provider_id, interface_id, auth_alias, model_id| {
-                let manifest = manifest.clone();
-                async move {
-                    let target = build_v3_provider_global_probe_target(
-                        &manifest,
-                        &provider_id,
-                        &interface_id,
-                        auth_alias.as_deref(),
-                        model_id.as_deref(),
-                    )
-                    .map_err(routecodex_v3_runtime::V3ProviderHealthProbeFailure::Internal)?;
-                    probe_v3_provider_global_target(target).await
-                }
-            },
-        )
-        .await
-        .expect("the due scheduled probe must succeed");
-    let due_probe_request = tokio::time::timeout(Duration::from_secs(4), due_probe_server)
-        .await
-        .expect("the due scheduled probe must reach the local provider listener")
-        .expect("provider probe task must not panic");
-    assert!(
-        due_probe_request.starts_with("POST /v1/chat/completions HTTP/1.1"),
-        "the scheduled recovery probe must use the provider HTTP endpoint: {due_probe_request:?}"
-    );
-    assert!(
-        due_probe_request.contains("routecodex-test-key"),
-        "the scheduled recovery probe must carry the declared provider auth: {due_probe_request:?}"
-    );
-
-    let restored = provider_health.store().availability(
-        &primary,
-        Some(&primary),
-        Some("chat-wire-model"),
-        probe_now_ms(),
-    );
-    assert!(
-        restored.available && restored.blocked_scopes.is_empty(),
-        "the authenticated 2xx probe must restore the exact provider identity: {restored:?}"
-    );
 
     transport
         .fail_primary
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    // A fresh request through the same public Runtime consumer must now select
-    // the recovered primary and release the previous request's lane.
+    // Once cooldown expires, the due real business request owns the BusinessRecovery
+    // trial on primary, succeeds, and atomically clears its cooldown.
     let recovered = tokio::time::timeout(
         Duration::from_secs(4),
         execute_v3_openai_chat_relay_runtime_with_provider_health(
@@ -2718,13 +2563,14 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         ),
     )
     .await
-    .expect("a restored provider must not hang a fresh request")
-    .expect("a restored provider must serve the fresh request");
+    .expect("a trial-ready provider must not hang a fresh request")
+    .expect("a trial-ready provider must serve the fresh request");
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 3);
-    assert_eq!(captures[2].0, primary);
-    assert_eq!(captures[2].1, format!("{base_url}/chat/completions"));
-    assert_eq!(captures[2].2["model"], "chat-wire-model");
+    assert_eq!(captures.len(), 4);
+    assert_eq!(captures[2].0, secondary);
+    assert_eq!(captures[3].0, primary);
+    assert_eq!(captures[3].1, format!("{base_url}/chat/completions"));
+    assert_eq!(captures[3].2["model"], "chat-wire-model");
     drop(captures);
     assert_eq!(recovered.status, 200);
     assert!(recovered.error_chain.is_none());
@@ -2732,18 +2578,22 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_after_failed_resc
         recovered.client_body,
         V3OpenAiChatRelayClientBody::Json(_)
     ));
+    let restored = provider_health.store().availability(
+        &primary,
+        Some(&primary),
+        Some("chat-wire-model"),
+        probe_now_ms(),
+    );
+    assert!(
+        restored.available && restored.blocked_scopes.is_empty(),
+        "the BusinessRecovery trial success must restore the exact provider identity: {restored:?}"
+    );
 }
 
 #[tokio::test]
-async fn openai_chat_provider_probe_success_reselects_and_connects_provider() {
+async fn openai_chat_provider_business_recovery_trial_reselects_and_connects_provider() {
     let scope = "openai_chat_probe_recovery";
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("provider probe listener must bind");
-    let base_url = format!(
-        "http://{}/v1",
-        listener.local_addr().expect("probe listener address")
-    );
+    let base_url = "http://probe-recovery.invalid/v1".to_string();
     let mut manifest = manifest_with_identity(scope);
     let provider = manifest
         .providers
@@ -2772,43 +2622,13 @@ async fn openai_chat_provider_probe_success_reselects_and_connects_provider() {
             cooldown_ms,
         )
         .expect("test provider must enter cooldown");
-    let probe_server = tokio::spawn(async move {
-        serve_one_openai_chat_probe(
-            &listener,
-            "200 OK",
-            r#"{"id":"probe","choices":[{"finish_reason":"stop"}]}"#,
-        )
-        .await
-    });
     let transport = JsonTransport {
         captured_url: Mutex::new(None),
         captured_body: Mutex::new(None),
     };
 
-    // Single-route requests do not rescue cooled candidates. The independent
-    // Provider probe owner restores this exact identity before the fresh turn.
-    provider_health
-        .runtime_health()
-        .run_due_provider_health_probes(
-            probe_now_ms(),
-            false,
-            |provider_id, interface_id, auth_alias, model_id| {
-                let manifest = manifest.clone();
-                async move {
-                    let target = build_v3_provider_global_probe_target(
-                        &manifest,
-                        &provider_id,
-                        &interface_id,
-                        auth_alias.as_deref(),
-                        model_id.as_deref(),
-                    )
-                    .map_err(routecodex_v3_runtime::V3ProviderHealthProbeFailure::Internal)?;
-                    probe_v3_provider_global_target(target).await
-                }
-            },
-        )
-        .await
-        .expect("the actual HTTP probe restores this provider");
+    // Once the cooldown minimum has elapsed, the real business request owns the
+    // BusinessRecovery trial and atomically clears cooldown on completion.
     let output = tokio::time::timeout(
         Duration::from_secs(3),
         execute_v3_openai_chat_relay_runtime_with_provider_health(
@@ -2833,16 +2653,8 @@ async fn openai_chat_provider_probe_success_reselects_and_connects_provider() {
         ),
     )
     .await
-    .expect("successful provider probe must not hang")
-    .expect("provider probe recovery must connect the provider");
-    let request = tokio::time::timeout(Duration::from_secs(2), probe_server)
-        .await
-        .expect("successful probe must reach the local provider listener")
-        .expect("provider probe task must not panic");
-    assert!(
-        request.starts_with("POST /v1/chat/completions HTTP/1.1"),
-        "recovery must use the provider HTTP endpoint: {request:?}"
-    );
+    .expect("successful business recovery trial must not hang")
+    .expect("business recovery trial must connect the provider");
 
     assert_eq!(output.status, 200);
     assert!(output.error_chain.is_none());
@@ -2850,7 +2662,7 @@ async fn openai_chat_provider_probe_success_reselects_and_connects_provider() {
     assert_eq!(
         transport.captured_url.lock().unwrap().as_deref(),
         Some(expected_url.as_str()),
-        "a successful probe must be followed by the normal provider transport"
+        "a due business recovery trial must drive normal provider transport"
     );
     let availability =
         provider_health
@@ -2858,7 +2670,7 @@ async fn openai_chat_provider_probe_success_reselects_and_connects_provider() {
             .availability(scope, Some(scope), Some("chat-wire-model"), u64::MAX);
     assert!(
         availability.available && availability.blocked_scopes.is_empty(),
-        "successful probe must clear the exact provider cooldown: {availability:?}"
+        "successful business recovery trial must clear the exact provider cooldown: {availability:?}"
     );
 }
 

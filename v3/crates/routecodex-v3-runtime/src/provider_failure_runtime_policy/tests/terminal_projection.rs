@@ -6,24 +6,15 @@ async fn transient_terminal_projection_releases_action_admission() {
     let scope = "transient_terminal_projection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -47,7 +38,6 @@ async fn transient_terminal_projection_releases_action_admission() {
             "provider returned an embedded error".to_string(),
             None,
             &mut V3RelayProviderFailurePolicyState {
-                failed_candidates: &mut failed_candidates,
                 trace: &mut trace,
                 last_external_http: &mut None,
             },
@@ -116,24 +106,15 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
@@ -156,7 +137,6 @@ targets = [
         "provider unavailable and no alternative remains".to_string(),
         Some(matched_policy),
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -220,24 +200,15 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-policy-id")
@@ -266,7 +237,6 @@ targets = [
         "arguments must be valid JSON".to_string(),
         Some(matched_policy),
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut last_external_http,
         },
@@ -369,12 +339,7 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
     let scope = "final_provider_http_projection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -400,15 +365,11 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
         br#"{"error":{"type":"unavailable"}}"#.to_vec(),
     );
     let mut last_external_http = Some(upstream.clone());
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(scope, scope, "session-final")
@@ -426,7 +387,6 @@ async fn final_real_provider_http_error_projects_and_stays_health_neutral() {
         "provider unavailable".to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut last_external_http,
         },

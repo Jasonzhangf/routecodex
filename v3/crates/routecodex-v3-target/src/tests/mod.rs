@@ -650,7 +650,7 @@ fn provider_model_availability_sibling_in_window_keeps_automatic_cooldown() {
         .iter()
         .find(|c| c.provider_id == "a")
         .unwrap();
-    let (facts, projection, _, _) = collect_v3_candidate_live_facts(
+    let (facts, projection, _) = collect_v3_candidate_live_facts(
         Some(&expanded),
         cooled,
         &cooled.occurrences[0],
@@ -679,27 +679,17 @@ fn provider_model_availability_sibling_in_window_keeps_automatic_cooldown() {
 }
 
 #[test]
-fn candidate_table_reports_account_and_compaction_before_count_only_exclusions() {
+fn candidate_table_reports_account_and_compaction_in_priority_order() {
     let target = V3TargetInterpreter::default();
     let mut expanded = expanded_with(&sticky_pool_manifest(), &target, 0);
     expanded
         .account_rotation_initial_aliases
         .insert("a".into(), "another-key".into());
-    let b = expanded
-        .candidates
-        .iter()
-        .find(|c| c.provider_id == "b")
-        .unwrap();
-    let attempts = BTreeMap::from([(
-        b.active_key_identity(),
-        V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-    )]);
     let blocked = BTreeSet::from(["b".to_string()]);
     let scope = V3RequestFactScope {
         excluded_provider_ids: &BTreeSet::new(),
         undispatched_skipped_identities: &BTreeSet::new(),
         blocked_compact_providers: &blocked,
-        attempt_counts: &attempts,
     };
     let reasons = target
         .select_available_with_health_and_request_scope(
@@ -2411,11 +2401,11 @@ targets = [{ kind = "provider_model", provider = "text", model = "m", key = "key
         .expect("cooled primary candidate is tried as fallback");
     assert_eq!(first.candidate.provider_id, "search");
     let empty = BTreeSet::new();
+    let empty_identities = BTreeSet::new();
     let scope = V3RequestFactScope {
         excluded_provider_ids: &empty,
-        undispatched_skipped_identities: &BTreeSet::new(),
+        undispatched_skipped_identities: &empty_identities,
         blocked_compact_providers: &empty,
-        attempt_counts: &BTreeMap::new(),
     };
     let cooled = V3AvailabilitySchedulingAdapter::new(&AutomaticCooldown);
     assert_eq!(
@@ -4766,12 +4756,10 @@ fn same_tier_sibling_switches_before_lower_tier_on_failure() {
     let pick = |excluded_providers: &BTreeSet<String>| {
         let empty_identities = BTreeSet::new();
         let empty_compact = BTreeSet::new();
-        let empty_attempts = BTreeMap::new();
         let scope = V3RequestFactScope {
             excluded_provider_ids: excluded_providers,
             undispatched_skipped_identities: &empty_identities,
             blocked_compact_providers: &empty_compact,
-            attempt_counts: &empty_attempts,
         };
         target
             .select_available_with_health_and_request_scope(

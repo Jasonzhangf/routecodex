@@ -500,14 +500,24 @@ if (text.directHelpers.includes('wrap_direct_sse_stopless_control_stream')) {
   failures.push(`${files.directHelpers}: removed SSE stopless stream wrapper must not reappear`);
 }
 requireText(text.policy, files.policy, 'V3RelayProviderTargetResolution::Exhausted');
+const outerFailureSettlement = findFunctionBody(
+  text.policy,
+  'settle_v3_provider_failure_outer',
+  files.policy,
+);
 const relayFailurePolicy = findFunctionBody(
   text.policy,
   'run_v3_relay_provider_failure_policy_with_response_source_and_active_keys',
   files.policy,
 );
-const targetResolutionFailure = relayFailurePolicy.match(
-  /Resolution\(Failed\(failure\)\)\s*=>\s*\{\s*resolution_failure\s*=\s*Some\(failure\);[\s\S]{0,700}?if let Some\(failure\) = resolution_failure\s*\{[\s\S]{0,200}?run_v3_error_02_to_05_decision_operators\(\s*failure\.projection,\s*failure\.source,/u,
-);
+const targetResolutionFailure =
+  /\blet\s*\(\s*observed\s*,\s*mut\s+resolution_failure\s*\)\s*=\s*match\s+observation\s*\{[\s\S]{0,160}?Err\(failure\)\s*=>\s*\(\s*None\s*,\s*Some\(failure\)\s*\)/u.test(
+    outerFailureSettlement,
+  ) &&
+  /if let Some\(failure\) = resolution_failure\.take\(\)\s*\{[\s\S]{0,200}?run_v3_error_02_to_05_decision_operators\(\s*failure\.projection,\s*failure\.source,/u.test(
+    outerFailureSettlement,
+  ) &&
+  /\bsettle_v3_provider_failure_outer\s*\(/u.test(relayFailurePolicy);
 if (!targetResolutionFailure) {
   failures.push(
     `${files.policy}: target-resolution source errors must not be swallowed as provider-pool exhaustion`,

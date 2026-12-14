@@ -7,19 +7,14 @@ use routecodex_v3_error::{
 };
 use routecodex_v3_provider_responses::V3ProviderRecoveryKind;
 use serde_json::json;
-use std::sync::Arc;
-use tokio::sync::Notify;
 
 #[test]
 fn ordinary_health_policy_is_declared_and_conflicts_do_not_grant_a_decision() {
     let manifest = target_resolution_manifest("health_table_mutation");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let V3RelayProviderTargetResolution::Selected(selected) = resolve_target(
-        &manifest,
-        "health_table_mutation",
-        &BTreeMap::new(),
-        &health,
-    ) else {
+    let V3RelayProviderTargetResolution::Selected(selected) =
+        resolve_target(&manifest, "health_table_mutation", &health)
+    else {
         panic!("expected primary target selection");
     };
     let source = build_v3_error_01_source_raised_external(
@@ -232,24 +227,15 @@ targets = [
     )
     .expect("unmatched-transient manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -270,7 +256,6 @@ targets = [
         "transient SSE body without a configured response policy".to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -439,9 +424,6 @@ mod matched_policy_fingerprint;
 
 #[path = "tests/probe_recovery.rs"]
 mod probe_recovery;
-
-#[path = "tests/responses_probe_terminal.rs"]
-mod responses_probe_terminal;
 
 #[path = "tests/relay_error_operator_fault.rs"]
 mod relay_error_operator_fault;
@@ -654,7 +636,6 @@ fn active_dispatch_does_not_reject_revival_for_a_request_excluded_healthy_provid
         &scope,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeMap::new(),
         Some(&control),
         101,
         0,
@@ -674,7 +655,6 @@ fn active_dispatch_does_not_reject_revival_for_a_request_excluded_healthy_provid
             &control,
             &health,
             &scope,
-            &mut BTreeMap::new(),
             102,
             false,
         )
@@ -712,7 +692,6 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &scope,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeMap::new(),
         None,
         1,
         0,
@@ -723,15 +702,13 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         selected.active_selection.is_none(),
         "selected={selected:?}; expanded={expanded:?}"
     );
+    let observe_control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    observe_control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let observed = observe_v3_target_successors(
         &expanded,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeMap::from([(
-            v3_relay_provider_candidate_key(&selected.candidate),
-            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        )]),
-        None,
+        Some(&observe_control),
         &scope,
         Some(&keys),
         v3_relay_provider_policy_now_epoch_ms().unwrap(),
@@ -754,14 +731,9 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         provider_health: &health,
         deterministic_sample: 0,
     };
-    let mut failed = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
     let mut witness = None;
     let mut state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut failed,
         trace: &mut trace,
         last_external_http: &mut witness,
     };
@@ -796,14 +768,11 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
             .is_none_or(|next| next.active_selection.is_some()),
         "an observed active successor must return through Target choice before preferred dispatch"
     );
+    let excluded_providers = control.dispatched_failed_providers();
     let excluded = expanded
         .candidates
         .iter()
-        .filter(|candidate| {
-            state
-                .failed_candidates
-                .contains_key(&v3_relay_provider_candidate_key(candidate))
-        })
+        .filter(|candidate| excluded_providers.contains(&candidate.provider_id))
         .map(V3TargetCandidate::active_key_identity)
         .collect();
     let active = V3ActiveKeySelectionContext {
@@ -818,8 +787,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         &scope,
         &health.session_bound_availability(&scope),
         &health,
-        state.failed_candidates,
-        None,
+        Some(&control),
         1,
         0,
         Some(&active),
@@ -833,7 +801,6 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         Some(&control),
         &health,
         &scope,
-        state.failed_candidates,
         None,
         1,
         false
@@ -849,7 +816,6 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
             Some(&control),
             &health,
             &scope,
-            state.failed_candidates,
             None,
             1,
             false
@@ -863,16 +829,11 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         episode.begin_attempt().unwrap();
         keys.record_delivery_failure(&mut episode).unwrap();
     }
-    let mut exhausted_failed = state.failed_candidates.clone();
-    for v in exhausted_failed.values_mut() {
-        *v = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
-    }
     let observed = observe_v3_target_successors(
         &expanded,
         &health.session_bound_availability(&scope),
         &health,
-        &exhausted_failed,
-        None,
+        Some(&control),
         &scope,
         Some(&keys),
         1,
@@ -881,14 +842,9 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         observed.is_empty(),
         "held-only default cannot count as a health successor"
     );
-    let mut failed = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
     let mut witness = None;
     let mut held_state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut failed,
         trace: &mut trace,
         last_external_http: &mut witness,
     };
@@ -922,12 +878,9 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
     use routecodex_v3_target::{V3ActiveKeyEpisode, V3ActiveKeyScope, V3ActiveKeySelectionState};
     let manifest = target_resolution_manifest("active-dispatch-health");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let V3RelayProviderTargetResolution::Selected(mut selected) = resolve_target(
-        &manifest,
-        "active-dispatch-health",
-        &BTreeMap::new(),
-        &health,
-    ) else {
+    let V3RelayProviderTargetResolution::Selected(mut selected) =
+        resolve_target(&manifest, "active-dispatch-health", &health)
+    else {
         panic!("healthy target");
     };
     let candidate = &selected.candidate;
@@ -978,7 +931,6 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
         &control,
         &health,
         &session,
-        &mut BTreeMap::new(),
         1,
         false,
     )
@@ -1004,7 +956,6 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
         &control,
         &health,
         &session,
-        &mut BTreeMap::new(),
         3,
         false,
     )
@@ -1024,12 +975,9 @@ fn hold_during_recovery_acquisition_releases_trial_without_consuming_a_dispatch(
     let manifest =
         global_pool_alive_manifest_with_rescue_timeout("post-acquire-selection", Some(60_000));
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let V3RelayProviderTargetResolution::Selected(mut selected) = resolve_target(
-        &manifest,
-        "post-acquire-selection",
-        &BTreeMap::new(),
-        &health,
-    ) else {
+    let V3RelayProviderTargetResolution::Selected(mut selected) =
+        resolve_target(&manifest, "post-acquire-selection", &health)
+    else {
         panic!("healthy target")
     };
     let identity = selected.candidate.active_key_identity();
@@ -1168,49 +1116,60 @@ path = [
     .expect("codec-failure manifest")
 }
 
-#[tokio::test]
-async fn cancelled_scheduled_probe_releases_single_flight_permit() {
-    let manifest = global_pool_alive_manifest("cancelled_scheduled_probe");
-    let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
+#[test]
+fn cancelled_business_recovery_trial_releases_single_flight_ownership() {
+    let manifest = global_pool_alive_manifest("cancelled_recovery_trial");
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
     health
         .store
         .record_provider_cooldown_failure(
             "first",
             Some("key1"),
             Some("gpt-test"),
-            "pending provider probe",
-            0,
-            1,
+            "pending business trial",
+            now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS),
+            routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS,
         )
         .expect("provider cooldown setup");
-    let started = Arc::new(Notify::new());
-    let running = {
-        let health = health.clone();
-        let started = started.clone();
-        tokio::spawn(async move {
-            health
-                .run_due_provider_health_probes(u64::MAX, false, move |_, _, _, _| {
-                    let started = started.clone();
-                    async move {
-                        started.notify_one();
-                        futures_util::future::pending::<Result<(), V3ProviderHealthProbeFailure>>()
-                            .await
-                    }
-                })
-                .await
-        })
-    };
-    started.notified().await;
-    running.abort();
-    let _ = running.await;
-
+    let first_control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    assert!(first_control
+        .acquire_business_recovery_trial(
+            &health.store,
+            "first",
+            "default",
+            "key1",
+            "gpt-test",
+            now_ms
+        )
+        .expect("initial trial acquisition"));
+    let contender = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     assert!(
-        health
-            .store
-            .acquire_provider_cooldown_probe("first", Some("key1"), Some("gpt-test"))
-            .expect("probe permit acquisition after cancellation")
-            .is_some(),
-        "dropping the scheduled probe must release its single-flight permit"
+        !contender
+            .acquire_business_recovery_trial(
+                &health.store,
+                "first",
+                "default",
+                "key1",
+                "gpt-test",
+                now_ms
+            )
+            .expect("second contender blocked while trial active"),
+        "active business trial must hold single-flight ownership"
+    );
+    drop(first_control);
+    assert!(
+        contender
+            .acquire_business_recovery_trial(
+                &health.store,
+                "first",
+                "default",
+                "key1",
+                "gpt-test",
+                now_ms
+            )
+            .expect("trial reacquisition after cancellation"),
+        "dropping the cancelled trial control must release single-flight ownership"
     );
 }
 
@@ -1295,26 +1254,17 @@ targets = [
 fn resolve_target(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
-    excluded: &BTreeMap<String, u8>,
     health: &V3ProviderFailureRuntimeHealth,
 ) -> V3RelayProviderTargetResolution {
     let failure_session_scope =
         test_provider_failure_scope(server_id, server_id, "target-resolution-session")
             .expect("target resolution session scope");
-    resolve_target_for_scope(
-        manifest,
-        server_id,
-        excluded,
-        health,
-        &failure_session_scope,
-        1,
-    )
+    resolve_target_for_scope(manifest, server_id, health, &failure_session_scope, 1)
 }
 
 fn resolve_target_for_scope(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
-    excluded: &BTreeMap<String, u8>,
     health: &V3ProviderFailureRuntimeHealth,
     failure_session_scope: &V3ProviderFailureSessionScope,
     now_ms: u64,
@@ -1326,7 +1276,6 @@ fn resolve_target_for_scope(
         entry_kind: "responses",
         endpoint_path: "/v1/responses",
         body: &json!({"model":"client-responses","input":"hello"}),
-        request_local_excluded_candidates: excluded,
         provider_health: health,
         now_ms,
         deterministic_sample: 0,
@@ -1339,7 +1288,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let failure = V3ProviderFailureAction::recoverable("transport");
 
-    let selected = resolve_target(&manifest, "failback_liveness", &BTreeMap::new(), &health);
+    let selected = resolve_target(&manifest, "failback_liveness", &health);
     let V3RelayProviderTargetResolution::Selected(selected) = selected else {
         panic!("healthy primary must be selected");
     };
@@ -1351,7 +1300,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
             .record_provider_failure_action("second", "key1", "gpt-test", &failure, now_ms)
             .expect("primary failure");
     }
-    let selected = resolve_target(&manifest, "failback_liveness", &BTreeMap::new(), &health);
+    let selected = resolve_target(&manifest, "failback_liveness", &health);
     let V3RelayProviderTargetResolution::Selected(selected) = selected else {
         panic!("backup must be selected while primary is blocked");
     };
@@ -1376,7 +1325,6 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     let selected = resolve_target_for_scope(
         &manifest,
         "failback_liveness",
-        &BTreeMap::new(),
         &health,
         &test_provider_failure_scope(
             "failback_liveness",
@@ -1548,26 +1496,12 @@ fn target_resolution_exhausts_until_a_provider_is_trial_ready() {
             .expect("target selection must use the real global cooldown owner");
     }
 
-    let pending = resolve_target_for_scope(
-        &manifest,
-        scope,
-        &BTreeMap::new(),
-        &health,
-        &session,
-        now + 10,
-    );
+    let pending = resolve_target_for_scope(&manifest, scope, &health, &session, now + 10);
     let V3RelayProviderTargetResolution::Selected(revived) = pending else {
         panic!("when all providers are in revivable auto-cooldown, Target must revive one");
     };
     assert!(revived.selected_via_auto_cooldown_revival);
-    let ready = resolve_target_for_scope(
-        &manifest,
-        scope,
-        &BTreeMap::new(),
-        &health,
-        &session,
-        now + 60 * 60_000,
-    );
+    let ready = resolve_target_for_scope(&manifest, scope, &health, &session, now + 60 * 60_000);
     let V3RelayProviderTargetResolution::Selected(selected) = ready else {
         panic!("once both deadlines pass, Target can select a Provider for a trial");
     };
@@ -1652,7 +1586,7 @@ fn classifier_failure_preserves_its_own_error01_stage_and_code() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
 
     assert_resolution_failure(
-        resolve_target(&manifest, "missing-server", &BTreeMap::new(), &health),
+        resolve_target(&manifest, "missing-server", &health),
         "V3Router05RequestClassified",
         "target_resolution_classification_failed",
     );
@@ -1670,7 +1604,7 @@ fn route_plan_failure_preserves_its_own_error01_stage_and_code() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
 
     assert_resolution_failure(
-        resolve_target(&manifest, "resolution_plan", &BTreeMap::new(), &health),
+        resolve_target(&manifest, "resolution_plan", &health),
         "V3Router06RoutePoolResolved",
         "target_resolution_route_plan_failed",
     );
@@ -1683,7 +1617,7 @@ fn candidate_expansion_failure_preserves_its_own_error01_stage_and_code() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
 
     assert_resolution_failure(
-        resolve_target(&manifest, "resolution_expand", &BTreeMap::new(), &health),
+        resolve_target(&manifest, "resolution_expand", &health),
         "V3Target09CandidateSetExpanded",
         "target_resolution_candidate_expansion_failed",
     );
@@ -1693,19 +1627,41 @@ fn candidate_expansion_failure_preserves_its_own_error01_stage_and_code() {
 fn unavailable_candidate_is_exhaustion_not_runtime_failure() {
     let manifest = target_resolution_manifest("resolution_exhausted");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let mut excluded = BTreeMap::new();
-    excluded.insert(
-        v3_relay_provider_candidate_key_parts("primary", None, Some("key1"), Some("gpt-test")),
-        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-    );
+    let scope = test_provider_failure_scope(
+        "resolution_exhausted",
+        "resolution_exhausted",
+        "target-resolution-session",
+    )
+    .expect("target resolution session scope");
+    let expanded = build_v3_relay_target_candidates(&V3RelayProviderTargetResolutionInput {
+        manifest: &manifest,
+        server_id: "resolution_exhausted",
+        failure_session_scope: &scope,
+        entry_kind: "responses",
+        endpoint_path: "/v1/responses",
+        body: &json!({"model":"client-responses","input":"hello"}),
+        provider_health: &health,
+        now_ms: 1,
+        deterministic_sample: 0,
+    })
+    .unwrap_or_else(|_| panic!("expanded"));
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure("primary");
 
-    let V3RelayProviderTargetResolution::Exhausted {
-        attempted_candidates,
-    } = resolve_target(&manifest, "resolution_exhausted", &excluded, &health)
-    else {
+    let Err(exhausted) = select_v3_target_with_session_then_global(
+        &V3TargetInterpreter::default(),
+        expanded,
+        &scope,
+        &health.session_bound_availability(&scope),
+        &health,
+        Some(&control),
+        1,
+        0,
+        None,
+    ) else {
         panic!("unavailable selected candidates must produce typed exhaustion");
     };
-    assert!(!attempted_candidates.is_empty());
+    assert!(!exhausted.attempted_candidates.is_empty());
 }
 
 #[test]
@@ -1912,15 +1868,11 @@ fn post_commit_sse_failures_cool_provider_and_block_fresh_session() {
 async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429() {
     let mut manifest = target_resolution_manifest("resolution_policy");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, "resolution_policy", &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, "resolution_policy", &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select a provider"),
     };
     manifest.providers.remove("primary");
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
@@ -1937,7 +1889,6 @@ async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut failed_candidates,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -1994,12 +1945,7 @@ async fn target_resolution_failure_projects_itself_instead_of_prior_provider_429
 async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection() {
     let mut manifest = global_pool_alive_manifest("relay_protocol_filter");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        "relay_protocol_filter",
-        &BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, "relay_protocol_filter", &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("fixture must select the first provider"),
     };
@@ -2024,17 +1970,7 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
         deterministic_sample: 0,
     };
 
-    let resolution = reselect_from_captured_target_plan(
-        &context,
-        &selected,
-        &mut BTreeMap::from([(
-            selected_key.clone(),
-            routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        )]),
-        1,
-        None,
-    )
-    .await;
+    let resolution = reselect_from_captured_target_plan(&context, &selected, 1, None).await;
     let V3RelayProviderSuccessorObservation::Resolution(V3RelayProviderTargetResolution::Selected(
         reselected,
     )) = resolution
@@ -2110,7 +2046,6 @@ targets = [
         entry_kind: "openai_chat",
         endpoint_path: "/v1/chat/completions",
         body: &body,
-        request_local_excluded_candidates: &std::collections::BTreeMap::new(),
         provider_health: &health,
         now_ms: 1,
         deterministic_sample: 0,
@@ -2177,7 +2112,7 @@ targets = [
 async fn transport_error_switches_provider_family() {
     let manifest = transport_thrash_manifest("transport_thrash");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, "transport_thrash", &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, "transport_thrash", &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the first provider"),
     };
@@ -2191,7 +2126,6 @@ async fn transport_error_switches_provider_family() {
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
-    let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
@@ -2208,7 +2142,6 @@ async fn transport_error_switches_provider_family() {
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut failed_candidates,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -2235,9 +2168,6 @@ async fn transport_error_switches_provider_family() {
         control.dispatched_failed_providers(),
         std::collections::BTreeSet::from(["first".to_string()])
     );
-    assert!(!state
-        .failed_candidates
-        .contains_key(&"second:default:key1:gpt-test".to_string()));
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -2350,16 +2280,13 @@ public_code = "E_PATH_RATE_LIMIT"
     )
     .expect("path-project manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: Some(&control),
         manifest: &manifest,
@@ -2370,7 +2297,6 @@ public_code = "E_PATH_RATE_LIMIT"
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut failed_candidates,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -2459,16 +2385,13 @@ targets = [
     )
     .expect("response-policy manifest");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: Some(&control),
         manifest: &manifest,
@@ -2493,7 +2416,6 @@ targets = [
         "compressed message no longer contains configured keyword".to_string(),
         Some(matched_policy),
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -2516,16 +2438,13 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
     let scope = "codec_failure_no_retry";
     let manifest = codec_failure_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
-    let mut failed_candidates = std::collections::BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        2,
-    )]);
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let context = V3RelayProviderFailurePolicyContext {
         recovery_control: Some(&control),
         manifest: &manifest,
@@ -2550,7 +2469,6 @@ async fn provider_response_event_codec_failure_never_retries_same_candidate() {
             .to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -2645,7 +2563,6 @@ targets = [
         &scope,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeMap::new(),
         None,
         1_000,
         0,
@@ -2664,7 +2581,6 @@ targets = [
     let control =
         crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "main")
             .expect("control s05");
-    let mut exclusions = BTreeMap::new();
     let admitted_after_rot = prepare_selected_dispatch(
         &selected,
         Some(&expanded),
@@ -2673,7 +2589,6 @@ targets = [
         &control,
         &health,
         &scope,
-        &mut exclusions,
         1_001,
         false,
     )
@@ -2690,7 +2605,6 @@ targets = [
         &scope,
         &health.session_bound_availability(&scope),
         &health,
-        &BTreeMap::new(),
         None,
         1_002,
         0,
@@ -2710,7 +2624,6 @@ targets = [
     let control2 =
         crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "main")
             .expect("control s06");
-    let mut exclusions2 = BTreeMap::new();
     let admitted_while_saturated = prepare_selected_dispatch(
         &selected_fresh,
         Some(&expanded),
@@ -2719,7 +2632,6 @@ targets = [
         &control2,
         &health,
         &scope,
-        &mut exclusions2,
         1_003,
         false,
     )
@@ -2732,9 +2644,8 @@ targets = [
         control2
             .undispatched_skipped_identities()
             .contains(&selected_fresh.candidate.active_key_identity()),
-        "s06: undispatched skip must be recorded in V3RequestExecutionControl, not failed_candidates"
+        "s06: undispatched skip must be recorded in V3RequestExecutionControl"
     );
-    assert!(exclusions2.is_empty());
 }
 
 #[test]

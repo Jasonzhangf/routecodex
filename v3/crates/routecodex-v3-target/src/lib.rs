@@ -275,13 +275,10 @@ struct ExpandProviderOptions {
     scope: V3TargetExpansionScope,
 }
 
-pub const V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST: u8 = 3;
-
 pub struct V3RequestFactScope<'a> {
     pub excluded_provider_ids: &'a BTreeSet<String>,
     pub undispatched_skipped_identities: &'a BTreeSet<V3ActiveKeyIdentity>,
     pub blocked_compact_providers: &'a BTreeSet<String>,
-    pub attempt_counts: &'a BTreeMap<V3ActiveKeyIdentity, u8>,
 }
 
 pub fn classify_health_block_kind(
@@ -369,7 +366,7 @@ pub fn collect_v3_topology_target_live_facts<R: V3ProviderSchedulingReader>(
         tier_index: 0,
         plan_index: 0,
     };
-    let (mut facts, _, _, _) = collect_v3_candidate_live_facts_core(
+    let (mut facts, _, _) = collect_v3_candidate_live_facts_core(
         None,
         provider_id,
         interface_id,
@@ -403,12 +400,7 @@ pub fn collect_v3_candidate_live_facts<R: V3ProviderSchedulingReader>(
     account_allowed: bool,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
-) -> (
-    V3CandidateLiveFacts,
-    V3ProviderSchedulingProjection,
-    u8,
-    u64,
-) {
+) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u64) {
     collect_v3_candidate_live_facts_core(
         expanded,
         &candidate.provider_id,
@@ -445,12 +437,7 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     account_allowed: bool,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
-) -> (
-    V3CandidateLiveFacts,
-    V3ProviderSchedulingProjection,
-    u8,
-    u64,
-) {
+) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u64) {
     let identity = V3ActiveKeyIdentity {
         provider_id: provider_id.to_string(),
         interface_id: interface_id.to_string(),
@@ -462,53 +449,42 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     let within_estimated_turn_limit =
         !expanded.is_some_and(|e| e.turn_limit_exceeded_identities.contains(&identity));
 
-    let (
-        request_provider_exclusion,
-        undispatched_identity_or_episode,
-        session_compact_gate,
-        attempt_count,
-    ) = match request_scope {
-        Some(scope) => {
-            let attempt_count = scope.attempt_counts.get(&identity).copied().unwrap_or(0);
-            let provider_excluded = if scope.excluded_provider_ids.contains(provider_id) {
-                V3ScopedFactState::Blocked
-            } else {
-                V3ScopedFactState::Allowed
-            };
-            let identity_excluded = if scope.undispatched_skipped_identities.contains(&identity)
-                || active.is_some_and(|context| context.excluded.contains(&identity))
-            {
-                V3ScopedFactState::Blocked
-            } else {
-                V3ScopedFactState::Allowed
-            };
-            let compact_blocked = if scope.blocked_compact_providers.contains(provider_id) {
-                V3ScopedFactState::Blocked
-            } else {
-                V3ScopedFactState::Allowed
-            };
-            (
-                provider_excluded,
-                identity_excluded,
-                compact_blocked,
-                attempt_count,
-            )
-        }
-        None => {
-            let identity_excluded =
-                if active.is_some_and(|context| context.excluded.contains(&identity)) {
+    let (request_provider_exclusion, undispatched_identity_or_episode, session_compact_gate) =
+        match request_scope {
+            Some(scope) => {
+                let provider_excluded = if scope.excluded_provider_ids.contains(provider_id) {
                     V3ScopedFactState::Blocked
                 } else {
-                    V3ScopedFactState::NotApplicable
+                    V3ScopedFactState::Allowed
                 };
-            (
-                V3ScopedFactState::NotApplicable,
-                identity_excluded,
-                V3ScopedFactState::NotApplicable,
-                0,
-            )
-        }
-    };
+                let identity_excluded = if scope.undispatched_skipped_identities.contains(&identity)
+                    || active.is_some_and(|context| context.excluded.contains(&identity))
+                {
+                    V3ScopedFactState::Blocked
+                } else {
+                    V3ScopedFactState::Allowed
+                };
+                let compact_blocked = if scope.blocked_compact_providers.contains(provider_id) {
+                    V3ScopedFactState::Blocked
+                } else {
+                    V3ScopedFactState::Allowed
+                };
+                (provider_excluded, identity_excluded, compact_blocked)
+            }
+            None => {
+                let identity_excluded =
+                    if active.is_some_and(|context| context.excluded.contains(&identity)) {
+                        V3ScopedFactState::Blocked
+                    } else {
+                        V3ScopedFactState::NotApplicable
+                    };
+                (
+                    V3ScopedFactState::NotApplicable,
+                    identity_excluded,
+                    V3ScopedFactState::NotApplicable,
+                )
+            }
+        };
 
     let active_pool_selectable = !active
         .and_then(|context| {
@@ -555,7 +531,6 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
         request_provider_exclusion,
         undispatched_identity_or_episode,
         session_compact_gate,
-        attempt_count,
         within_estimated_turn_limit,
         account_rotation_current: account_allowed,
         active_pool_selectable,
@@ -565,12 +540,7 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
         health_available: projection.available,
         health_block_kind,
     };
-    (
-        facts,
-        projection,
-        attempt_count,
-        cooldown_until_ms.unwrap_or(0),
-    )
+    (facts, projection, cooldown_until_ms.unwrap_or(0))
 }
 
 struct EligibleOccurrence<'a> {
@@ -580,14 +550,7 @@ struct EligibleOccurrence<'a> {
     account_rotation: Option<V3ProviderAccountSelection>,
     projection: V3ProviderSchedulingProjection,
     selected_via_auto_cooldown_revival: bool,
-    bucket: (
-        std::cmp::Reverse<u8>,
-        std::cmp::Reverse<u64>,
-        usize,
-        i32,
-        bool,
-        i32,
-    ),
+    bucket: (std::cmp::Reverse<u64>, usize, i32, bool, i32),
 }
 
 impl V3TargetInterpreter {
@@ -635,37 +598,11 @@ impl V3TargetInterpreter {
         listener_id: &str,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
-        let attempt_counts = excluded
-            .iter()
-            .cloned()
-            .map(|id| (id, V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST))
-            .collect();
-        self.observe_eligible_occurrences_with_attempts(
-            expanded,
-            scheduling,
-            now_ms,
-            &attempt_counts,
-            listener_id,
-            active,
-        )
-    }
-
-    pub fn observe_eligible_occurrences_with_attempts<R: V3ProviderSchedulingReader>(
-        &self,
-        expanded: &V3Target09CandidateSetExpanded,
-        scheduling: &R,
-        now_ms: u64,
-        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
-        listener_id: &str,
-        active: Option<&V3ActiveKeySelectionContext<'_>>,
-    ) -> Vec<V3TargetOccurrenceEligibility> {
         let empty_providers = BTreeSet::new();
-        let empty_identities = BTreeSet::new();
         let scope = V3RequestFactScope {
             excluded_provider_ids: &empty_providers,
-            undispatched_skipped_identities: &empty_identities,
+            undispatched_skipped_identities: excluded,
             blocked_compact_providers: &empty_providers,
-            attempt_counts,
         };
         self.observe_eligible_occurrences_with_scope(
             expanded,
@@ -787,7 +724,7 @@ impl V3TargetInterpreter {
             let Some(occurrence) = candidate.occurrences.first() else {
                 continue;
             };
-            let (facts, projection, _, _) = collect_v3_candidate_live_facts(
+            let (facts, projection, _) = collect_v3_candidate_live_facts(
                 Some(expanded),
                 candidate,
                 occurrence,
@@ -835,7 +772,6 @@ impl V3TargetInterpreter {
                         occurrence,
                         projection,
                         rotation.get(&candidate.provider_id).cloned(),
-                        facts.attempt_count,
                         0,
                         now_ms,
                         false,
@@ -851,7 +787,6 @@ impl V3TargetInterpreter {
                         occurrence,
                         projection,
                         rotation.get(&candidate.provider_id).cloned(),
-                        facts.attempt_count,
                         until_ms,
                         now_ms,
                         permission.mark_revival,
@@ -942,7 +877,6 @@ impl V3TargetInterpreter {
         occurrence: &'a V3TargetOccurrence,
         mut projection: V3ProviderSchedulingProjection,
         account_rotation: Option<V3ProviderAccountSelection>,
-        attempt_count: u8,
         cooldown_until_ms: u64,
         now_ms: u64,
         selected_via_auto_cooldown_revival: bool,
@@ -964,7 +898,6 @@ impl V3TargetInterpreter {
                 || context_window_near_limit_reason(expanded.route.request_input_tokens, candidate)
                     .is_some();
         let bucket = (
-            std::cmp::Reverse(attempt_count),
             std::cmp::Reverse(cooldown_until_ms),
             rank,
             scheduled_priority,
@@ -1283,6 +1216,20 @@ impl V3TargetInterpreter {
         })
     }
 
+    pub fn refresh_turn_limit_exclusions(
+        manifest: &V3Config05ManifestPublished,
+        expanded: &mut V3Target09CandidateSetExpanded,
+    ) {
+        expanded.turn_limit_exceeded_identities = expanded
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                !Self::candidate_within_turn_limit(manifest, &expanded.route, candidate)
+            })
+            .map(V3TargetCandidate::active_key_identity)
+            .collect();
+    }
+
     pub fn candidate_within_turn_limit(
         manifest: &V3Config05ManifestPublished,
         route: &V3Router07OpaqueTargetHitOnce,
@@ -1375,28 +1322,6 @@ impl V3TargetInterpreter {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn select_available_with_health_attempts<R: V3ProviderSchedulingReader>(
-        &self,
-        expanded: V3Target09CandidateSetExpanded,
-        scheduling: &R,
-        now_ms: u64,
-        deterministic_sample: u64,
-        active: Option<&V3ActiveKeySelectionContext<'_>>,
-        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
-    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        self.select_available_with_health_inner_with_attempts_mode(
-            expanded,
-            scheduling,
-            now_ms,
-            deterministic_sample,
-            active,
-            active.map(|context| context.state),
-            attempt_counts,
-            false,
-        )
-    }
-
     fn select_available_with_health_inner<R: V3ProviderSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
@@ -1405,15 +1330,21 @@ impl V3TargetInterpreter {
         deterministic_sample: u64,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        let attempt_counts = BTreeMap::new();
-        self.select_available_with_health_inner_with_attempts_mode(
+        let empty = BTreeSet::new();
+        let empty_identities = BTreeSet::new();
+        let request_scope = V3RequestFactScope {
+            excluded_provider_ids: &empty,
+            undispatched_skipped_identities: &empty_identities,
+            blocked_compact_providers: &empty,
+        };
+        self.select_available_with_health_inner_with_scope(
             expanded,
             scheduling,
             now_ms,
             deterministic_sample,
             active,
             active.map(|context| context.state),
-            &attempt_counts,
+            &request_scope,
             false,
         )
     }
@@ -1437,38 +1368,6 @@ impl V3TargetInterpreter {
             active.map(|context| context.state),
             request_scope,
             false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn select_available_with_health_inner_with_attempts_mode<R: V3ProviderSchedulingReader>(
-        &self,
-        expanded: V3Target09CandidateSetExpanded,
-        scheduling: &R,
-        now_ms: u64,
-        deterministic_sample: u64,
-        active: Option<&V3ActiveKeySelectionContext<'_>>,
-        account_state: Option<&V3ActiveKeySelectionState>,
-        attempt_counts: &BTreeMap<V3ActiveKeyIdentity, u8>,
-        read_only_preview: bool,
-    ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        let empty_providers = BTreeSet::new();
-        let empty_identities = BTreeSet::new();
-        let request_scope = V3RequestFactScope {
-            excluded_provider_ids: &empty_providers,
-            undispatched_skipped_identities: &empty_identities,
-            blocked_compact_providers: &empty_providers,
-            attempt_counts,
-        };
-        self.select_available_with_health_inner_with_scope(
-            expanded,
-            scheduling,
-            now_ms,
-            deterministic_sample,
-            active,
-            account_state,
-            &request_scope,
-            read_only_preview,
         )
     }
 
@@ -1711,14 +1610,21 @@ impl V3TargetInterpreter {
             }
         };
         let deterministic_sample = legacy_selection_sample(&expanded);
-        match self.select_available_with_health_inner_with_attempts_mode(
+        let empty = BTreeSet::new();
+        let empty_identities = BTreeSet::new();
+        let request_scope = V3RequestFactScope {
+            excluded_provider_ids: &empty,
+            undispatched_skipped_identities: &empty_identities,
+            blocked_compact_providers: &empty,
+        };
+        match self.select_available_with_health_inner_with_scope(
             expanded.clone(),
             &scheduling,
             now_ms,
             deterministic_sample,
             None,
             account_state,
-            &BTreeMap::new(),
+            &request_scope,
             true,
         ) {
             Ok(mut selected) => {
@@ -1756,14 +1662,21 @@ impl V3TargetInterpreter {
                     state,
                     excluded: &empty_excluded,
                 });
-        self.select_available_with_health_inner_with_attempts_mode(
+        let empty = BTreeSet::new();
+        let empty_identities = BTreeSet::new();
+        let request_scope = V3RequestFactScope {
+            excluded_provider_ids: &empty,
+            undispatched_skipped_identities: &empty_identities,
+            blocked_compact_providers: &empty,
+        };
+        self.select_available_with_health_inner_with_scope(
             expanded,
             scheduling,
             now_ms,
             deterministic_sample,
             active.as_ref(),
             account_state,
-            &BTreeMap::new(),
+            &request_scope,
             true,
         )
     }

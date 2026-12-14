@@ -16,12 +16,14 @@ use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_debug::{V3DebugError, V3DebugRuntime, V3DryRunFixture};
 #[cfg(test)]
 use routecodex_v3_error::V3Error05ExecutionAction;
+#[cfg(test)]
+use routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
     V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error06ClientProjected,
     V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind,
     V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
-    V3ProviderTerminalDisposition, V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
+    V3ProviderTerminalDisposition, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
     ReqwestResponsesTransport, ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError,
@@ -228,7 +230,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
         active_keys,
         initial_selected_target,
         initial_expanded,
-        initial_request_local_excluded_candidates,
         initial_request_local_busy_candidates: _,
         initial_route_policy_scope,
         initial_route_policy_pending,
@@ -267,7 +268,6 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
             initial_standardized_request,
             request_origin_kind,
             initial_expanded,
-            initial_request_local_excluded_candidates,
             initial_route_policy_scope,
             initial_route_policy_pending,
             observability_accumulator,

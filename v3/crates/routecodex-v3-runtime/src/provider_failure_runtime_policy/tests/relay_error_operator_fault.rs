@@ -90,7 +90,6 @@ async fn relay_http_policy_fault_keeps_the_witness_on_its_direct_terminal_exit()
         &failure_scope,
         &health.session_bound_availability(&failure_scope),
         &health,
-        &BTreeMap::new(),
         None,
         1,
         0,
@@ -132,7 +131,6 @@ async fn relay_http_policy_fault_keeps_the_witness_on_its_direct_terminal_exit()
     failure.attempt_source = Some(original.clone());
     let mut last_http = Some(witness.clone());
     let mut state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut BTreeMap::new(),
         trace: &mut Vec::new(),
         last_external_http: &mut last_http,
     };
@@ -426,12 +424,7 @@ fn target_resolution_failure_carries_canonical_error01_into_error06() {
     let scope = "target_origin_error_slice";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let resolution = resolve_target(
-        &manifest,
-        "missing-server",
-        &std::collections::BTreeMap::new(),
-        &health,
-    );
+    let resolution = resolve_target(&manifest, "missing-server", &health);
     let V3RelayProviderTargetResolution::Failed(failure) = resolution else {
         panic!("missing server must produce a target-resolution failure");
     };
@@ -536,12 +529,7 @@ fn policy_error02_to_05_sdk_rejection_preserves_original_source() {
     let scope = "h2_policy_error02_to_05_rejection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };
@@ -564,12 +552,7 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
     let scope = "h2_terminal_error06_rejection";
     let manifest = target_resolution_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(
-        &manifest,
-        scope,
-        &std::collections::BTreeMap::new(),
-        &health,
-    ) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the provider"),
     };

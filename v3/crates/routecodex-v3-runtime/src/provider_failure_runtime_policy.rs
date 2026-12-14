@@ -23,7 +23,6 @@ use routecodex_v3_target::{
 use routecodex_v3_virtual_router::{V3Router07OpaqueTargetHitOnce, V3VirtualRouter};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
 use std::sync::Arc;
 
 pub(crate) mod account_rotation;
@@ -37,8 +36,6 @@ use crate::provider_error_policy_matching::provider_error_policy_matches_source_
 pub use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 pub(crate) use crate::provider_failure_global_probe::probe_v3_provider_global_target_impl;
 pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
-#[cfg(test)]
-pub(crate) use probe_lifecycle::V3ProbeInitiation;
 pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
 pub(crate) use {
     configured::configured_retry_backoff_ms,
@@ -46,13 +43,7 @@ pub(crate) use {
         build_v3_relay_provider_failure_policy_event, V3RelayProviderFailurePolicyEventInput,
     },
     health::classify_v3_provider_health_source_via_err02,
-    probe_lifecycle::complete_v3_provider_health_probe,
 };
-
-pub(crate) struct V3ProviderProbeCancellationGuard {
-    store: V3ProviderHealthStore,
-    permit: routecodex_v3_provider_responses::V3ProviderHealthProbePermit,
-}
 
 pub(crate) const V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY: usize = 4;
 
@@ -61,43 +52,6 @@ pub enum V3ProviderHealthProbeFailure {
     Provider(V3ProviderError),
     Internal(String),
     ConcurrencyBusy,
-}
-
-pub(crate) fn execute_provider_health_probe<F, Fut>(
-    store: V3ProviderHealthStore,
-    permit: routecodex_v3_provider_responses::V3ProviderHealthProbePermit,
-    probe: F,
-) -> impl Future<
-    Output = (
-        V3ProviderProbeCancellationGuard,
-        Result<(), V3ProviderHealthProbeFailure>,
-    ),
->
-where
-    F: Fn(String, String, Option<String>, Option<String>) -> Fut,
-    Fut: Future<Output = Result<(), V3ProviderHealthProbeFailure>>,
-{
-    let provider_id = permit.provider_id().to_string();
-    let interface_id = permit.interface_id().to_string();
-    let auth_alias = permit.auth_alias().map(str::to_string);
-    let model_id = permit.model_id().map(str::to_string);
-    let cancellation = V3ProviderProbeCancellationGuard { store, permit };
-    async move {
-        let result = probe(
-            provider_id.clone(),
-            interface_id.clone(),
-            auth_alias.clone(),
-            model_id.clone(),
-        )
-        .await;
-        (cancellation, result)
-    }
-}
-
-impl Drop for V3ProviderProbeCancellationGuard {
-    fn drop(&mut self) {
-        let _ = self.store.cancel_provider_cooldown_probe(&self.permit);
-    }
 }
 
 pub async fn probe_v3_provider_global_target(
@@ -455,16 +409,6 @@ pub(crate) struct V3RelayProviderFailurePolicyContext<'ctx> {
     pub(crate) deterministic_sample: u64,
 }
 
-#[cfg(test)]
-pub(crate) fn record_candidate_attempt_failure(
-    failed_candidates: &mut BTreeMap<String, u8>,
-    candidate_key: String,
-) -> u8 {
-    let count = failed_candidates.entry(candidate_key).or_insert(0);
-    *count = count.saturating_add(1);
-    *count
-}
-
 pub(crate) fn blocked_compact_providers_for_target(
     expanded: &V3Target09CandidateSetExpanded,
     health: &V3ProviderFailureRuntimeHealth,
@@ -482,25 +426,7 @@ pub(crate) fn blocked_compact_providers_for_target(
         .collect()
 }
 
-pub(crate) fn candidate_attempt_counts_for_target(
-    expanded: &V3Target09CandidateSetExpanded,
-    failed_candidates: &BTreeMap<String, u8>,
-) -> BTreeMap<routecodex_v3_target::V3ActiveKeyIdentity, u8> {
-    expanded
-        .candidates
-        .iter()
-        .filter_map(|candidate| {
-            let count = failed_candidates
-                .get(&v3_relay_provider_candidate_key(candidate))
-                .copied()
-                .unwrap_or(0);
-            (count > 0).then(|| (candidate.active_key_identity(), count))
-        })
-        .collect()
-}
-
 pub(crate) struct V3RelayProviderFailurePolicyState<'state> {
-    pub(crate) failed_candidates: &'state mut BTreeMap<String, u8>,
     pub(crate) trace: &'state mut Vec<&'static str>,
     pub(crate) last_external_http: &'state mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
 }
@@ -512,20 +438,18 @@ pub(crate) struct V3RelayProviderTargetResolutionInput<'input> {
     pub(crate) entry_kind: &'input str,
     pub(crate) endpoint_path: &'input str,
     pub(crate) body: &'input Value,
-    pub(crate) request_local_excluded_candidates: &'input BTreeMap<String, u8>,
     pub(crate) failure_session_scope: &'input V3ProviderFailureSessionScope,
     pub(crate) provider_health: &'input V3ProviderFailureRuntimeHealth,
     pub(crate) now_ms: u64,
     pub(crate) deterministic_sample: u64,
 }
 
+#[cfg(test)]
 pub(crate) enum V3RelayProviderTargetResolution {
     Selected(V3Target10ConcreteProviderSelected),
-    Exhausted {
-        #[cfg(test)]
-        attempted_candidates: Vec<String>,
-    },
+    Exhausted,
     Failed(V3RelayProviderTargetResolutionFailure),
+    #[allow(dead_code)]
     OperatorFault(V3RelayErrorOperatorFault),
 }
 
@@ -539,7 +463,9 @@ pub(crate) struct V3RelayProviderTargetResolutionFailure {
     pub(crate) source: routecodex_v3_error::V3Error01SourceRaised,
 }
 
+#[cfg(test)]
 enum V3RelayProviderSuccessorObservation {
+    #[allow(dead_code)]
     Eligible {
         candidate: V3TargetCandidate,
         default_pool: bool,
@@ -551,7 +477,6 @@ struct RequestFactScopeOwned {
     excluded_provider_ids: BTreeSet<String>,
     undispatched_skipped_identities: BTreeSet<routecodex_v3_target::V3ActiveKeyIdentity>,
     blocked_compact_providers: BTreeSet<String>,
-    attempt_counts: BTreeMap<routecodex_v3_target::V3ActiveKeyIdentity, u8>,
 }
 
 impl RequestFactScopeOwned {
@@ -559,14 +484,10 @@ impl RequestFactScopeOwned {
         expanded: Option<&V3Target09CandidateSetExpanded>,
         health: &V3ProviderFailureRuntimeHealth,
         session: &V3ProviderFailureSessionScope,
-        failed: &BTreeMap<String, u8>,
         recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
         extra_skipped: Option<&BTreeSet<routecodex_v3_target::V3ActiveKeyIdentity>>,
         fallback_compact_candidate: Option<(Option<u64>, &str)>,
     ) -> Self {
-        let attempt_counts = expanded
-            .map(|e| candidate_attempt_counts_for_target(e, failed))
-            .unwrap_or_default();
         let excluded_provider_ids = recovery_control
             .map(|c| c.dispatched_failed_providers())
             .unwrap_or_default();
@@ -591,7 +512,6 @@ impl RequestFactScopeOwned {
             excluded_provider_ids,
             undispatched_skipped_identities,
             blocked_compact_providers,
-            attempt_counts,
         }
     }
 
@@ -600,7 +520,6 @@ impl RequestFactScopeOwned {
             excluded_provider_ids: &self.excluded_provider_ids,
             undispatched_skipped_identities: &self.undispatched_skipped_identities,
             blocked_compact_providers: &self.blocked_compact_providers,
-            attempt_counts: &self.attempt_counts,
         }
     }
 }
@@ -611,21 +530,13 @@ pub(crate) fn observe_v3_target_successors(
     expanded: &V3Target09CandidateSetExpanded,
     session: &dyn V3ProviderAvailabilityReader,
     health: &V3ProviderFailureRuntimeHealth,
-    failed: &BTreeMap<String, u8>,
     recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
     scope: &V3ProviderFailureSessionScope,
     keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     now_ms: u64,
 ) -> Vec<routecodex_v3_target::V3TargetOccurrenceEligibility> {
-    let scope_owned = RequestFactScopeOwned::collect(
-        Some(expanded),
-        health,
-        scope,
-        failed,
-        recovery_control,
-        None,
-        None,
-    );
+    let scope_owned =
+        RequestFactScopeOwned::collect(Some(expanded), health, scope, recovery_control, None, None);
     let request_scope = scope_owned.as_scope();
     let active = keys.map(|state| V3ActiveKeySelectionContext {
         listener_id: scope.server_id(),
@@ -718,7 +629,6 @@ pub(crate) fn refresh_selected_dispatch(
     control: Option<&crate::execution_control::V3RequestExecutionControl>,
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
-    exclusions: &BTreeMap<String, u8>,
     local_skips: Option<&BTreeSet<routecodex_v3_target::V3ActiveKeyIdentity>>,
     now_ms: u64,
     transport_is_offline: bool,
@@ -728,7 +638,6 @@ pub(crate) fn refresh_selected_dispatch(
         expanded,
         health,
         session,
-        exclusions,
         control,
         local_skips,
         Some((
@@ -767,7 +676,7 @@ pub(crate) fn refresh_selected_dispatch(
                 }
                 _ => true,
             };
-            let (facts, _, _, _) = routecodex_v3_target::collect_v3_candidate_live_facts(
+            let (facts, _, _) = routecodex_v3_target::collect_v3_candidate_live_facts(
                 None,
                 candidate,
                 &selected.occurrence,
@@ -813,7 +722,6 @@ pub(crate) fn prepare_selected_dispatch(
     control: &crate::execution_control::V3RequestExecutionControl,
     health: &V3ProviderFailureRuntimeHealth,
     session: &V3ProviderFailureSessionScope,
-    exclusions: &mut BTreeMap<String, u8>,
     now_ms: u64,
     transport_is_offline: bool,
 ) -> Result<bool, String> {
@@ -829,7 +737,6 @@ pub(crate) fn prepare_selected_dispatch(
         Some(control),
         health,
         session,
-        exclusions,
         None,
         now_ms,
         transport_is_offline,
@@ -1016,7 +923,6 @@ pub(crate) fn select_v3_target_with_session_then_global(
     failure_session_scope: &V3ProviderFailureSessionScope,
     session_availability: &dyn V3ProviderAvailabilityReader,
     global_availability: &V3ProviderFailureRuntimeHealth,
-    request_local_excluded_candidates: &BTreeMap<String, u8>,
     recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
@@ -1028,7 +934,6 @@ pub(crate) fn select_v3_target_with_session_then_global(
         failure_session_scope,
         session_availability,
         global_availability,
-        request_local_excluded_candidates,
         recovery_control,
         None,
         now_ms,
@@ -1044,7 +949,6 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
     failure_session_scope: &V3ProviderFailureSessionScope,
     session_availability: &dyn V3ProviderAvailabilityReader,
     global_availability: &V3ProviderFailureRuntimeHealth,
-    request_local_excluded_candidates: &BTreeMap<String, u8>,
     recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
     extra_skipped_identities: Option<&BTreeSet<routecodex_v3_target::V3ActiveKeyIdentity>>,
     now_ms: u64,
@@ -1055,7 +959,6 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
         Some(&expanded),
         global_availability,
         failure_session_scope,
-        request_local_excluded_candidates,
         recovery_control,
         extra_skipped_identities,
         None,
@@ -1460,11 +1363,10 @@ pub(crate) struct V3FailureSuccessorObservation {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn observe_v3_failure_successor_candidates<R: V3ProviderAvailabilityReader>(
+pub(crate) fn observe_v3_failure_successor_candidates(
     expanded: &V3Target09CandidateSetExpanded,
-    availability: &R,
+    availability: &dyn V3ProviderAvailabilityReader,
     provider_health: &V3ProviderFailureRuntimeHealth,
-    failed_candidates: &BTreeMap<String, u8>,
     recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
     failure_session_scope: &V3ProviderFailureSessionScope,
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
@@ -1476,7 +1378,6 @@ pub(crate) fn observe_v3_failure_successor_candidates<R: V3ProviderAvailabilityR
             expanded,
             availability,
             provider_health,
-            failed_candidates,
             recovery_control,
             failure_session_scope,
             active_keys,
@@ -1516,7 +1417,6 @@ pub(crate) fn observe_v3_failure_successor_candidates<R: V3ProviderAvailabilityR
         failure_session_scope,
         availability,
         provider_health,
-        failed_candidates,
         recovery_control,
         now_ms,
         deterministic_sample,
@@ -1541,10 +1441,10 @@ pub(crate) fn observe_v3_failure_successor_candidates<R: V3ProviderAvailabilityR
     }
 }
 
+#[cfg(test)]
 async fn reselect_from_captured_target_plan(
     context: &V3RelayProviderFailurePolicyContext<'_>,
     selected: &V3Target10ConcreteProviderSelected,
-    request_local_excluded_candidates: &mut BTreeMap<String, u8>,
     now_ms: u64,
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
 ) -> V3RelayProviderSuccessorObservation {
@@ -1583,7 +1483,6 @@ async fn reselect_from_captured_target_plan(
             .provider_health
             .session_bound_availability(&context.failure_session_scope),
         context.provider_health,
-        request_local_excluded_candidates,
         context.recovery_control,
         &context.failure_session_scope,
         active_keys,
@@ -1598,10 +1497,7 @@ async fn reselect_from_captured_target_plan(
     }
     V3RelayProviderSuccessorObservation::Resolution(match observed.retry_alternative {
         Some(selected) => V3RelayProviderTargetResolution::Selected(selected),
-        None => V3RelayProviderTargetResolution::Exhausted {
-            #[cfg(test)]
-            attempted_candidates: observed.exhausted_attempted_candidates,
-        },
+        None => V3RelayProviderTargetResolution::Exhausted,
     })
 }
 
@@ -2063,79 +1959,439 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
     })
 }
 
-pub(crate) struct V3DirectHealthAndSuccessorsOutcome {
-    pub(crate) health_record: V3ProviderFailureRecord,
-    pub(crate) trace_stage: &'static str,
+pub(crate) enum V3OuterHealthMutationMode<'a> {
+    DirectFromClassifiedSource,
+    RelayWithPolicyDirective {
+        manifest: &'a V3Config05ManifestPublished,
+        matched_policy: Option<&'a V3ProviderErrorActionPolicyManifest>,
+    },
+}
+
+pub(crate) enum V3OuterFailureSettlementError {
+    MissingExpandedTarget,
+    OperatorSdkFault {
+        stage: &'static str,
+        original_source: Box<V3Error01SourceRaised>,
+        message: String,
+    },
+    TargetExpansionOperatorFault(Box<V3RelayErrorOperatorFault>),
+    RecoveryOrHealth {
+        stage: &'static str,
+        message: String,
+    },
+}
+
+pub(crate) struct V3SharedOuterFailureSettlementInput<'a> {
+    pub(crate) manifest: Option<&'a V3Config05ManifestPublished>,
+    pub(crate) captured_target_09: Option<&'a V3Target09CandidateSetExpanded>,
+    pub(crate) allow_route_reexpansion: bool,
+    pub(crate) failure_session_scope: &'a V3ProviderFailureSessionScope,
+    pub(crate) provider_health: &'a V3ProviderFailureRuntimeHealth,
+    pub(crate) availability: &'a dyn V3ProviderAvailabilityReader,
+    pub(crate) recovery_control: Option<&'a crate::execution_control::V3RequestExecutionControl>,
+    pub(crate) selected: &'a V3Target10ConcreteProviderSelected,
+    pub(crate) active_keys: Option<&'a routecodex_v3_target::V3ActiveKeySelectionState>,
+    pub(crate) deterministic_sample: u64,
+    pub(crate) source_stage: &'static str,
+    pub(crate) status: u16,
+    pub(crate) error_type: Option<&'a str>,
+    pub(crate) message: &'a str,
+    pub(crate) health_mutation_mode: V3OuterHealthMutationMode<'a>,
+    pub(crate) attempt_source: V3Error01SourceRaised,
+    pub(crate) normalize_active_key_dispatched: Option<bool>,
+    pub(crate) observe_stream_rotation_failure: bool,
+    pub(crate) is_real_http_failure: bool,
+    pub(crate) provider_http_status: Option<u16>,
+    pub(crate) witness: Option<&'a V3ExternalHttpWitness>,
+    pub(crate) body_read_failure: bool,
+    pub(crate) transport_timed_out: bool,
+    pub(crate) frame_failure: bool,
+    pub(crate) split_default_pool_exhaustion: bool,
+    pub(crate) require_terminal_or_reselect: bool,
+    pub(crate) record_error_chain_trace: bool,
+    pub(crate) failure_now_ms: u64,
+    pub(crate) trace: &'a mut Vec<&'static str>,
+}
+
+pub(crate) struct V3SharedOuterFailureSettlementOutcome {
+    pub(crate) attempt_source: V3Error01SourceRaised,
+    pub(crate) decision_projection: Value,
+    pub(crate) decision: V3Error05ExecutionDecision,
+    pub(crate) resolution_failure_message: Option<String>,
     pub(crate) action_label: &'static str,
     pub(crate) next_provider_key: Option<String>,
     pub(crate) retry_selected: Option<Box<V3Target10ConcreteProviderSelected>>,
+    pub(crate) health_record: V3ProviderFailureRecord,
+    pub(crate) is_request_local_compat_failure: bool,
 }
 
-/// Only Error05 can attach a successor to the result. The observation alone
-/// grants neither a retry nor a health mutation.
-pub(crate) fn settle_v3_direct_health_and_successors(
-    input: V3SharedProviderFailureHealthInput<'_>,
+fn observe_failure_target_plan(
     manifest: Option<&V3Config05ManifestPublished>,
-    scope: &V3ProviderFailureSessionScope,
-    status: u16,
-    observed: V3FailureSuccessorObservation,
-    terminal_label: &'static str,
-) -> Result<V3DirectHealthAndSuccessorsOutcome, (&'static str, String)> {
-    use routecodex_v3_error::V3Error05ExecutionAction as Action;
-    let (trace_stage, action_label, next_provider_key, retry_selected) = match input.decision.action
-    {
-        Action::Reselect => (
-            "V3TargetLocalReselected",
-            "switch_provider",
-            observed.next_provider_key,
-            observed.retry_alternative.map(Box::new),
-        ),
-        Action::ProjectTerminal => ("V3Error06ClientProjected", terminal_label, None, None),
-        ref other => {
-            return Err((
-                "V3Error05ExecutionDecision",
-                format!("provider failure produced invalid Error05 action {other:?}"),
-            ))
+    captured_target_09: Option<&V3Target09CandidateSetExpanded>,
+    allow_route_reexpansion: bool,
+    failure_session_scope: &V3ProviderFailureSessionScope,
+    provider_health: &V3ProviderFailureRuntimeHealth,
+    availability: &dyn V3ProviderAvailabilityReader,
+    recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
+    selected: &V3Target10ConcreteProviderSelected,
+    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+    now_ms: u64,
+    deterministic_sample: u64,
+) -> Result<
+    Result<V3FailureSuccessorObservation, V3RelayProviderTargetResolutionFailure>,
+    V3OuterFailureSettlementError,
+> {
+    let expanded = match captured_target_09 {
+        Some(expanded) => expanded.clone(),
+        None if allow_route_reexpansion => {
+            let manifest = manifest.ok_or(V3OuterFailureSettlementError::MissingExpandedTarget)?;
+            let target = V3TargetInterpreter::default();
+            let classified = target.classify_kind(selected.route.clone());
+            match target.expand_candidates(manifest, classified, deterministic_sample) {
+                Ok(expanded) => expanded,
+                Err(error) => {
+                    return match target_resolution_source(
+                        "V3Target09CandidateSetExpanded",
+                        "captured_target_plan_expansion_failed",
+                        error,
+                    ) {
+                        Ok(failure) => Ok(Err(failure)),
+                        Err(fault) => {
+                            Err(V3OuterFailureSettlementError::TargetExpansionOperatorFault(
+                                Box::new(fault),
+                            ))
+                        }
+                    };
+                }
+            }
         }
+        None => return Err(V3OuterFailureSettlementError::MissingExpandedTarget),
     };
-    let health_error = |error| ("V3ProviderHealthStateMutated", error);
-    apply_v3_session_turn_limit_and_trial_cancel(
+    if let Some(control) = recovery_control {
+        control.record_dispatched_provider_failure(&selected.candidate.provider_id);
+    }
+    Ok(Ok(observe_v3_failure_successor_candidates(
+        &expanded,
+        availability,
+        provider_health,
+        recovery_control,
+        failure_session_scope,
+        active_keys,
+        now_ms,
+        deterministic_sample,
+    )))
+}
+
+/// Shared Direct + Relay outer provider-failure settlement orchestrator.
+/// Owns active-key failure normalization, stream rotation failure observation,
+/// turn-limit detection, `record_dispatched_provider_failure`,
+/// `observe_v3_failure_successor_candidates`, `attempt_recovery`, Error02–05
+/// execution, and shared health settlement.
+pub(crate) fn settle_v3_provider_failure_outer(
+    input: V3SharedOuterFailureSettlementInput<'_>,
+) -> Result<V3SharedOuterFailureSettlementOutcome, V3OuterFailureSettlementError> {
+    let attempt_source = match input.normalize_active_key_dispatched {
+        Some(dispatched) => routecodex_v3_error::normalize_v3_active_key_failure_source(
+            input.attempt_source,
+            dispatched,
+        ),
+        None => input.attempt_source,
+    };
+    let attempt_source_projection = serde_json::to_value(&attempt_source).map_err(|error| {
+        V3OuterFailureSettlementError::OperatorSdkFault {
+            stage: "V3Error02Classified",
+            original_source: Box::new(attempt_source.clone()),
+            message: format!("failed to serialize V3Error01SourceRaised: {error}"),
+        }
+    })?;
+    if input.observe_stream_rotation_failure {
+        account_rotation::observe_upstream_stream_failure(
+            input.selected,
+            input.active_keys,
+            input.recovery_control,
+            &attempt_source,
+        );
+    }
+    let is_response_processing_failure =
+        routecodex_v3_error::is_v3_recoverable_response_processing_source(&attempt_source);
+    let ordinary_request = input.selected.route.estimated_history_turns.is_some();
+    let session_turn_limit_rejected = ordinary_request
+        && input.is_real_http_failure
+        && input.provider_http_status == Some(400)
+        && input
+            .witness
+            .is_some_and(V3ExternalHttpWitness::is_session_turn_limit_rejection);
+    let reason = (!input.message.trim().is_empty()).then_some(input.message);
+    let observation = observe_failure_target_plan(
+        input.manifest,
+        input.captured_target_09,
+        input.allow_route_reexpansion,
+        input.failure_session_scope,
         input.provider_health,
-        scope,
+        input.availability,
         input.recovery_control,
         input.selected,
-        input.session_turn_limit_rejected,
-        input.cancel_recovery_trial,
-    )
-    .map_err(health_error)?;
-    let c = &input.selected.candidate;
-    let health_record = match settle_v3_provider_failure_health_precheck(&input)
-        .map_err(health_error)?
-        .record
-    {
-        Some(record) => record,
-        None => input
-            .provider_health
-            .record_provider_failure_record_from_source_with_policy_for_interface(
-                manifest,
-                scope,
-                &c.provider_id,
-                &c.interface_id,
-                Some(&c.provider_type),
-                Some(&c.auth_alias),
-                Some(&c.model_id),
-                &input.decision.exhaustion.local_action.classified.source,
-                status,
-                input.failure_now_ms,
-            )
-            .map_err(health_error)?,
+        input.active_keys,
+        input.failure_now_ms,
+        input.deterministic_sample,
+    )?;
+    let (observed, mut resolution_failure) = match observation {
+        Ok(observed) => (Some(observed), None),
+        Err(failure) => (None, Some(failure)),
     };
-    Ok(V3DirectHealthAndSuccessorsOutcome {
-        health_record,
-        trace_stage,
+    let mut remaining = observed.as_ref().map_or(0, |o| o.remaining);
+    let mut has_successor = observed
+        .as_ref()
+        .is_some_and(|o| o.eligible_active_candidate.is_some() || o.retry_alternative.is_some());
+    let mut default_pool = observed
+        .as_ref()
+        .and_then(|o| {
+            o.eligible_active_candidate
+                .as_ref()
+                .map(|(_, default_pool)| *default_pool)
+                .or_else(|| {
+                    o.retry_alternative
+                        .as_ref()
+                        .map(|alt| alt.candidate.default_pool_member)
+                })
+        })
+        .unwrap_or(false);
+    let timed_out_end = match attempt_recovery(
+        input.recovery_control,
+        input.transport_timed_out,
+        if input.split_default_pool_exhaustion {
+            has_successor
+        } else {
+            remaining > 0
+        },
+    )
+    .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
+        stage: "V3Error04TargetExhaustionDecision",
+        message,
+    })? {
+        AttemptRecovery::UseTarget => false,
+        AttemptRecovery::EndTimedOutTransport => true,
+    };
+    if timed_out_end {
+        remaining = 0;
+        has_successor = false;
+        default_pool = false;
+    }
+    let terminal_label = if timed_out_end {
+        "terminal_no_response"
+    } else {
+        "terminal_default_floor_exhausted"
+    };
+    let resolution_failure_message = resolution_failure
+        .as_ref()
+        .map(|failure| failure.source.message.clone());
+    let (decision_projection, decision) = if let Some(failure) = resolution_failure.take() {
+        let original_source = failure.source.clone();
+        run_v3_error_02_to_05_decision_operators(
+            failure.projection,
+            failure.source,
+            V3ErrorActionScope::None,
+            0,
+            false,
+        )
+        .map_err(|error| V3OuterFailureSettlementError::OperatorSdkFault {
+            stage: "V3Error05ExecutionDecision",
+            original_source: Box::new(original_source),
+            message: error.message,
+        })?
+    } else {
+        let route_remaining = if input.split_default_pool_exhaustion {
+            usize::from(has_successor && !default_pool)
+        } else {
+            remaining
+        };
+        let default_available = input.split_default_pool_exhaustion && default_pool;
+        run_v3_error_02_to_05_decision_operators(
+            attempt_source_projection,
+            attempt_source.clone(),
+            V3ErrorActionScope::ProviderKeyModel {
+                provider_id: input.selected.candidate.provider_id.clone(),
+                auth_alias: input.selected.candidate.auth_alias.clone(),
+                model_id: input.selected.candidate.model_id.clone(),
+            },
+            route_remaining,
+            default_available,
+        )
+        .map_err(|error| V3OuterFailureSettlementError::OperatorSdkFault {
+            stage: "V3Error05ExecutionDecision",
+            original_source: Box::new(attempt_source.clone()),
+            message: error.message,
+        })?
+    };
+    let reselect = decision.action == routecodex_v3_error::V3Error05ExecutionAction::Reselect;
+    let (trace_stage, next_provider_key, retry_selected) = if reselect {
+        let Some(observed) = observed.filter(|_| has_successor) else {
+            return Err(V3OuterFailureSettlementError::RecoveryOrHealth {
+                stage: "V3Error05ExecutionDecision",
+                message: "Error05 requested reselection without an eligible Target successor"
+                    .to_string(),
+            });
+        };
+        (
+            "V3TargetLocalReselected",
+            observed.next_provider_key,
+            observed.retry_alternative.map(Box::new),
+        )
+    } else if input.require_terminal_or_reselect
+        && decision.action != routecodex_v3_error::V3Error05ExecutionAction::ProjectTerminal
+    {
+        return Err(V3OuterFailureSettlementError::RecoveryOrHealth {
+            stage: "V3Error05ExecutionDecision",
+            message: format!(
+                "provider failure produced invalid Error05 action {:?}",
+                decision.action
+            ),
+        });
+    } else {
+        ("V3Error06ClientProjected", None, None)
+    };
+    if input.record_error_chain_trace {
+        input.trace.extend(
+            routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS
+                .iter()
+                .take(5)
+                .copied(),
+        );
+        input.trace.push(trace_stage);
+    } else if reselect {
+        input.trace.push("V3TargetLocalReselected");
+    }
+    apply_v3_session_turn_limit_and_trial_cancel(
+        input.provider_health,
+        input.failure_session_scope,
+        input.recovery_control,
+        input.selected,
+        session_turn_limit_rejected,
+        session_turn_limit_rejected || input.frame_failure,
+    )
+    .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
+        stage: "V3ProviderHealthStateMutated",
+        message,
+    })?;
+    let candidate_key = v3_relay_provider_candidate_key(&input.selected.candidate);
+    let precheck =
+        settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
+            provider_health: input.provider_health,
+            recovery_control: input.recovery_control,
+            selected: input.selected,
+            candidate_key: &candidate_key,
+            source_kind: &attempt_source.source_kind,
+            provider_http_status: input.provider_http_status,
+            source_stage: input.source_stage,
+            error_type: input.error_type,
+            body_read_failure: input.body_read_failure,
+            is_response_processing_failure,
+            session_turn_limit_rejected,
+            cancel_recovery_trial: session_turn_limit_rejected || input.frame_failure,
+            decision: &decision,
+            reason,
+            failure_now_ms: input.failure_now_ms,
+        })
+        .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
+            stage: "V3ProviderHealthStateMutated",
+            message,
+        })?;
+    let is_request_local_compat_failure = precheck.request_local;
+    let c = &input.selected.candidate;
+    let health_record = match precheck.record {
+        Some(record) => record,
+        None => match input.health_mutation_mode {
+            V3OuterHealthMutationMode::DirectFromClassifiedSource => input
+                .provider_health
+                .record_provider_failure_record_from_source_with_policy_for_interface(
+                    input.manifest,
+                    input.failure_session_scope,
+                    &c.provider_id,
+                    &c.interface_id,
+                    Some(&c.provider_type),
+                    Some(&c.auth_alias),
+                    Some(&c.model_id),
+                    &decision.exhaustion.local_action.classified.source,
+                    input.status,
+                    input.failure_now_ms,
+                )
+                .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
+                    stage: "V3ProviderHealthStateMutated",
+                    message,
+                })?,
+            V3OuterHealthMutationMode::RelayWithPolicyDirective {
+                manifest,
+                matched_policy,
+            } => {
+                if input.is_real_http_failure && (400..=599).contains(&input.status) {
+                    let health_source = V3Error01SourceRaised {
+                        code: input.error_type.unwrap_or(&attempt_source.code).to_owned(),
+                        ..attempt_source.clone()
+                    };
+                    input
+                        .provider_health
+                        .record_provider_failure_record_from_source_for_interface(
+                            input.failure_session_scope,
+                            &c.provider_id,
+                            &c.interface_id,
+                            Some(&c.auth_alias),
+                            Some(&c.model_id),
+                            &health_source,
+                            input.failure_now_ms,
+                        )
+                        .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
+                            stage: "V3ProviderHealthStateMutated",
+                            message,
+                        })?
+                } else {
+                    input
+                        .provider_health
+                        .record_provider_failure_record_with_policy_for_interface(
+                            matched_policy,
+                            manifest,
+                            input.failure_session_scope,
+                            &c.provider_id,
+                            &c.interface_id,
+                            Some(&c.provider_type),
+                            Some(&c.auth_alias),
+                            Some(&c.model_id),
+                            reason,
+                            input.source_stage,
+                            input.status,
+                            input.error_type,
+                            input.message,
+                            input.failure_now_ms,
+                        )
+                        .map_err(|error| match error {
+                            Ok(message) => V3OuterFailureSettlementError::RecoveryOrHealth {
+                                stage: "V3ProviderHealthStateMutated",
+                                message,
+                            },
+                            Err(fault) => {
+                                V3OuterFailureSettlementError::TargetExpansionOperatorFault(
+                                    Box::new(fault),
+                                )
+                            }
+                        })?
+                }
+            }
+        },
+    };
+    let action_label = if reselect {
+        "switch_provider"
+    } else {
+        terminal_label
+    };
+    Ok(V3SharedOuterFailureSettlementOutcome {
+        attempt_source,
+        decision_projection,
+        decision,
+        resolution_failure_message,
         action_label,
         next_provider_key,
         retry_selected,
+        health_record,
+        is_request_local_compat_failure,
     })
 }
 
@@ -2155,27 +2411,11 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     transport_timed_out: bool,
 ) -> Result<V3RelayProviderFailurePolicyResult, Result<String, V3RelayErrorOperatorFault>> {
-    let candidate_key = v3_relay_provider_candidate_key(&selected.candidate);
     // The external classification belongs to a real upstream HTTP status: the
     // legacy source code is `provider_http_{status}` and the external link code
     // remains `HTTP_{status}`. Active episodes also retain the actual Provider
     // error category so Error can distinguish quota/auth from ordinary429.
     let is_real_http_failure = provider_status == Some(status);
-    let ordinary_request = selected.route.estimated_history_turns.is_some();
-    let session_turn_limit_rejected = ordinary_request
-        && is_real_http_failure
-        && state.last_external_http.as_ref().is_some_and(
-            routecodex_v3_error::V3ExternalHttpWitness::is_session_turn_limit_rejection,
-        );
-    apply_v3_session_turn_limit_and_trial_cancel(
-        context.provider_health,
-        &context.failure_session_scope,
-        context.recovery_control,
-        &selected,
-        session_turn_limit_rejected,
-        session_turn_limit_rejected,
-    )
-    .map_err(v3_relay_provider_policy_ordinary_error)?;
     let external_error_type = if is_real_http_failure {
         if active_keys.is_some() && selected.active_selection.is_some() {
             error_type
@@ -2188,57 +2428,38 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         error_type.clone()
     };
     let external_link_code = is_real_http_failure.then(|| format!("HTTP_{status}"));
-    // Permanent request exclusions are recorded only after classification.
-    // Recoverable failures remain owned by typed observation/health state.
     // Preserve the original typed Error01 source of this provider attempt before
     // the Error05 decision consumes it, so a later target-resolution failure
     // cannot erase the provider cause that actually began this attempt.
-    let (mut attempt_source_projection, mut attempt_source) =
-        if let Some(mut source) = attempt_source {
-            if let Some(external) = source.external_error.as_mut() {
-                external.status = external.status.or(provider_status);
-            }
-            serde_json::to_value(&source)
-                .map(|projection| (projection, source.clone()))
-                .map_err(|error| {
-                    relay_error_operator_fault(
-                        "relay_error_operator_sdk_failure",
-                        format!("failed to serialize V3Error01SourceRaised: {error}"),
-                        Some(source),
-                    )
-                })
-        } else if let Some(code) = response_processing_code {
-            raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                source_stage,
-                error_type
-                    .as_deref()
-                    .unwrap_or("relay_response_processing_failure"),
-                &message,
-                V3Err01SourceInput::Internal(code),
-            )
-        } else {
-            build_v3_relay_provider_attempt_source(
-                &selected,
-                source_stage,
-                external_error_type.as_deref(),
-                &message,
-                provider_status,
-                external_link_code.as_deref(),
-            )
+    let initial_source = if let Some(mut source) = attempt_source {
+        if let Some(external) = source.external_error.as_mut() {
+            external.status = external.status.or(provider_status);
         }
-        .map_err(Err)?;
-    if active_keys.is_some() && selected.active_selection.is_some() {
-        attempt_source =
-            routecodex_v3_error::normalize_v3_active_key_failure_source(attempt_source, true);
-        attempt_source_projection = serde_json::to_value(&attempt_source).map_err(|error| {
-            Err(relay_error_operator_fault(
-                "relay_error_operator_sdk_failure",
-                error.to_string(),
-                Some(attempt_source.clone()),
-            ))
-        })?;
-    }
+        source
+    } else if let Some(code) = response_processing_code {
+        raise_v3_source_via_err01(
+            V3ErrorSourceKind::RuntimeFailure,
+            source_stage,
+            error_type
+                .as_deref()
+                .unwrap_or("relay_response_processing_failure"),
+            &message,
+            V3Err01SourceInput::Internal(code),
+        )
+        .map(|(_, source)| source)
+        .map_err(Err)?
+    } else {
+        build_v3_relay_provider_attempt_source(
+            &selected,
+            source_stage,
+            external_error_type.as_deref(),
+            &message,
+            provider_status,
+            external_link_code.as_deref(),
+        )
+        .map(|(_, source)| source)
+        .map_err(Err)?
+    };
     let matched_policy = matched_policy_directive.or_else(|| {
         find_matching_provider_error_policy(
             context.manifest,
@@ -2251,190 +2472,77 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             &message,
         )
     });
-    let reason = (!message.trim().is_empty()).then_some(message.as_str());
-    let is_response_processing_failure =
-        routecodex_v3_error::is_v3_recoverable_response_processing_source(&attempt_source);
-    account_rotation::observe_upstream_stream_failure(
-        &selected,
+    let availability = context
+        .provider_health
+        .session_bound_availability(&context.failure_session_scope);
+    let failure_now_ms =
+        v3_relay_provider_policy_now_epoch_ms().map_err(v3_relay_provider_policy_ordinary_error)?;
+    let settled = settle_v3_provider_failure_outer(V3SharedOuterFailureSettlementInput {
+        manifest: Some(context.manifest),
+        captured_target_09: context.captured_target_09,
+        allow_route_reexpansion: true,
+        failure_session_scope: &context.failure_session_scope,
+        provider_health: context.provider_health,
+        availability: &availability,
+        recovery_control: context.recovery_control,
+        selected: &selected,
         active_keys,
-        context.recovery_control,
-        &attempt_source,
-        state.failed_candidates,
-    );
-    let resolution = reselect_from_captured_target_plan(
-        context,
-        &selected,
-        state.failed_candidates,
-        v3_relay_provider_policy_now_epoch_ms().map_err(v3_relay_provider_policy_ordinary_error)?,
-        active_keys,
-    )
-    .await;
-    // Target supplies eligibility evidence. An observed occurrence is not a
-    // dispatch selection and cannot by itself authorize a switch or a charge.
-    use V3RelayProviderSuccessorObservation::{Eligible, Resolution};
-    use V3RelayProviderTargetResolution::{Exhausted, Failed, OperatorFault, Selected};
-    let mut resolution_failure = None;
-    let mut successor = match resolution {
-        Eligible {
-            candidate,
-            default_pool,
-        } => Some((
-            v3_relay_provider_candidate_key(&candidate),
-            default_pool,
-            None,
-        )),
-        Resolution(Selected(alternative)) => {
-            let key = v3_relay_provider_candidate_key(&alternative.candidate);
-            if state.failed_candidates.get(&key).copied().unwrap_or(0)
-                >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-            {
-                return Err(v3_relay_provider_policy_ordinary_error(format!(
-                    "provider failure reselection returned an exhausted candidate: {key}"
-                )));
-            }
-            Some((
-                key,
-                alternative.candidate.default_pool_member,
-                Some(Box::new(alternative)),
-            ))
-        }
-        Resolution(Exhausted { .. }) => None,
-        Resolution(Failed(failure)) => {
-            resolution_failure = Some(failure);
-            None
-        }
-        Resolution(OperatorFault(fault)) => return Err(Err(fault)),
-    };
-    if attempt_recovery(
-        context.recovery_control,
+        deterministic_sample: context.deterministic_sample,
+        source_stage,
+        status,
+        error_type: error_type.as_deref(),
+        message: &message,
+        health_mutation_mode: V3OuterHealthMutationMode::RelayWithPolicyDirective {
+            manifest: context.manifest,
+            matched_policy,
+        },
+        attempt_source: initial_source,
+        normalize_active_key_dispatched: (active_keys.is_some()
+            && selected.active_selection.is_some())
+        .then_some(true),
+        observe_stream_rotation_failure: true,
+        is_real_http_failure,
+        provider_http_status: is_real_http_failure.then_some(status),
+        witness: state.last_external_http.as_ref(),
+        body_read_failure: provider_body_read_failure.is_some(),
         transport_timed_out,
-        successor.is_some(),
+        frame_failure: false,
+        split_default_pool_exhaustion: true,
+        require_terminal_or_reselect: false,
+        record_error_chain_trace: false,
+        failure_now_ms,
+        trace: state.trace,
+    })
+    .map_err(|error| match error {
+        V3OuterFailureSettlementError::MissingExpandedTarget => {
+            v3_relay_provider_policy_ordinary_error("routed candidate set missing")
+        }
+        V3OuterFailureSettlementError::OperatorSdkFault {
+            original_source,
+            message,
+            ..
+        } => Err(relay_error_operator_fault(
+            "relay_error_operator_sdk_failure",
+            message,
+            Some(*original_source),
+        )),
+        V3OuterFailureSettlementError::TargetExpansionOperatorFault(fault) => Err(*fault),
+        V3OuterFailureSettlementError::RecoveryOrHealth { message, .. } => {
+            v3_relay_provider_policy_ordinary_error(message)
+        }
+    })?;
+    let terminal_projection = terminal_projection_for(
+        settled.decision_projection,
+        &settled.decision,
+        matched_policy,
     )
-    .map_err(v3_relay_provider_policy_ordinary_error)?
-        == AttemptRecovery::EndTimedOutTransport
-    {
-        successor = None;
-    }
-    let resolution_message = resolution_failure
-        .as_ref()
-        .map(|failure| failure.source.message.clone());
-    let (decision_projection, decision) = if let Some(failure) = resolution_failure {
-        let original_source = failure.source.clone();
-        run_v3_error_02_to_05_decision_operators(
-            failure.projection,
-            failure.source,
-            V3ErrorActionScope::None,
-            0,
-            false,
-        )
-        .map_err(|error| {
-            Err(relay_error_operator_fault(
-                "relay_error_operator_sdk_failure",
-                error.message,
-                Some(original_source),
-            ))
-        })?
-    } else {
-        let default_pool = successor
-            .as_ref()
-            .is_some_and(|(_, default_pool, _)| *default_pool);
-        build_v3_relay_provider_error_05_decision(
-            &selected,
-            attempt_source_projection,
-            attempt_source.clone(),
-            usize::from(successor.is_some() && !default_pool),
-            default_pool,
-        )
-        .map_err(Err)?
-    };
-    let terminal_projection =
-        terminal_projection_for(decision_projection, &decision, matched_policy).map_err(Err)?;
-    let terminal_disposition = if resolution_message.is_none() {
-        terminal_disposition_for(&decision, state, provider_body_read_failure)
+    .map_err(Err)?;
+    let terminal_disposition = if settled.resolution_failure_message.is_none() {
+        terminal_disposition_for(&settled.decision, state, provider_body_read_failure)
     } else {
         None
     };
-    let reselect = decision.action == routecodex_v3_error::V3Error05ExecutionAction::Reselect;
-    let (next_provider_key, retry_selected) = if reselect {
-        let (key, _, selected) = successor.ok_or_else(|| {
-            v3_relay_provider_policy_ordinary_error(
-                "Error05 requested reselection without an eligible Target successor",
-            )
-        })?;
-        (Some(key), selected)
-    } else {
-        (None, None)
-    };
-    let precheck_now_ms =
-        v3_relay_provider_policy_now_epoch_ms().map_err(v3_relay_provider_policy_ordinary_error)?;
-    let precheck =
-        settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
-            provider_health: context.provider_health,
-            recovery_control: context.recovery_control,
-            selected: &selected,
-            candidate_key: &candidate_key,
-            source_kind: &attempt_source.source_kind,
-            provider_http_status: is_real_http_failure.then_some(status),
-            source_stage,
-            error_type: error_type.as_deref(),
-            body_read_failure: provider_body_read_failure.is_some(),
-            is_response_processing_failure,
-            session_turn_limit_rejected,
-            cancel_recovery_trial: session_turn_limit_rejected,
-            decision: &decision,
-            reason,
-            failure_now_ms: precheck_now_ms,
-        })
-        .map_err(v3_relay_provider_policy_ordinary_error)?;
-    let is_request_local_compat_failure = precheck.request_local;
-    let health_record = match precheck.record {
-        Some(record) => record,
-        None if is_real_http_failure && (400..=599).contains(&status) => {
-            let health_source = V3Error01SourceRaised {
-                code: error_type
-                    .as_deref()
-                    .unwrap_or(&attempt_source.code)
-                    .to_owned(),
-                ..attempt_source.clone()
-            };
-            context
-                .provider_health
-                .record_provider_failure_record_from_source_for_interface(
-                    &context.failure_session_scope,
-                    &selected.candidate.provider_id,
-                    &selected.candidate.interface_id,
-                    Some(&selected.candidate.auth_alias),
-                    Some(&selected.candidate.model_id),
-                    &health_source,
-                    v3_relay_provider_policy_now_epoch_ms()
-                        .map_err(v3_relay_provider_policy_ordinary_error)?,
-                )
-                .map_err(v3_relay_provider_policy_ordinary_error)?
-        }
-        None => context
-            .provider_health
-            .record_provider_failure_record_with_policy_for_interface(
-                matched_policy,
-                context.manifest,
-                &context.failure_session_scope,
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                Some(&selected.candidate.provider_type),
-                Some(&selected.candidate.auth_alias),
-                Some(&selected.candidate.model_id),
-                reason,
-                source_stage,
-                status,
-                error_type.as_deref(),
-                &message,
-                v3_relay_provider_policy_now_epoch_ms()
-                    .map_err(v3_relay_provider_policy_ordinary_error)?,
-            )?,
-    };
-    if reselect {
-        state.trace.push("V3TargetLocalReselected");
-    }
-    let (status, error_type, message, action) = match resolution_message {
+    let (status, error_type, message, action) = match settled.resolution_failure_message {
         Some(message) => (
             500,
             Some("target_resolution_failure".to_string()),
@@ -2445,25 +2553,28 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             status,
             error_type,
             message,
-            relay_failure_event_label(&decision.action, is_request_local_compat_failure),
+            relay_failure_event_label(
+                &settled.decision.action,
+                settled.is_request_local_compat_failure,
+            ),
         ),
     };
     Ok(V3RelayProviderFailurePolicyResult {
         terminal_projection,
         terminal_disposition,
-        decision,
-        retry_selected,
+        decision: settled.decision,
+        retry_selected: settled.retry_selected,
         event: build_v3_relay_provider_failure_policy_event(
             V3RelayProviderFailurePolicyEventInput {
                 candidate: selected.candidate,
                 status,
                 error_type,
                 message,
-                health_record,
+                health_record: settled.health_record,
                 action,
-                next_provider_key,
+                next_provider_key: settled.next_provider_key,
                 wait_ms: None,
-                diagnostic_source: attempt_source,
+                diagnostic_source: settled.attempt_source,
             },
         ),
     })
@@ -2670,6 +2781,7 @@ fn build_v3_relay_provider_attempt_source(
     )
 }
 
+#[cfg(test)]
 fn build_v3_relay_provider_error_05_decision(
     selected: &V3Target10ConcreteProviderSelected,
     source_projection: Value,
@@ -2901,20 +3013,16 @@ pub(crate) fn resolve_v3_relay_target_outcome(
         input.failure_session_scope,
         &session_availability,
         input.provider_health,
-        input.request_local_excluded_candidates,
         None,
         input.now_ms,
         input.deterministic_sample,
         None,
     ) {
         Ok(selected) => V3RelayProviderTargetResolution::Selected(selected),
-        Err(exhausted) => V3RelayProviderTargetResolution::Exhausted {
-            attempted_candidates: exhausted.attempted_candidates,
-        },
+        Err(_exhausted) => V3RelayProviderTargetResolution::Exhausted,
     }
 }
 
-mod cooldown_rescue;
 mod probe_lifecycle;
 
 fn target_resolution_source(

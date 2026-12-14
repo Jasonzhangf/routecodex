@@ -181,7 +181,6 @@ fn direct_successor_compact_block_keeps_its_own_reason_and_clears_without_a_retr
             &expanded,
             &health.session_bound_availability(&scope),
             &health,
-            &std::collections::BTreeMap::new(),
             Some(&control),
             &scope,
             None,
@@ -295,7 +294,6 @@ async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() 
         source,
         200,
         &mut V3DirectProviderFailurePolicyState {
-            failed_candidates: &mut std::collections::BTreeMap::new(),
             trace: &mut Vec::new(),
         },
         None,
@@ -387,7 +385,6 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
         source.clone(),
         429,
         &mut V3DirectProviderFailurePolicyState {
-            failed_candidates: &mut std::collections::BTreeMap::new(),
             trace: &mut Vec::new(),
         },
         None,
@@ -477,7 +474,6 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
         },
     )
     .expect("typed first-byte timeout source");
-    let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let result = run_v3_direct_provider_failure_policy(
@@ -492,10 +488,7 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
         &selected,
         source,
         502,
-        &mut V3DirectProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
-            trace: &mut trace,
-        },
+        &mut V3DirectProviderFailurePolicyState { trace: &mut trace },
         None,
     )
     .await
@@ -527,10 +520,6 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
         !control
             .dispatched_failed_providers()
             .contains("hang_sibling_b"),
-        "another provider stays eligible for this request"
-    );
-    assert!(
-        !failed_candidates.contains_key(&other_provider_key),
         "another provider stays eligible for this request"
     );
 }
@@ -600,7 +589,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
             )
         })
         .collect();
-    let mut failed = std::collections::BTreeMap::new();
     let mut trace = Vec::new();
     let mut last = None;
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
@@ -620,7 +608,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
         "recognized partial invocation".into(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed,
             trace: &mut trace,
             last_external_http: &mut last,
         },
@@ -638,7 +625,6 @@ async fn relay_serialized_tool_recovery_is_typed_exact_and_health_neutral() {
         .dispatched_failed_providers()
         .contains(&selected.candidate.provider_id));
     let _ = key;
-    let _ = failed;
     assert!(!trace.contains(&"V3TargetPolicyRetriedSame"));
     assert_eq!(
         result.event.diagnostic_source.source_kind,
@@ -718,7 +704,6 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     )
     .expect("typed markup source");
     assert_eq!(source.source_kind, V3ErrorSourceKind::RuntimeFailure);
-    let mut failed_candidates = std::collections::BTreeMap::new();
     let mut trace = vec![];
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let result = run_v3_direct_provider_failure_policy(
@@ -733,10 +718,7 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
         &selected,
         source.clone(),
         200,
-        &mut V3DirectProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
-            trace: &mut trace,
-        },
+        &mut V3DirectProviderFailurePolicyState { trace: &mut trace },
         None,
     )
     .await
@@ -750,7 +732,6 @@ async fn direct_tool_markup_recovery_is_exact_and_health_neutral() {
     assert!(control
         .dispatched_failed_providers()
         .contains(&selected.candidate.provider_id));
-    let _ = failed_candidates;
     assert!(trace.contains(&"V3Error01SourceRaised"));
     assert!(trace.contains(&"V3Error05ExecutionDecision"));
     let event = result.event.expect("typed failure observation");

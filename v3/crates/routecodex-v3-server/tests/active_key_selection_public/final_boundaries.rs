@@ -963,7 +963,6 @@ async fn handoff(relay_first: bool, successor: Successor) {
                         None,
                         Some(handoff.target),
                         Some(handoff.expanded),
-                        handoff.request_local_excluded_candidates,
                         seeds,
                     )
                     .await
