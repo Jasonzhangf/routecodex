@@ -25,6 +25,7 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
     let root = Path::new(data["workspace_root"].as_str().unwrap());
     let mut paths = Vec::new();
     let mut expected = Vec::new();
+    let mut shared = Vec::new();
     for package in data["packages"].as_array().unwrap() {
         let name = package["name"].as_str().unwrap();
         let dir = Path::new(package["manifest_path"].as_str().unwrap())
@@ -32,9 +33,16 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             .unwrap()
             .strip_prefix(root)
             .unwrap();
-        paths.push(format!("v3/{}/src/change.rs", dir.display()));
-        if !["routecodex-v3-cli", "routecodex-v3-lifecycle"].contains(&name) {
-            expected.push(format!("-p {name}"));
+        // Declared classifier rule: a member under `v3/crates/` selects that
+        // package; any other `v3` path outside `v3/ci` is a shared input for the
+        // whole workspace.
+        if dir.starts_with("crates") && dir.components().count() == 2 {
+            paths.push(format!("v3/{}/src/change.rs", dir.display()));
+            if !["routecodex-v3-cli", "routecodex-v3-lifecycle"].contains(&name) {
+                expected.push(format!("-p {name}"));
+            }
+        } else {
+            shared.push(format!("v3/{}/src/change.rs", dir.display()));
         }
     }
     expected.sort();
@@ -44,10 +52,19 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             "cargo-members: missing {name}"
         );
     }
+    assert!(
+        !shared.is_empty(),
+        "cargo-members: expected a workspace member outside v3/crates"
+    );
 
     let workspace = "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
     let rows = [
         ("cargo-members", paths, expected.join(" ")),
+        (
+            "cargo-shared-input-member",
+            shared,
+            workspace.into(),
+        ),
         (
             "cargo-runtime-source",
             vec!["v3/crates/routecodex-v3-runtime/src/change.rs".into()],
@@ -103,22 +120,56 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
 }
 
 // Use the real manifests, but keep Git changes and Cargo targets inside the fixture.
+// Mirror every workspace member the real manifest declares, not only `crates/*`,
+// so a member outside `crates/` cannot break fixture metadata.
 pub(super) fn cargo_workspace(repo: &Repo) {
     for path in ["v3/Cargo.toml", "v3/Cargo.lock"] {
         repo.write(path, fs::read(format!("{SOURCE}/{path}")).unwrap());
     }
-    for entry in fs::read_dir(format!("{SOURCE}/v3/crates")).unwrap() {
-        let dir = entry.unwrap().path();
-        if dir.join("Cargo.toml").is_file() {
-            let path = format!("v3/crates/{}", dir.file_name().unwrap().to_str().unwrap());
-            repo.write(
-                &format!("{path}/Cargo.toml"),
-                fs::read(dir.join("Cargo.toml")).unwrap(),
-            );
-            repo.write(&format!("{path}/src/lib.rs"), "// fixture\n");
-        }
+    for member in workspace_members() {
+        let path = format!("v3/{member}");
+        repo.write(
+            &format!("{path}/Cargo.toml"),
+            fs::read(format!("{SOURCE}/{path}/Cargo.toml")).unwrap(),
+        );
+        repo.write(&format!("{path}/src/lib.rs"), "// fixture\n");
     }
     repo.git(&["add", "v3"]);
+}
+
+// The real workspace manifest owns the member set.
+fn workspace_members() -> Vec<String> {
+    let metadata = Command::new("cargo")
+        .current_dir(SOURCE)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--locked",
+            "--format-version",
+            "1",
+            "--manifest-path",
+            "v3/Cargo.toml",
+        ])
+        .output()
+        .unwrap();
+    require(&metadata, true);
+    let data: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    let root = Path::new(data["workspace_root"].as_str().unwrap());
+    data["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|package| {
+            Path::new(package["manifest_path"].as_str().unwrap())
+                .parent()
+                .unwrap()
+                .strip_prefix(root)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
 }
 
 #[test]
