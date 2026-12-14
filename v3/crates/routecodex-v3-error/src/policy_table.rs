@@ -25,7 +25,6 @@ impl ActionRule {
 // @table:decisions object=ErrorExecutionAction module=error
 #[rustfmt::skip]
 const ACTIONS: &[ActionRule] = &[
-    ActionRule::new(Action::ReevaluateTarget, false, "target_recovery_pending"),
     ActionRule::new(Action::Reselect, false, "target_local_reselect"),
     ActionRule::new(Action::ProjectTerminal, true, "project_client_error"),
     ActionRule::new(Action::RejectNonProviderError, true, "project_client_error"),
@@ -100,7 +99,6 @@ pub(crate) struct DecisionRule {
     flow: Flow,
     route: Option<bool>,
     default_pool: Option<bool>,
-    pending: Option<bool>,
     pub exhausted: bool,
     pub action: Action,
 }
@@ -108,7 +106,7 @@ pub(crate) struct DecisionRule {
 impl DecisionRule {
     const fn new(
         flow: Flow,
-        (route, default_pool, pending): (Option<bool>, Option<bool>, Option<bool>),
+        (route, default_pool): (Option<bool>, Option<bool>),
         action: Action,
         exhausted: bool,
     ) -> Self {
@@ -116,7 +114,6 @@ impl DecisionRule {
             flow,
             route,
             default_pool,
-            pending,
             exhausted,
             action,
         }
@@ -126,13 +123,12 @@ impl DecisionRule {
 // @table:decisions object=ErrorSuccessor module=error
 #[rustfmt::skip]
 pub(crate) const DECISIONS: &[DecisionRule] = &[
-    DecisionRule::new(Flow::Candidate, (None, None, Some(true)), Action::ReevaluateTarget, false),
-    DecisionRule::new(Flow::Candidate, (Some(true), None, Some(false)), Action::Reselect, false),
-    DecisionRule::new(Flow::Candidate, (Some(false), Some(true), Some(false)), Action::Reselect, false),
-    DecisionRule::new(Flow::Candidate, (Some(false), Some(false), Some(false)), Action::ProjectTerminal, true),
-    DecisionRule::new(Flow::Disconnect, (None, None, None), Action::ClientDisconnected, true),
-    DecisionRule::new(Flow::Compat, (None, None, None), Action::RejectNonProviderError, false),
-    DecisionRule::new(Flow::Reject, (None, None, None), Action::RejectNonProviderError, true),
+    DecisionRule::new(Flow::Candidate, (Some(true), None), Action::Reselect, false),
+    DecisionRule::new(Flow::Candidate, (Some(false), Some(true)), Action::Reselect, false),
+    DecisionRule::new(Flow::Candidate, (Some(false), Some(false)), Action::ProjectTerminal, true),
+    DecisionRule::new(Flow::Disconnect, (None, None), Action::ClientDisconnected, true),
+    DecisionRule::new(Flow::Compat, (None, None), Action::RejectNonProviderError, false),
+    DecisionRule::new(Flow::Reject, (None, None), Action::RejectNonProviderError, true),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +146,6 @@ pub(crate) struct Authorization {
     source: SourceIdentity,
     remaining: usize,
     default_pool: bool,
-    pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,20 +176,12 @@ impl Authorization {
         classified: &super::V3Error02Classified,
         remaining: usize,
         default_pool: bool,
-        pending: bool,
     ) -> Self {
         Self {
-            plan: decision(
-                DECISIONS,
-                classified.flow,
-                remaining > 0,
-                default_pool,
-                pending,
-            ),
+            plan: decision(DECISIONS, classified.flow, remaining > 0, default_pool),
             source: SourceIdentity::from(&classified.source),
             remaining,
             default_pool,
-            pending,
         }
     }
 
@@ -206,7 +193,6 @@ impl Authorization {
             && self.plan.exhausted == exhaustion.target_exhausted
             && self.remaining == exhaustion.route_pool_remaining_after_exclusion
             && self.default_pool == exhaustion.default_pool_available
-            && self.pending == exhaustion.target_recovery_pending
             && self.source == SourceIdentity::from(source)
     }
 }
@@ -216,7 +202,6 @@ pub(crate) fn decision(
     flow: Flow,
     route: bool,
     default_pool: bool,
-    pending: bool,
 ) -> Successor {
     let (action, exhausted) = decide(
         rows,
@@ -226,7 +211,6 @@ pub(crate) fn decision(
                 && row
                     .default_pool
                     .is_none_or(|expected| expected == default_pool)
-                && row.pending.is_none_or(|expected| expected == pending)
         },
         |row| (row.action.clone(), row.exhausted),
     )
@@ -245,7 +229,7 @@ mod tests {
     #[test]
     fn one_successor_for_each_input_and_only_the_edited_row_changes_behavior() {
         let mut changed = DECISIONS.to_vec();
-        let default_only = decision(DECISIONS, Flow::Candidate, false, true, false);
+        let default_only = decision(DECISIONS, Flow::Candidate, false, true);
         assert_eq!(default_only.action, Action::Reselect);
         let index = routecodex_v3_fsm::position(DECISIONS, |row| {
             row.flow == Flow::Candidate
@@ -253,7 +237,7 @@ mod tests {
                 && row.default_pool == Some(true)
         })
         .unwrap();
-        changed[index].action = Action::ReevaluateTarget;
+        changed[index].action = Action::ProjectTerminal;
         let mut differences = vec![];
         for flow in [
             Flow::Candidate,
@@ -264,25 +248,17 @@ mod tests {
             for route in [false, true] {
                 local(flow, route, false, false);
                 for default in [false, true] {
-                    for pending in [false, true] {
-                        let before = decision(DECISIONS, flow, route, default, pending);
-                        let after = decision(&changed, flow, route, default, pending);
-                        if before != after {
-                            differences.push((flow, route, default, pending, after.action.clone()));
-                        }
+                    let before = decision(DECISIONS, flow, route, default);
+                    let after = decision(&changed, flow, route, default);
+                    if before != after {
+                        differences.push((flow, route, default, after.action.clone()));
                     }
                 }
             }
         }
         assert_eq!(
             differences,
-            [(
-                Flow::Candidate,
-                false,
-                true,
-                false,
-                Action::ReevaluateTarget
-            )]
+            [(Flow::Candidate, false, true, Action::ProjectTerminal)]
         );
     }
 }

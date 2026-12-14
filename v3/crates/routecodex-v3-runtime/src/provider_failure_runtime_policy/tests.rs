@@ -12,26 +12,134 @@ use tokio::sync::Notify;
 
 #[test]
 fn ordinary_health_policy_is_declared_and_conflicts_do_not_grant_a_decision() {
-    let ordinary = |rules: &[(i32, HealthNeutralKey, bool)]| {
-        resolve_request_compat_health(
-            rules,
-            "V3ProviderResp14Raw",
-            Some("provider_http_error"),
-            Some(502),
-            false,
-            false,
-            false,
-        )
+    let manifest = target_resolution_manifest("health_table_mutation");
+    let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
+    let V3RelayProviderTargetResolution::Selected(selected) = resolve_target(
+        &manifest,
+        "health_table_mutation",
+        &BTreeMap::new(),
+        &health,
+    ) else {
+        panic!("expected primary target selection");
     };
-    let mut rules = HEALTH_NEUTRAL_REQUEST_COMPAT.to_vec();
-    assert_eq!(ordinary(&rules), Ok(false));
-    let (rank, key, _) = rules.pop().unwrap();
-    assert!(matches!(key, HealthNeutralKey::Ordinary));
-    assert_eq!(ordinary(&rules), Err(table_fsm::DecisionError::NoMatch));
-    rules.push((rank, key, true));
-    assert_eq!(ordinary(&rules), Ok(true));
-    rules.push((rank, key, false));
-    assert_eq!(ordinary(&rules), Err(table_fsm::DecisionError::Ambiguous));
+    let source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderRespInbound01Raw",
+        "provider_http_error",
+        "upstream 502",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(502),
+            code: Some("HTTP_502".to_string()),
+            provider_id: Some("primary".to_string()),
+            upstream_request_id: None,
+            message: Some("upstream 502".to_string()),
+        },
+    );
+    let decision = routecodex_v3_error::V3ErrorHandlingCenter::decide_provider(
+        routecodex_v3_error::V3ErrorHandlingCenterInput {
+            source,
+            action_scope: routecodex_v3_error::V3ErrorActionScope::ProviderKeyModel {
+                provider_id: "primary".to_string(),
+                auth_alias: "key1".to_string(),
+                model_id: "gpt-test".to_string(),
+            },
+            candidates_remaining: 1,
+            source_status: Some(502),
+        },
+        false,
+    );
+    let input = V3SharedProviderFailureHealthInput {
+        provider_health: &health,
+        recovery_control: None,
+        selected: &selected,
+        candidate_key: "primary:default:key1:gpt-test",
+        source_kind: &V3ErrorSourceKind::ProviderFailure,
+        provider_http_status: Some(502),
+        source_stage: "V3ProviderRespInbound01Raw",
+        error_type: Some("provider_http_error"),
+        body_read_failure: false,
+        is_response_processing_failure: false,
+        session_turn_limit_rejected: false,
+        cancel_recovery_trial: false,
+        decision: &decision,
+        reason: Some("upstream 502"),
+        failure_now_ms: 1_000,
+    };
+
+    // Seed a 403 failure so we also prove conflict rejection executes zero health writes.
+    let scope = test_provider_failure_scope("health_table_mutation", "health_table_mutation", "s1")
+        .expect("scope");
+    let err_403 = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderRespInbound01Raw",
+        "provider_http_error",
+        "forbidden",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(403),
+            code: Some("HTTP_403".to_string()),
+            provider_id: Some("primary".to_string()),
+            upstream_request_id: None,
+            message: Some("forbidden".to_string()),
+        },
+    );
+    health
+        .record_provider_failure_record_from_source_for_interface(
+            &scope,
+            "primary",
+            "default",
+            Some("key1"),
+            Some("gpt-test"),
+            &err_403,
+            900,
+        )
+        .expect("seed 403");
+    let gen_before = health.store().availability_generation();
+
+    // 1. Default table records ordinary 502 failure (`record = None, request_local = false`).
+    let baseline = settle_v3_provider_failure_health_precheck_with_rules(
+        &input,
+        PROVIDER_HEALTH_DECISION_TABLE,
+    )
+    .expect("baseline decision");
+    assert!(baseline.record.is_none());
+    assert!(!baseline.request_local);
+
+    // 2. Mutate ONLY the Ordinary rank-71 row to KeepNeutral("mutated_neutral") -> behavior changes.
+    let mut mutated = PROVIDER_HEALTH_DECISION_TABLE.to_vec();
+    let row = mutated
+        .iter_mut()
+        .find(|r| {
+            r.rank == 71
+                && r.key == ProviderHealthRuleKey::Ordinary
+                && r.reselect_health_affecting == Some(true)
+                && r.trial_failed == Some(false)
+        })
+        .expect("ordinary rank-71 row");
+    row.effect = ProviderHealthEffect::KeepNeutral("mutated_neutral");
+    let mutated_out = settle_v3_provider_failure_health_precheck_with_rules(&input, &mutated)
+        .expect("mutated decision");
+    assert_eq!(
+        mutated_out.record.as_ref().map(|r| r.state.as_str()),
+        Some("mutated_neutral")
+    );
+
+    // 3. Conflicting duplicate rule at rank 71 -> rejected with Err and ZERO store write.
+    let mut conflicting = PROVIDER_HEALTH_DECISION_TABLE.to_vec();
+    conflicting.push(ProviderHealthDecisionRule::new(
+        71,
+        ProviderHealthRuleKey::Ordinary,
+        Some(true),
+        Some(false),
+        true,
+        false,
+        true,
+        ProviderHealthEffect::KeepNeutral("conflict"),
+    ));
+    let conflict_err = settle_v3_provider_failure_health_precheck_with_rules(&input, &conflicting);
+    assert!(conflict_err.is_err());
+    assert_eq!(health.store().availability_generation(), gen_before);
 }
 
 #[test]
@@ -254,70 +362,29 @@ targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wir
     .unwrap();
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let store = health.store();
-    let gate = &health.action_gate;
     let transport = ClientDisconnectTransport::new();
     let generation_before = store.availability_generation();
     let failure_scope =
         V3ProviderFailureSessionScope::new("controlled", "controlled", "bug0014-typed-disconnect")
             .unwrap();
-    let key = crate::V3ProviderActionGateKey::new(
-        &failure_scope,
-        v3_relay_provider_candidate_key_parts(
-            "controlled",
-            Some("default"),
-            Some("controlled"),
-            Some("chat-wire-model"),
-        ),
-        "client_disconnect",
-    )
-    .unwrap();
-
-    let seeded = gate
-        .record_failure(&key)
-        .expect("seed the exact action lane");
-    assert!(seeded.minimum_delay_ms > 0);
-    let mut control = Box::pin(gate.wait_for_active_failure(key.clone()));
-    assert!(futures_util::poll!(control.as_mut()).is_pending());
-    assert_eq!(
-        gate.active_waiters(&key).unwrap(),
-        1,
-        "seeded lane must expose its live waiter"
-    );
-    drop(control);
-    assert_eq!(
-        gate.active_waiters(&key).unwrap(),
-        0,
-        "dropping the control unregisters its waiter"
-    );
 
     for index in 0..3 {
         let sends_before = transport.sends();
-        let mut request = Box::pin(
-            crate::execute_v3_openai_chat_relay_runtime_with_provider_health(
-                &manifest,
-                crate::V3OpenAiChatRelayRuntimeInput {
-                    server_id: "controlled".into(),
-                    failure_session_scope: failure_scope.clone(),
-                    request_id: format!("req-client-disconnect-{index}"),
-                    payload: json!({
-                        "model":"chat-client-alias",
-                        "messages":[{"role":"user","content":"disconnect"}],
-                        "stream":false
-                    }),
-                },
-                &transport,
-                health.clone(),
-            ),
-        );
-        let output = std::future::poll_fn(|cx| {
-            let progress = std::future::Future::poll(request.as_mut(), cx);
-            assert_eq!(
-                gate.active_waiters(&key).expect("read exact action lane"),
-                0,
-                "typed client disconnect entered a real provider action gate wait: {key:?}"
-            );
-            progress
-        })
+        let output = crate::execute_v3_openai_chat_relay_runtime_with_provider_health(
+            &manifest,
+            crate::V3OpenAiChatRelayRuntimeInput {
+                server_id: "controlled".into(),
+                failure_session_scope: failure_scope.clone(),
+                request_id: format!("req-client-disconnect-{index}"),
+                payload: json!({
+                    "model":"chat-client-alias",
+                    "messages":[{"role":"user","content":"disconnect"}],
+                    "stream":false
+                }),
+            },
+            &transport,
+            health.clone(),
+        )
         .await
         .expect("client disconnect has a typed terminal projection");
         assert_eq!(output.status, 499);
@@ -336,7 +403,7 @@ targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wir
             .as_ref()
             .expect("typed terminal source");
         assert_eq!(source.source_kind, V3ErrorSourceKind::ClientDisconnect);
-        assert_eq!(source.code, key.normalized_error_family);
+        assert_eq!(source.code, "client_disconnect");
         assert_eq!(
             store.availability_generation(),
             generation_before,
@@ -353,23 +420,6 @@ targets = [{ kind = "provider_model", provider = "controlled", model = "chat-wir
     );
     assert!(availability.available);
     assert!(availability.blocked_scopes.is_empty());
-
-    // Inspect the seeded lane through its recovery ticket, not wall-clock timing.
-    // Unchanged generation must still admit the original ticket after its delay.
-    tokio::time::advance(std::time::Duration::from_millis(seeded.minimum_delay_ms)).await;
-    let mut recovered = Box::pin(
-        gate.wait_for_recovery_ticket(seeded.recovery_ticket(), key.provider_scope.clone()),
-    );
-    let std::task::Poll::Ready(Ok(crate::V3ProviderActionRecoveryTransition::Admitted(admission))) =
-        futures_util::poll!(recovered.as_mut())
-    else {
-        panic!("typed client disconnect changed the seeded action lane: {key:?}");
-    };
-    assert_eq!(admission.generation, seeded.generation);
-    assert_eq!(admission.mode, seeded.mode);
-    assert_eq!(admission.minimum_delay_ms, seeded.minimum_delay_ms);
-    assert!(!admission.released_by_success);
-    assert!(!admission.reevaluate_after_terminal);
 }
 
 mod classified_global;
@@ -2685,4 +2735,223 @@ targets = [
         "s06: undispatched skip must be recorded in V3RequestExecutionControl, not failed_candidates"
     );
     assert!(exclusions2.is_empty());
+}
+
+#[test]
+fn session_and_identity_isolation_preserves_zero_wait_and_independent_health() {
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(
+            r#"
+version = 3
+[servers.iso_srv]
+bind = "127.0.0.1"
+port = 5559
+routing_group = "iso_rg"
+endpoints = ["responses"]
+[providers.prov_a]
+default_model = "model-a"
+auth = { type = "api_key", entries = [
+  { alias = "key-a", api_key = "sk-a" },
+  { alias = "key-b", api_key = "sk-b" }
+] }
+[providers.prov_a.interfaces.default]
+type = "responses"
+base_url = "http://prov-a.invalid/v1"
+[providers.prov_a.interfaces.alternate]
+type = "responses"
+base_url = "http://prov-a-alt.invalid/v1"
+[providers.prov_a.models.model-a]
+wire_name = "model-a"
+[providers.prov_a.models.model-b]
+wire_name = "model-b"
+[providers.prov_b]
+type = "responses"
+base_url = "http://prov-b.invalid/v1"
+default_model = "model-a"
+auth = { type = "api_key", entries = [{ alias = "key-a", api_key = "sk-ba" }] }
+[providers.prov_b.models.model-a]
+wire_name = "model-a"
+[route_groups.iso_rg.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "prov_a", model = "model-a", key = "key-a", priority = 20 },
+  { kind = "provider_model", provider = "prov_b", model = "model-a", key = "key-a", priority = 10 },
+]
+"#,
+        )
+        .expect("isolation authoring"),
+    )
+    .expect("isolation manifest");
+    let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
+    let scope_a = test_provider_failure_scope("iso_srv", "iso_rg", "session-a").unwrap();
+    let scope_b = test_provider_failure_scope("iso_srv", "iso_rg", "session-b").unwrap();
+    assert_ne!(scope_a, scope_b);
+
+    // 1. Single transient recoverable error in session A does not trigger global cooldown or
+    // degrade session B (zero waiting, no unwarranted degradation).
+    let transient_src = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3Transport13ResponsesHttpRequest",
+        "provider_transport_error",
+        "transient eof",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Transport,
+            status: None,
+            code: Some("TRANSPORT_ERROR".to_string()),
+            provider_id: Some("prov_a".to_string()),
+            upstream_request_id: None,
+            message: Some("transient eof".to_string()),
+        },
+    );
+    let rec_transient = health
+        .record_provider_failure_record_from_source_with_policy_for_interface(
+            Some(&manifest),
+            &scope_a,
+            "prov_a",
+            "default",
+            Some("responses"),
+            Some("key-a"),
+            Some("model-a"),
+            &transient_src,
+            502,
+            10_000,
+        )
+        .expect("record transient failure");
+    assert!(rec_transient.cooldown_until_ms.is_none());
+    assert!(
+        health
+            .store
+            .availability_for_session_for_interface(
+                &scope_a,
+                "prov_a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                10_001,
+            )
+            .available,
+        "single transient error must not cause immediate global cooldown"
+    );
+    assert!(
+        health
+            .store
+            .availability_for_session_for_interface(
+                &scope_b,
+                "prov_a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                10_001,
+            )
+            .available,
+        "session B must remain healthy and unblocked"
+    );
+
+    // 2. Non-429 5-tuple identity isolation in the same session:
+    // cooling prov_a:default:key-a:model-a (e.g. immediate 401 auth failure) does NOT affect
+    // key-b, model-b, alternate interface, or prov_b.
+    let auth_src = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderRespInbound01Raw",
+        "provider_http_error",
+        "unauthorized",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(401),
+            code: Some("HTTP_401".to_string()),
+            provider_id: Some("prov_a".to_string()),
+            upstream_request_id: None,
+            message: Some("invalid api key".to_string()),
+        },
+    );
+    health
+        .record_provider_failure_record_from_source_with_policy_for_interface(
+            Some(&manifest),
+            &scope_a,
+            "prov_a",
+            "default",
+            Some("responses"),
+            Some("key-a"),
+            Some("model-a"),
+            &auth_src,
+            401,
+            10_100,
+        )
+        .expect("record 401 auth failure");
+    assert!(
+        !health
+            .availability_for_interface("prov_a", "default", Some("key-a"), Some("model-a"), 10_101)
+            .available
+    );
+    for (prov, iface, key, model) in [
+        ("prov_a", "default", "key-b", "model-a"),
+        ("prov_a", "default", "key-a", "model-b"),
+        ("prov_a", "alternate", "key-a", "model-a"),
+        ("prov_b", "default", "key-a", "model-a"),
+    ] {
+        assert!(
+            health
+                .availability_for_interface(prov, iface, Some(key), Some(model), 10_101)
+                .available,
+            "sibling 5-tuple identity {prov}:{iface}:{key}:{model} must stay isolated"
+        );
+    }
+
+    // 3. 429 score/backoff isolation per auth key + session B success does not clear session A's state.
+    let rate_limit_src = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderRespInbound01Raw",
+        "provider_http_429",
+        "rate limited",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(429),
+            code: Some("HTTP_429".to_string()),
+            provider_id: Some("prov_a".to_string()),
+            upstream_request_id: None,
+            message: Some("rate limited".to_string()),
+        },
+    );
+    for idx in 0..10u64 {
+        health
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
+                &scope_a,
+                "prov_a",
+                "default",
+                Some("responses"),
+                Some("key-b"),
+                Some("model-b"),
+                &rate_limit_src,
+                429,
+                20_000 + idx * 100,
+            )
+            .expect("record 429");
+    }
+    assert!(
+        !health
+            .availability_for_interface("prov_a", "default", Some("key-b"), Some("model-b"), 21_000)
+            .available,
+        "10x 429 within 120s cools key-b"
+    );
+    // Session B success on prov_b does NOT clear prov_a key-a / key-b cooldown state.
+    health
+        .store
+        .record_provider_key_success_for_interface("prov_b", "default", "key-a", "model-a", 21_050)
+        .expect("record session B success on prov_b");
+    assert!(
+        !health
+            .availability_for_interface("prov_a", "default", Some("key-a"), Some("model-a"), 21_051)
+            .available
+    );
+    assert!(
+        !health
+            .availability_for_interface("prov_a", "default", Some("key-b"), Some("model-b"), 21_051)
+            .available
+    );
+    assert!(
+        health
+            .availability_for_interface("prov_b", "default", Some("key-a"), Some("model-a"), 21_051)
+            .available
+    );
 }

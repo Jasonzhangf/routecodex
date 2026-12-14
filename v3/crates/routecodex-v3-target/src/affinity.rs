@@ -149,8 +149,31 @@ impl V3RouteAffinityStore {
         eligible: &BTreeSet<V3ActiveKeyIdentity>,
         now_ms: u64,
     ) -> Option<AffinityPlan> {
+        self.plan_preferred_with_rules(
+            listener_id,
+            routing_group_id,
+            pool_id,
+            session_id,
+            eligible,
+            now_ms,
+            AFFINITY_RULES,
+        )
+        .expect("a binding snapshot has exactly one affinity plan")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_preferred_with_rules(
+        &self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        now_ms: u64,
+        rules: &[AffinityRule],
+    ) -> Result<Option<AffinityPlan>, routecodex_v3_config::table_fsm::DecisionError> {
         if self.config.mode == V3RouteAffinityMode::Off || session_id.trim().is_empty() {
-            return None;
+            return Ok(None);
         }
         let ttl_ms = self.config.ttl_ms;
 
@@ -179,27 +202,26 @@ impl V3RouteAffinityStore {
             .zip(pool_hit)
             .is_some_and(|(a, b)| a.identity == b.identity);
         let (source, decision) = decide(
-            AFFINITY_RULES,
+            rules,
             |(s, (p, identical), ..)| {
                 (*s, *p, *identical) == (session_hit.is_some(), pool_hit.is_some(), same)
             },
             |(_, _, decision, source)| (*source, *decision),
-        )
-        .expect("a binding snapshot has exactly one affinity plan");
+        )?;
         let selected = match source {
             BindingSource::Session => session_hit,
             BindingSource::Pool => pool_hit,
             BindingSource::None => None,
         }
         .map(|entry| (entry.identity.clone(), decision));
-        Some(AffinityPlan {
+        Ok(Some(AffinityPlan {
             session_key,
             pool_key,
             expired_session: session.is_some_and(expired),
             expired_pool: pool.is_some_and(expired),
             source,
             selected,
-        })
+        }))
     }
 
     pub(super) fn apply_preferred(&mut self, plan: &AffinityPlan) {
@@ -475,5 +497,67 @@ mod tests {
             let i2 = choose_hrw_weighted(&sid, &rotated);
             assert_eq!(forward[i1].0, rotated[i2].0);
         }
+    }
+
+    #[test]
+    fn affinity_rules_mutation_changes_behavior_and_conflict_rejects_without_write() {
+        let mut store = V3RouteAffinityStore::new(V3RouteAffinityConfig::default());
+        let xingchi = id("xingchiapi", "k1", "m1");
+        let devsail = id("devsail", "k1", "m1");
+        let eligible = BTreeSet::from([xingchi.clone(), devsail.clone()]);
+
+        // Populate a pool binding in `tools` -> xingchi, then a newer session binding in
+        // `thinking` -> devsail, creating the (session_hit=true, pool_hit=true, same=false) case.
+        store.record_success("s1", "g1", "tools", "sess-tbl", &xingchi, 1_000);
+        store.record_success("s1", "g1", "thinking", "sess-tbl", &devsail, 2_000);
+        let baseline_tick = store.tick;
+        let baseline_sessions = store.session_last_success.clone();
+        let baseline_pools = store.pool_bindings.clone();
+
+        // 1. Mutating the matching AFFINITY_RULES row flips behavior without code changes.
+        let mut mutated = AFFINITY_RULES.to_vec();
+        let row = mutated
+            .iter_mut()
+            .find(|(s, (p, same), ..)| (*s, *p, *same) == (true, true, false))
+            .expect("(true, true, false) rule");
+        *row = (
+            true,
+            (true, false),
+            V3RouteAffinityDecision::PoolHit,
+            BindingSource::Pool,
+        );
+        let plan = store
+            .plan_preferred_with_rules("s1", "g1", "tools", "sess-tbl", &eligible, 3_000, &mutated)
+            .expect("mutated table succeeds")
+            .expect("plan present");
+        assert_eq!(
+            plan.selected,
+            Some((xingchi.clone(), V3RouteAffinityDecision::PoolHit))
+        );
+
+        // 2. Conflicting duplicate row is rejected by Table Engine and performs ZERO state write.
+        let mut conflicting = AFFINITY_RULES.to_vec();
+        conflicting.push((
+            true,
+            (true, false),
+            V3RouteAffinityDecision::PoolHit,
+            BindingSource::Pool,
+        ));
+        let err = store.plan_preferred_with_rules(
+            "s1",
+            "g1",
+            "tools",
+            "sess-tbl",
+            &eligible,
+            3_000,
+            &conflicting,
+        );
+        assert!(matches!(
+            err,
+            Err(routecodex_v3_config::table_fsm::DecisionError::Ambiguous)
+        ));
+        assert_eq!(store.tick, baseline_tick);
+        assert_eq!(store.session_last_success, baseline_sessions);
+        assert_eq!(store.pool_bindings, baseline_pools);
     }
 }

@@ -1,8 +1,8 @@
 use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
-    build_v3_error_04_target_exhaustion_decision_with_target_recovery, V3Error03TargetLocalAction,
-    V3Error04TargetExhaustionDecision,
+    build_v3_error_04_target_exhaustion_decision_with_provider_availability,
+    V3Error03TargetLocalAction, V3Error04TargetExhaustionDecision,
 };
 use serde_json::Value;
 
@@ -12,28 +12,11 @@ pub(crate) fn run_v3_error_04_target_exhaustion_operator(
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
 ) -> Result<(Value, V3Error04TargetExhaustionDecision), OperationRunnerError> {
-    run_v3_error_04_target_exhaustion_operator_with_target_recovery(
-        input,
-        local_action,
-        route_pool_remaining_after_exclusion,
-        default_pool_available,
-        false,
-    )
-}
-
-pub(crate) fn run_v3_error_04_target_exhaustion_operator_with_target_recovery(
-    input: Value,
-    local_action: V3Error03TargetLocalAction,
-    route_pool_remaining_after_exclusion: usize,
-    default_pool_available: bool,
-    target_recovery_pending: bool,
-) -> Result<(Value, V3Error04TargetExhaustionDecision), OperationRunnerError> {
     ErrorStage::Exhaustion.run(input, move |_| {
-        let typed = build_v3_error_04_target_exhaustion_decision_with_target_recovery(
+        let typed = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
             local_action,
             route_pool_remaining_after_exclusion,
             default_pool_available,
-            target_recovery_pending,
         );
         let output = serde_json::to_value(&typed)
             .map_err(|error| OperationRunnerError::new(error.to_string()))?;

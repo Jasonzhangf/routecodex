@@ -98,14 +98,6 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
         .expect("replace current episode");
     let newer = projection(&health, 2_011);
     assert!(!newer.available, "the replacement episode remains cooled");
-    let action_key = V3ProviderActionGateKey::new(
-        &scope,
-        v3_relay_provider_candidate_key_parts(PROVIDER, Some(INTERFACE), Some(KEY), Some(MODEL)),
-        "provider_transport_error",
-    )
-    .unwrap();
-    health.action_gate.record_failure(&action_key).unwrap();
-    health.action_gate.record_failure(&action_key).unwrap();
 
     health
         .record_provider_success_with_business_recovery(

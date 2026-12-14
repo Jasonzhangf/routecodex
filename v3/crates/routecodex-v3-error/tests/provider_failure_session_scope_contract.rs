@@ -1,4 +1,4 @@
-use routecodex_v3_error::{V3Error05RecoveryAdmissionWitness, V3ProviderFailureSessionScope};
+use routecodex_v3_error::V3ProviderFailureSessionScope;
 
 #[test]
 fn failure_session_scope_requires_all_four_isolation_dimensions_before_provider_identity() {
@@ -18,26 +18,16 @@ fn failure_session_scope_requires_all_four_isolation_dimensions_before_provider_
 }
 
 #[test]
-fn error05_witness_preserves_real_session_and_cannot_synthesize_it_from_group() {
-    let scope = V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
-        .expect("complete request data-plane scope");
-    let witness = V3Error05RecoveryAdmissionWitness::new(
-        scope.clone(),
-        "provider-a:key-a:model-a",
-        "provider_http_429",
-        7,
-    )
-    .expect("typed Error05 witness");
+fn failure_session_scope_preserves_real_session_and_separates_sessions() {
+    let scope_a = V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
+        .expect("complete request data-plane scope A");
+    let scope_b = V3ProviderFailureSessionScope::new("server-a", "group-a", "session-b")
+        .expect("complete request data-plane scope B");
 
-    assert_eq!(witness.failure_session_scope(), &scope);
-    assert_eq!(witness.server_id(), "server-a");
-    assert_eq!(witness.routing_group(), "group-a");
-    assert_eq!(witness.session_id(), "session-a");
-    assert_ne!(witness.session_id(), witness.routing_group());
-    assert_eq!(
-        witness.provider_runtime_identity(),
-        "provider-a:key-a:model-a"
-    );
-    assert_eq!(witness.normalized_error_family(), "provider_http_429");
-    assert_eq!(witness.generation(), 7);
+    assert_ne!(scope_a, scope_b);
+    assert_eq!(scope_a.server_id(), "server-a");
+    assert_eq!(scope_a.routing_group(), "group-a");
+    assert_eq!(scope_a.session_id(), "session-a");
+    assert_eq!(scope_b.session_id(), "session-b");
+    assert_ne!(scope_a.session_id(), scope_a.routing_group());
 }

@@ -79,4 +79,48 @@ mod tests {
         drop(g2);
         assert_eq!(tracker.in_flight("p:k"), 0);
     }
+
+    #[tokio::test]
+    async fn p5_ws2_inflight_lease_released_on_all_exits() {
+        let tracker = Arc::new(V3InFlightTracker::new());
+        for succeeds in [true, false] {
+            let result = async {
+                let _lease = tracker.enter("identity");
+                assert_eq!(tracker.in_flight("identity"), 1);
+                if succeeds {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            }
+            .await;
+            assert_eq!(result.is_ok(), succeeds);
+            assert_eq!(tracker.total_in_flight(), 0);
+        }
+        let timed_out = tokio::time::timeout(std::time::Duration::ZERO, async {
+            let _lease = tracker.enter("identity");
+            std::future::pending::<()>().await;
+        })
+        .await;
+        assert!(timed_out.is_err());
+        assert_eq!(tracker.total_in_flight(), 0);
+
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn({
+            let tracker = Arc::clone(&tracker);
+            async move {
+                let _lease = tracker.enter("identity");
+                entered.send(()).unwrap();
+                std::future::pending::<()>().await;
+            }
+        });
+        ready.await.unwrap();
+        assert_eq!(tracker.total_in_flight(), 1);
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(tracker.total_in_flight(), 0);
+        let lease = tracker.enter("identity");
+        drop(lease);
+        assert_eq!(tracker.total_in_flight(), 0);
+    }
 }

@@ -546,15 +546,11 @@ fn policy_error02_to_05_sdk_rejection_preserves_original_source() {
         _ => panic!("valid fixture must select the provider"),
     };
     let (_, source) = real_provider_failure_source();
-    let fault = build_v3_relay_provider_error_05_decision(
-        &selected,
-        json!(null),
-        source.clone(),
-        0,
-        false,
-        false,
-    )
-    .expect_err("the real Error02..05 SDK chain must reject a non-object source projection");
+    let fault =
+        build_v3_relay_provider_error_05_decision(&selected, json!(null), source.clone(), 0, false)
+            .expect_err(
+                "the real Error02..05 SDK chain must reject a non-object source projection",
+            );
 
     assert_eq!(
         fault.policy_failure.code,
@@ -584,7 +580,6 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
         source.clone(),
         1,
         true,
-        false,
     )
     .expect("real Error02..05 SDK chain must produce a switch-provider decision");
 
@@ -599,7 +594,6 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
         source_projection,
         source.clone(),
         0,
-        false,
         false,
     )
     .expect("real Error02..05 SDK chain must produce a terminal decision");

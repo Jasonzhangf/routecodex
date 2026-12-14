@@ -9,8 +9,6 @@ use routecodex_v3_provider_responses::{
 use serde_json::json;
 use std::time::Duration;
 
-use crate::V3_PROVIDER_ACTION_ISOLATED_DELAY_MS;
-
 fn expect_ordinary_source<T, F: std::fmt::Debug>(
     result: Result<T, Result<routecodex_v3_error::V3Error01SourceRaised, F>>,
 ) -> routecodex_v3_error::V3Error01SourceRaised {
@@ -586,14 +584,15 @@ pub(super) async fn run_normal_direct_request_does_not_consume_unrelated_provide
     let provider_health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let failure_session_scope = test_failure_session_scope(routing_group);
     provider_health
-        .record_provider_action_failure_in_scope(
+        .record_provider_failure_record(
             &failure_session_scope,
             "other-provider",
             Some("key1"),
             Some("other-model"),
-            "provider_http_503",
+            Some("provider_http_503"),
+            1_000,
         )
-        .expect("seed unrelated provider failure gate");
+        .expect("seed unrelated provider failure");
 
     let raw = test_responses_raw(
         routing_group,
@@ -603,7 +602,7 @@ pub(super) async fn run_normal_direct_request_does_not_consume_unrelated_provide
     );
     let plan = test_protocol_plan(&manifest, raw.clone(), provider_health.clone(), 0);
     let output = tokio::time::timeout(
-        Duration::from_millis(V3_PROVIDER_ACTION_ISOLATED_DELAY_MS / 2),
+        Duration::from_millis(500),
         execute_v3_responses_direct_runtime_kernel_core(
             V3ResponsesDirectRuntimeCoreState::new()
                 .with_provider_health(provider_health.clone())
