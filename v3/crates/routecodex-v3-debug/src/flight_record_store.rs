@@ -208,7 +208,7 @@ fn prepare_and_write(
         if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
             sanitizer.discover(&value);
         } else if let Ok(text) = std::str::from_utf8(bytes) {
-            let _ = sanitizer.clean_text(text);
+            sanitizer.discover_text(text);
             if matches!(format, FlightRecordResponseFormat::Sse) {
                 for line in text.lines().filter_map(|line| line.strip_prefix("data:")) {
                     if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {

@@ -1135,3 +1135,102 @@ async fn idle_exec_cutoff_needs_no_worker_poll() {
     drop(guard);
     assert!(worker.shutdown().await.is_empty());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn quiesce_for_exec_timeout_and_failure_preserve_samples_and_resume_admission() {
+    with_test_home_async(|home_base| {
+        let home_base = home_base.to_path_buf();
+        Box::pin(async move {
+            use crate::{
+                AttemptTraceRecord, FlightRecordCapture, FlightRecordOutcome,
+                FlightRecordResponseFormat, FlightRecordStore, FlightRecordTrigger,
+            };
+            use bytes::Bytes;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            let store = Arc::new(V3CodexSampleStore::new(true, 100, false));
+            let mut worker = store.start_persist_worker().unwrap();
+            let samples_root = resolve_v3_codex_samples_root().unwrap();
+            let filesystem_guard = lock_v3_codex_sample_filesystem(&samples_root).unwrap();
+
+            let flight_store = FlightRecordStore::new(Arc::clone(&store), samples_root.clone());
+            let mut capture = FlightRecordCapture {
+                request_id: "flight-timeout-preserve".into(),
+                listener: "test".into(),
+                port: 10000,
+                entry_protocol: "responses".into(),
+                method: "POST".into(),
+                endpoint: "/v1/responses".into(),
+                client_headers: BTreeMap::new(),
+                client_request: Arc::new(Bytes::from_static(
+                    br#"{"api_key":"sk-before-timeout","input":"keep"}"#,
+                )),
+                attempts: vec![],
+                triggers: BTreeSet::new(),
+            };
+            capture.trigger(FlightRecordTrigger::ExplicitDebug);
+            capture.record_attempt(AttemptTraceRecord {
+                ordinal: 1,
+                upstream_status: Some(502),
+                provider_response: vec![Arc::new(Bytes::from_static(
+                    b"data: {\"error\":\"echo sk-before-timeout\"}\n\ndata: [DONE]\n\n",
+                ))],
+                response_format: FlightRecordResponseFormat::Sse,
+                ..Default::default()
+            });
+            let receipt_rx = flight_store.enqueue(
+                capture
+                    .finish(FlightRecordOutcome::BusinessSuccess)
+                    .unwrap(),
+            );
+
+            // Simulate the bounded 1s exec-prepare timeout firing while persistence
+            // is still blocked.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), worker.quiesce_for_exec())
+                    .await
+                    .is_err(),
+                "quiesce_for_exec must time out while worker drain is blocked"
+            );
+
+            // Timeout drops V3CodexSampleExecGuard so quiesced=false is restored
+            // immediately and new samples continue to be admitted.
+            store
+                .enqueue_persist(V3CodexSamplePersistJob {
+                    request_id: "sample-after-timeout".into(),
+                    payload: Arc::new(json!({"ok": "preserved-after-timeout"})),
+                    ..V3CodexSamplePersistJob::default()
+                })
+                .unwrap();
+
+            drop(filesystem_guard);
+
+            let receipt = receipt_rx.await.unwrap();
+            assert!(receipt.failure.is_none(), "{receipt:?}");
+            let dir = receipt.directory.unwrap();
+            let read = FlightRecordStore::read(&dir).unwrap();
+            assert!(read.manifest.replay_complete);
+            assert!(!String::from_utf8_lossy(&read.artifacts["client-request.json"])
+                .contains("sk-before-timeout"));
+            assert!(!String::from_utf8_lossy(
+                &read.artifacts["attempts/1/provider-response.sse"]
+            )
+            .contains("sk-before-timeout"));
+
+            let guard = worker.quiesce_for_exec().await.unwrap();
+            assert!(sample_dir(&home_base)
+                .join("sample-after-timeout/request.json")
+                .exists());
+            drop(guard);
+
+            // Failure after worker shutdown must report an explicit error while
+            // preserving already-written samples on disk.
+            assert!(worker.shutdown().await.is_empty());
+            assert!(worker.quiesce_for_exec().await.is_err());
+            assert!(FlightRecordStore::read(&dir).is_ok());
+            assert!(sample_dir(&home_base)
+                .join("sample-after-timeout/request.json")
+                .exists());
+        })
+    });
+}
