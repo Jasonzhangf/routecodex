@@ -43,30 +43,19 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
     .expect("provider-compat sibling manifest")
 }
 
-fn excluded_first_provider() -> BTreeMap<String, u8> {
-    let excluded = routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST;
-    BTreeMap::from([
-        ("first:default:key:test".into(), excluded),
-        ("first:default:key:sibling".into(), excluded),
-    ])
-}
-
 #[tokio::test]
 async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_health_mutation() {
     let manifest = target_resolution_manifest("compat_default_floor");
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected =
-        match resolve_target(&manifest, "compat_default_floor", &BTreeMap::new(), &health) {
-            V3RelayProviderTargetResolution::Selected(selected) => selected,
-            _ => panic!("valid fixture must select the default-floor provider"),
-        };
-    let mut failed_candidates =
-        BTreeMap::from([(v3_relay_provider_candidate_key(&selected.candidate), 2)]);
+    let selected = match resolve_target(&manifest, "compat_default_floor", &health) {
+        V3RelayProviderTargetResolution::Selected(selected) => selected,
+        _ => panic!("valid fixture must select the default-floor provider"),
+    };
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure(&selected.candidate.provider_id);
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -79,7 +68,6 @@ async fn request_local_provider_compat_default_floor_exhausts_without_wait_or_he
         deterministic_sample: 0,
     };
     let mut state = V3RelayProviderFailurePolicyState {
-        failed_candidates: &mut failed_candidates,
         trace: &mut trace,
         last_external_http: &mut None,
     };
@@ -118,7 +106,7 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
     let scope = "relay_provider_compat_sibling";
     let manifest = provider_compat_sibling_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the first model"),
     };
@@ -128,7 +116,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
-    let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
@@ -154,7 +141,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         "prompt is too long".to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -172,7 +158,6 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
         control.dispatched_failed_providers().contains("first"),
         "compat failure excludes the failed Provider for this request"
     );
-    let _ = failed_candidates;
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -216,7 +201,7 @@ async fn relay_disconnect_with_available_successor_never_switches_or_charges_hea
     let scope = "relay_terminal_with_successor";
     let manifest = provider_compat_sibling_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("fixture must select the first model"),
     };
@@ -249,7 +234,6 @@ async fn relay_disconnect_with_available_successor_never_switches_or_charges_hea
         source.message.clone(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut BTreeMap::new(),
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -289,7 +273,7 @@ async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_id
     let scope = "relay_generic_provider_http_400";
     let manifest = provider_compat_sibling_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the first model"),
     };
@@ -297,7 +281,6 @@ async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_id
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
-    let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
@@ -323,7 +306,6 @@ async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_id
         "upstream rejected request".to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -332,7 +314,6 @@ async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_id
     .expect("generic provider HTTP 400 must follow provider-scoped health handling");
 
     assert!(control.dispatched_failed_providers().contains("first"));
-    let _ = failed_candidates;
     assert_ne!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -387,7 +368,7 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
     let scope = "relay_upstream_invalid_request_error_sibling";
     let manifest = provider_compat_sibling_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select the first model"),
     };
@@ -395,7 +376,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
     let captured_target_09 = target
         .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
         .expect("capture Target09 before execution");
-    let mut failed_candidates = BTreeMap::new();
     let mut trace = Vec::new();
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let context = V3RelayProviderFailurePolicyContext {
@@ -421,7 +401,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         "DeepSeek chat completion failed with 403: request illegal (code 11140)".to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -439,7 +418,6 @@ async fn relay_upstream_invalid_request_error_keeps_same_provider_sibling_health
         control.dispatched_failed_providers().contains("first"),
         "invalid_request_error excludes the failed Provider for this request"
     );
-    let _ = failed_candidates;
     assert_eq!(
         result.event.health_record.state,
         "request_local_provider_compat"
@@ -460,17 +438,15 @@ async fn relay_provider_failure_projects_target_expansion_error() {
     let scope = "relay_provider_expansion_failure";
     let mut manifest = global_pool_alive_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+    let selected = match resolve_target(&manifest, scope, &health) {
         V3RelayProviderTargetResolution::Selected(selected) => selected,
         _ => panic!("valid fixture must select a provider"),
     };
     manifest.providers.clear();
-    let mut failed_candidates = BTreeMap::new();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     let mut trace = Vec::new();
     let context = V3RelayProviderFailurePolicyContext {
-        recovery_control: Some(
-            &crate::execution_control::V3RequestExecutionControl::for_isolated_tests(),
-        ),
+        recovery_control: Some(&control),
         manifest: &manifest,
         captured_target_09: None,
         failure_session_scope: test_provider_failure_scope(
@@ -492,7 +468,6 @@ async fn relay_provider_failure_projects_target_expansion_error() {
         "transport failed".to_string(),
         None,
         &mut V3RelayProviderFailurePolicyState {
-            failed_candidates: &mut failed_candidates,
             trace: &mut trace,
             last_external_http: &mut None,
         },
@@ -528,7 +503,7 @@ async fn relay_provider_failure_projects_target_expansion_error() {
         "request_local_provider_compat"
     );
     assert!(
-        failed_candidates.is_empty(),
+        control.dispatched_failed_providers().is_empty(),
         "an ordinary provider failure must not add a permanent request-local exclusion"
     );
     assert!(

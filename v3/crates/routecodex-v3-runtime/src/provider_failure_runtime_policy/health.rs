@@ -1,12 +1,9 @@
 use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_runtime_policy::{
-    complete_v3_provider_health_probe, configured_retry_backoff_ms, execute_provider_health_probe,
-    provider_failure_policy_from_error_policy_directive, raise_v3_source_via_err01,
-    relay_error_operator_fault, v3_relay_provider_policy_now_epoch_ms,
-    V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault,
-    V3SessionGlobalAvailabilityReader, V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
+    configured_retry_backoff_ms, provider_failure_policy_from_error_policy_directive,
+    raise_v3_source_via_err01, relay_error_operator_fault, v3_relay_provider_policy_now_epoch_ms,
+    V3ProviderFailureRuntimeHealth, V3RelayErrorOperatorFault, V3SessionGlobalAvailabilityReader,
 };
-use futures_util::stream::{FuturesUnordered, StreamExt};
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
 use routecodex_v3_error::{
     build_v3_provider_failure_action_from_v3_error_02, V3Error01SourceRaised, V3ErrorSourceKind,
@@ -18,8 +15,6 @@ use routecodex_v3_provider_responses::{
     V3ProviderKeyHealthProjection, V3ProviderRecoveryKind, V3ProviderSessionAvailabilityReader,
 };
 use serde_json::Value;
-use std::future::Future;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
 mod business_recovery_stale_settlement;
@@ -256,95 +251,6 @@ impl V3ProviderFailureRuntimeHealth {
                 now_ms,
             )
             .map(Some)
-    }
-
-    pub async fn run_due_provider_health_probes<F, Fut>(
-        &self,
-        now_ms: u64,
-        startup: bool,
-        probe: F,
-    ) -> Result<(), String>
-    where
-        F: Fn(String, String, Option<String>, Option<String>) -> Fut + Clone,
-        Fut: Future<Output = Result<(), V3ProviderHealthProbeFailure>>,
-    {
-        let mut probe_errors = Vec::new();
-        let mut pending_keys = self
-            .store
-            .provider_cooldown_probe_keys_with_interface(now_ms, startup)
-            .map_err(|error| error.to_string())?
-            .into_iter();
-        let mut in_flight = FuturesUnordered::new();
-        while in_flight.len() < V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY {
-            let Some((provider_id, interface_id, auth_alias, model_id)) = pending_keys.next()
-            else {
-                break;
-            };
-            let permit = match self.store.acquire_provider_cooldown_probe_for_interface(
-                &provider_id,
-                &interface_id,
-                auth_alias.as_deref(),
-                model_id.as_deref(),
-            ) {
-                Ok(Some(permit)) => permit,
-                Ok(None) => continue,
-                Err(error) => {
-                    probe_errors.push(error.to_string());
-                    break;
-                }
-            };
-            in_flight.push(execute_provider_health_probe(
-                self.store.clone(),
-                permit,
-                probe.clone(),
-            ));
-        }
-        while let Some((cancellation, result)) = in_flight.next().await {
-            let completion_now_ms = match SystemTime::now().duration_since(UNIX_EPOCH) {
-                Ok(duration) => duration.as_millis() as u64,
-                Err(error) => {
-                    probe_errors.push(format!("provider probe completion clock failure: {error}"));
-                    now_ms
-                }
-            };
-            if let Err(error) = complete_v3_provider_health_probe(
-                &cancellation,
-                result,
-                self.observation_now_ms(completion_now_ms),
-            ) {
-                probe_errors.push(error);
-            }
-            drop(cancellation);
-            while in_flight.len() < V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY {
-                let Some((provider_id, interface_id, auth_alias, model_id)) = pending_keys.next()
-                else {
-                    break;
-                };
-                let permit = match self.store.acquire_provider_cooldown_probe_for_interface(
-                    &provider_id,
-                    &interface_id,
-                    auth_alias.as_deref(),
-                    model_id.as_deref(),
-                ) {
-                    Ok(Some(permit)) => permit,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        probe_errors.push(error.to_string());
-                        break;
-                    }
-                };
-                in_flight.push(execute_provider_health_probe(
-                    self.store.clone(),
-                    permit,
-                    probe.clone(),
-                ));
-            }
-        }
-        if probe_errors.is_empty() {
-            Ok(())
-        } else {
-            Err(probe_errors.join("; "))
-        }
     }
 
     #[cfg(test)]

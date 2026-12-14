@@ -1,5 +1,5 @@
 use super::{
-    Arc, BTreeMap, BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
+    Arc, BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
     V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition, V3RuntimeObservability,
     V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
     V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
@@ -105,7 +105,6 @@ pub(crate) struct V3ResponsesDirectRuntimeCoreState {
     // with initial_selected_target so in-Target reselection keeps working
     // when routing was preplanned.
     pub(crate) initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    pub(crate) initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     pub(crate) initial_request_local_busy_candidates: BTreeSet<String>,
     pub(crate) initial_route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
     pub(crate) initial_route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
@@ -132,7 +131,6 @@ impl V3ResponsesDirectRuntimeCoreState {
             initial_standardized_request: None,
             request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
             initial_expanded: None,
-            initial_request_local_excluded_candidates: BTreeMap::new(),
             initial_request_local_busy_candidates: BTreeSet::new(),
             initial_route_policy_scope: None,
             initial_route_policy_pending: None,
@@ -205,8 +203,6 @@ impl V3ResponsesDirectRuntimeCoreState {
         self.initial_selected_target = Some(plan.decision.target.clone());
         self.initial_protocol_decision = Some(plan.decision.clone());
         self.initial_expanded = Some(plan.expanded.clone());
-        self.initial_request_local_excluded_candidates =
-            plan.request_local_excluded_candidates.clone();
         self.initial_request_local_busy_candidates = plan.request_local_busy_candidates.clone();
         self.initial_route_policy_scope = plan._route_policy_scope.clone();
         self.initial_route_policy_pending = plan._route_policy_pending.clone();
@@ -260,7 +256,6 @@ pub struct V3ResponsesProtocolRelayHandoff {
     pub active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
-    pub request_local_excluded_candidates: BTreeMap<String, u8>,
     pub request_local_busy_candidates: BTreeSet<String>,
     pub route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
@@ -310,10 +305,6 @@ pub struct V3ResponsesProtocolExecutionPlan {
     // initial Relay entry may use this as an admission set, but provider-failure
     // reselection must not treat it as a Direct/Relay protocol lock.
     pub protocol_candidate_keys: BTreeSet<String>,
-    // Request-local candidates already failed before this plan/handoff was
-    // consumed. This keeps Direct/Relay handoffs on one Error01-06 attempt set
-    // without storing control state in the normal request payload.
-    pub request_local_excluded_candidates: BTreeMap<String, u8>,
     pub request_local_busy_candidates: BTreeSet<String>,
     pub _route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     pub _route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,

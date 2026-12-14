@@ -566,7 +566,6 @@ pub(crate) use super::relay_runtime_shared::{
 #[derive(Debug, Clone)]
 pub(crate) struct V3RelayChatProcessRound {
     reasoning: Option<super::req_chat_process_04_governed::V3RelayRefillReasoning>,
-    excluded_candidates: std::collections::BTreeMap<String, u8>,
     pub(crate) facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts,
     /// 本次执行是否到达 completed 终态。
     pub(crate) response_completed: bool,
@@ -616,7 +615,6 @@ pub(crate) fn build_v3_relay_chat_process_round(
         == Some("completed");
     Ok(V3RelayChatProcessRound {
         reasoning: None,
-        excluded_candidates: Default::default(),
         facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
             has_tool_calls: governed.previous.has_native_anthropic_search_result()
                 || !tool_calls.is_empty(),
@@ -1026,7 +1024,6 @@ pub(crate) struct V3RelayExecutionOptions {
     pub(crate) initial_selected_target:
         Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     pub(crate) initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    pub(crate) initial_request_local_excluded_candidates: std::collections::BTreeMap<String, u8>,
     pub(crate) initial_request_local_busy_candidates: std::collections::BTreeSet<String>,
     pub(crate) auxiliary_compaction: bool,
     pub(crate) client_identity_headers: Vec<(String, String)>,
@@ -1706,12 +1703,8 @@ where
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
-    let (handoff_timing, mut initial_excluded, mut initial_busy, mut retry_selected) =
+    let (handoff_timing, mut initial_busy, mut retry_selected) =
         relay_handoff_entry_state(initial_handoff.as_ref());
-    for (key, count) in &options.initial_request_local_excluded_candidates {
-        let entry = initial_excluded.entry(key.clone()).or_insert(0);
-        *entry = (*entry).max(*count);
-    }
     initial_busy.extend(
         options
             .initial_request_local_busy_candidates
@@ -1729,7 +1722,7 @@ where
     };
     let mut failed_candidates = super::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
         super::skeleton::unified_attempt::V3SelectedWireDialect,
-    >::new(initial_excluded, initial_busy);
+    >::new(initial_busy);
     let mut initial_selected_target = options.initial_selected_target.clone();
     let transport_intent = if payload.get("stream").and_then(Value::as_bool) == Some(true)
         || (C::ENTRY_PROTOCOL == V3HubEntryProtocol::Gemini
@@ -1868,11 +1861,6 @@ where
     } else {
         None
     };
-    failed_candidates.extend(
-        request_execution_control
-            .take_refill_excluded_candidates()
-            .map_err(|error| V3RelayCoreError::ExecutionControl(error.to_string()))?,
-    );
     let allowed_execution_modes: Vec<String> = if options.allow_direct_handoff {
         allowed_execution_modes_for_relay_server(manifest, server_id)?
     } else {
@@ -1894,7 +1882,6 @@ where
         &failure_session_scope,
         &provider_health,
         active_keys.clone(),
-        &failed_candidates,
         Some(request_execution_control.clone()),
         v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
         deterministic_sample,
@@ -1948,7 +1935,7 @@ where
             }
         };
     let retained_expanded = initial_plan.expanded;
-    failed_candidates.apply_plan_exclusions(initial_plan.request_local_excluded_candidates);
+    failed_candidates.clear_busy_candidates();
     let planned_execution_mode = initial_plan.execution_mode;
     let mut initial_admitted = Some((initial_plan.selected, initial_plan.protocol_decision));
     trace.push("V3HubReqChatProcess04Governed");
@@ -2002,7 +1989,6 @@ where
                     $selected,
                     failure_val,
                     &mut V3RelayProviderFailurePolicyState {
-                        failed_candidates: &mut failed_candidates,
                         trace: &mut trace,
                         last_external_http: &mut last_external_http,
                     },
@@ -2443,7 +2429,6 @@ where
                     round.reasoning = pending_reasoning.and_then(|source| {
                         source.finish(&round.finalized_response, &req05.previous)
                     });
-                    round.excluded_candidates = failed_candidates.into_failures();
                 }
                 let mut observability =
                     build_v3_relay_observability(C::ENTRY_KIND, &selected, $transport_label);
@@ -2515,7 +2500,6 @@ where
                 if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
                     refill.round = Some(V3RelayChatProcessRound {
                         reasoning: None,
-                        excluded_candidates: Default::default(),
                         finalized_response: projected.finalized_response.clone(),
                         facts: projected.governed_facts.clone(),
                         response_completed: projected.response_completed,
@@ -3566,15 +3550,6 @@ where
         if !continued {
             return Ok((output, rounds));
         }
-        carrier
-            .request_execution_control
-            .store_refill_excluded_candidates(round.excluded_candidates)
-            .map_err(|error| {
-                (
-                    V3RelayCoreError::ExecutionControl(error.to_string()),
-                    failure_events.clone(),
-                )
-            })?;
         carrier.reasoning.extend(round.reasoning);
         on_continue(&mut output, rounds);
         rounds += 1;

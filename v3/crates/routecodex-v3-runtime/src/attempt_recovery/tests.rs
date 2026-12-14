@@ -151,7 +151,6 @@ async fn p5_ws3_400_422_replay_is_failure_neutral_and_learned_by_listener() {
             statuses: Mutex::new([status, 200, 200].into()),
             bodies: Mutex::default(),
         };
-        let mut failures = BTreeMap::new();
         let result = send_with_recovery(
             &transport,
             request(&candidate, payload()),
@@ -162,14 +161,8 @@ async fn p5_ws3_400_422_replay_is_failure_neutral_and_learned_by_listener() {
             &control,
         )
         .await;
-        if result.is_err() {
-            crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
-                &mut failures,
-                "candidate".into(),
-            );
-        }
         assert!(result.is_ok());
-        assert!(failures.is_empty());
+        assert!(!control.is_provider_excluded(&candidate.provider_id));
         assert_eq!(control.wire_dispatch_ordinal.load(Ordering::Relaxed), 2);
         let bundle = control
             .finish_flight_record(FlightRecordOutcome::BusinessSuccess)
@@ -215,7 +208,6 @@ async fn p5_ws3_failed_replay_settles_once_and_cannot_strip_recursively() {
         statuses: Mutex::new([400, 422].into()),
         bodies: Mutex::default(),
     };
-    let mut failures = BTreeMap::new();
     let result = send_with_recovery(
         &transport,
         request(&candidate, payload()),
@@ -227,12 +219,9 @@ async fn p5_ws3_failed_replay_settles_once_and_cannot_strip_recursively() {
     )
     .await;
     if result.is_err() {
-        crate::provider_failure_runtime_policy::record_candidate_attempt_failure(
-            &mut failures,
-            "candidate".into(),
-        );
+        control.record_dispatched_provider_failure(&candidate.provider_id);
     }
-    assert_eq!(failures["candidate"], 1);
+    assert!(control.is_provider_excluded(&candidate.provider_id));
     assert_eq!(transport.bodies.lock().unwrap().len(), 2);
     assert!(
         matches!(result, Err(V3ProviderError::HttpStatus {response}) if response.status == 422)
@@ -617,4 +606,76 @@ async fn ingress_flight_record_is_shared_by_planning_and_protocol_controls() {
         &unrelated.flight_record
     ));
     assert!(unrelated.flight_record.lock().unwrap().is_none());
+}
+
+#[test]
+fn attempt_recovery_action_table_mutation_changes_action_and_conflict_preserves_budget() {
+    let body_401 = br#"{"error":{"message":"unauthorized"}}"#;
+    let body_400 = br#"{"error":{"message":"Unknown parameter: 'metadata.optional'"}}"#;
+    let req_payload = payload();
+
+    // Mutating a single rule row changes action selection without changing caller logic.
+    let mut mutated_rules = ATTEMPT_RECOVERY_ACTION_RULES.to_vec();
+    let oauth_row = mutated_rules
+        .iter_mut()
+        .find(|row| row.fact == "http_401_oauth")
+        .expect("http_401_oauth row");
+    oauth_row.budget_op = None;
+    oauth_row.decision_op = AttemptRecoveryDecisionOp::None;
+
+    let mut mutated_episode = Episode::default();
+    assert_eq!(
+        mutated_episode
+            .action_with_rules(&mutated_rules, 401, true, body_401, &req_payload, true)
+            .expect("mutated table still resolves uniquely"),
+        V3AttemptRecoveryAction::None
+    );
+    assert_eq!(mutated_episode.budget, AttemptRecoveryBudgetState::Fresh);
+
+    // Conflicting rules fail cleanly with Ambiguous and never mutate budget state.
+    let mut conflicting_rules = ATTEMPT_RECOVERY_ACTION_RULES.to_vec();
+    conflicting_rules.push(AttemptRecoveryActionRule {
+        state: "Complete",
+        fact: "duplicate_http_401_oauth",
+        op: "None",
+        complete: Some(true),
+        status_class: Some(AttemptRecoveryStatusClass::Unauthorized),
+        has_unsupported_path: None,
+        oauth: Some(true),
+        budget_op: None,
+        decision_op: AttemptRecoveryDecisionOp::None,
+    });
+
+    let mut conflict_episode = Episode::default();
+    let err = conflict_episode
+        .action_with_rules(&conflicting_rules, 401, true, body_401, &req_payload, true)
+        .expect_err("conflicting rows must fail cleanly");
+    assert_eq!(
+        err,
+        routecodex_v3_config::table_fsm::DecisionError::Ambiguous
+    );
+    assert_eq!(
+        conflict_episode.budget,
+        AttemptRecoveryBudgetState::Fresh,
+        "conflicting table decision must not mutate budget state"
+    );
+
+    // Verify 400 compat replay only consumes budget once and leaves budget intact on 400 conflict.
+    let mut compat_episode = Episode::default();
+    assert!(matches!(
+        compat_episode.action(400, true, body_400, &req_payload, true),
+        V3AttemptRecoveryAction::StripUnsupportedOptionalParameter { .. }
+    ));
+    assert_eq!(
+        compat_episode.budget,
+        AttemptRecoveryBudgetState::CompatUsed
+    );
+    assert_eq!(
+        compat_episode.action(400, true, body_400, &req_payload, true),
+        V3AttemptRecoveryAction::None
+    );
+    assert_eq!(
+        compat_episode.budget,
+        AttemptRecoveryBudgetState::CompatUsed
+    );
 }

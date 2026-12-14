@@ -28,7 +28,6 @@ use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
 };
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -220,7 +219,6 @@ pub async fn execute_v3_responses_relay_runtime_with_transport_health<T: Respons
         None,
         None,
         None,
-        BTreeMap::new(),
         seeds,
     )
     .await
@@ -235,7 +233,6 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> Result<V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeError> {
     let transport = V3LiveSnapResponsesTransport::with_default_transport();
@@ -270,7 +267,6 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     let options = V3RelayExecutionOptions {
         initial_selected_target,
         initial_expanded,
-        initial_request_local_excluded_candidates,
         initial_request_local_busy_candidates: initial_relay_seeds.request_local_busy_candidates,
         auxiliary_compaction: initial_relay_seeds.request_purpose
             == Some(crate::nodes::V3RequestPurpose::AuxiliaryCompaction),
@@ -404,7 +400,6 @@ pub async fn execute_v3_responses_relay_runtime_with_retry_policy<T: ResponsesTr
         None,
         None,
         None,
-        BTreeMap::new(),
         V3ResponsesRelayRuntimeSeeds::default(),
     )
     .await
@@ -434,7 +429,6 @@ pub async fn execute_v3_responses_relay_runtime_with_health_and_retry_policy<
         None,
         None,
         None,
-        BTreeMap::new(),
         seeds,
     )
     .await
@@ -1209,7 +1203,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &json!({"model": "gpt-test", "input": "hello"}),
-            request_local_excluded_candidates: &BTreeMap::new(),
             provider_health: &health,
             now_ms: 0,
             deterministic_sample: 0,
@@ -1250,7 +1243,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
-        let mut failed_candidates = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let mut trace = Vec::new();
@@ -1262,7 +1254,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
                 selected,
                 relay_failure,
                 &mut V3RelayProviderFailurePolicyState {
-                    failed_candidates: &mut failed_candidates,
                     trace: &mut trace,
                     last_external_http: &mut last_external_http,
                 },
@@ -1313,7 +1304,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         );
         assert!(output.error_operator_fault.is_none());
         assert!(control.dispatched_failed_providers().contains("primary"));
-        let _ = failed_candidates;
         assert!(retry_selected.is_none());
         assert_eq!(provider_failure_events.len(), 1);
         assert!(
@@ -1344,7 +1334,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &json!({"model": "gpt-test", "input": "hello"}),
-            request_local_excluded_candidates: &BTreeMap::new(),
             provider_health: &health,
             now_ms: 0,
             deterministic_sample: 0,
@@ -1390,7 +1379,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             deterministic_sample: 0,
         };
         let mut last_external_http = None;
-        let mut failed_candidates = BTreeMap::new();
         let mut retry_selected = None;
         let mut provider_failure_events = Vec::new();
         let mut trace = Vec::new();
@@ -1402,7 +1390,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
                 selected,
                 relay_failure,
                 &mut V3RelayProviderFailurePolicyState {
-                    failed_candidates: &mut failed_candidates,
                     trace: &mut trace,
                     last_external_http: &mut last_external_http,
                 },
@@ -1423,7 +1410,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             output.terminal_projection.is_none(),
             "seeded operator fault must not become a client projection"
         );
-        assert!(failed_candidates.is_empty());
+        assert!(control.dispatched_failed_providers().is_empty());
         assert!(retry_selected.is_none());
         assert!(provider_failure_events.is_empty());
         assert!(trace.is_empty());

@@ -7,7 +7,6 @@ use super::relay_runtime_core::{
 use super::relay_runtime_shared::{V3RelayCoreError, V3RelayProviderFailure};
 use super::*;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -368,7 +367,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     node_trace: handoff_trace.clone(),
                     expanded: retained_expanded.clone(),
                     protocol_candidate_keys,
-                    request_local_excluded_candidates: (**failed_candidates).clone(),
                     request_local_busy_candidates: failed_candidates.busy_candidates.clone(),
                     _route_policy_pending: route_policy_pending.clone(),
                     _route_policy_scope: route_policy_scope.clone(),
@@ -706,7 +704,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     route_selection_event_sink: Option<V3RuntimeRouteSelectionEventSink>,
     initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     initial_expanded: Option<routecodex_v3_target::V3Target09CandidateSetExpanded>,
-    initial_request_local_excluded_candidates: BTreeMap<String, u8>,
     initial_relay_seeds: V3ResponsesRelayRuntimeSeeds,
 ) -> std::pin::Pin<
     Box<
@@ -742,7 +739,6 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
         let options = V3RelayExecutionOptions {
             initial_selected_target,
             initial_expanded,
-            initial_request_local_excluded_candidates,
             initial_request_local_busy_candidates: initial_relay_seeds
                 .request_local_busy_candidates,
             auxiliary_compaction: initial_relay_seeds.request_purpose

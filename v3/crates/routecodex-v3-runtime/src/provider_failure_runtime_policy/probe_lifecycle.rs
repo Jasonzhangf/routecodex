@@ -3,11 +3,7 @@ use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 use crate::provider_failure_runtime_policy::{
     classify_v3_provider_health_source_via_err02, probe_v3_provider_global_target,
     raise_v3_source_via_err01, V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure,
-    V3ProviderProbeCancellationGuard, V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
-};
-#[cfg(test)]
-use crate::provider_failure_runtime_policy::{
-    execute_provider_health_probe, v3_relay_provider_policy_now_epoch_ms,
+    V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -16,23 +12,12 @@ use routecodex_v3_error::{
     V3ExternalErrorLink,
 };
 use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderFailureAction};
-#[cfg(test)]
-use routecodex_v3_target::V3TargetCandidate;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-type V3ManagedProbe =
-    std::pin::Pin<Box<dyn Future<Output = Result<V3ProbeCompletion, String>> + Send>>;
-
-#[derive(Debug)]
-pub(crate) enum V3ProbeCompletion {
-    Superseded,
-    Recovered,
-    ProviderFailed,
-    CapacityUnavailable,
-}
+type V3ManagedProbe = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
 // A probe is an observation, never a business attempt. Keep its real HTTP
 // head separate from transport failures and classify through the same Error
@@ -134,55 +119,6 @@ mod probe_error_chain_tests {
     }
 }
 
-pub(crate) fn complete_v3_provider_health_probe(
-    cancellation: &V3ProviderProbeCancellationGuard,
-    result: Result<(), V3ProviderHealthProbeFailure>,
-    now_ms: u64,
-) -> Result<V3ProbeCompletion, String> {
-    match result {
-        Ok(()) => {
-            let recovered = cancellation
-                .store
-                .complete_provider_cooldown_probe_success_if_current_with_permit(
-                    &cancellation.permit,
-                    now_ms,
-                )
-                .map_err(|error| error.to_string())?;
-            if recovered {
-                return Ok(V3ProbeCompletion::Recovered);
-            }
-            // A real 2xx can still be inside the committed cooldown minimum or
-            // superseded by a newer failure. It must not reopen admission.
-            Ok(V3ProbeCompletion::Superseded)
-        }
-        Err(V3ProviderHealthProbeFailure::ConcurrencyBusy) => {
-            Ok(V3ProbeCompletion::CapacityUnavailable)
-        }
-        Err(error) => {
-            if let V3ProviderHealthProbeFailure::Provider(error) = error {
-                classify_provider_probe_failure(error)?;
-                cancellation
-                    .store
-                    .complete_provider_cooldown_probe_failure_with_permit(
-                        &cancellation.permit,
-                        now_ms,
-                    )
-                    .map_err(|error| error.to_string())?;
-                return Ok(V3ProbeCompletion::ProviderFailed);
-            }
-            cancellation
-                .store
-                .complete_provider_cooldown_probe_failure_with_permit(&cancellation.permit, now_ms)
-                .map_err(|error| error.to_string())?;
-            match error {
-                V3ProviderHealthProbeFailure::Provider(_) => unreachable!(),
-                V3ProviderHealthProbeFailure::Internal(error) => Err(error),
-                V3ProviderHealthProbeFailure::ConcurrencyBusy => unreachable!(),
-            }
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct V3ManagedProbeSender {
     pub(crate) sender: tokio::sync::mpsc::Sender<V3ManagedProbe>,
@@ -217,16 +153,6 @@ impl Drop for V3DiagnosticOwnership {
             active.remove(&self.identity);
         }
     }
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) enum V3ProbeInitiation {
-    Completed,
-    Initiated,
-    AlreadyOwned,
-    CapacityUnavailable,
-    OwnerUnavailable,
 }
 
 impl V3ProviderFailureRuntimeHealth {
@@ -318,7 +244,7 @@ impl V3ProviderFailureRuntimeHealth {
             drop(ownership);
             drop(slot);
             let _ = completed.send(outcome);
-            Ok(V3ProbeCompletion::Superseded)
+            Ok(())
         });
         match owner.sender.try_send(work) {
             Ok(()) => Ok(result
@@ -397,106 +323,5 @@ impl V3ProviderFailureRuntimeHealth {
             drop(pending);
             drop(receiver);
         })
-    }
-
-    #[cfg(test)]
-    fn managed_probe(
-        &self,
-        manifest: &V3Config05ManifestPublished,
-        permit: routecodex_v3_provider_responses::V3ProviderHealthProbePermit,
-        slot: tokio::sync::OwnedSemaphorePermit,
-    ) -> V3ManagedProbe {
-        let target = build_v3_provider_global_probe_target(
-            manifest,
-            permit.provider_id(),
-            permit.interface_id(),
-            permit.auth_alias(),
-            permit.model_id(),
-        );
-        // The shared execution primitive guards the permit before first poll.
-        let execution =
-            execute_provider_health_probe(self.store.clone(), permit, move |_, _, _, _| {
-                let target = target.clone();
-                async move {
-                    match target {
-                        Ok(target) => probe_v3_provider_global_target(target).await,
-                        Err(error) => Err(V3ProviderHealthProbeFailure::Internal(error)),
-                    }
-                }
-            });
-        let health = self.clone();
-        Box::pin(async move {
-            let _slot = slot;
-            let (cancellation, result) = execution.await;
-            let now_ms = health.observation_now_ms(v3_relay_provider_policy_now_epoch_ms()?);
-            complete_v3_provider_health_probe(&cancellation, result, now_ms)
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn initiate_cooldown_rescue_probe(
-        &self,
-        manifest: &V3Config05ManifestPublished,
-        candidate: &V3TargetCandidate,
-        now_ms: u64,
-    ) -> Result<V3ProbeInitiation, String> {
-        let owner = self
-            .probe_owner
-            .lock()
-            .map_err(|error| error.to_string())?
-            .clone();
-        let Some(owner) = owner.filter(|owner| !owner.sender.is_closed()) else {
-            return Ok(V3ProbeInitiation::OwnerUnavailable);
-        };
-        let Ok(slot) = owner.capacity.clone().try_acquire_owned() else {
-            return Ok(V3ProbeInitiation::CapacityUnavailable);
-        };
-        let permit = self
-            .store
-            .acquire_provider_cooldown_rescue_probe_for_interface(
-                &candidate.provider_id,
-                &candidate.interface_id,
-                Some(&candidate.auth_alias),
-                Some(&candidate.model_id),
-            )
-            .map_err(|error| error.to_string())?;
-        let permit = match permit {
-            Some(permit) => Some(permit),
-            None => self
-                .store
-                .acquire_provider_cooldown_probe_if_due_for_interface(
-                    &candidate.provider_id,
-                    &candidate.interface_id,
-                    Some(&candidate.auth_alias),
-                    Some(&candidate.model_id),
-                    now_ms,
-                )
-                .map_err(|error| error.to_string())?,
-        };
-        let Some(permit) = permit else {
-            return Ok(V3ProbeInitiation::AlreadyOwned);
-        };
-        let mut work = self.managed_probe(manifest, permit, slot);
-        // One poll starts admitted transport locally. Pending DNS/headers/body
-        // are transferred; no remote observation is an admission prerequisite.
-        let completed = futures_util::future::poll_fn(|cx| {
-            std::task::Poll::Ready(match work.as_mut().poll(cx) {
-                std::task::Poll::Ready(result) => Some(result),
-                std::task::Poll::Pending => None,
-            })
-        })
-        .await;
-        if let Some(result) = completed {
-            return result.map(|_| V3ProbeInitiation::Completed);
-        }
-        match owner.sender.try_send(work) {
-            Ok(()) => Ok(V3ProbeInitiation::Initiated),
-            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                Ok(V3ProbeInitiation::CapacityUnavailable)
-            }
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                Ok(V3ProbeInitiation::OwnerUnavailable)
-            }
-        }
     }
 }

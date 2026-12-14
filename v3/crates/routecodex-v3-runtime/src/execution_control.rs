@@ -141,7 +141,6 @@ pub struct V3RequestExecutionControl {
     failure: Arc<Mutex<Option<V3RequestFailure>>>,
     upstream_stream_rotation_failed: Arc<AtomicBool>,
     attempt_budget: V3AttemptBudget,
-    refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
     pub(crate) direct_refill_history:
         Arc<Mutex<Vec<(usize, crate::refill_history::V3RefillHistory)>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
@@ -314,7 +313,6 @@ impl V3RequestExecutionControl {
     ) -> Result<Self, V3AttemptStoreError> {
         Ok(Self {
             attempt_budget: V3AttemptBudget::from_manifest(manifest, server_id)?,
-            refill_excluded_candidates: Arc::default(),
             direct_refill_history: Arc::default(),
             business_recovery_trial: Arc::new(Mutex::new(None)),
             failure: Arc::default(),
@@ -335,7 +333,6 @@ impl V3RequestExecutionControl {
     pub(crate) fn for_isolated_tests() -> Self {
         Self {
             attempt_budget: V3AttemptBudget::process_default(),
-            refill_excluded_candidates: Arc::default(),
             direct_refill_history: Arc::default(),
             business_recovery_trial: Arc::new(Mutex::new(None)),
             failure: Arc::default(),
@@ -507,25 +504,6 @@ impl V3RequestExecutionControl {
     pub fn with_image_history(mut self, image_history: Option<crate::V3ImageHistoryView>) -> Self {
         self.image_history = image_history;
         self
-    }
-
-    pub(crate) fn take_refill_excluded_candidates(
-        &self,
-    ) -> Result<BTreeMap<String, u8>, V3AttemptStoreError> {
-        let mut candidates = self.refill_excluded_candidates.lock().map_err(|_| {
-            V3AttemptStoreError::InvalidAttemptState("refill candidate state is unavailable".into())
-        })?;
-        Ok(std::mem::take(&mut *candidates))
-    }
-
-    pub(crate) fn store_refill_excluded_candidates(
-        &self,
-        candidates: BTreeMap<String, u8>,
-    ) -> Result<(), V3AttemptStoreError> {
-        *self.refill_excluded_candidates.lock().map_err(|_| {
-            V3AttemptStoreError::InvalidAttemptState("refill candidate state is unavailable".into())
-        })? = candidates;
-        Ok(())
     }
 
     pub(crate) fn attempt_budget(&self) -> V3AttemptBudget {

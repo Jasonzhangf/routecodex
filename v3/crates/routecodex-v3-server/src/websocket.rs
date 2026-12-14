@@ -405,7 +405,6 @@ pub(crate) async fn execute_responses_relay_websocket_output(
                 None,
                 Some(plan.decision.target.clone()),
                 Some(plan.expanded.clone()),
-                std::collections::BTreeMap::new(),
                 seeds,
             )
             .await
@@ -420,7 +419,6 @@ pub(crate) async fn execute_responses_relay_websocket_output(
                 None,
                 None,
                 None,
-                std::collections::BTreeMap::new(),
                 seeds,
             )
             .await

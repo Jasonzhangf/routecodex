@@ -2343,7 +2343,6 @@ mod target_exhaustion_disposition_tests {
 pub(crate) fn relay_handoff_output(
     target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
     expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
-    request_local_excluded_candidates: BTreeMap<String, u8>,
     request_local_busy_candidates: BTreeSet<String>,
     route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
     route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
@@ -2379,7 +2378,6 @@ pub(crate) fn relay_handoff_output(
             active_keys,
             target,
             expanded,
-            request_local_excluded_candidates,
             request_local_busy_candidates,
             route_policy_pending,
             route_policy_scope,

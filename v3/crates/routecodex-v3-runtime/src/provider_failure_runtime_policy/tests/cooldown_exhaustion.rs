@@ -32,17 +32,26 @@ fn set_provider_interface_base_url(
     }
 }
 
-fn acquire_rescue_probe(
+fn acquire_business_trial(
+    _manifest: &V3Config05ManifestPublished,
     health: &V3ProviderFailureRuntimeHealth,
     provider_id: &str,
     auth_alias: &str,
     model_id: &str,
-) -> routecodex_v3_provider_responses::V3ProviderHealthProbePermit {
-    health
-        .store
-        .acquire_provider_cooldown_rescue_probe(provider_id, Some(auth_alias), Some(model_id))
-        .expect("rescue probe acquisition")
-        .expect("rescue probe must be acquired")
+    now_ms: u64,
+) -> crate::execution_control::V3RequestExecutionControl {
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    assert!(control
+        .acquire_business_recovery_trial(
+            &health.store,
+            provider_id,
+            "default",
+            auth_alias,
+            model_id,
+            now_ms,
+        )
+        .expect("business recovery trial acquisition"));
+    control
 }
 
 #[test]
@@ -70,21 +79,48 @@ fn request_local_provider_failure_excludes_only_failed_candidate() {
     }
 
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
-        V3RelayProviderTargetResolution::Selected(selected) => selected,
-        _ => panic!("first provider must be selectable before failure"),
-    };
+    let session = test_provider_failure_scope(scope, scope, "target-resolution-session")
+        .expect("session scope");
+    let expanded = build_v3_relay_target_candidates(&V3RelayProviderTargetResolutionInput {
+        manifest: &manifest,
+        server_id: scope,
+        failure_session_scope: &session,
+        entry_kind: "responses",
+        endpoint_path: "/v1/responses",
+        body: &json!({"model":"client-responses","input":"hello"}),
+        provider_health: &health,
+        now_ms: 1,
+        deterministic_sample: 0,
+    })
+    .unwrap_or_else(|_| panic!("expanded"));
+    let selected = select_v3_target_with_session_then_global(
+        &V3TargetInterpreter::default(),
+        expanded.clone(),
+        &session,
+        &health.session_bound_availability(&session),
+        &health,
+        None,
+        1,
+        0,
+        None,
+    )
+    .expect("first provider must be selectable before failure");
     let failed_key = selected.candidate.auth_alias.clone();
-    let excluded = BTreeMap::from([(
-        v3_relay_provider_candidate_key(&selected.candidate),
-        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-    )]);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_undispatched_identity_skip(selected.candidate.active_key_identity());
 
-    let V3RelayProviderTargetResolution::Selected(selected) =
-        resolve_target(&manifest, scope, &excluded, &health)
-    else {
-        panic!("the sibling key must remain selectable");
-    };
+    let selected = select_v3_target_with_session_then_global(
+        &V3TargetInterpreter::default(),
+        expanded,
+        &session,
+        &health.session_bound_availability(&session),
+        &health,
+        Some(&control),
+        1,
+        0,
+        None,
+    )
+    .expect("the sibling key must remain selectable");
     assert_eq!(selected.candidate.provider_id, "first");
     assert_ne!(selected.candidate.auth_alias, failed_key);
 }
@@ -92,26 +128,26 @@ fn request_local_provider_failure_excludes_only_failed_candidate() {
 #[test]
 fn request_local_exclusion_identity_preserves_sibling_interface() {
     // Request-local exclusion is keyed by the exact
-    // provider:interface:auth:model identity, so excluding the default
+    // provider:interface:auth:model identity, so skipping the default
     // interface must leave a sibling interface candidate selectable.
-    let default_key = v3_relay_provider_candidate_key_parts_for_interface(
-        "primary",
-        "default",
-        Some("key1"),
-        Some("gpt-test"),
-    );
-    let sibling_key = v3_relay_provider_candidate_key_parts_for_interface(
-        "primary",
-        "sibling",
-        Some("key1"),
-        Some("gpt-test"),
-    );
-    assert_ne!(default_key, sibling_key);
-    let excluded = BTreeMap::from([(
-        default_key,
-        routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-    )]);
-    assert!(!excluded.contains_key(&sibling_key));
+    let default_id = routecodex_v3_target::V3ActiveKeyIdentity {
+        provider_id: "primary".to_string(),
+        interface_id: "default".to_string(),
+        auth_alias: "key1".to_string(),
+        model_id: "gpt-test".to_string(),
+    };
+    let sibling_id = routecodex_v3_target::V3ActiveKeyIdentity {
+        provider_id: "primary".to_string(),
+        interface_id: "sibling".to_string(),
+        auth_alias: "key1".to_string(),
+        model_id: "gpt-test".to_string(),
+    };
+    assert_ne!(default_id, sibling_id);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_undispatched_identity_skip(default_id);
+    assert!(!control
+        .undispatched_skipped_identities()
+        .contains(&sibling_id));
 }
 
 #[tokio::test]
@@ -151,7 +187,6 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &body,
-            request_local_excluded_candidates: &std::collections::BTreeMap::new(),
             provider_health: &health,
             now_ms: 20_001,
             deterministic_sample: 0,
@@ -289,8 +324,10 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         }
     }
 
-    let first_probe = acquire_rescue_probe(&health, "first", "key1", "gpt-test");
-    let second_probe = acquire_rescue_probe(&health, "second", "key1", "gpt-test");
+    let first_trial =
+        acquire_business_trial(&manifest, &health, "first", "key1", "gpt-test", 120_001);
+    let second_trial =
+        acquire_business_trial(&manifest, &health, "second", "key1", "gpt-test", 120_001);
 
     let direct = crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global(
         &V3TargetInterpreter::default(),
@@ -298,9 +335,8 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         &failure_session_scope,
         &health.session_bound_availability(&failure_session_scope),
         &health,
-        &BTreeMap::new(),
         None,
-        20_001,
+        120_001,
         0,
         None,
     )
@@ -315,9 +351,8 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
             V3PlanExecutionTargetSource::Expanded(expanded),
             &failure_session_scope,
             &health,
-            &BTreeMap::new(),
             &BTreeSet::new(),
-            20_001,
+            120_001,
             0,
             true,
             None,
@@ -327,22 +362,28 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         ),
     )
     .await
-    .expect("preceding-tier probe must not hang");
+    .expect("preceding-tier trial must not hang");
     let Ok((_execution_planned_request, plan)) = selection else {
-        panic!("a later tier must remain selectable while prior probes are in flight");
+        panic!("a later tier must remain selectable while prior trials are in flight");
     };
     assert_eq!(plan.selected.candidate.provider_id, "third");
-    for (provider_id, permit) in [("first", first_probe), ("second", second_probe)] {
-        health
-            .store
-            .complete_provider_cooldown_probe_failure_with_permit(&permit, 20_001)
-            .expect("finish the pre-existing rescue probe");
+    for (provider_id, trial) in [("first", first_trial), ("second", second_trial)] {
+        trial
+            .settle_business_recovery_failure(
+                provider_id,
+                "default",
+                "key1",
+                "gpt-test",
+                120_001,
+                true,
+            )
+            .expect("settle pre-existing business recovery trial");
         assert!(
             !health
                 .store
-                .availability(provider_id, Some("key1"), Some("gpt-test"), 20_001)
+                .availability(provider_id, Some("key1"), Some("gpt-test"), 120_001)
                 .available,
-            "skipping a probe in flight must preserve the preceding candidate cooldown"
+            "skipping a trial in flight must preserve the preceding candidate cooldown"
         );
     }
 }
@@ -384,7 +425,6 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
             entry_kind: "responses",
             endpoint_path: "/v1/responses",
             body: &body,
-            request_local_excluded_candidates: &std::collections::BTreeMap::new(),
             provider_health: &health,
             now_ms: 20_001,
             deterministic_sample: 0,
@@ -457,7 +497,6 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
             V3PlanExecutionTargetSource::Expanded(expanded),
             &failure_session_scope,
             &health,
-            &BTreeMap::new(),
             &BTreeSet::new(),
             20_001,
             0,

@@ -15,7 +15,7 @@ use routecodex_v3_target::{
 };
 use routecodex_v3_virtual_router::V3Router07OpaqueTargetHitOnce;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(crate) const PLANNING_RESIDENCE_DEADLINE_EXCEEDED: &str = "request_residence_deadline_exceeded";
@@ -87,7 +87,6 @@ enum V3PlanExecutionPhase {
 pub(crate) struct V3PlanExecutionCompleted {
     pub(crate) expanded: V3Target09CandidateSetExpanded,
     pub(crate) selected: V3Target10ConcreteProviderSelected,
-    pub(crate) request_local_excluded_candidates: BTreeMap<String, u8>,
     pub(crate) execution_mode: V3HubExecutionMode,
     pub(crate) protocol_decision: crate::nodes::V3Execution11ProtocolDecision,
 }
@@ -120,12 +119,10 @@ enum PlanExecutionOperatorOutput {
     Preplanned {
         expanded: V3Target09CandidateSetExpanded,
         decision: crate::nodes::V3Execution11ProtocolDecision,
-        request_local_excluded_candidates: BTreeMap<String, u8>,
     },
     Selected {
         expanded: V3Target09CandidateSetExpanded,
         decision: crate::nodes::V3Execution11ProtocolDecision,
-        request_local_excluded_candidates: BTreeMap<String, u8>,
     },
     Exhausted {
         expanded: V3Target09CandidateSetExpanded,
@@ -143,7 +140,6 @@ struct PlanExecutionOperator {
     failure_session_scope: V3ProviderFailureSessionScope,
     provider_health: V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-    request_local_excluded_candidates: BTreeMap<String, u8>,
     request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
@@ -161,7 +157,6 @@ impl PlanExecutionOperator {
         failure_session_scope: V3ProviderFailureSessionScope,
         provider_health: V3ProviderFailureRuntimeHealth,
         active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-        request_local_excluded_candidates: BTreeMap<String, u8>,
         request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
         now_ms: u64,
         deterministic_sample: u64,
@@ -176,7 +171,6 @@ impl PlanExecutionOperator {
             failure_session_scope,
             provider_health,
             active_keys,
-            request_local_excluded_candidates,
             request_execution_control,
             now_ms,
             deterministic_sample,
@@ -283,10 +277,10 @@ impl PlanExecutionOperator {
                 .protocol_incompatible_identities
                 .extend(incompatible);
         }
+        V3TargetInterpreter::refresh_turn_limit_exclusions(&self.manifest, &mut expanded);
         // Selection remains immediate and never waits. Declared candidates are
         // not excluded by local capacity state; a real Provider failure switches
         // to the next declared candidate on the following iteration.
-        let exclusions = self.request_local_excluded_candidates.clone();
         let mut local_skipped_identities = BTreeSet::new();
         let mut preferred = self.preferred_selected.clone();
         let selected = loop {
@@ -301,12 +295,9 @@ impl PlanExecutionOperator {
                             .candidates
                             .iter()
                             .filter(|candidate| {
-                                exclusions
-                                    .get(&crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(candidate))
-                                    .copied()
-                                    .unwrap_or(0)
-                                    >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                                    || self.request_execution_control.as_ref().is_some_and(|control| {
+                                self.request_execution_control
+                                    .as_ref()
+                                    .is_some_and(|control| {
                                         control
                                             .dispatched_failed_providers()
                                             .contains(&candidate.provider_id)
@@ -341,7 +332,6 @@ impl PlanExecutionOperator {
                             .provider_health
                             .session_bound_availability(&self.failure_session_scope),
                         &self.provider_health,
-                        &exclusions,
                         self.request_execution_control.as_ref(),
                         Some(&local_skipped_identities),
                         self.now_ms,
@@ -360,38 +350,6 @@ impl PlanExecutionOperator {
                 }
             };
             let identity = choice.candidate.active_key_identity();
-            let candidate_key =
-                crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
-                    &choice.candidate,
-                );
-            let already_excluded = local_skipped_identities.contains(&identity)
-                || exclusions.get(&candidate_key).copied().unwrap_or(0)
-                    >= routecodex_v3_target::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST
-                || self
-                    .request_execution_control
-                    .as_ref()
-                    .is_some_and(|control| {
-                        control
-                            .dispatched_failed_providers()
-                            .contains(&choice.candidate.provider_id)
-                            || control
-                                .undispatched_skipped_identities()
-                                .contains(&identity)
-                    });
-            if already_excluded {
-                continue;
-            }
-            if !V3TargetInterpreter::candidate_within_turn_limit(
-                &self.manifest,
-                &expanded.route,
-                &choice.candidate,
-            ) {
-                if let Some(control) = self.request_execution_control.as_ref() {
-                    control.record_undispatched_identity_skip(identity.clone());
-                }
-                local_skipped_identities.insert(identity);
-                continue;
-            }
             let observation = crate::provider_failure_runtime_policy::refresh_selected_dispatch(
                 &choice,
                 Some(&expanded),
@@ -399,7 +357,6 @@ impl PlanExecutionOperator {
                 self.request_execution_control.as_ref(),
                 &self.provider_health,
                 &self.failure_session_scope,
-                &exclusions,
                 Some(&local_skipped_identities),
                 self.now_ms,
                 self.transport_is_offline,
@@ -424,17 +381,11 @@ impl PlanExecutionOperator {
         };
         match self.phase {
             V3PlanExecutionPhase::PreplanWithoutAdmission => {
-                PlanExecutionOperatorOutput::Preplanned {
-                    expanded,
-                    decision,
-                    request_local_excluded_candidates: exclusions,
-                }
+                PlanExecutionOperatorOutput::Preplanned { expanded, decision }
             }
-            V3PlanExecutionPhase::AdmitAtExecution => PlanExecutionOperatorOutput::Selected {
-                expanded,
-                decision,
-                request_local_excluded_candidates: exclusions,
-            },
+            V3PlanExecutionPhase::AdmitAtExecution => {
+                PlanExecutionOperatorOutput::Selected { expanded, decision }
+            }
         }
     }
 }
@@ -446,7 +397,6 @@ pub(crate) fn run_v3_plan_execution_operator(
     target_source: V3PlanExecutionTargetSource,
     failure_session_scope: V3ProviderFailureSessionScope,
     provider_health: V3ProviderFailureRuntimeHealth,
-    request_local_excluded_candidates: BTreeMap<String, u8>,
     now_ms: u64,
     deterministic_sample: u64,
     preferred_selected: Option<V3Target10ConcreteProviderSelected>,
@@ -459,7 +409,6 @@ pub(crate) fn run_v3_plan_execution_operator(
         failure_session_scope,
         provider_health,
         None,
-        request_local_excluded_candidates,
         None,
         now_ms,
         deterministic_sample,
@@ -477,7 +426,6 @@ fn run_v3_plan_execution_operator_with_selection_state(
     failure_session_scope: V3ProviderFailureSessionScope,
     provider_health: V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-    request_local_excluded_candidates: BTreeMap<String, u8>,
     request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
@@ -492,7 +440,6 @@ fn run_v3_plan_execution_operator_with_selection_state(
         failure_session_scope,
         provider_health,
         active_keys,
-        request_local_excluded_candidates,
         request_execution_control,
         now_ms,
         deterministic_sample,
@@ -512,25 +459,24 @@ fn run_v3_plan_execution_operator_with_selection_state(
                     "admitting plan_execution operator returned a preplanned output",
                 ))
             }
-            PlanExecutionOperatorOutput::Selected {
-                expanded,
-                decision,
-                request_local_excluded_candidates,
-            } => V3PlanExecutionOutcome::Selected {
-                execution_planned_request: target_resolved_request,
-                plan: V3PlanExecutionCompleted {
-                    expanded,
-                    selected: decision.target.clone(),
-                    request_local_excluded_candidates,
-                    execution_mode: match decision.mode {
-                        V3Execution11ProtocolDecisionMode::SameProtocolDirect => {
-                            V3HubExecutionMode::Direct
-                        }
-                        V3Execution11ProtocolDecisionMode::HubRelay => V3HubExecutionMode::Relay,
+            PlanExecutionOperatorOutput::Selected { expanded, decision } => {
+                V3PlanExecutionOutcome::Selected {
+                    execution_planned_request: target_resolved_request,
+                    plan: V3PlanExecutionCompleted {
+                        expanded,
+                        selected: decision.target.clone(),
+                        execution_mode: match decision.mode {
+                            V3Execution11ProtocolDecisionMode::SameProtocolDirect => {
+                                V3HubExecutionMode::Direct
+                            }
+                            V3Execution11ProtocolDecisionMode::HubRelay => {
+                                V3HubExecutionMode::Relay
+                            }
+                        },
+                        protocol_decision: decision,
                     },
-                    protocol_decision: decision,
-                },
-            },
+                }
+            }
             PlanExecutionOperatorOutput::Exhausted {
                 expanded,
                 exhaustion,
@@ -551,7 +497,6 @@ fn run_v3_plan_execution_operator_with_selection_state(
 pub(crate) struct V3PlanExecutionPreplan {
     pub(crate) expanded: V3Target09CandidateSetExpanded,
     pub(crate) protocol_decision: crate::nodes::V3Execution11ProtocolDecision,
-    pub(crate) request_local_excluded_candidates: BTreeMap<String, u8>,
 }
 
 #[cfg(test)]
@@ -561,7 +506,6 @@ pub(crate) fn run_v3_plan_execution_preplan_operator(
     target_source: V3PlanExecutionTargetSource,
     failure_session_scope: V3ProviderFailureSessionScope,
     provider_health: V3ProviderFailureRuntimeHealth,
-    request_local_excluded_candidates: BTreeMap<String, u8>,
     now_ms: u64,
     deterministic_sample: u64,
     mode_policy: V3PlanExecutionModePolicy,
@@ -573,7 +517,6 @@ pub(crate) fn run_v3_plan_execution_preplan_operator(
         failure_session_scope,
         provider_health,
         None,
-        request_local_excluded_candidates,
         now_ms,
         deterministic_sample,
         mode_policy,
@@ -587,7 +530,6 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
     failure_session_scope: V3ProviderFailureSessionScope,
     provider_health: V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-    request_local_excluded_candidates: BTreeMap<String, u8>,
     now_ms: u64,
     deterministic_sample: u64,
     mode_policy: V3PlanExecutionModePolicy,
@@ -599,7 +541,6 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
         failure_session_scope,
         provider_health,
         active_keys,
-        request_local_excluded_candidates,
         None,
         now_ms,
         deterministic_sample,
@@ -612,16 +553,11 @@ pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
             target_resolved_request,
             None,
             move |request| match operator.execute_plan() {
-                PlanExecutionOperatorOutput::Preplanned {
-                    expanded,
-                    decision,
-                    request_local_excluded_candidates,
-                } => Ok((
+                PlanExecutionOperatorOutput::Preplanned { expanded, decision } => Ok((
                     request,
                     V3PlanExecutionPreplan {
                         expanded,
                         protocol_decision: decision,
-                        request_local_excluded_candidates,
                     },
                 )),
                 PlanExecutionOperatorOutput::Exhausted {
@@ -699,7 +635,6 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
     target_source: V3PlanExecutionTargetSource,
     failure_session_scope: &'a V3ProviderFailureSessionScope,
     provider_health: &'a V3ProviderFailureRuntimeHealth,
-    request_local_excluded_candidates: &'a BTreeMap<String, u8>,
     request_local_busy_candidates: &'a BTreeSet<String>,
     now_ms: u64,
     deterministic_sample: u64,
@@ -722,7 +657,6 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
         failure_session_scope,
         provider_health,
         None,
-        request_local_excluded_candidates,
         request_local_busy_candidates,
         None,
         now_ms,
@@ -743,7 +677,6 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
     failure_session_scope: &'a V3ProviderFailureSessionScope,
     provider_health: &'a V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-    request_local_excluded_candidates: &'a BTreeMap<String, u8>,
     request_local_busy_candidates: &'a BTreeSet<String>,
     request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
@@ -771,7 +704,6 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
                 failure_session_scope,
                 provider_health,
                 active_keys,
-                request_local_excluded_candidates,
                 request_execution_control,
                 now_ms,
                 deterministic_sample,
@@ -791,7 +723,6 @@ pub(crate) fn prepare_attempt_planning(
     failure_session_scope: &V3ProviderFailureSessionScope,
     provider_health: &V3ProviderFailureRuntimeHealth,
     active_keys: Option<Arc<V3ActiveKeySelectionState>>,
-    request_local_excluded_candidates: &BTreeMap<String, u8>,
     request_execution_control: Option<crate::execution_control::V3RequestExecutionControl>,
     now_ms: u64,
     deterministic_sample: u64,
@@ -803,7 +734,6 @@ pub(crate) fn prepare_attempt_planning(
     let manifest = manifest.clone();
     let scope = failure_session_scope.clone();
     let health = provider_health.clone();
-    let exclusions = request_local_excluded_candidates.clone();
     move |request| {
         let outcome = run_v3_plan_execution_operator_with_selection_state(
             request,
@@ -812,7 +742,6 @@ pub(crate) fn prepare_attempt_planning(
             scope,
             health,
             active_keys,
-            exclusions,
             request_execution_control,
             now_ms,
             deterministic_sample,

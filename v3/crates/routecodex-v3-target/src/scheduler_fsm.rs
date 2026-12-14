@@ -284,7 +284,6 @@ pub struct V3CandidateLiveFacts {
     pub request_provider_exclusion: V3ScopedFactState,
     pub undispatched_identity_or_episode: V3ScopedFactState,
     pub session_compact_gate: V3ScopedFactState,
-    pub attempt_count: u8,
     pub within_estimated_turn_limit: bool,
     pub account_rotation_current: bool,
     pub active_pool_selectable: bool,
@@ -304,7 +303,6 @@ impl Default for V3CandidateLiveFacts {
             request_provider_exclusion: V3ScopedFactState::NotApplicable,
             undispatched_identity_or_episode: V3ScopedFactState::NotApplicable,
             session_compact_gate: V3ScopedFactState::NotApplicable,
-            attempt_count: 0,
             within_estimated_turn_limit: true,
             account_rotation_current: true,
             active_pool_selectable: true,
@@ -350,11 +348,6 @@ const CANDIDATE_ELIGIBILITY_RULES: &[CandidateEligibilityRule] = &[
         "session_blocked_until_compact",
         |f| f.session_compact_gate.is_blocked(),
         Verdict::SessionBlockedUntilCompact,
-    ),
-    (
-        "candidate_attempt_count_excluded",
-        |f| f.attempt_count >= super::V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
-        Verdict::ExcludedAttemptOrKey,
     ),
     (
         "estimated_turn_limit_exceeded",

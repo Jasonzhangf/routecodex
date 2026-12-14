@@ -224,7 +224,6 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
             standardized.failure_session_scope.clone(),
             provider_health,
             active_keys,
-            std::collections::BTreeMap::new(),
             now_epoch_ms,
             deterministic_sample,
             crate::operation_runner::plan_execution::V3PlanExecutionModePolicy::responses_entry(
@@ -290,7 +289,6 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
         node_trace: trace,
         expanded: preplan.expanded,
         protocol_candidate_keys,
-        request_local_excluded_candidates: preplan.request_local_excluded_candidates,
         request_local_busy_candidates: BTreeSet::new(),
         _route_policy_pending: resolved_target.route_policy_pending,
         _route_policy_scope: resolved_target.route_policy_scope,
