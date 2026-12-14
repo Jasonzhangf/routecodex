@@ -3957,9 +3957,9 @@ chains:
   - step_id: v3-de-05
     from_node: V3Error01SourceRaised
     to_node: V3Error02Classified
-    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
+    caller_symbol: run_v3_error_02_to_05_decision_operators
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
-    callee_symbol: build_v3_error_02_classified_from_v3_error_01
+    callee_symbol: try_build_v3_error_02_classified_from_v3_error_01
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
@@ -3975,7 +3975,7 @@ chains:
   - step_id: v3-de-06
     from_node: V3Error02Classified
     to_node: V3Error03TargetLocalAction
-    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
+    caller_symbol: run_v3_error_02_to_05_decision_operators
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
     callee_symbol: build_v3_error_03_target_local_action_from_v3_error_02
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
@@ -3993,9 +3993,9 @@ chains:
   - step_id: v3-de-07
     from_node: V3Error03TargetLocalAction
     to_node: V3Error04TargetExhaustionDecision
-    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
+    caller_symbol: run_v3_error_02_to_05_decision_operators
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
-    callee_symbol: build_v3_error_04_target_exhaustion_decision_with_target_recovery
+    callee_symbol: build_v3_error_04_target_exhaustion_decision_with_provider_availability
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
@@ -4011,7 +4011,7 @@ chains:
   - step_id: v3-de-08
     from_node: V3Error04TargetExhaustionDecision
     to_node: V3Error05ExecutionDecision
-    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
+    caller_symbol: run_v3_error_02_to_05_decision_operators
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
     callee_symbol: build_v3_error_05_execution_decision_from_v3_error_04
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
@@ -4085,9 +4085,9 @@ chains:
   - step_id: v3-de-12
     from_node: V3Error03TargetLocalAction
     to_node: V3ProviderHealthStateMutated
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session
+    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
+    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
@@ -4121,9 +4121,9 @@ chains:
   - step_id: v3-de-14
     from_node: V3Transport13ResponsesHttpRequest
     to_node: V3ProviderHealthStateMutated
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session
+    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
+    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
@@ -7258,7 +7258,7 @@ chains:
 
 - chain_id: v3.provider_action_gate.mainline
   owner_feature_id: v3.provider_action_gate
-  summary: V3 provider action gate serializes provider failure recovery, permit ownership, post-commit SSE success/failure observation, and provider response event-codec terminal evidence; the Server frame owner consumes typed Error01 and performs the sole Error06 client-protocol projection.
+  summary: V3 provider failure policy and typed Error05 action lane handle provider-bound request/response failures without request-path admission waits; post-commit SSE success/failure observation and provider response event-codec terminal evidence update background health, while the Server frame owner consumes typed Error05/Error06 terminal projections.
   manifest: docs/architecture/manifests/v3.provider_action_gate.mainline.yml
   edges:
     - step_id: v3-provider-action-gate-01
@@ -7273,14 +7273,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
     - step_id: v3-provider-action-gate-02
       from_node: V3ProviderReqOutbound08WirePayload
       to_node: V3Error05ExecutionDecision
@@ -7293,14 +7292,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
     - step_id: v3-provider-action-gate-05
       from_node: V3Error05ExecutionDecision
       to_node: V3Error06ClientProjected
@@ -7317,26 +7315,6 @@ chains:
           - v3.error.client_projection
         side_channel_reads: []
         side_channel_writes: []
-    - step_id: v3-provider-action-gate-06
-      from_node: V3Error05ExecutionDecision
-      to_node: V3ProviderActionGateTerminalCommitted
-      caller_symbol: V3ProviderActionGate::record_failure_and_commit_terminal_projection
-      caller_file: v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
-      callee_symbol: V3ProviderActionGate::commit_terminal_generation_locked
-      callee_file: v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.error.provider_action_gate
-          - v3.provider.health_state
-        produces:
-          - v3.error.provider_action_gate
-        side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
     - step_id: v3-provider-action-gate-14
       from_node: V3Error01SourceRaised
       to_node: V3Error05ExecutionDecision
@@ -7349,14 +7327,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
     - step_id: v3-provider-action-gate-15
       from_node: V3Error01SourceRaised
       to_node: V3Error05ExecutionDecision
@@ -7369,14 +7346,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
     - step_id: v3-provider-action-gate-16
       from_node: V3Error01SourceRaised
       to_node: V3Error05ExecutionDecision
@@ -7389,14 +7365,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
     - step_id: v3-provider-action-gate-33
       from_node: V3ProviderRespInbound01Raw
       to_node: V3ProviderActionSuccessObserved
@@ -7409,14 +7384,12 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
+        side_channel_writes: []
     - step_id: v3-provider-action-gate-34
       from_node: V3ProviderActionSuccessObserved
       to_node: V3ProviderActionSuccessRecorded
@@ -7429,14 +7402,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
     - step_id: v3-provider-action-gate-36
       from_node: V3ProviderActionFailureObserved
       to_node: V3ProviderActionFailureRecorded
@@ -7449,14 +7421,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
     - step_id: v3-provider-action-gate-37
       from_node: V3ProviderRespInbound01Raw
       to_node: V3ProviderActionSuccessObserved
@@ -7469,14 +7440,12 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
+        side_channel_writes: []
     - step_id: v3-provider-action-gate-38
       from_node: V3ProviderActionSuccessObserved
       to_node: V3ProviderActionSuccessRecorded
@@ -7489,14 +7458,13 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
     - step_id: v3-provider-action-gate-46
       from_node: V3AnthropicRelayRuntime
       to_node: V3RelayCore
@@ -7509,14 +7477,12 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.error.provider_action_gate
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
+        side_channel_writes: []
     - step_id: v3-provider-action-gate-48
       from_node: V3ProviderRespInbound01Raw
       to_node: V3ProviderResponsesEventCodec
@@ -7528,15 +7494,13 @@ chains:
       owner_feature_id: v3.provider_action_gate
       resource_flow:
         consumes:
-          - v3.error.execution_decision
-          - v3.error.provider_action_gate
+          - v3.response.provider_raw
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
+        side_channel_writes: []
     - step_id: v3-provider-action-gate-49
       from_node: V3ProviderResponsesEventCodec
       to_node: V3ProviderResponsesTerminalOrFailureObserved
@@ -7548,15 +7512,13 @@ chains:
       owner_feature_id: v3.provider_action_gate
       resource_flow:
         consumes:
-          - v3.error.execution_decision
-          - v3.error.provider_action_gate
+          - v3.response.provider_raw
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
+        side_channel_writes: []
     - step_id: v3-provider-action-gate-50
       from_node: V3ProviderRespInbound01Raw
       to_node: V3ProviderResponsesEventCodec
@@ -7568,15 +7530,13 @@ chains:
       owner_feature_id: v3.provider_action_gate
       resource_flow:
         consumes:
-          - v3.error.execution_decision
-          - v3.error.provider_action_gate
+          - v3.response.provider_raw
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
+        side_channel_writes: []
     - step_id: v3-provider-action-gate-51
       from_node: V3ProviderResponsesEventCodec
       to_node: V3ProviderResponsesTerminalOrFailureObserved
@@ -7588,15 +7548,13 @@ chains:
       owner_feature_id: v3.provider_action_gate
       resource_flow:
         consumes:
-          - v3.error.execution_decision
-          - v3.error.provider_action_gate
+          - v3.response.provider_raw
           - v3.provider.health_state
         produces:
-          - v3.error.provider_action_gate
+          - v3.provider.health_state
         side_channel_reads:
-          - v3.error.provider_action_gate
-        side_channel_writes:
-          - v3.error.provider_action_gate
+          - v3.error.execution_decision
+        side_channel_writes: []
 
 - chain_id: v3.build_test_artifact_budget
   owner_feature_id: v3.build_test_artifact_budget
@@ -8137,10 +8095,10 @@ chains:
   - step_id: v3-provider-global-probe-error-classification
     from_node: V3Error01SourceRaised
     to_node: V3Error02Classified
-    caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-    callee_symbol: build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy
-    callee_file: v3/crates/routecodex-v3-error/src/lib.rs
+    caller_symbol: classify_v3_provider_health_source_via_err02
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
+    callee_symbol: run_v3_err02_classified_operator
+    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
     resource_flow:
@@ -8494,9 +8452,9 @@ chains:
   - step_id: v3-provider-global-probe-05
     from_node: V3ProviderFailureRuntimeHealth
     to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy
+    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface
+    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
+    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe

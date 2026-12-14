@@ -4,7 +4,7 @@
 
 Source: `docs/architecture/v3-mainline-call-map.yml`
 
-Generated view: 96 functional paths, 582 caller edges.
+Generated view: 96 functional paths, 581 caller edges.
 
 This page renders the V3 mainline edge truth as top-down caller graphs. Each functional path is grouped by implementation module and each edge shows both the function call and the contract-node transition.
 
@@ -65,7 +65,7 @@ flowchart TD
   module_v3_runtime__hub_v1 -->|2 edges / 1 paths| module_routecodex_v3_agent_memory
   module_v3_runtime__hub_v1 -->|7 edges / 4 paths| module_routecodex_v3_protocols
   module_v3_runtime__hub_v1 -->|1 edges / 1 paths| module_routecodex_v3_sse
-  module_v3_runtime__hub_v1 -->|2 edges / 2 paths| module_v3_error
+  module_v3_runtime__hub_v1 -->|1 edges / 1 paths| module_v3_error
   module_v3_runtime__hub_v1 -->|5 edges / 5 paths| module_v3_provider_responses
   module_v3_runtime__hub_v1 -->|22 edges / 9 paths| module_v3_runtime
   module_v3_runtime__hub_v1 -->|141 edges / 31 paths| module_v3_runtime__hub_v1
@@ -126,7 +126,7 @@ flowchart TD
 | v3-runtime::hub_v1 | routecodex-v3-agent-memory | 2 | `v3.memory_raw_capture` |
 | v3-runtime::hub_v1 | routecodex-v3-protocols | 7 | `v3.openai_chat_sse_typed_tree`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.responses_chat_sse_typed_tree` |
 | v3-runtime::hub_v1 | routecodex-v3-sse | 1 | `v3.sse.protocol_codec_projection_boundary` |
-| v3-runtime::hub_v1 | v3-error | 2 | `v3.provider_global_subscription_probe`<br/>`v3.route_policy.condition_evaluation` |
+| v3-runtime::hub_v1 | v3-error | 1 | `v3.route_policy.condition_evaluation` |
 | v3-runtime::hub_v1 | v3-provider-responses | 5 | `v3.anthropic_relay.controlled_runtime`<br/>`v3.gemini_relay.controlled_runtime`<br/>`v3.hub_relay.runtime_closeout`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.responses_relay.source_server_entry` |
 | v3-runtime::hub_v1 | v3-runtime | 22 | `v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding` |
 | v3-runtime::hub_v1 | v3-runtime::hub_v1 | 141 | `v3.anthropic_relay.controlled_runtime`<br/>`v3.config.provider_sse_timeout_projection.mainline`<br/>`v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.execution_control_payload_architecture`<br/>`v3.gemini_relay.controlled_runtime`<br/>`v3.hub_pipeline.v1.relay_request_source_slice`<br/>`v3.hub_pipeline.v1.relay_response_source_slice`<br/>`v3.hub_pipeline.v1.request`<br/>`v3.hub_pipeline.v1.response`<br/>`v3.hub_relay.runtime_closeout`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.openai_chat_sse_typed_tree`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.protocol_conversion.gemini_standard_bridge`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_conversion_field_parity.outbound_helper_bindings`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_compat.request_invalid_error_source`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.resp03_tool_governance_gap_closeout`<br/>`v3.responses_chat_sse_typed_tree`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.responses_provider_event.gemini_materialization`<br/>`v3.responses_provider_event.terminal_merge`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.sse.protocol_codec_projection_boundary`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
@@ -1676,16 +1676,16 @@ flowchart TD
     c_40_v3_debug_error_foundation_mainline_18["v3-debug<br/>V3DebugRuntime::start_snapshot_session<br/><small>routecodex-v3-debug/src/lib.rs</small>"]
   end
   subgraph c_40_v3_debug_error_foundation_mainline_m_v3_error["v3-error"]
-    c_40_v3_debug_error_foundation_mainline_10["v3-error<br/>build_v3_error_02_classified_from_v3_error_01<br/><small>routecodex-v3-error/src/lib.rs</small>"]
+    c_40_v3_debug_error_foundation_mainline_10["v3-error<br/>try_build_v3_error_02_classified_from_v3_error_01<br/><small>routecodex-v3-error/src/lib.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_11["v3-error<br/>build_v3_error_03_target_local_action_from_v3_error_02<br/><small>routecodex-v3-error/src/lib.rs</small>"]
-    c_40_v3_debug_error_foundation_mainline_12["v3-error<br/>build_v3_error_04_target_exhaustion_decision_with_target_recovery<br/><small>routecodex-v3-error/src/lib.rs</small>"]
+    c_40_v3_debug_error_foundation_mainline_12["v3-error<br/>build_v3_error_04_target_exhaustion_decision_with_provider_availability<br/><small>routecodex-v3-error/src/lib.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_13["v3-error<br/>build_v3_error_05_execution_decision_from_v3_error_04<br/><small>routecodex-v3-error/src/lib.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_26["v3-error<br/>build_v3_error_01_source_raised_external<br/><small>routecodex-v3-error/src/lib.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_27["v3-error<br/>build_v3_error_01_source_raised_internal<br/><small>routecodex-v3-error/src/lib.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_29["v3-error<br/>V3ProviderFailureSessionScope::new<br/><small>routecodex-v3-error/src/lib.rs</small>"]
   end
   subgraph c_40_v3_debug_error_foundation_mainline_m_v3_provider_responses["v3-provider-responses"]
-    c_40_v3_debug_error_foundation_mainline_20["v3-provider-responses<br/>V3ProviderHealthStore::record_provider_failure_in_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
+    c_40_v3_debug_error_foundation_mainline_20["v3-provider-responses<br/>V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_21["v3-provider-responses<br/>V3ProviderSessionAvailabilityReader::availability<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_22["v3-provider-responses<br/>V3ProviderHealthStore::availability_for_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_24["v3-provider-responses<br/>V3ProviderHealthStore::record_provider_success_in_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
@@ -1697,11 +1697,11 @@ flowchart TD
     c_40_v3_debug_error_foundation_mainline_5["v3-runtime<br/>prepend_refill_observations<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_7["v3-runtime<br/>project_v3_server_boundary_error_via_sdk<br/><small>routecodex-v3-runtime/src/foundation.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_8["v3-runtime<br/>raise_v3_source_via_err01<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
-    c_40_v3_debug_error_foundation_mainline_9["v3-runtime<br/>run_v3_error_02_to_05_decision_operators_with_target_recovery<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small>"]
+    c_40_v3_debug_error_foundation_mainline_9["v3-runtime<br/>run_v3_error_02_to_05_decision_operators<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_14["v3-runtime<br/>run_v3_error_06_terminal_projection_operator<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_15["v3-runtime<br/>execute_v3_operation_runner_error_err06_client_projected<br/><small>routecodex-v3-runtime/src/operation_runner/operators/err06_client_projected.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_16["v3-runtime<br/>execute_v3_responses_direct_dry_run_runtime<br/><small>routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs</small>"]
-    c_40_v3_debug_error_foundation_mainline_19["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_failure_record<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
+    c_40_v3_debug_error_foundation_mainline_19["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_23["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_25["v3-runtime<br/>build_v3_provider_error_source<br/><small>routecodex-v3-runtime/src/hooks.rs</small>"]
     c_40_v3_debug_error_foundation_mainline_30["v3-runtime<br/>V3DryRunNoNetworkTransport::send<br/><small>routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs</small>"]
@@ -1756,16 +1756,16 @@ flowchart TD
 | `v3-responses-refill-observation-compose-01` | `V3ResponsesDirectRuntimeOutput` → `V3RuntimeProviderFailureObservation` | anchored | execute_v3_responses_direct_runtime_kernel_with_refill<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small> | prepend_refill_observations<br/><small>routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs</small> | `v3.debug_error_foundation` |
 | `v3-responses-observation-closeout-01` | `V3RuntimeProviderFailureObservation` → `V3DebugEventLedgerRecorded` | anchored | publish_v3_responses_closeout_observations<br/><small>routecodex-v3-server/src/live_snapshot_projections.rs</small> | V3DebugRuntime::record_node_event<br/><small>routecodex-v3-debug/src/lib.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-04` | `V3Server03HttpRequestRaw` → `V3Error01SourceRaised` | anchored | project_v3_server_boundary_error_via_sdk<br/><small>routecodex-v3-runtime/src/foundation.rs</small> | raise_v3_source_via_err01<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | `v3.debug_error_foundation` |
-| `v3-de-05` | `V3Error01SourceRaised` → `V3Error02Classified` | anchored | run_v3_error_02_to_05_decision_operators_with_target_recovery<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_02_classified_from_v3_error_01<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
-| `v3-de-06` | `V3Error02Classified` → `V3Error03TargetLocalAction` | anchored | run_v3_error_02_to_05_decision_operators_with_target_recovery<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_03_target_local_action_from_v3_error_02<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
-| `v3-de-07` | `V3Error03TargetLocalAction` → `V3Error04TargetExhaustionDecision` | anchored | run_v3_error_02_to_05_decision_operators_with_target_recovery<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_04_target_exhaustion_decision_with_target_recovery<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
-| `v3-de-08` | `V3Error04TargetExhaustionDecision` → `V3Error05ExecutionDecision` | anchored | run_v3_error_02_to_05_decision_operators_with_target_recovery<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_05_execution_decision_from_v3_error_04<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
+| `v3-de-05` | `V3Error01SourceRaised` → `V3Error02Classified` | anchored | run_v3_error_02_to_05_decision_operators<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | try_build_v3_error_02_classified_from_v3_error_01<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
+| `v3-de-06` | `V3Error02Classified` → `V3Error03TargetLocalAction` | anchored | run_v3_error_02_to_05_decision_operators<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_03_target_local_action_from_v3_error_02<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
+| `v3-de-07` | `V3Error03TargetLocalAction` → `V3Error04TargetExhaustionDecision` | anchored | run_v3_error_02_to_05_decision_operators<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_04_target_exhaustion_decision_with_provider_availability<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
+| `v3-de-08` | `V3Error04TargetExhaustionDecision` → `V3Error05ExecutionDecision` | anchored | run_v3_error_02_to_05_decision_operators<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | build_v3_error_05_execution_decision_from_v3_error_04<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-09` | `V3Error05ExecutionDecision` → `V3Error06ClientProjected` | anchored | run_v3_error_06_terminal_projection_operator<br/><small>routecodex-v3-runtime/src/operation_runner/error_decision.rs</small> | execute_v3_operation_runner_error_err06_client_projected<br/><small>routecodex-v3-runtime/src/operation_runner/operators/err06_client_projected.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-10` | `V3DryRunFixture` → `V3DryRunNoNetworkTerminalEffect` | anchored | execute_v3_responses_direct_dry_run_runtime<br/><small>routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs</small> | V3DebugRuntime::build_dry_run_execution_plan<br/><small>routecodex-v3-debug/src/lib.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-11` | `V3DebugTraceContextStarted` → `V3DebugSnapshotSessionRegistered` | anchored | execute_v3_responses_direct_dry_run_runtime<br/><small>routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs</small> | V3DebugRuntime::start_snapshot_session<br/><small>routecodex-v3-debug/src/lib.rs</small> | `v3.debug_error_foundation` |
-| `v3-de-12` | `V3Error03TargetLocalAction` → `V3ProviderHealthStateMutated` | anchored | V3ProviderFailureRuntimeHealth::record_provider_failure_record<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | V3ProviderHealthStore::record_provider_failure_in_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.debug_error_foundation` |
+| `v3-de-12` | `V3Error03TargetLocalAction` → `V3ProviderHealthStateMutated` | anchored | V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small> | V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-13` | `V3ProviderHealthStateMutated` → `V3ProviderAvailabilityProjected` | anchored | V3ProviderSessionAvailabilityReader::availability<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | V3ProviderHealthStore::availability_for_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.debug_error_foundation` |
-| `v3-de-14` | `V3Transport13ResponsesHttpRequest` → `V3ProviderHealthStateMutated` | anchored | V3ProviderFailureRuntimeHealth::record_provider_failure_record<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | V3ProviderHealthStore::record_provider_failure_in_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.debug_error_foundation` |
+| `v3-de-14` | `V3Transport13ResponsesHttpRequest` → `V3ProviderHealthStateMutated` | anchored | V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small> | V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-15` | `V3ProviderResp14Raw` → `V3ProviderHealthStateMutated` | anchored | V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | V3ProviderHealthStore::record_provider_success_in_session<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-16` | `V3ProviderError` → `V3Error01SourceRaised` | anchored | build_v3_provider_error_source<br/><small>routecodex-v3-runtime/src/hooks.rs</small> | build_v3_error_01_source_raised_external<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
 | `v3-de-17` | `V3ProviderError` → `V3Error01SourceRaised` | anchored | build_v3_provider_error_source<br/><small>routecodex-v3-runtime/src/hooks.rs</small> | build_v3_error_01_source_raised_internal<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.debug_error_foundation` |
@@ -2800,7 +2800,7 @@ flowchart TD
 
 ## v3.provider_action_gate.mainline
 
-V3 provider action gate serializes provider failure recovery, permit ownership, post-commit SSE success/failure observation, and provider response event-codec terminal evidence; the Server frame owner consumes typed Error01 and performs the sole Error06 client-protocol projection.
+V3 provider failure policy and typed Error05 action lane handle provider-bound request/response failures without request-path admission waits; post-commit SSE success/failure observation and provider response event-codec terminal evidence update background health, while the Server frame owner consumes typed Error05/Error06 terminal projections.
 
 Owner feature: `v3.provider_action_gate`
 Manifest: `docs/architecture/manifests/v3.provider_action_gate.mainline.yml`
@@ -2808,50 +2808,47 @@ Manifest: `docs/architecture/manifests/v3.provider_action_gate.mainline.yml`
 ```mermaid
 flowchart TD
   subgraph c_66_v3_provider_action_gate_mainline_m_routecodex_v3_protocols["routecodex-v3-protocols"]
-    c_66_v3_provider_action_gate_mainline_21["routecodex-v3-protocols<br/>V3ResponsesSseReducerState::apply_event<br/><small>routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_19["routecodex-v3-protocols<br/>V3ResponsesSseReducerState::apply_event<br/><small>routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs</small>"]
   end
   subgraph c_66_v3_provider_action_gate_mainline_m_v3_runtime["v3-runtime"]
     c_66_v3_provider_action_gate_mainline_2["v3-runtime<br/>run_v3_relay_provider_failure_policy_with_response_source_and_active_keys<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
     c_66_v3_provider_action_gate_mainline_3["v3-runtime<br/>terminal_projection_for<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_4["v3-runtime<br/>V3ProviderActionGate::record_failure_and_commit_terminal_projection<br/><small>routecodex-v3-runtime/src/provider_action_gate.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_5["v3-runtime<br/>V3ProviderActionGate::commit_terminal_generation_locked<br/><small>routecodex-v3-runtime/src/provider_action_gate.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_6["v3-runtime<br/>execute_v3_direct_runtime_kernel_core_resident<br/><small>routecodex-v3-runtime/src/kernel/v3_direct_core.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_7["v3-runtime<br/>run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_10["v3-runtime<br/>run_v3_direct_provider_failure_policy_inner<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_11["v3-runtime<br/>settle_v3_direct_health_and_successors<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_12["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_15["v3-runtime<br/>record_direct_sse_provider_event_json_chunk<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_4["v3-runtime<br/>execute_v3_direct_runtime_kernel_core_resident<br/><small>routecodex-v3-runtime/src/kernel/v3_direct_core.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_5["v3-runtime<br/>run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_8["v3-runtime<br/>run_v3_direct_provider_failure_policy_inner<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_9["v3-runtime<br/>settle_v3_direct_health_and_successors<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_10["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_13["v3-runtime<br/>record_direct_sse_provider_event_json_chunk<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs</small>"]
   end
   subgraph c_66_v3_provider_action_gate_mainline_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
     c_66_v3_provider_action_gate_mainline_0["v3-runtime::hub_v1<br/>execute_v3_relay_runtime_core_resident<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
     c_66_v3_provider_action_gate_mainline_1["v3-runtime::hub_v1<br/>handle_provider_failure_with_response_code_and_active_keys<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_8["v3-runtime::hub_v1<br/>V3UnifiedAttemptSkeleton::settle_attempt_success_full<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_9["v3-runtime::hub_v1<br/>V3UnifiedAttemptSkeleton::settle_success<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_13["v3-runtime::hub_v1<br/>execute_v3_anthropic_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_14["v3-runtime::hub_v1<br/>execute_v3_relay_runtime_with_chat_process_refill_and_options<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_16["v3-runtime::hub_v1<br/>classify_v3_provider_sse_json_data<br/><small>routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_17["v3-runtime::hub_v1<br/>project_frame<br/><small>routecodex-v3-runtime/src/hub_v1/sse_trees/stream_transducer.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_18["v3-runtime::hub_v1<br/>build_v3_hub_resp_inbound_02_from_responses_provider_stream_events<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_19["v3-runtime::hub_v1<br/>observe_v3_runtime_responses_sse_semantic_frame_typed<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs</small>"]
-    c_66_v3_provider_action_gate_mainline_20["v3-runtime::hub_v1<br/>apply_v3_typed_responses_event<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_6["v3-runtime::hub_v1<br/>V3UnifiedAttemptSkeleton::settle_attempt_success_full<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_7["v3-runtime::hub_v1<br/>V3UnifiedAttemptSkeleton::settle_success<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_11["v3-runtime::hub_v1<br/>execute_v3_anthropic_relay_runtime_inner_with_refill<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_12["v3-runtime::hub_v1<br/>execute_v3_relay_runtime_with_chat_process_refill_and_options<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_14["v3-runtime::hub_v1<br/>classify_v3_provider_sse_json_data<br/><small>routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_15["v3-runtime::hub_v1<br/>project_frame<br/><small>routecodex-v3-runtime/src/hub_v1/sse_trees/stream_transducer.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_16["v3-runtime::hub_v1<br/>build_v3_hub_resp_inbound_02_from_responses_provider_stream_events<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_17["v3-runtime::hub_v1<br/>observe_v3_runtime_responses_sse_semantic_frame_typed<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs</small>"]
+    c_66_v3_provider_action_gate_mainline_18["v3-runtime::hub_v1<br/>apply_v3_typed_responses_event<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs</small>"]
   end
   c_66_v3_provider_action_gate_mainline_0 -->|v3-provider-action-gate-01<br/>ProviderReqCompat06ProviderCompat → V3Error05ExecutionDecision| c_66_v3_provider_action_gate_mainline_1
   c_66_v3_provider_action_gate_mainline_0 -->|v3-provider-action-gate-02<br/>V3ProviderReqOutbound08WirePayload → V3Error05ExecutionDecision| c_66_v3_provider_action_gate_mainline_1
   c_66_v3_provider_action_gate_mainline_2 -->|v3-provider-action-gate-05<br/>V3Error05ExecutionDecision → V3Error06ClientProjected| c_66_v3_provider_action_gate_mainline_3
-  c_66_v3_provider_action_gate_mainline_4 -->|v3-provider-action-gate-06<br/>V3Error05ExecutionDecision → V3ProviderActionGateTerminalCommitted| c_66_v3_provider_action_gate_mainline_5
-  c_66_v3_provider_action_gate_mainline_6 -->|v3-provider-action-gate-14<br/>V3Error01SourceRaised → V3Error05ExecutionDecision| c_66_v3_provider_action_gate_mainline_7
+  c_66_v3_provider_action_gate_mainline_4 -->|v3-provider-action-gate-14<br/>V3Error01SourceRaised → V3Error05ExecutionDecision| c_66_v3_provider_action_gate_mainline_5
   c_66_v3_provider_action_gate_mainline_1 -->|v3-provider-action-gate-15<br/>V3Error01SourceRaised → V3Error05ExecutionDecision| c_66_v3_provider_action_gate_mainline_2
   c_66_v3_provider_action_gate_mainline_1 -->|v3-provider-action-gate-16<br/>V3Error01SourceRaised → V3Error05ExecutionDecision| c_66_v3_provider_action_gate_mainline_2
-  c_66_v3_provider_action_gate_mainline_6 -->|v3-provider-action-gate-33<br/>V3ProviderRespInbound01Raw → V3ProviderActionSuccessObserved| c_66_v3_provider_action_gate_mainline_8
-  c_66_v3_provider_action_gate_mainline_8 -->|v3-provider-action-gate-34<br/>V3ProviderActionSuccessObserved → V3ProviderActionSuccessRecorded| c_66_v3_provider_action_gate_mainline_9
-  c_66_v3_provider_action_gate_mainline_10 -->|v3-provider-action-gate-36<br/>V3ProviderActionFailureObserved → V3ProviderActionFailureRecorded| c_66_v3_provider_action_gate_mainline_11
-  c_66_v3_provider_action_gate_mainline_0 -->|v3-provider-action-gate-37<br/>V3ProviderRespInbound01Raw → V3ProviderActionSuccessObserved| c_66_v3_provider_action_gate_mainline_8
-  c_66_v3_provider_action_gate_mainline_9 -->|v3-provider-action-gate-38<br/>V3ProviderActionSuccessObserved → V3ProviderActionSuccessRecorded| c_66_v3_provider_action_gate_mainline_12
-  c_66_v3_provider_action_gate_mainline_13 -->|v3-provider-action-gate-46<br/>V3AnthropicRelayRuntime → V3RelayCore| c_66_v3_provider_action_gate_mainline_14
-  c_66_v3_provider_action_gate_mainline_15 -->|v3-provider-action-gate-48<br/>V3ProviderRespInbound01Raw → V3ProviderResponsesEventCodec| c_66_v3_provider_action_gate_mainline_16
-  c_66_v3_provider_action_gate_mainline_15 -->|v3-provider-action-gate-49<br/>V3ProviderResponsesEventCodec → V3ProviderResponsesTerminalOrFailureObserved| c_66_v3_provider_action_gate_mainline_17
-  c_66_v3_provider_action_gate_mainline_18 -->|v3-provider-action-gate-50<br/>V3ProviderRespInbound01Raw → V3ProviderResponsesEventCodec| c_66_v3_provider_action_gate_mainline_19
-  c_66_v3_provider_action_gate_mainline_20 -->|v3-provider-action-gate-51<br/>V3ProviderResponsesEventCodec → V3ProviderResponsesTerminalOrFailureObserved| c_66_v3_provider_action_gate_mainline_21
+  c_66_v3_provider_action_gate_mainline_4 -->|v3-provider-action-gate-33<br/>V3ProviderRespInbound01Raw → V3ProviderActionSuccessObserved| c_66_v3_provider_action_gate_mainline_6
+  c_66_v3_provider_action_gate_mainline_6 -->|v3-provider-action-gate-34<br/>V3ProviderActionSuccessObserved → V3ProviderActionSuccessRecorded| c_66_v3_provider_action_gate_mainline_7
+  c_66_v3_provider_action_gate_mainline_8 -->|v3-provider-action-gate-36<br/>V3ProviderActionFailureObserved → V3ProviderActionFailureRecorded| c_66_v3_provider_action_gate_mainline_9
+  c_66_v3_provider_action_gate_mainline_0 -->|v3-provider-action-gate-37<br/>V3ProviderRespInbound01Raw → V3ProviderActionSuccessObserved| c_66_v3_provider_action_gate_mainline_6
+  c_66_v3_provider_action_gate_mainline_7 -->|v3-provider-action-gate-38<br/>V3ProviderActionSuccessObserved → V3ProviderActionSuccessRecorded| c_66_v3_provider_action_gate_mainline_10
+  c_66_v3_provider_action_gate_mainline_11 -->|v3-provider-action-gate-46<br/>V3AnthropicRelayRuntime → V3RelayCore| c_66_v3_provider_action_gate_mainline_12
+  c_66_v3_provider_action_gate_mainline_13 -->|v3-provider-action-gate-48<br/>V3ProviderRespInbound01Raw → V3ProviderResponsesEventCodec| c_66_v3_provider_action_gate_mainline_14
+  c_66_v3_provider_action_gate_mainline_13 -->|v3-provider-action-gate-49<br/>V3ProviderResponsesEventCodec → V3ProviderResponsesTerminalOrFailureObserved| c_66_v3_provider_action_gate_mainline_15
+  c_66_v3_provider_action_gate_mainline_16 -->|v3-provider-action-gate-50<br/>V3ProviderRespInbound01Raw → V3ProviderResponsesEventCodec| c_66_v3_provider_action_gate_mainline_17
+  c_66_v3_provider_action_gate_mainline_18 -->|v3-provider-action-gate-51<br/>V3ProviderResponsesEventCodec → V3ProviderResponsesTerminalOrFailureObserved| c_66_v3_provider_action_gate_mainline_19
 ```
 
 | Step | Node edge | Status | Caller | Callee | Owner |
@@ -2859,7 +2856,6 @@ flowchart TD
 | `v3-provider-action-gate-01` | `ProviderReqCompat06ProviderCompat` → `V3Error05ExecutionDecision` | anchored | execute_v3_relay_runtime_core_resident<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | handle_provider_failure_with_response_code_and_active_keys<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs</small> | `v3.provider_action_gate` |
 | `v3-provider-action-gate-02` | `V3ProviderReqOutbound08WirePayload` → `V3Error05ExecutionDecision` | anchored | execute_v3_relay_runtime_core_resident<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | handle_provider_failure_with_response_code_and_active_keys<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs</small> | `v3.provider_action_gate` |
 | `v3-provider-action-gate-05` | `V3Error05ExecutionDecision` → `V3Error06ClientProjected` | anchored | run_v3_relay_provider_failure_policy_with_response_source_and_active_keys<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | terminal_projection_for<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | `v3.provider_action_gate` |
-| `v3-provider-action-gate-06` | `V3Error05ExecutionDecision` → `V3ProviderActionGateTerminalCommitted` | anchored | V3ProviderActionGate::record_failure_and_commit_terminal_projection<br/><small>routecodex-v3-runtime/src/provider_action_gate.rs</small> | V3ProviderActionGate::commit_terminal_generation_locked<br/><small>routecodex-v3-runtime/src/provider_action_gate.rs</small> | `v3.provider_action_gate` |
 | `v3-provider-action-gate-14` | `V3Error01SourceRaised` → `V3Error05ExecutionDecision` | anchored | execute_v3_direct_runtime_kernel_core_resident<br/><small>routecodex-v3-runtime/src/kernel/v3_direct_core.rs</small> | run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small> | `v3.provider_action_gate` |
 | `v3-provider-action-gate-15` | `V3Error01SourceRaised` → `V3Error05ExecutionDecision` | anchored | handle_provider_failure_with_response_code_and_active_keys<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs</small> | run_v3_relay_provider_failure_policy_with_response_source_and_active_keys<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | `v3.provider_action_gate` |
 | `v3-provider-action-gate-16` | `V3Error01SourceRaised` → `V3Error05ExecutionDecision` | anchored | handle_provider_failure_with_response_code_and_active_keys<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs</small> | run_v3_relay_provider_failure_policy_with_response_source_and_active_keys<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | `v3.provider_action_gate` |
@@ -3015,9 +3011,6 @@ Manifest: `docs/architecture/manifests/v3.provider_global_subscription_probe.mai
 
 ```mermaid
 flowchart TD
-  subgraph c_72_v3_provider_global_subscription_probe_m_v3_error["v3-error"]
-    c_72_v3_provider_global_subscription_probe_27["v3-error<br/>build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy<br/><small>routecodex-v3-error/src/lib.rs</small>"]
-  end
   subgraph c_72_v3_provider_global_subscription_probe_m_v3_provider_responses["v3-provider-responses"]
     c_72_v3_provider_global_subscription_probe_1["v3-provider-responses<br/>V3ProviderHealthStore::acquire_provider_cooldown_probe<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
     c_72_v3_provider_global_subscription_probe_10["v3-provider-responses<br/>V3ProviderHealthStore::provider_cooldown_probe_keys_with_interface<br/><small>routecodex-v3-provider-responses/src/health/probe_schedule.rs</small>"]
@@ -3041,6 +3034,8 @@ flowchart TD
     c_72_v3_provider_global_subscription_probe_20["v3-runtime<br/>V3ProviderProbeCancellationGuard::drop<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
     c_72_v3_provider_global_subscription_probe_22["v3-runtime<br/>V3ProviderFailureRuntimeHealth::run_cooldown_rescue_probes_for_candidates<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs</small>"]
     c_72_v3_provider_global_subscription_probe_26["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error<br/><small>routecodex-v3-runtime/src/provider_failure_global_probe.rs</small>"]
+    c_72_v3_provider_global_subscription_probe_27["v3-runtime<br/>classify_v3_provider_health_source_via_err02<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small>"]
+    c_72_v3_provider_global_subscription_probe_28["v3-runtime<br/>run_v3_err02_classified_operator<br/><small>routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs</small>"]
   end
   subgraph c_72_v3_provider_global_subscription_probe_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
     c_72_v3_provider_global_subscription_probe_25["v3-runtime::hub_v1<br/>execute_v3_responses_relay_runtime_inner<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small>"]
@@ -3070,7 +3065,7 @@ flowchart TD
   c_72_v3_provider_global_subscription_probe_22 -->|v3-provider-global-probe-inline-rescue-failure<br/>V3ProviderGlobalProbeExecution → V3ProviderHealthStore| c_72_v3_provider_global_subscription_probe_19
   c_72_v3_provider_global_subscription_probe_24 -->|v3-provider-global-probe-02-persistent<br/>V3ServerAggregateLifecycle → V3ProviderGlobalProbeExecution| c_72_v3_provider_global_subscription_probe_0
   c_72_v3_provider_global_subscription_probe_25 -->|v3-provider-global-probe-03<br/>V3Error02Classified → V3ProviderHealthStore| c_72_v3_provider_global_subscription_probe_26
-  c_72_v3_provider_global_subscription_probe_25 -->|v3-provider-global-probe-error-classification<br/>V3Error01SourceRaised → V3Error02Classified| c_72_v3_provider_global_subscription_probe_27
+  c_72_v3_provider_global_subscription_probe_27 -->|v3-provider-global-probe-error-classification<br/>V3Error01SourceRaised → V3Error02Classified| c_72_v3_provider_global_subscription_probe_28
 ```
 
 | Step | Node edge | Status | Caller | Callee | Owner |
@@ -3092,7 +3087,7 @@ flowchart TD
 | `v3-provider-global-probe-inline-rescue-failure` | `V3ProviderGlobalProbeExecution` → `V3ProviderHealthStore` | anchored | V3ProviderFailureRuntimeHealth::run_cooldown_rescue_probes_for_candidates<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs</small> | V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.provider_global_subscription_probe` |
 | `v3-provider-global-probe-02-persistent` | `V3ServerAggregateLifecycle` → `V3ProviderGlobalProbeExecution` | anchored | spawn_v3_server_aggregate<br/><small>routecodex-v3-server/src/lib.rs</small> | V3ProviderFailureRuntimeHealth::run_due_provider_health_probes<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | `v3.provider_global_subscription_probe` |
 | `v3-provider-global-probe-03` | `V3Error02Classified` → `V3ProviderHealthStore` | anchored | execute_v3_responses_relay_runtime_inner<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small> | V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error<br/><small>routecodex-v3-runtime/src/provider_failure_global_probe.rs</small> | `v3.provider_global_subscription_probe` |
-| `v3-provider-global-probe-error-classification` | `V3Error01SourceRaised` → `V3Error02Classified` | anchored | execute_v3_responses_relay_runtime_inner<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small> | build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.provider_global_subscription_probe` |
+| `v3-provider-global-probe-error-classification` | `V3Error01SourceRaised` → `V3Error02Classified` | anchored | classify_v3_provider_health_source_via_err02<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small> | run_v3_err02_classified_operator<br/><small>routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs</small> | `v3.provider_global_subscription_probe` |
 
 ## v3.tool_thinking_hook_skeleton.mainline
 
@@ -3245,14 +3240,14 @@ flowchart TD
     c_77_v3_route_policy_condition_evaluation_16["v3-error<br/>build_v3_error_02_classified_from_v3_error_01<br/><small>routecodex-v3-error/src/lib.rs</small>"]
   end
   subgraph c_77_v3_route_policy_condition_evaluation_m_v3_provider_responses["v3-provider-responses"]
-    c_77_v3_route_policy_condition_evaluation_11["v3-provider-responses<br/>V3ProviderHealthStore::record_provider_failure_in_session_with_policy<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
+    c_77_v3_route_policy_condition_evaluation_11["v3-provider-responses<br/>V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
     c_77_v3_route_policy_condition_evaluation_13["v3-provider-responses<br/>V3ProviderHealthStore::record_provider_key_success<br/><small>routecodex-v3-provider-responses/src/health.rs</small>"]
   end
   subgraph c_77_v3_route_policy_condition_evaluation_m_v3_runtime["v3-runtime"]
     c_77_v3_route_policy_condition_evaluation_4["v3-runtime<br/>execute_v3_responses_direct_runtime_kernel_core<br/><small>routecodex-v3-runtime/src/kernel.rs</small>"]
     c_77_v3_route_policy_condition_evaluation_6["v3-runtime<br/>plan_v3_responses_protocol_execution_with_captured_target<br/><small>routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs</small>"]
     c_77_v3_route_policy_condition_evaluation_7["v3-runtime<br/>V3RoutePolicyRuntimeState::commit_request<br/><small>routecodex-v3-runtime/src/route_policy.rs</small>"]
-    c_77_v3_route_policy_condition_evaluation_10["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
+    c_77_v3_route_policy_condition_evaluation_10["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small>"]
     c_77_v3_route_policy_condition_evaluation_12["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small>"]
     c_77_v3_route_policy_condition_evaluation_14["v3-runtime<br/>record_v3_direct_provider_failure_record<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small>"]
     c_77_v3_route_policy_condition_evaluation_15["v3-runtime<br/>V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error<br/><small>routecodex-v3-runtime/src/provider_failure_global_probe.rs</small>"]
@@ -3286,7 +3281,7 @@ flowchart TD
 | `v3-route-policy-04` | `V3Router05RequestClassified` → `V3Router06RoutePoolResolved` | anchored | plan_v3_responses_protocol_execution_with_captured_target<br/><small>routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs</small> | V3VirtualRouter::resolve_route_pool_plan<br/><small>routecodex-v3-virtual-router/src/lib.rs</small> | `v3.route_policy_condition_evaluation` |
 | `v3-route-policy-05` | `V3Router05RequestClassified` → `V3RouteHistoryWindow` | anchored | V3RoutePolicyRuntimeState::commit_request<br/><small>routecodex-v3-runtime/src/route_policy.rs</small> | V3RouteHistoryWindow::record_turn<br/><small>routecodex-v3-route-classifier/src/policy.rs</small> | `v3.route_policy_condition_evaluation` |
 | `v3-provider-global-probe-relay-error-source` | `V3HubRespChatProcess03Governed` → `V3Error01SourceRaised` | anchored | execute_v3_responses_relay_runtime_inner<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs</small> | build_v3_error_01_source_raised_external<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.provider_global_subscription_probe` |
-| `v3-provider-global-probe-05` | `V3ProviderFailureRuntimeHealth` → `V3ProviderHealthStore` | anchored | V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | V3ProviderHealthStore::record_provider_failure_in_session_with_policy<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.provider_global_subscription_probe` |
+| `v3-provider-global-probe-05` | `V3ProviderFailureRuntimeHealth` → `V3ProviderHealthStore` | anchored | V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs</small> | V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.provider_global_subscription_probe` |
 | `v3-provider-global-probe-07` | `V3ProviderFailureRuntimeHealth` → `V3ProviderHealthStore` | anchored | V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope<br/><small>routecodex-v3-runtime/src/provider_failure_runtime_policy.rs</small> | V3ProviderHealthStore::record_provider_key_success<br/><small>routecodex-v3-provider-responses/src/health.rs</small> | `v3.provider_global_subscription_probe` |
 | `v3-provider-global-probe-08` | `V3ProviderFailureRuntimeHealth` → `V3ProviderGlobalSubscriptionFailureObservation` | anchored | record_v3_direct_provider_failure_record<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small> | V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error<br/><small>routecodex-v3-runtime/src/provider_failure_global_probe.rs</small> | `v3.provider_global_subscription_probe` |
 | `v3-provider-global-probe-direct-error-classification` | `V3Error01SourceRaised` → `V3Error02Classified` | anchored | record_v3_direct_provider_failure_record<br/><small>routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs</small> | build_v3_error_02_classified_from_v3_error_01<br/><small>routecodex-v3-error/src/lib.rs</small> | `v3.provider_global_subscription_probe` |

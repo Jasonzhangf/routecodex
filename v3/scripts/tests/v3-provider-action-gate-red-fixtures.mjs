@@ -255,14 +255,14 @@ const cases = [
     diagnostic: /Error06 builder must accept only V3Error05TerminalDecision/u,
   },
   {
-    name: 'V3 required atomic terminal commit edge is deleted',
+    name: 'V3 required terminal projection edge is deleted',
     path: 'docs/architecture/v3-mainline-call-map.yml',
     mutate: (source) => mutateYaml(source, (document) => removeEdge(
       document,
       'v3.provider_action_gate.mainline',
-      'v3-provider-action-gate-06',
+      'v3-provider-action-gate-05',
     )),
-    diagnostic: /missing required edge v3-provider-action-gate-06/u,
+    diagnostic: /missing required edge v3-provider-action-gate-05/u,
   },
   {
     name: 'V3 required provider success outcome edge is deleted',
@@ -286,16 +286,16 @@ const cases = [
     name: 'V3 manifest endpoint drifts from map',
     path: 'docs/architecture/manifests/v3.provider_action_gate.mainline.yml',
     mutate: (source) => source.replace(
-      '    to: V3ProviderActionGateTerminalCommitted\n',
+      '    to: V3Error06ClientProjected\n',
       '    to: V3ProviderActionGateTerminalBypassed\n',
     ),
     diagnostic: /endpoints are out of sync/u,
   },
   {
-    name: 'V3 manifest drops provider action gate resource binding',
+    name: 'V3 manifest drops health resource binding',
     path: 'docs/architecture/manifests/v3.provider_action_gate.mainline.yml',
-    mutate: (source) => source.replace('  - v3.error.provider_action_gate\n', ''),
-    diagnostic: /resources: missing binding v3\.error\.provider_action_gate/u,
+    mutate: (source) => source.replace('  - v3.provider.health_state\n', ''),
+    diagnostic: /resources: missing binding v3\.provider\.health_state/u,
   },
   {
     name: 'V3 manifest revives a request-path admission contract',
@@ -325,49 +325,26 @@ const cases = [
     diagnostic: /V3Error05ExecutionDecision owner must be routecodex-v3-error/u,
   },
   {
-    name: 'V3 resource map drops atomic terminal writer',
+    name: 'V3 resource map revives retired provider action gate resource',
     path: 'docs/architecture/v3-resource-operation-map.yml',
-    mutate: (source) => mutateYaml(source, (document) => {
-      const resource = document.resources.find((item) => item.resource_id === 'v3.error.provider_action_gate');
-      resource.allowed_writers = resource.allowed_writers.filter(
-        (writer) => writer !== 'V3ProviderActionGate::commit_terminal_admission',
-      );
-    }),
-    diagnostic: /allowed_writers: missing binding V3ProviderActionGate::commit_terminal_admission/u,
+    mutate: (source) => `${source}\n  - resource_id: v3.error.provider_action_gate\n`,
+    diagnostic: /retired resource v3\.error\.provider_action_gate must stay deleted/u,
   },
   {
-    name: 'V3 resource lifecycle drifts from its chain',
-    path: 'docs/architecture/v3-resource-operation-map.yml',
+    name: 'V3 chain owner drifts from Runtime feature',
+    path: 'docs/architecture/v3-mainline-call-map.yml',
     mutate: (source) => source.replace(
-      '    lifecycle: v3.provider_action_gate.mainline\n',
-      '    lifecycle: fake.v3.provider_action_gate.lifecycle\n',
+      '- chain_id: v3.provider_action_gate.mainline\n  owner_feature_id: v3.provider_action_gate\n',
+      '- chain_id: v3.provider_action_gate.mainline\n  owner_feature_id: v3.server.startup\n',
     ),
     diagnostic: /V3 lifecycle\/chain\/owner binding drift/u,
-  },
-  {
-    name: 'V3 resource owner drifts from the Runtime gate',
-    path: 'docs/architecture/v3-resource-operation-map.yml',
-    mutate: (source) => source.replace(
-      '  - resource_id: v3.error.provider_action_gate\n    resource_kind: process_local_background_observation\n    lifecycle: v3.provider_action_gate.mainline\n    owner_crate: routecodex-v3-runtime\n',
-      '  - resource_id: v3.error.provider_action_gate\n    resource_kind: process_local_background_observation\n    lifecycle: v3.provider_action_gate.mainline\n    owner_crate: routecodex-v3-server\n',
-    ),
-    diagnostic: /V3 lifecycle\/chain\/owner binding drift/u,
-  },
-  {
-    name: 'V3 wiki fabricates a terminal commit downstream edge',
-    path: 'docs/architecture/wiki/v3-provider-action-gate.md',
-    mutate: (source) => source.replace(
-      '  E05 -->|v3-provider-action-gate-06| TerminalCommit\n',
-      '  E05 -->|v3-provider-action-gate-06| TerminalCommit\n  TerminalCommit -->|fabricated gate witness| E05\n',
-    ),
-    diagnostic: /terminal commit cannot claim a downstream machine edge/u,
   },
   {
     name: 'V3 wiki changes the compat failure edge endpoint',
     path: 'docs/architecture/wiki/v3-provider-action-gate.md',
     mutate: (source) => source.replace(
       '  Compat -->|v3-provider-action-gate-01| E05\n',
-      '  Compat -->|v3-provider-action-gate-01| TerminalCommit\n',
+      '  Compat -->|v3-provider-action-gate-01| E06\n',
     ),
     diagnostic: /v3-provider-action-gate-01 must be Compat -> E05/u,
   },
@@ -387,9 +364,9 @@ const cases = [
     path: 'docs/architecture/v3-mainline-call-map.yml',
     mutate: (source) => mutateYaml(source, (document) => {
       const owner = chain(document, 'v3.provider_action_gate.mainline');
-      owner.edges.push(structuredClone(edge(document, 'v3-provider-action-gate-06')));
+      owner.edges.push(structuredClone(edge(document, 'v3-provider-action-gate-05')));
     }),
-    diagnostic: /duplicate edge IDs: v3-provider-action-gate-06/u,
+    diagnostic: /duplicate edge IDs: v3-provider-action-gate-05/u,
   },
   {
     name: 'Responses Relay accepts response.done as provider semantic terminal',

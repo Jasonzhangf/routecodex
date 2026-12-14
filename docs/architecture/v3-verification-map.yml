@@ -3489,10 +3489,10 @@ features:
   owner_kind: rust_v3_provider_action_gate
   owner_scope: V3 provider action observation only. Request paths never wait, admit, queue, defer or acquire a provider permit; the owner records exact-identity health/cooldown evidence and terminal/success/failure observations.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/provider_action_gate.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs
   - v3/crates/routecodex-v3-error/src/lib.rs
-  - scripts/architecture/v3-provider-action-gate-lib.mjs
+  - v3/scripts/architecture/v3-provider-action-gate-lib.mjs
   contract:
   - docs/architecture/manifests/v3.provider_action_gate.mainline.yml
   - docs/architecture/v3-resource-operation-map.yml
@@ -3503,7 +3503,6 @@ features:
   - v3-provider-action-gate-01
   - v3-provider-action-gate-02
   - v3-provider-action-gate-05
-  - v3-provider-action-gate-06
   - v3-provider-action-gate-14
   - v3-provider-action-gate-15
   - v3-provider-action-gate-16
@@ -3522,7 +3521,7 @@ features:
   - Terminal provider HTTP errors reach the public `/v1/responses` failure boundary without waiting for provider action admission.
   required_gates:
   - npm run test:v3-provider-action-gate
-  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime --test provider_action_gate_contract isolated_terminal_projection_commits_without_waiting_for_provider_action_admission -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-runtime transient_terminal_projection_releases_action_admission -- --exact --nocapture
   - npm run verify:v3-provider-action-gate
   - npm run test:v3-provider-action-gate-red-fixtures
   - npm run test:v3-provider-session-cooldown

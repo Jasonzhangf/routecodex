@@ -9661,7 +9661,6 @@ operator_registry:
       operator_version: "1"
       params:
         target_exhaustion: resource
-        provider_action_gate: resource
     - operator: routecodex.v3.error.err06_client_projected
       operator_version: "1"
       params:
