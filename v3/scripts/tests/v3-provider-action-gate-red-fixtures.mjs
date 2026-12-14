@@ -21,7 +21,6 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/events.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs',
-  'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs',
@@ -122,8 +121,8 @@ const cases = [
   {
     name: 'Direct inner policy bypasses the owning failure recorder',
     path: 'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs',
-    mutate: (source) => source.replace('settle_v3_direct_health_and_successors(', 'bypassed_direct_failure_record('),
-    diagnostic: /v3-provider-action-gate-36:.*does not call settle_v3_direct_health_and_successors/u,
+    mutate: (source) => source.replace('settle_v3_provider_failure_outer(', 'bypassed_direct_failure_record('),
+    diagnostic: /v3-provider-action-gate-36:.*does not call settle_v3_provider_failure_outer/u,
   },
   {
     name: 'Direct provider action gate revives the removed handoff-budget executor',
@@ -423,8 +422,8 @@ const cases = [
     name: 'Relay target-resolution source errors are swallowed as exhaustion',
     path: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
     mutate: (source) => source.replace(
-      'resolution_failure = Some(failure);',
-      'resolution_failure = None;',
+      'Err(failure) => (None, Some(failure)),',
+      'Err(failure) => (None, None),',
     ),
     diagnostic: /target-resolution source errors must not be swallowed as provider-pool exhaustion/u,
   },
