@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
-      - run: ./verify.sh
+      # Both slices are built, linked and executed. x86_64 runs through Rosetta
+      # on Apple Silicon, which is execution evidence, not native Intel coverage.
+      - run: ./verify.sh arm64 x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: AppSDK-macOS
