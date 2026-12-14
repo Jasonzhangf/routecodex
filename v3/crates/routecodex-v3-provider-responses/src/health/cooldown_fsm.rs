@@ -912,7 +912,11 @@ mod tests {
             duration_ms: Some(60_000),
         };
         let mutated_plan = mutated_spec
-            .evaluate(V3CooldownLifecycleState::Routable, V3CooldownOp::Add, &valid_ctx)
+            .evaluate(
+                V3CooldownLifecycleState::Routable,
+                V3CooldownOp::Add,
+                &valid_ctx,
+            )
             .unwrap();
         assert_eq!(
             mutated_spec.apply(V3CooldownLifecycleState::Routable, &mutated_plan),
@@ -946,7 +950,11 @@ mod tests {
             apply: COOLDOWN_FSM.apply,
         };
         assert_eq!(
-            ambiguous_spec.evaluate(V3CooldownLifecycleState::Routable, V3CooldownOp::Add, &valid_ctx),
+            ambiguous_spec.evaluate(
+                V3CooldownLifecycleState::Routable,
+                V3CooldownOp::Add,
+                &valid_ctx
+            ),
             Err("TABLE_RULE_AMBIGUOUS".to_string())
         );
     }
