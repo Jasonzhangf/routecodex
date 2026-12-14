@@ -1,0 +1,1 @@
+module CAppSDK { header "AppSDK.h" export * }

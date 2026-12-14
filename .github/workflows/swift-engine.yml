@@ -1,0 +1,27 @@
+name: Swift table engine
+on:
+  pull_request:
+    paths:
+      - v3/bindings/swift/**
+      - v3/rust-toolchain.toml
+      - v3/Cargo.toml
+      - v3/Cargo.lock
+      - .github/workflows/swift-engine.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: v3/bindings/swift
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+      - run: ./verify.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppSDK-macOS
+          path: v3/bindings/swift/target/AppSDK
