@@ -43,7 +43,10 @@ function writeTimeoutFixture({ artifactPath = null, descendantStdio = ['ignore',
     '',
   ].join('\n'));
   const artifactJson = artifactPath
-    ? JSON.stringify({ reason: 'compiler-artifact', profile: { test: true }, executable: artifactPath })
+    ? JSON.stringify({
+        reason: 'compiler-artifact', profile: { test: true }, executable: artifactPath,
+        manifest_path: join(fixtureDir, 'Cargo.toml'), target: { kind: ['test'], name: 'timeout_fixture' },
+      })
     : null;
   const descendantIo = String(JSON.stringify(descendantStdio));
   writeFileSync(cargoPath, [
