@@ -265,7 +265,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         transport_intent: V3HubTransportIntent,
         trace: &mut Vec<&'static str>,
         compatibility_profile: Option<&str>,
-        retain_response_cipher: bool,
         tool_thinking_enabled: bool,
         _expected_model_id: &str,
         _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
@@ -279,7 +278,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
             transport_intent,
             trace,
             compatibility_profile,
-            retain_response_cipher,
             tool_thinking_enabled,
             true,
             Some(refill),
@@ -297,7 +295,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         provider: V3ProviderSseStream,
         provider_wire_protocol: V3HubProviderWireProtocol,
         compatibility_profile: Option<String>,
-        _retain_response_cipher: bool,
         tool_thinking_enabled: bool,
         stream_observation: V3RuntimeStreamObservation,
         _client_include_usage: bool,
@@ -323,7 +320,7 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
                         let projection = project_json_response_with_source(
                             value, Some(&request_id), provider_wire_protocol, &Value::Null,
                             V3HubTransportIntent::Sse, &mut Vec::new(),
-                            compatibility_profile.as_deref(), _retain_response_cipher, tool_thinking_enabled, true,
+                            compatibility_profile.as_deref(), tool_thinking_enabled, true,
                             None,
                         );
                         if let Err(V3GeminiRelayRuntimeError::Response(error)) = &projection {
@@ -351,7 +348,6 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         Ok(project_sse_stream(
             provider,
             compatibility_profile,
-            _retain_response_cipher,
             tool_thinking_enabled,
             outcome,
         ))
@@ -538,7 +534,6 @@ fn project_json_response(
     transport_intent: V3HubTransportIntent,
     trace: &mut Vec<&'static str>,
     compatibility_profile: Option<&str>,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
 ) -> Result<Value, V3GeminiRelayRuntimeError> {
     project_json_response_with_source(
@@ -549,7 +544,6 @@ fn project_json_response(
         transport_intent,
         trace,
         compatibility_profile,
-        retain_response_cipher,
         tool_thinking_enabled,
         false,
         None,
@@ -564,14 +558,12 @@ fn project_json_response_with_source(
     transport_intent: V3HubTransportIntent,
     trace: &mut Vec<&'static str>,
     compatibility_profile: Option<&str>,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
     complete_provider_attempt: bool,
     refill: Option<&mut super::relay_runtime_core::V3RelayRefillCarrier>,
 ) -> Result<Value, V3GeminiRelayRuntimeError> {
     let response_profile = V3HubRelayResponseHookProfile::empty()
         .with_complete_provider_attempt(complete_provider_attempt)
-        .with_retain_response_cipher(retain_response_cipher)
         .with_tool_thinking_enabled(tool_thinking_enabled);
     let chat_req = chat_request.clone();
     let req_id = request_id.map(str::to_string);
@@ -626,21 +618,17 @@ fn project_json_response_with_source(
 
 struct V3GeminiSseState {
     compatibility_profile: Option<String>,
-    /// 请求侧 VR 路由决策算好的"保留响应密文"标记，SSE 帧级 Resp03 消费。
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
 }
 
 fn project_sse_stream(
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 ) -> V3RelayProjectedSseStream {
     let state = V3GeminiSseState {
         compatibility_profile,
-        retain_response_cipher,
         tool_thinking_enabled,
     };
     super::relay_runtime_shared::drive_v3_relay_sse_stream(
@@ -691,7 +679,6 @@ fn enqueue_sse_client_chunks(
         let client_payload = project_sse_event_payload(
             payload,
             state.compatibility_profile.as_deref(),
-            state.retain_response_cipher,
             state.tool_thinking_enabled,
             &provider_outcome.response_control,
         )?;
@@ -704,7 +691,6 @@ fn enqueue_sse_client_chunks(
 fn project_sse_event_payload(
     payload: Value,
     compatibility_profile: Option<&str>,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
     response_control: &V3RuntimeStreamObservation,
 ) -> Result<Value, String> {
@@ -714,7 +700,6 @@ fn project_sse_event_payload(
         V3HubTransportIntent::Sse,
         &mut trace,
         compatibility_profile,
-        retain_response_cipher,
         tool_thinking_enabled,
     );
     if let Err(V3GeminiRelayRuntimeError::Response(error)) = &result {
@@ -767,13 +752,15 @@ pub(crate) fn gemini_model_from_endpoint_path(
     let model = endpoint_path
         .strip_prefix("/v1beta/models/")
         .and_then(|value| {
-            [
-                "/generateContent",
-                ":generateContent",
-                ":streamGenerateContent",
-            ]
-            .iter()
-            .find_map(|action| value.strip_suffix(action))
+            routecodex_v3_config::table_fsm::ordered(
+                &[
+                    "/generateContent",
+                    ":generateContent",
+                    ":streamGenerateContent",
+                ],
+                |&action| value.ends_with(action),
+            )
+            .and_then(|&action| value.strip_suffix(action))
         })
         .filter(|value| !value.is_empty() && !value.contains('/') && !value.contains(':'))
         .ok_or_else(|| V3GeminiRelayRuntimeError::EndpointPath(endpoint_path.to_string()))?;
@@ -894,8 +881,6 @@ mod tests {
             routecodex_v3_error::V3ErrorActionScope::None,
             0,
             false,
-            false,
-            None,
         )
         .expect_err("a null source projection must fail the real Error operator SDK");
         let fault = crate::provider_failure_runtime_policy::finish_v3_relay_error_projection(

@@ -128,7 +128,7 @@ fn require_registered(
     registered: &BTreeSet<String>,
 ) -> Result<String, V3ConfigError> {
     let operator = string(value, "consumer operator")?;
-    if !registered.contains(&operator) {
+    if !crate::table_fsm::member(registered, &operator) {
         return Err(validation(format!(
             "unregistered operator@version `{operator}`"
         )));

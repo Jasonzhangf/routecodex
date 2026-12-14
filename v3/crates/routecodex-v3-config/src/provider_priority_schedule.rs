@@ -127,7 +127,7 @@ impl V3ProviderModelAvailabilityAuthoringConfig {
         };
         let local = utc.with_timezone(&timezone);
         let minute = local.hour() * 60 + local.minute();
-        self.periods.iter().any(|period| {
+        crate::table_fsm::ordered(&self.periods, |period| {
             let Some(start) = parse_priority_schedule_minutes(&period.start) else {
                 return false;
             };
@@ -147,6 +147,7 @@ impl V3ProviderModelAvailabilityAuthoringConfig {
                 minute >= guarded_start || minute < guarded_end
             }
         })
+        .is_some()
     }
 }
 
@@ -215,10 +216,8 @@ impl V3ProviderPriorityScheduleAuthoringConfig {
         tier_priorities: &[i32],
         now_ms: u64,
     ) -> i32 {
-        let Some(entry) = self
-            .providers
-            .iter()
-            .find(|entry| entry.provider == provider)
+        let Some(entry) =
+            crate::table_fsm::select(&self.providers, |entry| entry.provider == provider)
         else {
             return base_priority;
         };
@@ -248,7 +247,7 @@ impl V3ProviderPriorityScheduleAuthoringConfig {
         };
         let local = utc.with_timezone(&timezone);
         let minute = local.hour() * 60 + local.minute();
-        self.peak_periods.iter().any(|period| {
+        crate::table_fsm::ordered(&self.peak_periods, |period| {
             let Some(start) = parse_priority_schedule_minutes(&period.start) else {
                 return false;
             };
@@ -261,6 +260,7 @@ impl V3ProviderPriorityScheduleAuthoringConfig {
                 minute >= u32::from(start) || minute < u32::from(end)
             }
         })
+        .is_some()
     }
 }
 

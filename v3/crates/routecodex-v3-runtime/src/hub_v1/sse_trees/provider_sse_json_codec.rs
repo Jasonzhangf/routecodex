@@ -292,9 +292,11 @@ fn has_non_keepalive_payload_fields(event: &Value) -> bool {
         "message",
         "response",
     ];
-    PAYLOAD_OR_ERROR_KEYS
-        .iter()
-        .any(|key| object.contains_key(*key))
+    routecodex_v3_config::table_fsm::matching(&PAYLOAD_OR_ERROR_KEYS, |key| {
+        object.contains_key(*key)
+    })
+    .next()
+    .is_some()
 }
 
 pub(crate) fn is_v3_provider_sse_transport_keepalive_event(
@@ -1051,28 +1053,30 @@ fn direct_responses_item_has_visible_text(item: &Value) -> bool {
 fn read_direct_responses_explicit_reason(payload: &Value) -> Option<String> {
     // Match the existing outer-first protocol helper priority, but retain the
     // provider's complete string. This does not change generic/Relay reading.
-    [
-        "/finish_reason",
-        "/finishReason",
-        "/stop_reason",
-        "/stopReason",
-        "/delta/stop_reason",
-        "/message/stop_reason",
-        "/response/finish_reason",
-        "/response/finishReason",
-        "/response/stop_reason",
-        "/response/stopReason",
-        "/choices/0/finish_reason",
-        "/candidates/0/finishReason",
-    ]
-    .iter()
-    .find_map(|path| {
-        payload
-            .pointer(path)
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_owned)
-    })
+    routecodex_v3_config::table_fsm::matching_map(
+        &[
+            "/finish_reason",
+            "/finishReason",
+            "/stop_reason",
+            "/stopReason",
+            "/delta/stop_reason",
+            "/message/stop_reason",
+            "/response/finish_reason",
+            "/response/finishReason",
+            "/response/stop_reason",
+            "/response/stopReason",
+            "/choices/0/finish_reason",
+            "/candidates/0/finishReason",
+        ],
+        |path| {
+            payload
+                .pointer(path)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+        },
+    )
+    .next()
 }
 
 #[cfg(test)]

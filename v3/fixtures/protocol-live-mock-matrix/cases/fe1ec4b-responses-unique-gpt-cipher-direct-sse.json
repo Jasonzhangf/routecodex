@@ -1,0 +1,251 @@
+{
+  "schema_version": 1,
+  "case_id": "fe1ec4b-responses-unique-gpt-cipher-direct-sse",
+  "cell": {
+    "entry_protocol": "responses",
+    "provider_protocol": "responses",
+    "transport": "sse",
+    "mode": "direct"
+  },
+  "runtime_setup": {
+    "provider_id": "mock-responses",
+    "model": "gpt-5.6-sol",
+    "wire_model": "responses-model",
+    "candidate_ids": [
+      "mock-responses/gpt-5.6-sol"
+    ]
+  },
+  "client_request": {
+    "method": "POST",
+    "path": "/v1/responses",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "gpt-5.6-sol",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "retain the unique GPT Responses cipher"
+            }
+          ]
+        }
+      ],
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "stream": true
+    }
+  },
+  "expected_provider": {
+    "paths": [
+      "/v1/responses"
+    ],
+    "method": "POST",
+    "auth_required": true,
+    "body_must": {
+      "model": "responses-model",
+      "input.0.content.0.text": "retain the unique GPT Responses cipher",
+      "include.0": "reasoning.encrypted_content",
+      "stream": true
+    },
+    "body_must_not": [
+      "routecodex_internal",
+      "metadata_center",
+      "debug_snapshot"
+    ],
+    "exact": null
+  },
+  "expected_client": {
+    "transport": "complete",
+    "status": 200,
+    "body_must": {
+      "status": "completed",
+      "text": "unique GPT answer",
+      "output_items.0.type": "reasoning",
+      "output_items.0.summary.0.text": "unique GPT plan"
+    },
+    "body_must_not": [
+      "gpt-unique-retained-cipher",
+      "provider_error",
+      "internal_error",
+      "routecodex_internal",
+      "metadata_center"
+    ],
+    "semantic_terminal_required": true
+  },
+  "upstream_response": {
+    "protocol": "responses",
+    "mode": "sse",
+    "status": 200,
+    "content_type": "text/event-stream",
+    "sse_events": [
+      {
+        "event": "response.created",
+        "data": {
+          "type": "response.created",
+          "sequence_number": 0,
+          "response": {
+            "id": "resp_fe1ec4b_unique_gpt",
+            "object": "response",
+            "status": "in_progress",
+            "output": []
+          }
+        }
+      },
+      {
+        "event": "response.output_item.added",
+        "data": {
+          "type": "response.output_item.added",
+          "sequence_number": 1,
+          "output_index": 0,
+          "item": {
+            "id": "rs_fe1ec4b_unique_gpt",
+            "type": "reasoning",
+            "summary": []
+          }
+        }
+      },
+      {
+        "event": "response.output_item.done",
+        "data": {
+          "type": "response.output_item.done",
+          "sequence_number": 2,
+          "output_index": 0,
+          "item": {
+            "id": "rs_fe1ec4b_unique_gpt",
+            "type": "reasoning",
+            "summary": [
+              {
+                "type": "summary_text",
+                "text": "unique GPT plan"
+              }
+            ],
+            "encrypted_content": "gpt-unique-retained-cipher"
+          }
+        }
+      },
+      {
+        "event": "response.output_item.added",
+        "data": {
+          "type": "response.output_item.added",
+          "sequence_number": 3,
+          "output_index": 1,
+          "item": {
+            "id": "msg_fe1ec4b_unique_gpt",
+            "type": "message",
+            "role": "assistant",
+            "status": "in_progress",
+            "content": []
+          }
+        }
+      },
+      {
+        "event": "response.output_text.delta",
+        "data": {
+          "type": "response.output_text.delta",
+          "sequence_number": 4,
+          "output_index": 1,
+          "content_index": 0,
+          "item_id": "msg_fe1ec4b_unique_gpt",
+          "delta": "unique GPT answer"
+        }
+      },
+      {
+        "event": "response.output_text.done",
+        "data": {
+          "type": "response.output_text.done",
+          "sequence_number": 5,
+          "output_index": 1,
+          "content_index": 0,
+          "item_id": "msg_fe1ec4b_unique_gpt",
+          "text": "unique GPT answer"
+        }
+      },
+      {
+        "event": "response.output_item.done",
+        "data": {
+          "type": "response.output_item.done",
+          "sequence_number": 6,
+          "output_index": 1,
+          "item": {
+            "id": "msg_fe1ec4b_unique_gpt",
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "unique GPT answer",
+                "annotations": []
+              }
+            ]
+          }
+        }
+      },
+      {
+        "event": "response.completed",
+        "data": {
+          "type": "response.completed",
+          "sequence_number": 7,
+          "response": {
+            "id": "resp_fe1ec4b_unique_gpt",
+            "object": "response",
+            "status": "completed",
+            "model": "responses-model",
+            "output": [
+              {
+                "id": "rs_fe1ec4b_unique_gpt",
+                "type": "reasoning",
+                "summary": [
+                  {
+                    "type": "summary_text",
+                    "text": "unique GPT plan"
+                  }
+                ],
+                "encrypted_content": "gpt-unique-retained-cipher"
+              },
+              {
+                "id": "msg_fe1ec4b_unique_gpt",
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "unique GPT answer",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "usage": {
+              "input_tokens": 10,
+              "output_tokens": 4,
+              "total_tokens": 14
+            }
+          }
+        }
+      }
+    ]
+  },
+  "assertions": {
+    "provider_attempt_count": 1,
+    "probe_attempts_may_occur": true,
+    "no_control_leakage": true
+  },
+  "source": {
+    "files": [
+      "v3/crates/routecodex-v3-runtime/src/kernel/direct_sse_consumers.rs",
+      "v3/crates/routecodex-v3-runtime/src/direct_response_hooks.rs"
+    ],
+    "tests": [
+      "v3/scripts/tests/v3-protocol-live-mock-matrix.mjs::--case fe1ec4b-responses-unique-gpt-cipher-direct-sse"
+    ],
+    "adaptation": "Direct SSE receives ordinary reasoning ciphertext in both the completed reasoning item and the terminal response for a single GPT candidate."
+  },
+  "contract_differences": []
+}

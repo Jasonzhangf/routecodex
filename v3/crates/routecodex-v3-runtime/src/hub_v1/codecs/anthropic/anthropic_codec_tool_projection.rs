@@ -99,11 +99,9 @@ pub(super) fn anthropic_tool_use_as_responses_call(
             output.insert("name".to_string(), Value::String(tool_name.to_owned()));
         }
         let raw = if let Some(wrapper) = wrapper {
-            for key in ["reason", "goal_alignment_confidence", "model_id"] {
-                if let Some(value) = wrapper.get(key) {
-                    output.insert(key.to_string(), value.clone());
-                }
-            }
+            output.extend(
+                super::resp_chat_process_03_governed::tool_thinking_response_fields(wrapper),
+            );
             wrapper
                 .get("input")
                 .and_then(Value::as_str)

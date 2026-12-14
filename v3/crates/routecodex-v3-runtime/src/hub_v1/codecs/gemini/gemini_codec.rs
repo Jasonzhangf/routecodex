@@ -431,10 +431,13 @@ pub fn collect_v3_gemini_request_generation_config_scalar_semantics(
         .ok_or(V3GeminiCodecError::GenerationConfigNotObject)?;
 
     let mut semantics = Vec::new();
-    for spec in GEMINI_GENERATION_SCALAR_TABLE {
-        let Some(raw) = generation_config.get(spec.provider_field) else {
-            continue;
-        };
+    for (spec, raw) in
+        routecodex_v3_config::table_fsm::matching_map(GEMINI_GENERATION_SCALAR_TABLE, |spec| {
+            generation_config
+                .get(spec.provider_field)
+                .map(|raw| (spec, raw))
+        })
+    {
         let value = match spec.kind {
             GeminiScalarKind::Number => V3GeminiGenerationConfigScalarSemanticValue::Number(
                 raw.as_f64()

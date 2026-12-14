@@ -1,5 +1,6 @@
 //! Complete Responses Direct tool-envelope projection. No routing or error policy.
 use crate::tool_markup::V3DirectResponseHookFailure;
+use routecodex_v3_config::table_fsm;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -7,9 +8,9 @@ use super::harvest::*;
 
 pub fn event_has_unrepresentable_extension(event: &Value) -> bool {
     event.as_object().is_some_and(|object| {
-        object
-            .keys()
-            .any(|key| !KNOWN_EVENT_FIELDS.contains(&key.as_str()))
+        object.keys().any(|key| {
+            table_fsm::select(KNOWN_EVENT_FIELDS, |field| *field == key.as_str()).is_none()
+        })
     }) || !empty_logprobs(event)
         || event
             .get("item")

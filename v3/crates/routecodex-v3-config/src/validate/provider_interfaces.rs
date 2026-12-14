@@ -17,11 +17,13 @@ pub(super) fn normalize_v3_provider_compatibility_profile(
 pub(super) fn resolve_v3_native_provider_default_compatibility_profile(
     provider_id: &str,
 ) -> Option<String> {
-    match provider_id.trim() {
-        "opencode-go" => Some("responses:deepseek-console-go".to_string()),
-        "cc-sol" => Some("responses:thinking-tags".to_string()),
-        _ => None,
-    }
+    const DEFAULT_PROFILES: &[(&str, &str)] = &[
+        ("opencode-go", "responses:deepseek-console-go"),
+        ("cc-sol", "responses:thinking-tags"),
+    ];
+    let provider_id = provider_id.trim();
+    crate::table_fsm::select(DEFAULT_PROFILES, |row| row.0 == provider_id)
+        .map(|row| row.1.to_owned())
 }
 
 fn compile_provider_responses(
@@ -66,8 +68,6 @@ fn compile_provider_responses(
     Ok(Some(responses))
 }
 
-const PROVIDER_INTERFACE_TYPES: [&str; 4] = ["responses", "anthropic", "gemini", "openai_chat"];
-
 pub(super) fn compile_provider_interfaces(
     provider_id: &str,
     legacy_provider_type: String,
@@ -88,7 +88,7 @@ pub(super) fn compile_provider_interfaces(
         if legacy_provider_type.trim().is_empty() {
             return Err(validation(format!("provider {provider_id} type is empty")));
         }
-        if !PROVIDER_INTERFACE_TYPES.contains(&legacy_provider_type.as_str()) {
+        if hub_protocol_position(&legacy_provider_type).is_none() {
             return Err(validation(format!(
                 "provider {provider_id} declares unknown protocol {legacy_provider_type}"
             )));
@@ -124,7 +124,7 @@ pub(super) fn compile_provider_interfaces(
                     "provider {provider_id} interface {interface_id} type is empty"
                 )));
             }
-            if !PROVIDER_INTERFACE_TYPES.contains(&interface.interface_type.as_str()) {
+            if hub_protocol_position(&interface.interface_type).is_none() {
                 return Err(validation(format!(
                     "provider {provider_id} interface {interface_id} declares unknown protocol {}",
                     interface.interface_type

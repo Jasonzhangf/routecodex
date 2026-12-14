@@ -43,8 +43,9 @@ registration must call these protocol-owned transformations through the fixed Hu
 - Provider response preserves text, thinking, and tool_use blocks.
 - Anthropic assistant-history `thinking/signature` and `redacted_thinking/data` normalize into ordered Responses reasoning items; malformed blocks fail explicitly.
 - Responses reasoning history restores Anthropic `thinking/signature` or `redacted_thinking/data` instead of being skipped.
-- Responses reasoning accepts exactly one visible truth surface (`content` or `summary`); simultaneous
-  surfaces fail because one Anthropic thinking block cannot preserve both semantics.
+- Responses reasoning projects a single visible `content` or `summary` surface into one thinking block.
+  When both surfaces are visible, identical entries in the same order project once. Differences in
+  segmentation, order or text fail because one block cannot preserve both meanings.
 - `encrypted_content` is either absent or a non-empty string; null, empty, numeric, array, and object
   values fail before provider/client projection.
 - Responses JSON/SSE `reasoning.encrypted_content` reaches Anthropic JSON/SSE projection only from Resp04-finalized truth; provider SSE malformed `signature_delta` fails explicitly.

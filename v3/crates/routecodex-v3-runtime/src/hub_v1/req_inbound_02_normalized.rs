@@ -116,17 +116,16 @@ fn normalize_v3_hub_req_inbound_02_payload(
         if let Some(object) = responses_semantic.as_object_mut() {
             anthropic_reasoning_effort = object.remove("reasoning_effort");
             anthropic_request_extension = object.remove("routecodex_chat_extension");
-            for key in [
-                "context_management",
-                "output_config",
-                "reasoning_budget_tokens",
-                "reasoning_display_policy",
-                "reasoning_thinking_mode",
-            ] {
-                if let Some(value) = object.remove(key) {
-                    anthropic_preserved_fields.push((key.to_string(), value));
-                }
-            }
+            anthropic_preserved_fields.extend(routecodex_v3_config::table_fsm::matching_map(
+                &[
+                    "context_management",
+                    "output_config",
+                    "reasoning_budget_tokens",
+                    "reasoning_display_policy",
+                    "reasoning_thinking_mode",
+                ],
+                |&key| object.remove(key).map(|value| (key.to_string(), value)),
+            ));
         }
         let mut canonical =
             super::responses_openai_codec::build_v3_chat_canonical_request_from_responses_semantic(

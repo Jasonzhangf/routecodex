@@ -83,6 +83,7 @@ const directOutbound = directFunction('run_provider_request');
 const directProjection = directFunction('project_responses_direct_standard_request');
 const directWire = directFunction('encode_responses_direct_provider_wire');
 const providerWireBuilder = /\bbuild_v3_provider_12_responses_wire_payload(?:_with_registry(?:_for_endpoint)?)?\(/u;
+const directWireBuilder = /\bproject_v3_direct_responses_wire_before_transport\(\s*request_id,\s*target,\s*body,\s*namespace_registry,\s*endpoint,?\s*\)/u;
 const projectArc = /project:\s*\|body,[^|]+\|[\s\S]*?project_responses_direct_standard_request\(\s*body,/u;
 const compatArc = /compat:\s*\|body,[^|]+\|[\s\S]*?adjust_direct_provider_request\(\s*body,/u;
 const wireArc = /encode:\s*\|body,[^|]+\|[\s\S]*?encode_responses_direct_provider_wire\(\s*policy\.request_id\.clone\(\),\s*&policy\.target\.candidate,\s*policy\.request_purpose\s*==\s*crate::nodes::V3RequestPurpose::NativeCompaction,\s*body,\s*namespace,\s*binding,?\s*\)/u;
@@ -93,7 +94,10 @@ if (!directOutbound.includes('(self.request_hooks)().run(')
     || !directProjection.includes('bind_v3_selected_provider_model(')
     || providerWireBuilder.test(directHooks)
     || providerWireBuilder.test(directProjection)
-    || !providerWireBuilder.test(directWire)) {
+    || providerWireBuilder.test(directWire)
+    || directHooks.includes('project_v3_direct_responses_wire_before_transport(')
+    || directProjection.includes('project_v3_direct_responses_wire_before_transport(')
+    || !directWireBuilder.test(directWire)) {
   failures.push(`${files.direct}: Direct must bind selected model before Provider12 wire build`);
 }
 requireText(text.direct, files.direct, 'provider_model_binding_mismatch');

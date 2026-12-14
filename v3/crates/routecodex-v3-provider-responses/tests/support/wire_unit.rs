@@ -4,6 +4,30 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn only_remove_reasoning_emptied_by_its_own_protocol_cipher() {
+        let mut payload = json!({"output":[
+            {"type":"reasoning","id":"original","summary":[]},
+            {"type":"reasoning","content":[{"type":"encrypted_content","data":"private"}]},
+            {"type":"reasoning","encrypted_content":"private","summary":[{"type":"summary_text","text":"  "}]},
+            {"type":"reasoning","encrypted_content":"private","extension":{"value":1}},
+            {"type":"reasoning","encrypted_content":"private","content":[{"type":"reasoning_text","text":"kept"}]},
+            {"type":"function_call_output","output":[{"type":"reasoning","encrypted_content":"business"}]},
+            {"type":"compaction","encrypted_content":"state"}
+        ]});
+        strip_v3_response_encrypted_fields_recursive(&mut payload, true);
+        assert_eq!(
+            payload,
+            json!({"output":[
+                {"type":"reasoning","id":"original","summary":[]},
+                {"type":"reasoning","extension":{"value":1}},
+                {"type":"reasoning","content":[{"type":"reasoning_text","text":"kept"}]},
+                {"type":"function_call_output","output":[{"type":"reasoning","encrypted_content":"business"}]},
+                {"type":"compaction","encrypted_content":"state"}
+            ]})
+        );
+    }
+
     const VALID_PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
 
     #[test]
@@ -2387,7 +2411,7 @@ mod tests {
                 }
             ]
         });
-        apply_v3_response_cipher_policy(&mut payload, false, false);
+        apply_v3_response_cipher_policy(&mut payload, false);
         assert!(
             !payload.to_string().contains("rsn_CIPHERTEXT"),
             "rsn_ cipher must be stripped"
@@ -2475,17 +2499,9 @@ mod tests {
         );
         assert_eq!(payload["output"][10]["content"][0]["text"], "message visible");
 
-        let mut retained =
-            json!({"output": [{"type": "reasoning", "encrypted_content": "rsn_KEEP"}]});
-        apply_v3_response_cipher_policy(&mut retained, true, false);
-        assert_eq!(
-            retained["output"][0]["encrypted_content"], "rsn_KEEP",
-            "retain=true must keep cipher verbatim"
-        );
-
         let mut anthropic =
             json!({"output": [{"type": "reasoning", "encrypted_content": "typed-signature"}]});
-        apply_v3_response_cipher_policy(&mut anthropic, false, true);
+        apply_v3_response_cipher_policy(&mut anthropic, true);
         assert_eq!(
             anthropic["output"][0]["encrypted_content"], "typed-signature",
             "typed Anthropic source must keep its signature verbatim"
@@ -2523,7 +2539,7 @@ mod tests {
             ]
         });
 
-        apply_v3_response_cipher_policy(&mut payload, false, true);
+        apply_v3_response_cipher_policy(&mut payload, true);
 
         assert_eq!(
             payload["output"][0]["encrypted_content"],
@@ -2589,7 +2605,7 @@ mod tests {
             ]
         });
 
-        apply_v3_chat_reasoning_cipher_policy(&mut payload, false);
+        apply_v3_chat_reasoning_cipher_policy(&mut payload);
 
         assert_eq!(
             payload["output"][0]["encrypted_content"], "preserved cipher",

@@ -3,6 +3,7 @@ use pipeline_runtime::{
     ArcId, Cancellation, CompiledGraph, Event, Graph, Identity, Operator, OperatorContext,
     Registry, Runtime, ValueType,
 };
+use routecodex_v3_config::table_fsm;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -625,10 +626,8 @@ fn prepare_graph_range<'a>(
 }
 
 fn operator_name(name: &str) -> Result<&'static str, OperationRunnerError> {
-    OPERATOR_NAMES
-        .iter()
+    table_fsm::select(OPERATOR_NAMES, |candidate| *candidate == name)
         .copied()
-        .find(|candidate| *candidate == name)
         .ok_or_else(|| {
             OperationRunnerError::new(format!("unsupported canonical operator `{name}`"))
         })
@@ -918,10 +917,7 @@ pub(crate) fn run_precompiled_request_outbound(
                 match event {
                     Event::NodeCompleted { node_id, .. } => {
                         trace.extend(
-                            stages
-                                .iter()
-                                .copied()
-                                .find(|stage| *stage == node_id.as_str()),
+                            table_fsm::select(&stages, |stage| *stage == node_id.as_str()).copied(),
                         );
                     }
                     Event::ExecutionCompleted => trace.push(REQUEST_OUTBOUND_GRAPH_ID),

@@ -9,6 +9,7 @@
 //! `V3Transport13ResponsesRequest`) the relay-parity closeout gate checks.
 use crate::wire::{V3ProviderAuthHandle, V3ProviderAuthSecretHandle};
 use crate::{V3ProviderCancellation, V3ProviderError};
+use routecodex_v3_config::table_fsm;
 use routecodex_v3_oauth::V3OAuthCredentialGeneration;
 use std::time::Duration;
 
@@ -288,76 +289,144 @@ pub(crate) fn extract_discovered_models(
         if name.is_empty() || models.iter().any(|model| model.name == name) {
             continue;
         }
-        models.push(discovered_model(provider_type, name, item));
+        let model = discovered_model(provider_type, name, item).map_err(|reason| {
+            V3ProviderError::InternalTransport {
+                request_id: crate::transport::DISCOVERY_REQUEST_ID.to_string(),
+                provider_id: provider_id.to_string(),
+                lane: crate::V3ProviderInternalTransportLane::Response,
+                reason: reason.to_string(),
+            }
+        })?;
+        models.push(model);
     }
     Ok(models)
 }
+
+enum CapabilityPlan {
+    Emit(&'static [&'static str]),
+    PreserveToken,
+    Ignore,
+}
+
+use CapabilityPlan::{Emit, Ignore, PreserveToken};
+type CapabilityRule = (i32, Option<&'static str>, Option<bool>, CapabilityPlan);
+
+// Exact aliases and the empty token outrank source-specific policies for unknown tokens.
+// @table:decisions object=CapabilityToken module=provider-discovery
+#[rustfmt::skip]
+const CAPABILITY_TOKENS: &[CapabilityRule] = &[
+    (0, Some("text"), None, Emit(&["text"])),
+    (0, Some("input_text"), None, Emit(&["text"])),
+    (0, Some("generatecontent"), None, Emit(&["text"])),
+    (0, Some("tools"), None, Emit(&["tools"])),
+    (0, Some("tool_choice"), None, Emit(&["tools"])),
+    (0, Some("function_calling"), None, Emit(&["tools"])),
+    (0, Some("function_call"), None, Emit(&["tools"])),
+    (0, Some("reasoning"), None, Emit(&["reasoning"])),
+    (0, Some("thinking"), None, Emit(&["reasoning"])),
+    (0, Some("reasoning_effort"), None, Emit(&["reasoning"])),
+    (0, Some("include_reasoning"), None, Emit(&["reasoning"])),
+    (0, Some("vision"), None, Emit(&["multimodal", "vision"])),
+    (0, Some("image"), None, Emit(&["multimodal", "vision"])),
+    (0, Some("image_url"), None, Emit(&["multimodal", "vision"])),
+    (0, Some("input_image"), None, Emit(&["multimodal", "vision"])),
+    (0, Some("imageinput"), None, Emit(&["multimodal", "vision"])),
+    (0, Some("multimodal"), None, Emit(&["multimodal"])),
+    (0, Some("web_search"), None, Emit(&["web_search"])),
+    (0, Some("web_search_direct"), None, Emit(&["web_search"])),
+    (0, Some("longcontext"), None, Emit(&["longcontext"])),
+    (0, Some(""), None, Ignore),
+    (1, None, Some(true), Ignore),
+    (1, None, Some(false), PreserveToken),
+];
 
 /// 把 provider 声明映射成 runtime 已理解的 capability 词汇。
 ///
 /// `strict` 用于 `supported_parameters` / `architecture.input_modalities` 这类
 /// 参数名与模态名：未知 token 直接忽略。provider 显式给出的 `capabilities`
 /// 数组走非 strict，未知 token 原样保留——那是 provider 自己的声明，不是本模块的推断。
-fn map_capability_token(token: &str, strict: bool) -> Vec<String> {
+fn map_capability_token(
+    rules: &[CapabilityRule],
+    token: &str,
+    strict: bool,
+) -> Result<Vec<String>, &'static str> {
     let lowered = token.trim().to_ascii_lowercase();
-    let mapped: Vec<&str> = match lowered.as_str() {
-        "" => Vec::new(),
-        "text" | "input_text" | "generatecontent" => vec!["text"],
-        "tools" | "tool_choice" | "function_calling" | "function_call" => vec!["tools"],
-        "reasoning" | "thinking" | "reasoning_effort" | "include_reasoning" => vec!["reasoning"],
-        "vision" | "image" | "image_url" | "input_image" | "imageinput" => {
-            vec!["multimodal", "vision"]
-        }
-        "multimodal" => vec!["multimodal"],
-        "web_search" | "web_search_direct" => vec!["web_search"],
-        "longcontext" => vec!["longcontext"],
-        _other if strict => Vec::new(),
-        other => vec![other],
-    };
-    mapped.into_iter().map(str::to_string).collect()
+    let (_, _, _, plan) = table_fsm::precedence(rules, |(rank, name, source, _)| {
+        (name.is_none_or(|key| key == lowered) && source.is_none_or(|s| s == strict))
+            .then_some(*rank)
+    })
+    .map_err(|_| "ambiguous model discovery capability rules")?
+    .ok_or("missing model discovery capability rule")?;
+    Ok(match plan {
+        Emit(values) => values.iter().map(|value| (*value).to_owned()).collect(),
+        Ignore => Vec::new(),
+        PreserveToken => vec![lowered],
+    })
 }
 
-fn declared_capabilities(provider_type: &str, item: &serde_json::Value) -> Vec<String> {
+#[test]
+fn capability_conflict_cannot_fall_through_to_preservation_or_ignore() {
+    let rules = [
+        (0, Some("a"), None, Emit(&["text"])),
+        (0, Some("a"), None, Emit(&["tools"])),
+        (1, None, Some(true), Ignore),
+        (1, None, Some(false), PreserveToken),
+    ];
+    for strict in [false, true] {
+        assert_eq!(
+            map_capability_token(&rules, " A ", strict),
+            Err("ambiguous model discovery capability rules")
+        );
+    }
+}
+
+fn declared_capabilities(
+    provider_type: &str,
+    item: &serde_json::Value,
+) -> Result<Vec<String>, &'static str> {
     let mut capabilities: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut collect = |tokens: &serde_json::Value, strict: bool| {
+    let mut collect = |tokens: &serde_json::Value, strict: bool| -> Result<(), &'static str> {
         for token in tokens.as_array().into_iter().flatten() {
             if let Some(token) = token.as_str() {
-                capabilities.extend(map_capability_token(token, strict));
+                capabilities.extend(map_capability_token(CAPABILITY_TOKENS, token, strict)?);
             }
         }
+        Ok(())
     };
     if let Some(declared) = item.get("capabilities") {
-        collect(declared, false);
+        collect(declared, false)?;
     }
     if let Some(parameters) = item.get("supported_parameters") {
-        collect(parameters, true);
+        collect(parameters, true)?;
     }
     if let Some(modalities) = item
         .get("architecture")
         .and_then(|architecture| architecture.get("input_modalities"))
     {
-        collect(modalities, true);
+        collect(modalities, true)?;
     }
     if provider_type == "gemini" {
         if let Some(methods) = item.get("supportedGenerationMethods") {
-            collect(methods, true);
+            collect(methods, true)?;
         }
     }
-    capabilities.into_iter().collect()
+    Ok(capabilities.into_iter().collect())
 }
 
 fn declared_limit(item: &serde_json::Value, keys: &[&str]) -> Option<u64> {
-    keys.iter()
-        .find_map(|key| item.get(*key).and_then(serde_json::Value::as_u64))
-        .filter(|limit| *limit > 0)
+    table_fsm::ordered(keys, |key| {
+        item.get(*key).is_some_and(serde_json::Value::is_u64)
+    })
+    .and_then(|key| item.get(*key)?.as_u64())
+    .filter(|limit| *limit > 0)
 }
 
 fn discovered_model(
     provider_type: &str,
     name: String,
     item: &serde_json::Value,
-) -> V3DiscoveredModel {
-    let capabilities = declared_capabilities(provider_type, item);
+) -> Result<V3DiscoveredModel, &'static str> {
+    let capabilities = declared_capabilities(provider_type, item)?;
     let max_context_tokens = declared_limit(
         item,
         &[
@@ -385,11 +454,11 @@ fn discovered_model(
     } else {
         V3DiscoveredModelSource::Detected
     };
-    V3DiscoveredModel {
+    Ok(V3DiscoveredModel {
         name,
         capabilities,
         max_tokens,
         max_context_tokens,
         source,
-    }
+    })
 }

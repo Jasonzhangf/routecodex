@@ -1,3 +1,4 @@
+use routecodex_v3_config::table_fsm::{matching_map, member, precedence};
 use routecodex_v3_config::{
     V3Config05ManifestPublished, V3DirectModelResolution, V3RoutePoolManifest,
     V3RoutePoolMatchManifest, V3RoutePoolTargetManifest, V3RouteTargetKind, V3SelectionStrategy,
@@ -247,11 +248,22 @@ impl V3VirtualRouter {
                 .endpoint
                 .trim_end_matches('/')
                 .ends_with("/responses/compact");
-        let has_image = classified.facts.capabilities.contains("vision");
+        let has_image = member(&classified.facts.capabilities, "vision");
         let mut classified = classified;
-        let direct_candidate = (!is_compaction)
-            .then(|| resolve_v3_direct_model_plan(manifest, &classified))
-            .flatten();
+        let direct_candidate = classified
+            .facts
+            .client_model
+            .as_deref()
+            .and_then(
+                |requested| match manifest.resolve_direct_provider_model(requested) {
+                    V3DirectModelResolution::NotDirect => None,
+                    V3DirectModelResolution::Resolved {
+                        provider_id,
+                        model_id,
+                        ..
+                    } => Some((provider_id, model_id)),
+                },
+            );
         let router_ctx = V3VirtualRouterOpContext {
             is_compaction,
             has_image,
@@ -270,14 +282,14 @@ impl V3VirtualRouter {
             V3VirtualRouterPoolPath::CompactionPool => {
                 resolve_compaction_pool_plan(manifest, classified)
             }
-            V3VirtualRouterPoolPath::DirectModelPool => {
-                direct_candidate.expect("direct model plan enabled by router_fsm")
-            }
+            V3VirtualRouterPoolPath::DirectModelPool => Ok(resolve_v3_direct_model_plan(
+                classified,
+                direct_candidate.expect("direct model enabled by router_fsm"),
+            )),
             V3VirtualRouterPoolPath::ClassifiedPool => resolve_classified_pool_plan(
                 manifest,
                 classified,
-                has_image,
-                has_unprojected_history_images,
+                router_fsm::classified_tiers(&router_ctx),
             ),
         }
     }
@@ -394,8 +406,7 @@ fn resolve_compaction_pool_plan(
 fn resolve_classified_pool_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
-    has_image: bool,
-    has_unprojected_history_images: bool,
+    tier_plan: &[router_fsm::ClassifiedTier],
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
     let group = manifest
         .route_groups
@@ -404,7 +415,7 @@ fn resolve_classified_pool_plan(
             V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
         })?;
 
-    let default_pool = group.pools.get("default").ok_or_else(|| {
+    let default_pool = group.pools.get(DEFAULT_ROUTE).ok_or_else(|| {
         V3VirtualRouterError::DefaultPoolMissing(classified.routing_group_id.clone())
     })?;
     if default_pool.targets.is_empty() {
@@ -425,29 +436,31 @@ fn resolve_classified_pool_plan(
         }
     }
 
-    let mut selected_pool: Option<&V3RoutePoolManifest> = None;
-    for candidate in &classified.facts.route_classification.candidates {
-        if candidate == DEFAULT_ROUTE
-            || (has_image && candidate != "multimodal")
-            || (!has_image && has_unprojected_history_images)
-        {
-            continue;
-        }
-        if let Some(pool) = select_best_matching_pool(
-            &classified.routing_group_id,
-            &group.pools,
-            &classified.facts,
-            Some(candidate),
-            |pool_id, rule| pool_route_signal_matches(pool_id, rule, candidate),
-        )? {
-            selected_pool = Some(pool);
-            break;
-        }
-    }
-    let selected_pool = selected_pool.unwrap_or(default_pool);
-    let mut tiers = vec![build_plan_tier(selected_pool)];
-    if selected_pool.id != DEFAULT_ROUTE {
-        tiers.push(build_plan_tier(default_pool));
+    let mut tiers = Vec::with_capacity(tier_plan.len());
+    for tier in tier_plan {
+        let pool = match tier {
+            router_fsm::ClassifiedTier::Default => Some(default_pool),
+            router_fsm::ClassifiedTier::FirstNonDefault { signal } => matching_map(
+                &classified.facts.route_classification.candidates,
+                |candidate| {
+                    if candidate == DEFAULT_ROUTE
+                        || signal.is_some_and(|required| required != candidate)
+                    {
+                        return None;
+                    }
+                    select_best_matching_pool(
+                        &classified.routing_group_id,
+                        &group.pools,
+                        &classified.facts,
+                        candidate,
+                    )
+                    .transpose()
+                },
+            )
+            .next()
+            .transpose()?,
+        };
+        tiers.extend(pool.map(build_plan_tier));
     }
 
     Ok(V3Router06RoutePoolResolved {
@@ -499,86 +512,39 @@ fn build_plan_tier(pool: &V3RoutePoolManifest) -> V3Router06SelectionPlanTier {
     }
 }
 
-fn select_best_matching_pool<'a, F>(
+fn select_best_matching_pool<'a>(
     group_id: &str,
     pools: &'a BTreeMap<String, V3RoutePoolManifest>,
     facts: &V3RouterRequestFacts,
-    route_signal: Option<&str>,
-    mut candidate_matches: F,
-) -> Result<Option<&'a V3RoutePoolManifest>, V3VirtualRouterError>
-where
-    F: FnMut(&str, &V3RoutePoolMatchManifest) -> bool,
-{
-    let mut best: Option<(i32, &'a str, &'a V3RoutePoolManifest)> = None;
-    let mut ties: Vec<String> = Vec::new();
-    for (pool_id, pool) in pools {
-        if pool_id == DEFAULT_ROUTE || pool.targets.is_empty() {
-            continue;
-        }
-        let Some(rule) = pool.match_rule.as_ref() else {
-            continue;
-        };
-        if !(pool_matches(rule, facts, route_signal) && candidate_matches(pool_id, rule)) {
-            continue;
-        }
-        match best {
-            None => {
-                best = Some((rule.precedence, pool_id.as_str(), pool));
-            }
-            Some((best_prec, _, _)) if rule.precedence < best_prec => {
-                ties.clear();
-                best = Some((rule.precedence, pool_id.as_str(), pool));
-            }
-            Some((best_prec, best_id, _)) if rule.precedence == best_prec => {
-                if ties.is_empty() {
-                    ties.push(best_id.to_string());
-                }
-                ties.push(pool_id.clone());
-            }
-            Some(_) => {}
-        }
-    }
-    if !ties.is_empty() {
-        return Err(V3VirtualRouterError::AmbiguousPoolMatches {
-            group_id: group_id.to_string(),
-            pool_ids: ties,
-        });
-    }
-    Ok(best.map(|(_, _, pool)| pool))
+    route_signal: &str,
+) -> Result<Option<&'a V3RoutePoolManifest>, V3VirtualRouterError> {
+    precedence(pools, |(pool_id, pool)| {
+        let rule = pool.match_rule.as_ref()?;
+        (*pool_id != DEFAULT_ROUTE
+            && !pool.targets.is_empty()
+            && pool_matches(rule, facts, route_signal)
+            && pool_route_signal_matches(pool_id, rule, route_signal))
+        .then_some(rule.precedence)
+    })
+    .map(|selected| selected.map(|(_, pool)| pool))
+    .map_err(|ties| V3VirtualRouterError::AmbiguousPoolMatches {
+        group_id: group_id.to_string(),
+        pool_ids: ties.into_iter().map(|(id, _)| id.clone()).collect(),
+    })
 }
 
-/// `provider.model` direct routing, matching the V2 engine semantics: when the
-/// client model splits on its first `.` into an existing provider id that
-/// declares that model, the request pins that provider and skips pool matching
-/// entirely. Every other model string — no dot, an unknown provider segment, or
-/// an enabled provider that declares no such model — falls back to normal
-/// classification (returns None), which is the same path the `auto` and virtual
-/// entry names take. A resolved direct model remains a declared pin regardless
-/// of media capability labels; those labels select route pools and never remove
-/// that pin.
-/// Provider/model interpretation stays in the config layer
-/// (`resolve_direct_provider_model`); the router only consumes the resolution.
+/// Materialize the config-resolved provider/model only after the FSM selects it.
 fn resolve_v3_direct_model_plan(
-    manifest: &V3Config05ManifestPublished,
-    classified: &V3Router05RequestClassified,
-) -> Option<Result<V3Router06RoutePoolResolved, V3VirtualRouterError>> {
-    let requested = classified.facts.client_model.as_deref()?;
-    let (direct_provider_id, direct_model_id) =
-        match manifest.resolve_direct_provider_model(requested) {
-            V3DirectModelResolution::NotDirect => return None,
-            V3DirectModelResolution::Resolved {
-                provider_id,
-                model_id,
-                ..
-            } => (provider_id, model_id),
-        };
-    let mut facts = classified.facts.clone();
+    classified: V3Router05RequestClassified,
+    (direct_provider_id, direct_model_id): (String, String),
+) -> V3Router06RoutePoolResolved {
+    let mut facts = classified.facts;
     // Rewrite to the bare canonical model so downstream requested-model
     // filtering matches the provider's visible model ids.
     facts.client_model = Some(direct_model_id.clone());
-    Some(Ok(V3Router06RoutePoolResolved {
-        server_id: classified.server_id.clone(),
-        routing_group_id: classified.routing_group_id.clone(),
+    V3Router06RoutePoolResolved {
+        server_id: classified.server_id,
+        routing_group_id: classified.routing_group_id,
         facts,
         tiers: vec![V3Router06SelectionPlanTier {
             pool_id: "direct".to_string(),
@@ -595,13 +561,13 @@ fn resolve_v3_direct_model_plan(
             }],
             direct_provider_model: Some((direct_provider_id, direct_model_id)),
         }],
-    }))
+    }
 }
 
 fn pool_matches(
     rule: &V3RoutePoolMatchManifest,
     facts: &V3RouterRequestFacts,
-    route_signal: Option<&str>,
+    route_signal: &str,
 ) -> bool {
     rule.entry_protocol
         .as_ref()
@@ -610,8 +576,7 @@ fn pool_matches(
         // repeated in required_capabilities is a pool selector, not a second
         // request-capability gate (e.g. 7777 thinking/search/tools pools).
         && rule.required_capabilities.iter().all(|capability| {
-            route_signal.is_some_and(|signal| signal == capability)
-                || facts.capabilities.contains(capability)
+            route_signal == capability || member(&facts.capabilities, capability)
         })
         && rule
             .min_input_tokens
@@ -655,21 +620,22 @@ fn ordered_target_indices(
             for tier in priority_tier_indices(targets, |target| target.priority) {
                 let priority = targets[tier[0]].priority.unwrap_or(0);
                 let key = format!("{server_id}:{routing_group_id}:{pool_id}:priority:{priority}");
-                let current = state.swrr_current.entry(key).or_default();
-                if current.len() != tier.len() {
-                    *current = vec![0; tier.len()];
+                let current = state.swrr_current.get(&key).map(Vec::as_slice);
+                let (indices, next) = swrr_order(targets, &tier, current, advance_state);
+                if let Some(scores) = next {
+                    state.swrr_current.insert(key, scores);
                 }
-                order.extend(swrr_order(targets, &tier, current, advance_state));
+                order.extend(indices);
             }
             order
         }
         V3SelectionStrategy::RoundRobin => {
             let key = format!("{server_id}:{routing_group_id}:{pool_id}");
             let mut state = selection_state.lock().expect("router selection state lock");
-            let cursor = state.cursors.entry(key).or_default();
-            let start = *cursor % targets.len();
+            let cursor = state.cursors.get(&key).copied().unwrap_or_default();
+            let start = cursor % targets.len();
             if advance_state {
-                *cursor = cursor.wrapping_add(1);
+                state.cursors.insert(key, cursor.wrapping_add(1));
             }
             (0..targets.len())
                 .map(|offset| (start + offset) % targets.len())
@@ -707,15 +673,18 @@ pub fn priority_tier_indices<T>(
 fn swrr_order(
     targets: &[V3RoutePoolTargetManifest],
     tier: &[usize],
-    current: &mut Vec<i64>,
+    current: Option<&[i64]>,
     advance_state: bool,
-) -> Vec<usize> {
+) -> (Vec<usize>, Option<Vec<i64>>) {
     let weights = tier
         .iter()
         .map(|index| i64::from(targets[*index].weight.unwrap_or(1).max(1)))
         .collect::<Vec<_>>();
     let total_weight: i64 = weights.iter().sum();
-    let mut scratch = current.clone();
+    let mut scratch = current
+        .filter(|scores| scores.len() == tier.len())
+        .map_or_else(|| vec![0; tier.len()], <[i64]>::to_vec);
+    let mut next = None;
     let mut order = Vec::with_capacity(tier.len());
     let mut emitted = vec![false; tier.len()];
     for rank in 0..tier.len() {
@@ -730,10 +699,10 @@ fn swrr_order(
         emitted[selected] = true;
         order.push(tier[selected]);
         if rank == 0 && advance_state {
-            *current = scratch.clone();
+            next = Some(scratch.clone());
         }
     }
-    order
+    (order, next)
 }
 
 type SemanticTargetKey<'a> = (
@@ -761,24 +730,49 @@ fn semantic_target_key(target: &V3RoutePoolTargetManifest) -> SemanticTargetKey<
 }
 
 fn protocol_from_endpoint(endpoint: &str) -> String {
-    let endpoint = endpoint.trim();
-    if endpoint.starts_with("/v1beta/models/")
-        && [
-            "/generateContent",
-            ":generateContent",
-            ":streamGenerateContent",
-        ]
-        .iter()
-        .any(|action| endpoint.ends_with(action))
-    {
-        return "gemini".to_string();
+    enum Pattern {
+        Exact(&'static str),
+        ModelAction(&'static str),
+        Any,
     }
-    match endpoint {
-        "/v1/responses" | "/v1/responses/compact" | "responses" => "responses".to_string(),
-        "/v1/messages" | "anthropic" => "anthropic".to_string(),
-        "/v1beta/models" | "gemini" => "gemini".to_string(),
-        "/v1/chat/completions" | "openai_chat" => "openai_chat".to_string(),
-        value => value.trim_matches('/').replace('/', "_"),
+    enum Protocol {
+        Named(&'static str),
+        DeriveFromPath,
+    }
+    use Pattern::{Any, Exact, ModelAction};
+    use Protocol::{DeriveFromPath, Named};
+
+    // @table:decisions object=RouterEndpoint module=virtual-router
+    const ENDPOINTS: &[(Pattern, i32, Protocol)] = &[
+        (Exact("/v1/responses"), 0, Named("responses")),
+        (Exact("/v1/responses/compact"), 0, Named("responses")),
+        (Exact("/v1/messages"), 0, Named("anthropic")),
+        (Exact("/v1beta/models"), 0, Named("gemini")),
+        (Exact("/v1/chat/completions"), 0, Named("openai_chat")),
+        (ModelAction("/generateContent"), 0, Named("gemini")),
+        (ModelAction(":generateContent"), 0, Named("gemini")),
+        (ModelAction(":streamGenerateContent"), 0, Named("gemini")),
+        (Any, 1, DeriveFromPath),
+    ];
+    let endpoint = endpoint.trim();
+    let decision = precedence(ENDPOINTS, |(pattern, rank, _)| {
+        let matches = match pattern {
+            Exact(path) => endpoint == *path,
+            ModelAction(action) => {
+                endpoint.starts_with("/v1beta/models/") && endpoint.ends_with(action)
+            }
+            Any => true,
+        };
+        matches.then_some(*rank)
+    });
+    // The infallible facts constructor represents invalid facts by an empty
+    // protocol. classify_request_with_facts rejects it before pool selection.
+    let Ok(Some((_, _, plan))) = decision else {
+        return String::new();
+    };
+    match plan {
+        Named(protocol) => (*protocol).to_owned(),
+        DeriveFromPath => endpoint.trim_matches('/').replace('/', "_"),
     }
 }
 

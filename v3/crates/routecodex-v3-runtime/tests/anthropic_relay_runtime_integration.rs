@@ -1003,6 +1003,131 @@ data: {"type":"response.completed","response":{"id":"resp_thinking_sse","status"
     }
 }
 
+struct CipherOnlyReasoningTransport {
+    stream: bool,
+    answer: bool,
+}
+
+#[async_trait]
+impl ResponsesTransport for CipherOnlyReasoningTransport {
+    async fn send(
+        &self,
+        request: V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        let mut items = vec![json!({
+            "type":"reasoning","id":"rs_test","content":[],"summary":[],
+            "encrypted_content":"synthetic-private-field"
+        })];
+        if self.answer {
+            items.push(json!({
+                "type":"message","id":"msg_test","role":"assistant","status":"completed",
+                "content":[{"type":"output_text","text":"visible answer","annotations":[]}]
+            }));
+        }
+        let response =
+            json!({"id":"resp_test","object":"response","status":"completed","output":items});
+        if !self.stream {
+            return MatrixJsonTransport {
+                captured: Mutex::new(None),
+                response,
+            }
+            .send(request)
+            .await;
+        }
+        let mut frames = vec![
+            json!({"type":"response.created","response":{"id":"resp_test","status":"in_progress","output":[]}}),
+        ];
+        for (index, item) in items.into_iter().enumerate() {
+            for kind in ["response.output_item.added", "response.output_item.done"] {
+                frames.push(json!({"type":kind,"output_index":index,"item":item}));
+            }
+        }
+        frames.push(json!({"type":"response.completed","response":response}));
+        let stream = futures_util::stream::iter(frames.into_iter().map(|event| {
+            Ok(Bytes::from(format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )))
+        }));
+        Ok(V3ProviderResp14Raw::from_sse(
+            request.request_id().to_string(),
+            request.provider_id().to_string(),
+            200,
+            vec![V3ProviderResponseHeader {
+                name: "content-type".into(),
+                value: b"text/event-stream".to_vec(),
+            }],
+            Box::pin(stream),
+        ))
+    }
+}
+
+async fn check_cipher_only_reasoning(scope: &str, stream: bool, answer: bool) {
+    let result = execute_v3_anthropic_relay_runtime(
+        &manifest(scope),
+        V3AnthropicRelayRuntimeInput {
+            server_id: scope.into(),
+            failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                "test-server",
+                "test-group",
+                scope,
+            )
+            .unwrap(),
+            request_id: scope.into(),
+            payload: json!({
+                "model":"claude-client-alias",
+                "messages":[{"role":"user","content":"sample"}],
+                "stream":stream
+            }),
+        },
+        &CipherOnlyReasoningTransport { stream, answer },
+    )
+    .await;
+    let output = result.expect("relay must reach its typed terminal outcome");
+    if !answer {
+        assert_eq!(output.status, 502);
+        assert_eq!(
+            output.diagnostic_source.unwrap().code,
+            "provider_response_empty"
+        );
+        assert!(output.error_chain.is_some());
+        return;
+    }
+    assert_eq!(output.status, 200, "{:?}", output.diagnostic_source);
+    assert!(output.provider_failure_attempts.is_empty());
+    let client = output.client_response;
+    assert!(!client.to_string().contains("synthetic-private-field"));
+    if stream {
+        let events = client["events"].as_array().unwrap();
+        let text: String = events
+            .iter()
+            .filter_map(|e| e["data"]["delta"]["text"].as_str())
+            .collect();
+        assert_eq!(text, "visible answer");
+        assert_eq!(events.last().unwrap()["data"]["type"], "message_stop");
+    } else {
+        assert_eq!(
+            client["content"],
+            json!([{"type":"text","text":"visible answer"}])
+        );
+    }
+}
+
+#[tokio::test]
+async fn cipher_only_reasoning_preserves_anthropic_json_answer() {
+    check_cipher_only_reasoning("cipher_json", false, true).await;
+}
+
+#[tokio::test]
+async fn cipher_only_reasoning_preserves_anthropic_sse_answer() {
+    check_cipher_only_reasoning("cipher_sse", true, true).await;
+}
+
+#[tokio::test]
+async fn cipher_only_reasoning_without_answer_stays_empty() {
+    check_cipher_only_reasoning("cipher_empty", true, false).await;
+}
+
 struct ResponsesThinkingSseWithoutTerminalTransport;
 
 #[async_trait]

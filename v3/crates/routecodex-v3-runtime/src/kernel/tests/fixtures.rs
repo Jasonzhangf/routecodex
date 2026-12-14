@@ -305,8 +305,7 @@ targets = [{ kind = "provider_model", provider = "default", model = "test", key 
     compile_v3_config_05_manifest(authoring).unwrap()
 }
 
-/// 两个 gpt 候选的 default 池：`is_v3_retain_response_cipher(candidates=2, "gpt-...")`
-/// 为 false——多 provider 场景响应密文必须剥离（direct JSON 响应剥离测试用）。
+/// 两个 GPT 候选的 default 池。
 pub(super) fn multi_candidate_test_manifest() -> V3Config05ManifestPublished {
     let authoring = parse_v3_config_02_authoring(
         r#"

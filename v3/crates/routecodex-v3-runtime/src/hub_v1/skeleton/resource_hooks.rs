@@ -147,18 +147,19 @@ impl V3HubStaticHookCatalog {
         node: V3HubFixedNode,
         phase: V3HubHookPhase,
     ) -> Option<&'static V3HubStaticHookSpec> {
-        self.specs
-            .iter()
-            .find(|spec| spec.node == node && spec.phase == phase)
+        routecodex_v3_config::table_fsm::select(self.specs, |spec| {
+            spec.node == node && spec.phase == phase
+        })
     }
 }
 
 pub fn compile_v3_hub_v1_static_registry() -> Result<V3HubStaticHookCatalog, V3HubStartupError> {
     for node in V3HubFixedNode::ALL {
         for phase in V3HubHookPhase::ALL {
-            let count = V3_HUB_V1_STATIC_NODE_HOOKS
-                .iter()
-                .filter(|spec| spec.node == node && spec.phase == phase)
+            let count =
+                routecodex_v3_config::table_fsm::matching(&V3_HUB_V1_STATIC_NODE_HOOKS, |spec| {
+                    spec.node == node && spec.phase == phase
+                })
                 .count();
             if count == 0 {
                 return Err(V3HubStartupError::MissingHook { node, phase });
@@ -202,9 +203,9 @@ impl<'manifest> V3HubStaticHookRegistry<'manifest> {
         node: V3HubFixedNode,
         phase: V3HubHookPhase,
     ) -> Option<&V3HubHookDeclaration<'manifest>> {
-        self.hooks
-            .iter()
-            .find(|hook| hook.spec.node == node && hook.spec.phase == phase)
+        routecodex_v3_config::table_fsm::select(&self.hooks, |hook| {
+            hook.spec.node == node && hook.spec.phase == phase
+        })
     }
 }
 

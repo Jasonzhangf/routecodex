@@ -1,10 +1,14 @@
-//! A committed business cooldown lasts one hour. Independent recovery probes
-//! start after five seconds and failed probes use the declared cadence.
+//! A committed business cooldown lasts one hour. Its initial cadence cannot
+//! shorten that minimum. Only owned business trials advance recovery.
 use routecodex_v3_error::{
     V3ProviderFailureAction, V3ProviderFailureSessionScope, V3_PROVIDER_HEALTH_COOLDOWN_MS,
     V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
 };
-use routecodex_v3_provider_responses::{V3ProviderAvailabilityReader, V3ProviderHealthStore};
+use routecodex_v3_provider_responses::{
+    V3ProviderAvailabilityReader,
+    V3ProviderBusinessRecoveryAcquisition::{Acquired, Contended},
+    V3ProviderHealthProbePermit, V3ProviderHealthStore,
+};
 
 const THRESHOLD: u64 = V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD as u64;
 const MINIMUM: u64 = V3_PROVIDER_HEALTH_COOLDOWN_MS;
@@ -19,7 +23,25 @@ const LADDER_MS: [u64; 7] = [
     1_800_000, // after probe failure 6 (capped)
 ];
 
-const LONG_LADDER_MS: [u64; 7] = [5_000, 10_000, 30_000, 60_000, 120_000, 900_000, 1_800_000];
+fn acquire_trial(
+    store: &V3ProviderHealthStore,
+    (provider, key, model): (&str, &str, &str),
+    at: u64,
+) -> V3ProviderHealthProbePermit {
+    let Acquired(permit) = store
+        .acquire_provider_business_recovery_trial_for_interface(
+            provider,
+            "default",
+            Some(key),
+            Some(model),
+            at,
+        )
+        .unwrap()
+    else {
+        panic!("the business trial must be eligible at {at}");
+    };
+    permit
+}
 
 fn scope() -> V3ProviderFailureSessionScope {
     V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a").unwrap()
@@ -67,8 +89,7 @@ fn first_probe_is_due_at_five_seconds_and_success_restores_at_expiry() {
         1,
         "first probe must be due at 5s"
     );
-    // While the probe entry exists the key stays unavailable for every
-    // session until the typed probe owner reports success.
+    // A due diagnostic must not end the one-hour minimum.
     assert!(
         !store
             .availability_for_session(
@@ -84,14 +105,24 @@ fn first_probe_is_due_at_five_seconds_and_success_restores_at_expiry() {
         .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
         .unwrap()
         .expect("due exact identity probe must be acquirable");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, first_due)
-        .unwrap();
+    assert!(!store
+        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, first_due)
+        .unwrap());
+    let expiry = blocked_at + MINIMUM;
+    assert!(
+        !store
+            .availability("provider-a", Some("key-a"), Some("model-a"), expiry - 1)
+            .available
+    );
+    let trial = acquire_trial(&store, ("provider-a", "key-a", "model-a"), expiry);
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&trial, expiry)
+        .unwrap());
     assert!(
         store
-            .availability("provider-a", Some("key-a"), Some("model-a"), first_due)
+            .availability("provider-a", Some("key-a"), Some("model-a"), expiry)
             .available,
-        "probe success must resurrect a globally cooled exact identity"
+        "owned business success restores the exact identity"
     );
 }
 
@@ -128,12 +159,9 @@ fn successful_recovery_restarts_the_business_streak_and_probe_cadence() {
             .and_then(|entry| entry.until_ms),
         Some(expiry)
     );
-    let permit = store
-        .acquire_provider_cooldown_probe_if_due("provider-a", Some("key"), Some("model"), expiry)
-        .unwrap()
-        .expect("recovery must be due after the minimum");
+    let permit = acquire_trial(&store, ("provider-a", "key", "model"), expiry);
     assert!(store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, expiry)
+        .complete_provider_business_recovery_success_with_permit(&permit, expiry)
         .unwrap());
     let next_block = reach_threshold(&store, ("provider-a", "key", "model"), expiry + 1, &action);
     assert_eq!(
@@ -165,7 +193,7 @@ fn session_business_success_does_not_remove_pending_probe() {
         )
         .unwrap();
     assert!(
-        store
+        !store
             .availability_for_session(
                 &session,
                 "provider-a",
@@ -174,7 +202,7 @@ fn session_business_success_does_not_remove_pending_probe() {
                 30_004,
             )
             .available,
-        "business success immediately resurrects the cooled identity"
+        "a session success without ownership cannot end the committed hour"
     );
 }
 
@@ -185,18 +213,10 @@ fn qualifying_probe_recovers_exact_model_without_clearing_sibling_probe() {
     let blocked_at = reach_threshold(&store, ("provider-a", "key-a", "model-a"), 1, &action);
     reach_threshold(&store, ("provider-a", "key-a", "model-c"), 1, &action);
     let expiry = blocked_at + MINIMUM;
-    let permit = store
-        .acquire_provider_cooldown_probe_if_due(
-            "provider-a",
-            Some("key-a"),
-            Some("model-a"),
-            expiry,
-        )
-        .unwrap()
-        .expect("first model probe due");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, expiry)
-        .unwrap();
+    let permit = acquire_trial(&store, ("provider-a", "key-a", "model-a"), expiry);
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&permit, expiry)
+        .unwrap());
     assert!(
         store
             .availability_for_session(
@@ -216,7 +236,7 @@ fn qualifying_probe_recovers_exact_model_without_clearing_sibling_probe() {
             Some("key-a".into()),
             Some("model-c".into())
         )],
-        "the qualifying probe clears exactly its model"
+        "the owned trial clears exactly its model"
     );
     assert!(
         store
@@ -248,13 +268,29 @@ fn model_success_resets_exact_identity_consecutive_failures() {
 #[test]
 fn probe_failures_cap_all_provider_errors_at_thirty_minutes() {
     let store = V3ProviderHealthStore::default();
-    let mut now_ms = reach_threshold(
+    let blocked_at = reach_threshold(
         &store,
         ("provider-a", "key-a", "model-a"),
         1,
         &V3ProviderFailureAction::recoverable("provider_http_500"),
     );
-    for (index, delta) in LADDER_MS.iter().enumerate() {
+    check_ladder(
+        &store,
+        ("provider-a", "key-a", "model-a"),
+        blocked_at,
+        &LADDER_MS,
+    );
+}
+
+fn check_ladder(
+    store: &V3ProviderHealthStore,
+    identity: (&str, &str, &str),
+    blocked_at: u64,
+    ladder: &[u64],
+) {
+    let (provider, key, model) = identity;
+    let mut now_ms = blocked_at;
+    for (index, delta) in ladder.iter().enumerate() {
         let due_at = now_ms + delta;
         assert!(
             store
@@ -271,23 +307,26 @@ fn probe_failures_cap_all_provider_errors_at_thirty_minutes() {
             1,
             "step {index} must be due at {due_at} (delta {delta})"
         );
-        now_ms = due_at;
-        let permit = store
-            .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-            .unwrap()
-            .unwrap_or_else(|| panic!("probe permit missing at step {index}"));
+        now_ms = due_at.max(blocked_at + MINIMUM);
+        assert!(matches!(
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    provider,
+                    "default",
+                    Some(key),
+                    Some(model),
+                    now_ms - 1,
+                )
+                .unwrap(),
+            Contended
+        ));
+        let permit = acquire_trial(store, identity, now_ms);
         store
             .complete_provider_cooldown_probe_failure_with_permit(&permit, now_ms)
             .unwrap();
         assert!(
             !store
-                .availability_for_session(
-                    &scope(),
-                    "provider-a",
-                    Some("key-a"),
-                    Some("model-a"),
-                    now_ms + 1,
-                )
+                .availability_for_session(&scope(), provider, Some(key), Some(model), now_ms + 1,)
                 .available,
             "failed probe must keep the key blocked at step {index}"
         );
@@ -299,25 +338,9 @@ fn long_policy_probe_is_capped_at_thirty_minutes() {
     let store = V3ProviderHealthStore::default();
     let mut action = V3ProviderFailureAction::recoverable("provider_http_503");
     action.long_probe_backoff = true;
-    let mut now_ms = reach_threshold(&store, ("provider-a", "key-a", "model-a"), 1, &action);
-    for delta in LONG_LADDER_MS {
-        let due_at = now_ms + delta;
-        assert_eq!(
-            store
-                .provider_cooldown_probe_keys_due(due_at)
-                .unwrap()
-                .len(),
-            1
-        );
-        let permit = store
-            .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-            .unwrap()
-            .expect("long cadence probe permit");
-        store
-            .complete_provider_cooldown_probe_failure_with_permit(&permit, due_at)
-            .unwrap();
-        now_ms = due_at;
-    }
+    let identity = ("provider-a", "key-a", "model-a");
+    let blocked_at = reach_threshold(&store, identity, 1, &action);
+    check_ladder(&store, identity, blocked_at, &LADDER_MS);
 }
 
 #[test]
@@ -345,32 +368,16 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "a", pr
     )
     .expect("compile fast-recovery manifest");
     let store = V3ProviderHealthStore::from_manifest_without_persistence(&manifest);
-    let mut now_ms = reach_threshold(
+    let blocked_at = reach_threshold(
         &store,
         ("p", "a", "m"),
         1,
         &V3ProviderFailureAction::recoverable("provider_http_500"),
     );
-    for (step, delta) in [5_000, 10_000, 30_000, 60_000, 120_000, 120_000, 120_000]
-        .into_iter()
-        .enumerate()
-    {
-        let due_at = now_ms + delta;
-        assert_eq!(
-            store
-                .provider_cooldown_probe_keys_due(due_at)
-                .unwrap()
-                .len(),
-            1,
-            "fast-recovery probe step {step} must be due at {delta}ms"
-        );
-        let permit = store
-            .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
-            .unwrap()
-            .expect("fast-recovery probe permit");
-        store
-            .complete_provider_cooldown_probe_failure_with_permit(&permit, due_at)
-            .unwrap();
-        now_ms = due_at;
-    }
+    check_ladder(
+        &store,
+        ("p", "a", "m"),
+        blocked_at,
+        &[5_000, 10_000, 30_000, 60_000, 120_000, 120_000, 120_000],
+    );
 }

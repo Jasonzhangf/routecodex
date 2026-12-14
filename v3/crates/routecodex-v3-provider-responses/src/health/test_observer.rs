@@ -17,7 +17,6 @@ impl V3ProviderHealthTestPersistenceReceiptHold {
 
 #[derive(Debug, PartialEq, Eq)]
 struct V3ProviderHealthDecisionSnapshot {
-    last_probe_acquisition_id: u64,
     configured_disabled: std::collections::BTreeSet<String>,
     health_disabled: std::collections::BTreeSet<String>,
     failure_policies: std::collections::BTreeMap<String, super::V3ProviderFailurePolicy>,
@@ -62,7 +61,6 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
             .read()
             .expect("provider health test observer lock must not be poisoned");
         let V3ProviderHealthState {
-            last_probe_acquisition_id,
             persistence,
             configured_disabled,
             health_disabled,
@@ -78,7 +76,6 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
         } = &*state;
         (
             V3ProviderHealthDecisionSnapshot {
-                last_probe_acquisition_id: *last_probe_acquisition_id,
                 configured_disabled: configured_disabled.clone(),
                 health_disabled: health_disabled.clone(),
                 failure_policies: failure_policies.clone(),
@@ -108,9 +105,7 @@ fn differing_component(
 ) -> Option<&'static str> {
     let left = &before.decision;
     let right = &after.decision;
-    if left.last_probe_acquisition_id != right.last_probe_acquisition_id {
-        Some("last_probe_acquisition_id")
-    } else if left.configured_disabled != right.configured_disabled {
+    if left.configured_disabled != right.configured_disabled {
         Some("configured_disabled")
     } else if left.health_disabled != right.health_disabled {
         Some("health_disabled")

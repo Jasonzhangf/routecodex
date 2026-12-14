@@ -326,7 +326,7 @@ fn preserve_anthropic_reasoning_extensions(
         extension.insert("type".to_string(), content_type.clone());
     }
     for (key, value) in object {
-        if !native.contains(&key.as_str()) {
+        if routecodex_v3_config::table_fsm::select(native, |&field| field == key).is_none() {
             extension.insert(key.clone(), value.clone());
         }
     }

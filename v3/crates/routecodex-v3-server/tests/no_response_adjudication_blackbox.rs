@@ -1611,6 +1611,511 @@ async fn refill_direct_sse_round_ordering_terminal_then_incremental_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+#[track_caller]
+fn assert_no_private_refill_history(wire: &str, recipient: &str) {
+    for (kind, private) in [
+        ("cipher field", "encrypted_content"),
+        ("cipher value", "opaque-refill-cipher"),
+        ("first empty item", r#""rsn_provider_capture""#),
+        ("second empty item", "rsn_provider_capture_second"),
+    ] {
+        assert!(
+            !wire.contains(private),
+            "{recipient} received private refill history ({kind})"
+        );
+    }
+}
+
+/// A failed refill attempt may reselect a different Provider. Only ordinary
+/// business history may follow the request across that boundary.
+#[tokio::test]
+async fn refill_continuation_switch_isolates_private_reasoning_public() {
+    assert_refill_switch("direct").await;
+}
+
+#[tokio::test]
+async fn refill_continuation_chat_switch_isolates_private_reasoning_public() {
+    assert_refill_switch("chat").await;
+}
+
+async fn assert_refill_switch(process: &str) {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret");
+    for stream in [false, true] {
+        let first = refill_reasoning_round_wire();
+        let (first, content_type) = if stream {
+            (
+                response_sse(&serde_json::from_str(&first).unwrap()),
+                "text/event-stream",
+            )
+        } else {
+            (first, "application/json")
+        };
+        let (endpoint, handle, mut captures, heads, shutdown) = start_entry_configured(
+            "responses",
+            process,
+            StatusCode::OK,
+            content_type,
+            source_summary_wire(stream, "REASONING_RECOVERED"),
+            EntryOptions {
+                attempt_bodies: vec![
+                    first,
+                    json!({"error":{"message":"refill failed"}}).to_string(),
+                ],
+                attempt_heads: vec![
+                    (StatusCode::OK, content_type),
+                    (StatusCode::SERVICE_UNAVAILABLE, "application/json"),
+                ],
+                capture_headers: true,
+                same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
+                model_key: Some("gpt-5.6-sol".into()),
+                wire_model: Some("gpt-5.6-sol".into()),
+                refill_max: None,
+                ..EntryOptions::default()
+            },
+        )
+        .await;
+        let consumed = consume_response(
+            client()
+                .post(endpoint)
+                .json(&json!({
+                    "model": "router-test",
+                    "input": "controlled refill switch",
+                    "stream": stream
+                }))
+                .send()
+                .await,
+        )
+        .await;
+        let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+        let mut heads = heads.unwrap();
+        let auth: Vec<_> =
+            std::iter::from_fn(|| heads.try_recv().ok().map(|head| head.auth)).collect();
+        stop_entry(handle, shutdown).await;
+        assert_eq!(attempts.len(), 3, "{process} stream={stream}");
+        assert_eq!(attempts[0]["model"], "gpt-5.6-sol");
+        assert_eq!(attempts[1]["model"], "gpt-5.6-sol");
+        assert_eq!(attempts[2]["model"], "wire-recovery");
+        assert_eq!(auth.len(), 3);
+        assert!(!auth[0].is_empty() && auth[0] == auth[1]);
+        assert!(!auth[2].is_empty() && auth[2] != auth[1]);
+        let refill = attempts[1].to_string();
+        assert!(refill.contains("REASONING_ROUND_ONE"));
+        assert!(!refill.contains("opaque-refill-cipher"));
+        if process == "chat" {
+            assert!(refill.contains("rsn_provider_capture_second"));
+        }
+        let recovered = attempts[2].to_string();
+        assert!(recovered.contains("REASONING_ROUND_ONE"));
+        assert_no_private_refill_history(
+            &recovered,
+            &format!("{process} stream={stream} replacement Provider"),
+        );
+        assert!(consumed.transport_error.is_none());
+        assert_eq!(consumed.status, Some(StatusCode::OK));
+        assert!(consumed.body.contains("REASONING_ROUND_ONE"));
+        assert!(consumed.body.contains("REASONING_RECOVERED"));
+        assert_no_private_refill_history(
+            &consumed.body,
+            &format!("{process} stream={stream} client"),
+        );
+        assert_no_error_payload(&consumed.body);
+        if stream {
+            assert_eq!(
+                events(&consumed.body)
+                    .iter()
+                    .filter(|event| event["type"] == "response.completed")
+                    .count(),
+                1
+            );
+        }
+    }
+    std::env::remove_var(RECOVERY_KEY_ENV);
+    std::env::remove_var(KEY_ENV);
+}
+
+#[tokio::test]
+async fn refill_continuation_chat_two_refills_without_new_reasoning_public() {
+    assert_two_refill_histories("chat", false, false).await;
+}
+
+#[tokio::test]
+async fn refill_continuation_chat_two_refills_switch_public() {
+    assert_two_refill_histories("chat", true, true).await;
+}
+
+#[tokio::test]
+async fn refill_continuation_direct_two_refills_sse_public() {
+    assert_two_refill_histories("direct", true, false).await;
+}
+
+#[tokio::test]
+async fn refill_chat_json_two_refills_without_new_reasoning_public() {
+    assert_refill_client_history("chat", false, false, RefillClient::ChatJson).await;
+}
+
+#[tokio::test]
+async fn refill_chat_json_two_refills_switch_public() {
+    assert_refill_client_history("chat", true, true, RefillClient::ChatJson).await;
+}
+
+#[tokio::test]
+async fn refill_chat_json_failed_provider_stays_excluded_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret");
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "responses",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        source_summary_wire(false, "RECOVERY_FINAL"),
+        EntryOptions {
+            attempt_bodies: vec![
+                json!({"error":{"message":"failed original provider"}}).to_string(),
+                refill_reasoning_round_wire(),
+            ],
+            attempt_heads: vec![(StatusCode::SERVICE_UNAVAILABLE, "application/json")],
+            same_protocol_recovery_key_env: Some(RECOVERY_KEY_ENV.into()),
+            refill_max: None,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let consumed = consume_response(client()
+        .post(endpoint.replace("/v1/responses","/v1/chat/completions"))
+        .json(&json!({
+            "model":"router-test","messages":[{"role":"user","content":"continue after recovery"}],"stream":false
+        })).send().await).await;
+    let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(RECOVERY_KEY_ENV);
+    std::env::remove_var(KEY_ENV);
+    let models: Vec<_> = attempts
+        .iter()
+        .map(|req| req["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["wire-test", "wire-recovery", "wire-recovery"]);
+    let refill = attempts[2].to_string();
+    assert!(refill.contains("REASONING_ROUND_ONE"));
+    assert!(refill.contains("rsn_provider_capture_second"));
+    assert!(!refill.contains("encrypted_content"));
+    assert!(consumed.transport_error.is_none());
+    assert_eq!(consumed.status, Some(StatusCode::OK));
+    assert!(consumed.body.contains("REASONING_ROUND_ONE"));
+    assert!(consumed.body.contains("RECOVERY_FINAL"));
+    assert!(!consumed.body.contains("failed original provider"));
+    assert_no_private_refill_history(&consumed.body, "Chat client");
+    assert_no_error_payload(&consumed.body);
+}
+
+#[tokio::test]
+async fn refill_anthropic_json_two_refills_public() {
+    assert_refill_client_history("chat", true, false, RefillClient::AnthropicJson).await;
+}
+
+#[tokio::test]
+async fn refill_gemini_json_two_refills_public() {
+    assert_refill_client_history("chat", true, false, RefillClient::GeminiJson).await;
+}
+
+#[tokio::test]
+async fn refill_gemini_json_assistant_associations_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let source: Value = serde_json::from_str(&refill_reasoning_round_wire()).unwrap();
+    let mut first = text_response("SECOND_ASSISTANT");
+    first["output"] = json!([
+        source["output"][2],
+        source["output"][3],
+        source["output"][0],
+        first["output"][0]
+    ]);
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "responses",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        source_summary_wire(false, "GEMINI_COMPLETED"),
+        EntryOptions {
+            attempt_bodies: vec![first.to_string()],
+            refill_max: None,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let consumed = consume_response(client()
+        .post(endpoint.replace("/v1/responses", "/v1beta/models/test.test:generateContent"))
+        .json(&json!({"contents":[{"role":"user","parts":[{"text":"preserve both assistants"}]}]}))
+        .send().await).await;
+    let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+    assert_eq!(attempts.len(), 2);
+    let history: Vec<_> = attempts[1]["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "reasoning" || item["role"] == "assistant")
+        .collect();
+    assert_eq!(history.len(), 4);
+    assert_eq!(history[0]["id"], "rsn_provider_capture_plaintext");
+    assert_eq!(history[0]["content"][0]["text"], "keep this reasoning");
+    assert_eq!(history[1]["content"][0]["text"], "REASONING_ROUND_ONE");
+    assert_eq!(history[2]["id"], "rsn_provider_capture");
+    assert_eq!(history[3]["content"][0]["text"], "SECOND_ASSISTANT");
+    assert!(!attempts[1].to_string().contains("encrypted_content"));
+    assert!(consumed.transport_error.is_none());
+    assert_eq!(consumed.status, Some(StatusCode::OK));
+    assert_no_error_payload(&consumed.body);
+    assert_no_private_refill_history(&consumed.body, "Gemini client");
+    for part in [
+        "REASONING_ROUND_ONE",
+        "SECOND_ASSISTANT",
+        "GEMINI_COMPLETED",
+    ] {
+        assert!(consumed.body.contains(part));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RefillClient {
+    ResponsesSse,
+    ChatJson,
+    AnthropicJson,
+    GeminiJson,
+}
+
+async fn assert_two_refill_histories(process: &str, second_private: bool, switch: bool) {
+    assert_refill_client_history(process, second_private, switch, RefillClient::ResponsesSse).await;
+}
+
+async fn assert_refill_client_history(
+    process: &str,
+    second_private: bool,
+    switch: bool,
+    entry: RefillClient,
+) {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    std::env::set_var(RECOVERY_KEY_ENV, "recovery-secret");
+    let mut first: Value = serde_json::from_str(&refill_reasoning_round_wire()).unwrap();
+    if matches!(entry, RefillClient::AnthropicJson) {
+        // Anthropic cannot represent the separate anonymous, empty reasoning
+        // item. Keep both private source items, plaintext and the message.
+        let anonymous = first["output"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(anonymous, json!({"type": "reasoning", "summary": []}));
+    }
+    let mut second = text_response("REASONING_ROUND_TWO");
+    if second_private {
+        second["output"].as_array_mut().unwrap().insert(
+            0,
+            json!({
+                "type":"reasoning","id":"rs_private_round_two","summary":[],
+                "encrypted_content":"opaque-refill-cipher-round-two"
+            }),
+        );
+    }
+    let stream = matches!(entry, RefillClient::ResponsesSse);
+    let content_type = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let mut bodies: Vec<_> = [first, second]
+        .iter()
+        .map(|response| e63_review_wire("responses", response, stream))
+        .collect();
+    let mut heads = vec![(StatusCode::OK, content_type); 2];
+    // Non-Responses JSON clients can expose both the summary and the visible
+    // answer. Give the source summary a distinct value to count each answer once.
+    let final_response = if stream {
+        source_summary_wire(true, "REASONING_ROUND_THREE")
+    } else {
+        let mut response: Value =
+            serde_json::from_str(&source_summary_wire(false, "REASONING_ROUND_THREE")).unwrap();
+        response["output"][0]["summary"][0]["text"] = json!("SOURCE_SUMMARY");
+        response.to_string()
+    };
+    if switch {
+        bodies.push(json!({"error":{"message":"failed refill"}}).to_string());
+        heads.push((StatusCode::SERVICE_UNAVAILABLE, "application/json"));
+    }
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "responses",
+        process,
+        StatusCode::OK,
+        content_type,
+        final_response,
+        EntryOptions {
+            attempt_bodies: bodies,
+            attempt_heads: heads,
+            same_protocol_recovery_key_env: switch.then(|| RECOVERY_KEY_ENV.into()),
+            model_key: Some("gpt-5.6-sol".into()),
+            wire_model: Some("gpt-5.6-sol".into()),
+            refill_max: Some(2),
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let model = if switch {
+        "router-test"
+    } else {
+        "test.gpt-5.6-sol"
+    };
+    let (endpoint, input) = match entry {
+        RefillClient::ResponsesSse => (
+            endpoint,
+            json!({
+                "model":model,"input":"controlled multi-round refill","stream":true
+            }),
+        ),
+        RefillClient::ChatJson => (
+            endpoint.replace("/v1/responses", "/v1/chat/completions"),
+            json!({
+                "model":model,"messages":[{"role":"user","content":"controlled multi-round refill"}],"stream":false
+            }),
+        ),
+        RefillClient::AnthropicJson => (
+            endpoint.replace("/v1/responses", "/v1/messages"),
+            json!({"model":model,"max_tokens":128,"messages":[{"role":"user","content":"controlled multi-round refill"}],"stream":false}),
+        ),
+        RefillClient::GeminiJson => (
+            endpoint.replace(
+                "/v1/responses",
+                &format!("/v1beta/models/{model}:generateContent"),
+            ),
+            json!({"contents":[{"role":"user","parts":[{"text":"controlled multi-round refill"}]}]}),
+        ),
+    };
+    let consumed = consume_response(client().post(endpoint).json(&input).send().await).await;
+    let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(RECOVERY_KEY_ENV);
+    std::env::remove_var(KEY_ENV);
+    assert_eq!(attempts.len(), if switch { 4 } else { 3 });
+    assert!(attempts[..3]
+        .iter()
+        .all(|req| req["model"] == "gpt-5.6-sol"));
+    for (round, request) in attempts[1..3].iter().enumerate() {
+        let input = request["input"].as_array().unwrap();
+        let history: Vec<_> = input
+            .iter()
+            .filter(|item| item["type"] == "reasoning" || item["role"] == "assistant")
+            .collect();
+        let expected = if round == 0 {
+            4
+        } else if second_private {
+            6
+        } else {
+            5
+        };
+        assert_eq!(history.len(), expected, "provider request {}", round + 2);
+        assert_eq!(history[0]["id"], "rsn_provider_capture");
+        assert_eq!(history[1]["id"], "rsn_provider_capture_second");
+        assert_eq!(history[2]["id"], "rsn_provider_capture_plaintext");
+        assert_eq!(history[2]["content"][0]["text"], "keep this reasoning");
+        assert_eq!(history[3]["content"][0]["text"], "REASONING_ROUND_ONE");
+        if process == "direct" {
+            assert_eq!(history[0]["encrypted_content"], "opaque-refill-cipher");
+            assert_eq!(
+                history[1]["encrypted_content"],
+                "opaque-refill-cipher-second"
+            );
+        } else {
+            assert!(!request.to_string().contains("encrypted_content"));
+        }
+        if round == 1 {
+            if second_private {
+                assert_eq!(history[4]["id"], "rs_private_round_two");
+                if process == "direct" {
+                    assert_eq!(
+                        history[4]["encrypted_content"],
+                        "opaque-refill-cipher-round-two"
+                    );
+                }
+            }
+            assert_eq!(
+                history.last().unwrap()["content"][0]["text"],
+                "REASONING_ROUND_TWO"
+            );
+        }
+    }
+    if switch {
+        assert_eq!(attempts[3]["model"], "wire-recovery");
+        let replacement = attempts[3].to_string();
+        assert_no_private_refill_history(&replacement, "replacement Provider");
+        assert!(!replacement.contains("rs_private_round_two"));
+        for text in [
+            "keep this reasoning",
+            "REASONING_ROUND_ONE",
+            "REASONING_ROUND_TWO",
+        ] {
+            assert!(replacement.contains(text));
+        }
+    }
+    assert!(consumed.transport_error.is_none());
+    assert_eq!(consumed.status, Some(StatusCode::OK));
+    assert_no_private_refill_history(&consumed.body, "client");
+    assert!(!consumed.body.contains("rs_private_round_two"));
+    assert_no_error_payload(&consumed.body);
+    if !stream {
+        let response: Value = serde_json::from_str(&consumed.body).unwrap();
+        let text = match entry {
+            RefillClient::ChatJson => {
+                assert_eq!(response["choices"].as_array().unwrap().len(), 1);
+                assert_eq!(response["choices"][0]["finish_reason"], "stop");
+                response["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+            RefillClient::AnthropicJson => {
+                assert_eq!(response["stop_reason"], "end_turn");
+                response["content"].to_string()
+            }
+            RefillClient::GeminiJson => {
+                assert_eq!(response["candidates"].as_array().unwrap().len(), 1);
+                assert_eq!(response["candidates"][0]["finishReason"], "STOP");
+                response["candidates"][0]["content"]["parts"].to_string()
+            }
+            RefillClient::ResponsesSse => unreachable!(),
+        };
+        let mut tail = text.as_str();
+        for part in [
+            "REASONING_ROUND_ONE",
+            "REASONING_ROUND_TWO",
+            "REASONING_ROUND_THREE",
+        ] {
+            assert_eq!(text.matches(part).count(), 1);
+            tail = tail.split_once(part).expect("client order").1;
+        }
+        return;
+    }
+    let frames = events(&consumed.body);
+    let completed: Vec<_> = frames
+        .iter()
+        .filter(|event| event["type"] == "response.completed")
+        .collect();
+    assert_eq!(completed.len(), 1);
+    let texts: Vec<_> = completed[0]["response"]["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "assistant")
+        .map(|item| item["content"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "REASONING_ROUND_ONE",
+            "REASONING_ROUND_TWO",
+            "REASONING_ROUND_THREE"
+        ]
+    );
+}
+
 /// Stable public ID: the refill continuation must keep the provider-origin
 /// reasoning id and encrypted material through both execution wrappers.
 #[tokio::test]
@@ -1728,6 +2233,10 @@ async fn refill_continuation_captures_provider_reasoning_public() {
             json!([{"type":"reasoning_text","text":"keep this reasoning"}]),
             "{process}: per-item reasoning plaintext must keep its item association"
         );
+        assert_no_private_refill_history(&consumed.body, "client");
+        if process == "chat" {
+            assert!(!captured[1].to_string().contains("opaque-refill-cipher"));
+        }
         assert_no_error_payload(&consumed.body);
     }
     std::env::remove_var(KEY_ENV);
@@ -1853,6 +2362,8 @@ async fn refill_continuation_messages_shape_keeps_reasoning_association_public()
         reasoning[2].0 + 1,
         "reasoning items must stay adjacent to their assistant content: {input:?}"
     );
+    assert_no_private_refill_history(&consumed.body, "client");
+    assert!(!captured[1].to_string().contains("opaque-refill-cipher"));
     assert_no_error_payload(&consumed.body);
     std::env::remove_var(KEY_ENV);
 }
@@ -13039,6 +13550,55 @@ async fn refill_summary_stops_public() {
             "{process}: summary business text must reach the client: {consumed:?}"
         );
         assert_no_error_payload(&consumed.body);
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
+#[tokio::test]
+async fn refill_structural_hosted_call_and_paired_output_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    for process in ["direct", "chat"] {
+        for stream in [false, true] {
+            for (kind, expected) in [("file_search_call", 1), ("function_call_output", 2)] {
+                let mut response = text_response("STRUCTURAL_FIRST");
+                response["output"].as_array_mut().unwrap().push(json!({
+                    "type": kind, "id": "vendor_item", "call_id": "vendor_pair",
+                    "status": "completed", "name":"vendor", "output":"vendor_payload"
+                }));
+                let wire = if stream {
+                    response_sse(&response)
+                } else {
+                    response.to_string()
+                };
+                let (consumed, attempts) = refill_public_chain(
+                    process,
+                    stream,
+                    source_summary_wire(stream, "STRUCTURAL_STOP"),
+                    vec![wire],
+                    Vec::new(),
+                    Some(1),
+                )
+                .await;
+                assert_eq!(
+                    attempts, expected,
+                    "{process}/{stream}/{kind}: {consumed:?}"
+                );
+                assert!(
+                    consumed.transport_error.is_none(),
+                    "{process}/{stream}/{kind}: {consumed:?}"
+                );
+                assert!(consumed.body.contains("STRUCTURAL_FIRST"), "{consumed:?}");
+                assert_eq!(
+                    consumed.body.contains("STRUCTURAL_STOP"),
+                    expected == 2,
+                    "{consumed:?}"
+                );
+                assert!(consumed.body.contains("vendor_pair"), "{consumed:?}");
+                assert!(consumed.body.contains("vendor_payload"), "{consumed:?}");
+                assert_no_error_payload(&consumed.body);
+            }
+        }
     }
     std::env::remove_var(KEY_ENV);
 }

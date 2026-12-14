@@ -390,7 +390,6 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         transport_intent: V3HubTransportIntent,
         trace: &mut Vec<&'static str>,
         compatibility_profile: Option<&str>,
-        _retain_response_cipher: bool,
         tool_thinking_enabled: bool,
         _expected_model_id: &str,
         _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
@@ -445,6 +444,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
 
     fn project_buffered_sse_response<'a>(
         request_id: &'a str,
+        capture_source: &'a mut (dyn FnMut(&Value) + Send),
         chunks: Vec<Vec<u8>>,
         provider_wire_protocol: V3HubProviderWireProtocol,
         transport_intent: V3HubTransportIntent,
@@ -470,6 +470,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             );
             closeout_anthropic_relay_sse_response(
                 resp01,
+                capture_source,
                 request_id,
                 &V3HubRelayResponseHookProfile::empty()
                     .with_tool_thinking_enabled(tool_thinking_enabled),
@@ -670,6 +671,7 @@ async fn execute_v3_anthropic_relay_single_attempt<T: ResponsesTransport>(
                 V3AnthropicRelayRuntimeError::ExecutionControlRequest(error.to_string())
             })?;
     let mut refill = super::relay_runtime_core::V3RelayRefillCarrier {
+        reasoning: Vec::new(),
         request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         restore_plan: None,
         active_keys: None,

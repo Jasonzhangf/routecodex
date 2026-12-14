@@ -479,17 +479,21 @@ pub(super) fn v3_responses_output_item_has_deliverable_content(item: &Value) -> 
         Some(_) => true,
         None => item.as_object().is_some_and(|object| {
             object.iter().any(|(field, value)| {
-                ![
-                    "id",
-                    "model",
-                    "object",
-                    "role",
-                    "status",
-                    "output_index",
-                    "metadata",
-                    "usage",
-                ]
-                .contains(&field.as_str())
+                // Membership only: repeated exclusions still exclude the field.
+                routecodex_v3_config::table_fsm::ordered(
+                    &[
+                        "id",
+                        "model",
+                        "object",
+                        "role",
+                        "status",
+                        "output_index",
+                        "metadata",
+                        "usage",
+                    ],
+                    |&key| key == field,
+                )
+                .is_none()
                     && match value {
                         Value::Null => false,
                         Value::String(text) => !text.is_empty(),
@@ -602,6 +606,37 @@ mod provider_attempt_business_content_tests {
     fn deliverable(protocol: V3HubProviderWireProtocol, data: &str) -> bool {
         let value: Value = serde_json::from_str(data).expect("fixture must be JSON");
         v3_provider_attempt_has_deliverable_business_content(protocol, &value)
+    }
+
+    #[test]
+    fn untyped_responses_metadata_is_not_a_business_result_but_opaque_content_is() {
+        let protocol = V3HubProviderWireProtocol::Responses;
+        for (item, expected) in [
+            (serde_json::json!({"metadata":{"trace":"sample"}}), false),
+            (
+                serde_json::json!({"id":"opaque","usage":{"tokens":1},"role":"assistant","status":"done","output_index":0}),
+                false,
+            ),
+            (
+                serde_json::json!({"metadata":{"trace":"sample"},"extension":{"result":42}}),
+                true,
+            ),
+        ] {
+            let response = serde_json::json!({"status":"completed","output":[item]});
+            assert_eq!(
+                v3_provider_attempt_has_deliverable_business_content(protocol, &response),
+                expected,
+                "{response}"
+            );
+            let event = serde_json::json!({"type":"response.output_item.done","item":item});
+            let mut facts = V3ProviderAttemptBusinessContent::default();
+            facts.observe_event(protocol, &event);
+            assert_eq!(
+                facts.has_deliverable_business_content(),
+                expected,
+                "{event}"
+            );
+        }
     }
 
     #[test]

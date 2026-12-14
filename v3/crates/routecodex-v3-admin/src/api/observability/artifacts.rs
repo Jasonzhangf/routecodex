@@ -225,8 +225,9 @@ pub(super) async fn artifact_content(raw_query: RawQuery) -> Response {
         .get("file")
         .map(String::as_str)
         .map(str::trim)
-        .filter(|value| V3_OBS_ARTIFACT_FILES.contains(value))
-    {
+        .and_then(|value| {
+            routecodex_v3_config::table_fsm::select(&V3_OBS_ARTIFACT_FILES, |file| *file == value)
+        }) {
         Some(file) => file.to_string(),
         None => {
             return (

@@ -217,6 +217,14 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
         // Only the source-summary provenance still reads the native provider
         // observation, because the governed projection may already carry
         // RCC-synthesized reasoning summary content.
+        let refill_failure = |error, trace| {
+            direct_runtime_helpers_stream::source_failure_output(
+                runtime_source("V3HubRespChatProcess03Governed", error),
+                None,
+                trace,
+                &hook_registry,
+            )
+        };
         let (facts, finalized_response, is_sse) = match &output.client_payload.body {
             V3ClientBody::Json(body) => {
                 let response_completed =
@@ -231,9 +239,14 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                         .and_then(|snapshot| snapshot.get("body"))
                         .map(crate::hub_v1::has_v3_source_explicit_nonempty_summary)
                         .unwrap_or(false);
+                let tool_calls = match crate::hub_v1::collect_v3_governed_response_tool_calls(body)
+                {
+                    Ok(calls) => calls,
+                    Err(error) => return refill_failure(error, accumulated_node_trace),
+                };
                 (
                     V3ResponsesDirectRefillFacts {
-                        tool_calls: crate::hub_v1::collect_v3_governed_response_tool_calls(&body),
+                        tool_calls,
                         has_source_summary,
                         response_completed,
                     },
@@ -242,10 +255,14 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                 )
             }
             V3ClientBody::CommittedSse(stream) => {
-                let governed = direct_runtime_helpers_stream::inspect_direct_sse_governed_frames(
-                    stream.sealed_frames().as_slice(),
-                    output.stream_observation.as_ref(),
-                );
+                let governed =
+                    match direct_runtime_helpers_stream::inspect_direct_sse_governed_frames(
+                        stream.sealed_frames().as_slice(),
+                        output.stream_observation.as_ref(),
+                    ) {
+                        Ok(facts) => facts,
+                        Err(error) => return refill_failure(error, accumulated_node_trace),
+                    };
                 // The attempt-scoped typed fact is recorded from the complete
                 // native stream while each provider event is decoded. The raw
                 // SSE snapshot is a 2 MiB diagnostic and a split UTF-8 chunk

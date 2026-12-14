@@ -2,7 +2,9 @@
 //! lifecycle (`Ingress -> Classified -> PoolResolved -> TargetHit`),
 //! driven by `routecodex_v3_config::table_fsm::TableFsmSpec`.
 
-use routecodex_v3_config::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+use routecodex_v3_config::table_fsm::{
+    decide_one, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum V3VirtualRouterState {
@@ -21,6 +23,39 @@ pub enum V3VirtualRouterPoolPath {
     CompactionPool,
     DirectModelPool,
     ClassifiedPool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassifiedTier {
+    FirstNonDefault { signal: Option<&'static str> },
+    Default,
+}
+
+/// A missing first match omits that tier. The declared successors still run.
+pub(crate) fn classified_tiers(ctx: &V3VirtualRouterOpContext) -> &'static [ClassifiedTier] {
+    use ClassifiedTier::{Default, FirstNonDefault};
+    const IMAGE: &[ClassifiedTier] = &[
+        FirstNonDefault {
+            signal: Some("multimodal"),
+        },
+        Default,
+    ];
+    // @table:decisions object=ClassifiedTiers module=virtual-router
+    // (current image, unprojected history image) -> ordered tier operators.
+    const RULES: &[(bool, bool, &[ClassifiedTier])] = &[
+        (false, false, &[FirstNonDefault { signal: None }, Default]),
+        (false, true, &[Default]),
+        (true, false, IMAGE),
+        (true, true, IMAGE),
+    ];
+    decide_one(
+        RULES,
+        |(current, history, _)| {
+            (*current, *history) == (ctx.has_image, ctx.has_unprojected_history_images)
+        },
+        |(_, _, tiers)| *tiers,
+    )
+    .expect("every image fact pair has one classified tier plan")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,30 +221,12 @@ pub fn apply_virtual_router_transition(
 }
 
 pub fn resolve_virtual_router_pool_path(ctx: &V3VirtualRouterOpContext) -> V3VirtualRouterPoolPath {
-    const TABLE: [(V3VirtualRouterOp, V3VirtualRouterPoolPath); 4] = [
-        (
-            V3VirtualRouterOp::SelectRoutePolicyPool,
-            V3VirtualRouterPoolPath::RoutePolicyPool,
-        ),
-        (
-            V3VirtualRouterOp::SelectCompactionPool,
-            V3VirtualRouterPoolPath::CompactionPool,
-        ),
-        (
-            V3VirtualRouterOp::SelectDirectModelPool,
-            V3VirtualRouterPoolPath::DirectModelPool,
-        ),
-        (
-            V3VirtualRouterOp::SelectClassifiedPool,
-            V3VirtualRouterPoolPath::ClassifiedPool,
-        ),
-    ];
-    for (op, path) in TABLE {
-        if evaluate_virtual_router_transition(V3VirtualRouterState::Classified, op, ctx).is_ok() {
-            return path;
-        }
-    }
-    V3VirtualRouterPoolPath::ClassifiedPool
+    let Some(V3VirtualRouterTransitionPlan::ResolvePool { path }) =
+        VIRTUAL_ROUTER_FSM.first_enabled_plan(V3VirtualRouterState::Classified, ctx)
+    else {
+        unreachable!("the classified router state always resolves a pool")
+    };
+    path
 }
 
 #[cfg(test)]

@@ -486,6 +486,30 @@ async fn assert_configured_auth_wire(auth_kind: Option<routecodex_v3_config::V3P
 }
 
 #[test]
+fn provider_header_allowlists_preserve_case_and_first_identity_value() {
+    for (name, allowed) in [("Anthropic-Version", true), ("Unlisted", false)] {
+        assert_eq!(is_v3_anthropic_provider_request_header_name(name), allowed);
+    }
+    let wire = build_v3_provider_12_responses_wire_payload(
+        "identity-header-policy",
+        responses_http_target(),
+        json!({"model":"glm-5.2","input":"hello"}),
+    )
+    .unwrap();
+    let request = build_v3_transport_13_responses_http_request_from_v3_provider_12(wire)
+        .unwrap()
+        .with_client_identity_headers(&[
+            ("Unlisted".into(), "omit".into()),
+            ("Thread-ID".into(), "first".into()),
+            ("thread-id".into(), "later".into()),
+        ]);
+    assert_eq!(
+        request.provider_headers(),
+        &[V3ProviderRequestHeader::new("thread-id", "first")]
+    );
+}
+
+#[test]
 fn responses_http_request_builds_provider_headers_from_target() {
     let mut target = responses_http_target();
     target.headers.insert(
@@ -1286,6 +1310,35 @@ async fn discover_models_uses_provider_specific_path_and_auth_header() {
             "{provider_type} must send {expected_header}"
         );
     }
+}
+
+#[tokio::test]
+async fn discover_models_preserves_capability_aliases_and_limit_precedence() {
+    let (base_url, _) = spawn_discovery_server(
+        200,
+        r#"{"data":[{"id":"m","capabilities":["NEW_TOKEN","ImageInput","  "],
+            "supported_parameters":["unknown","tool_choice","reasoning_effort"],
+            "architecture":{"input_modalities":[" ","vendor_modality","input_text"]},
+            "max_tokens":0,"maxOutputTokens":42,
+            "context_length":"invalid","max_context_tokens":123,"inputTokenLimit":456}]}"#,
+    )
+    .await;
+    let models = discover_v3_provider_model_entries("p", "responses", &base_url, &discovery_auth())
+        .await
+        .unwrap();
+    assert_eq!(
+        models[0].capabilities,
+        [
+            "multimodal",
+            "new_token",
+            "reasoning",
+            "text",
+            "tools",
+            "vision"
+        ]
+    );
+    assert_eq!(models[0].max_tokens, None);
+    assert_eq!(models[0].max_context_tokens, Some(123));
 }
 
 #[tokio::test]

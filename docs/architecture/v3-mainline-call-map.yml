@@ -980,7 +980,7 @@ chains:
     status: anchored
     owner_feature_id: v3.virtual_router_target_interpreter
     semantic_contract:
-      - Direct HTTP 429 binds an available typed alternative using only a temporary exclusion for this selection; the failed identity remains healthy and eligible for later backoff recovery.
+      - Direct HTTP 429 excludes the failed Provider ID for this request and immediately selects an eligible alternative. The health owner records non-final observations only for the complete listener-local identity.
     resource_flow:
       consumes: [v3.target.candidate_set, v3.provider.availability_projection]
       produces: [v3.target.concrete_provider]
@@ -3957,10 +3957,10 @@ chains:
   - step_id: v3-de-05
     from_node: V3Error01SourceRaised
     to_node: V3Error02Classified
-    caller_symbol: run_v3_error_02_to_05_decision_operators
+    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
-    callee_symbol: run_v3_err02_classified_operator
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs
+    callee_symbol: build_v3_error_02_classified_from_v3_error_01
+    callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes:
@@ -3975,10 +3975,10 @@ chains:
   - step_id: v3-de-06
     from_node: V3Error02Classified
     to_node: V3Error03TargetLocalAction
-    caller_symbol: run_v3_error_02_to_05_decision_operators
+    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
-    callee_symbol: run_v3_error_03_target_local_action_operator
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err03_target_local_action.rs
+    callee_symbol: build_v3_error_03_target_local_action_from_v3_error_02
+    callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes:
@@ -3993,10 +3993,10 @@ chains:
   - step_id: v3-de-07
     from_node: V3Error03TargetLocalAction
     to_node: V3Error04TargetExhaustionDecision
-    caller_symbol: run_v3_error_02_to_05_decision_operators
+    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
-    callee_symbol: run_v3_error_04_target_exhaustion_operator
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err04_target_exhaustion.rs
+    callee_symbol: build_v3_error_04_target_exhaustion_decision_with_target_recovery
+    callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes:
@@ -4011,10 +4011,10 @@ chains:
   - step_id: v3-de-08
     from_node: V3Error04TargetExhaustionDecision
     to_node: V3Error05ExecutionDecision
-    caller_symbol: run_v3_error_02_to_05_decision_operators
+    caller_symbol: run_v3_error_02_to_05_decision_operators_with_target_recovery
     caller_file: v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
-    callee_symbol: execute_v3_operation_runner_error_err05_execution_decision
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err05_execution_decision.rs
+    callee_symbol: build_v3_error_05_execution_decision_from_v3_error_04
+    callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes:
@@ -9983,8 +9983,10 @@ chains:
     resource_flow:
       consumes: [v3.operation_runner.execution_disposition, v3.operation_runner.refill_continuation_signal]
       produces: []
-      side_channel_reads: []
+      side_channel_reads: [v3.operation_runner.refill_history]
       side_channel_writes: []
+    semantic_contract:
+    - V3RelayRefillReasoning retains request-local v3.operation_runner.refill_history separately from the continuation signal. After selection, restore_refill_reasoning applies V3RefillHistory::items to the Req04 copy for that candidate, with IDs only.
   - step_id: v3-op-runner-refill-reentry-direct-01
     from_node: V3OperationRunnerGovernResponse
     to_node: V3OperationRunnerCaptureClientJson
@@ -9997,11 +9999,12 @@ chains:
     resource_flow:
       consumes: [v3.operation_runner.execution_disposition, v3.operation_runner.refill_continuation_signal]
       produces: []
-      side_channel_reads: []
+      side_channel_reads: [v3.operation_runner.refill_history]
       side_channel_writes: []
     semantic_contract:
     - A Direct refill keeps the failed provider identities in the same request execution control and supplies them to the next round before Target selection.
     - A successful prior-round identity can still serve a refill. A failed identity remains excluded for the request.
+    - The Responses Direct request hook projects v3.operation_runner.refill_history through V3RefillHistory::items after selection. RefillHistoryProjection requires the same complete identity and permission at capture and replay for ciphertext.
   execution_disposition:
     resource: v3.operation_runner.execution_disposition
     producer: V3OperationRunnerGovernResponse

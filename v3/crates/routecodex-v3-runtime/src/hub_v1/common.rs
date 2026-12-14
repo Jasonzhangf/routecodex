@@ -1,4 +1,7 @@
 use routecodex_v3_config::V3Config05ManifestPublished;
+use routecodex_v3_provider_responses::{
+    apply_v3_chat_reasoning_cipher_policy, apply_v3_response_cipher_policy,
+};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -52,6 +55,46 @@ pub enum V3HubProviderWireProtocol {
     Anthropic,
     Gemini,
     OpenAiChat,
+}
+
+#[derive(Clone, Copy)]
+struct ResponseCipherRule {
+    fact: V3HubProviderWireProtocol,
+    op: fn(&mut Value),
+}
+
+// @table:decisions object=ResponseCipher module=response-projection
+const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 4] = [
+    ResponseCipherRule {
+        fact: V3HubProviderWireProtocol::Responses,
+        op: |payload| apply_v3_response_cipher_policy(payload, false),
+    },
+    ResponseCipherRule {
+        fact: V3HubProviderWireProtocol::Anthropic,
+        op: |payload| apply_v3_response_cipher_policy(payload, true),
+    },
+    ResponseCipherRule {
+        fact: V3HubProviderWireProtocol::OpenAiChat,
+        op: apply_v3_chat_reasoning_cipher_policy,
+    },
+    ResponseCipherRule {
+        fact: V3HubProviderWireProtocol::Gemini,
+        op: apply_v3_chat_reasoning_cipher_policy,
+    },
+];
+
+impl V3HubProviderWireProtocol {
+    /// The original wire protocol selects the response policy for both Direct
+    /// hooks and Relay Chat Process. Request history has its own policy.
+    pub(crate) fn project_response_cipher(self, payload: &mut Value) {
+        self.project_response_cipher_with(payload, &RESPONSE_CIPHER_RULES);
+    }
+
+    fn project_response_cipher_with(self, payload: &mut Value, rules: &[ResponseCipherRule]) {
+        let rule = routecodex_v3_config::table_fsm::select(rules, |row| row.fact == self)
+            .expect("every provider wire protocol has a response cipher rule");
+        (rule.op)(payload);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,4 +192,45 @@ pub(crate) struct V3HubResponseToolCall {
     pub(crate) call_id: String,
     pub(crate) name: String,
     pub(crate) kind: V3HubRelayToolKind,
+}
+
+#[test]
+fn changing_only_the_cipher_row_changes_the_selected_projection() {
+    use V3HubProviderWireProtocol::{Anthropic, Gemini, OpenAiChat, Responses};
+    for protocol in [Responses, Anthropic, OpenAiChat, Gemini] {
+        assert_eq!(
+            RESPONSE_CIPHER_RULES
+                .iter()
+                .filter(|row| row.fact == protocol)
+                .count(),
+            1,
+            "{protocol:?} should have exactly one rule"
+        );
+    }
+    let input = serde_json::json!({
+        "output":[{"type":"reasoning","encrypted_content":"opaque","summary":[{"text":"plain"}]}]
+    });
+    let mut changed = RESPONSE_CIPHER_RULES;
+    let strip = routecodex_v3_config::table_fsm::select(&changed, |row| row.fact == Responses)
+        .unwrap()
+        .op;
+    changed
+        .iter_mut()
+        .find(|row| row.fact == Gemini)
+        .unwrap()
+        .op = strip;
+
+    let mut original = input.clone();
+    Gemini.project_response_cipher(&mut original);
+    assert_eq!(original, input);
+    let mut projected = input.clone();
+    Gemini.project_response_cipher_with(&mut projected, &changed);
+    assert!(projected["output"][0].get("encrypted_content").is_none());
+    assert_eq!(
+        projected["output"][0]["summary"],
+        input["output"][0]["summary"]
+    );
+    let mut neighbor = input.clone();
+    OpenAiChat.project_response_cipher_with(&mut neighbor, &changed);
+    assert_eq!(neighbor, input);
 }

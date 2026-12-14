@@ -142,6 +142,8 @@ pub struct V3RequestExecutionControl {
     upstream_stream_rotation_failed: Arc<AtomicBool>,
     attempt_budget: V3AttemptBudget,
     refill_excluded_candidates: Arc<Mutex<BTreeMap<String, u8>>>,
+    pub(crate) direct_refill_history:
+        Arc<Mutex<Vec<(usize, crate::refill_history::V3RefillHistory)>>>,
     business_recovery_trial: Arc<Mutex<Option<V3BusinessRecoveryTrialGuard>>>,
     compaction_generation: Arc<std::sync::OnceLock<u64>>,
     pub(crate) recovery_episodes: Arc<Mutex<RecoveryEpisodes>>,
@@ -313,6 +315,7 @@ impl V3RequestExecutionControl {
         Ok(Self {
             attempt_budget: V3AttemptBudget::from_manifest(manifest, server_id)?,
             refill_excluded_candidates: Arc::default(),
+            direct_refill_history: Arc::default(),
             business_recovery_trial: Arc::new(Mutex::new(None)),
             failure: Arc::default(),
             upstream_stream_rotation_failed: Arc::default(),
@@ -333,6 +336,7 @@ impl V3RequestExecutionControl {
         Self {
             attempt_budget: V3AttemptBudget::process_default(),
             refill_excluded_candidates: Arc::default(),
+            direct_refill_history: Arc::default(),
             business_recovery_trial: Arc::new(Mutex::new(None)),
             failure: Arc::default(),
             upstream_stream_rotation_failed: Arc::default(),
@@ -400,6 +404,7 @@ impl V3RequestExecutionControl {
 
     pub(crate) fn settle_business_recovery_success(
         &self,
+        scope: &routecodex_v3_error::V3ProviderFailureSessionScope,
         provider_id: &str,
         interface_id: &str,
         auth_alias: &str,
@@ -417,7 +422,11 @@ impl V3RequestExecutionControl {
         };
         let recovered = trial
             .store
-            .complete_provider_business_recovery_success_with_permit(&trial.permit, now_ms)
+            .complete_provider_business_recovery_success_in_session(
+                &trial.permit,
+                Some(scope),
+                now_ms,
+            )
             .map_err(|error| V3AttemptStoreError::InvalidAttemptState(error.to_string()))?;
         // false means the permit no longer identifies the current episode.
         // Keep it distinct from None so the caller does not treat a stale

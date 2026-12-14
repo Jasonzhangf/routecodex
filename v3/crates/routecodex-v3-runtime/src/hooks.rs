@@ -25,9 +25,8 @@ use crate::shared_parts::{
 };
 use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
 use routecodex_v3_error::{
-    V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness,
-    V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3InternalErrorCode,
+    V3Error01SourceRaised, V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind,
+    V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
 };
 use routecodex_v3_provider_responses::{
     build_v3_provider_12_responses_wire_payload, V3Provider12ResponsesWirePayload, V3ProviderError,
@@ -106,8 +105,6 @@ type ErrorHook = fn(
     V3ErrorActionScope,
     usize,
     bool,
-    bool,
-    Option<V3Error05RecoveryAdmissionWitness>,
 ) -> Result<
     (Value, V3Error05ExecutionDecision),
     crate::operation_runner::OperationRunnerError,
@@ -115,6 +112,12 @@ type ErrorHook = fn(
 
 #[derive(Clone, Copy)]
 pub struct V3HookRegistry {
+    pub(crate) restore_direct_refill_history: fn(
+        &mut Value,
+        &crate::nodes::V3RequestExecutionControl,
+        &routecodex_v3_target::V3ActiveKeyIdentity,
+        crate::refill_history::V3RefillScope,
+    ) -> Result<(), &'static str>,
     hooks: &'static [V3RegisteredHook],
     route: RouteHook,
     request_hooks: fn() -> ResponsesOutboundHooks,
@@ -269,18 +272,9 @@ impl V3HookRegistry {
         scope: V3ErrorActionScope,
         candidates_remaining: usize,
         default_pool_available: bool,
-        same_provider_retry_available: bool,
-        recovery: Option<V3Error05RecoveryAdmissionWitness>,
     ) -> Result<(Value, V3Error05ExecutionDecision), crate::operation_runner::OperationRunnerError>
     {
-        (self.error)(
-            source,
-            scope,
-            candidates_remaining,
-            default_pool_available,
-            same_provider_retry_available,
-            recovery,
-        )
+        (self.error)(source, scope, candidates_remaining, default_pool_available)
     }
 }
 
@@ -351,6 +345,7 @@ pub fn register_responses_direct_hooks_with_key_catalog(
     let direct_sse_typed_hooks = V3DirectSseTypedHookCatalog::new();
     V3HookRegistry {
         hooks: HOOKS,
+        restore_direct_refill_history,
         route: responses_direct_route_hook,
         request_hooks: responses_direct_outbound_hooks,
         request_key_catalog: *request_key_catalog,
@@ -784,11 +779,56 @@ fn encode_responses_direct_provider_wire(
     } else {
         routecodex_v3_provider_responses::V3ResponsesRequestEndpoint::Responses
     };
-    routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
-        request_id, target, body, namespace_registry, endpoint,
+    routecodex_v3_provider_responses::wire::project_v3_direct_responses_wire_before_transport(
+        request_id,
+        target,
+        body,
+        namespace_registry,
+        endpoint,
     )
     .map(|wire| wire.with_custom_tool_function_binding(custom_tool_function_binding))
     .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
+}
+
+/// Apply only to the final request for this target. The common request and
+/// diagnostic snapshots never acquire the private association.
+fn restore_direct_refill_history(
+    body: &mut Value,
+    control: &crate::nodes::V3RequestExecutionControl,
+    identity: &routecodex_v3_target::V3ActiveKeyIdentity,
+    scope: crate::refill_history::V3RefillScope,
+) -> Result<(), &'static str> {
+    let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let rounds = control
+        .direct_refill_history
+        .lock()
+        .map_err(|_| "Direct refill history unavailable")?;
+    // Offsets refer to the clean continuation. Insert later rounds first.
+    for (start, history) in rounds.iter().rev() {
+        for (index, item) in history.items(identity, scope) {
+            let turn = input
+                .get_mut(*start..)
+                .ok_or("Direct refill input lost its source turn")?;
+            if let Some(existing) = turn
+                .iter_mut()
+                .take_while(|entry| entry["role"] != "user")
+                .find(|entry| entry["type"] == "reasoning" && entry["id"] == item["id"])
+            {
+                if let Some(cipher) = item.get("encrypted_content") {
+                    existing["encrypted_content"] = cipher.clone();
+                }
+            } else {
+                let turn_len = turn
+                    .iter()
+                    .take_while(|entry| entry["role"] != "user")
+                    .count();
+                input.insert(*start + index.min(turn_len), item.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn direct_provider_transport_hook(
@@ -1368,8 +1408,6 @@ pub(crate) fn responses_direct_error_hook(
     scope: V3ErrorActionScope,
     candidates_remaining: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
-    recovery: Option<V3Error05RecoveryAdmissionWitness>,
 ) -> Result<(Value, V3Error05ExecutionDecision), crate::operation_runner::OperationRunnerError> {
     let source_projection = serde_json::to_value(&source).map_err(|error| {
         crate::operation_runner::OperationRunnerError {
@@ -1382,8 +1420,6 @@ pub(crate) fn responses_direct_error_hook(
         scope,
         candidates_remaining,
         default_pool_available,
-        same_provider_retry_available,
-        recovery,
     )
 }
 

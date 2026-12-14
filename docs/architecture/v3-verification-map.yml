@@ -58,6 +58,7 @@ features:
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
   - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
   - v3/crates/routecodex-v3-provider-responses/tests/provider_key_health_contract.rs
+  - v3/crates/routecodex-v3-provider-responses/tests/trial_success_reset.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs
   contract:
   - docs/design/v3-provider-health-scoring-cooldown-design.md
@@ -72,16 +73,20 @@ features:
   - every configured or unseen provider+interface+auth+model identity starts at score 100
   - repeated success caps score at 150 and the next -5 deduction yields 145 without hidden credit
   - diagnostic score does not independently exclude an exact identity
-  - after prolonged backup success traffic, a semantic probe recovery returns the primary to Target selection immediately
-  - Genuine recoverable Provider HTTP failures increment the complete identity's consecutive count. A non-429 recoverable failure applies the shared tenth-error one-hour policy. Ordinary HTTP 429 requires its own count and time span. A confirmed unrecoverable failure commits the one-hour minimum immediately. A successful attempt resets its own identity's observation counts.
-  - Managed listener regressions cover immediate successor selection, live 2xx probe recovery, failed-probe isolation and exact-identity cooldown.
+  - after prolonged backup success traffic, a complete governed success on the primary's owned business trial returns it to Target selection immediately
+  - For non-final failures, a real HTTP 403 takes precedence over all authentication, account, permission and quota body markers. Other confirmed irrecoverable failures start one hour immediately. Ordinary HTTP 429 uses an independent count and span. Other recoverable failures use the shared tenth-error threshold.
+  - Managed listener regressions cover immediate successor selection, exact-identity cooldown, failed-trial isolation and the inability of a diagnostic or a 2xx head alone to clear a one-hour cooldown.
+  - http_403_streak_restarts_after_ordinary_and_owned_success_but_not_stale_success verifies that only current matching business success resets the 403 streak.
+  - tenth_429_timer_and_late_eleventh_owned_hour_have_distinct_recovery verifies timer expiry versus exclusive recovery on the complete identity.
+  - final_provider_auth_and_rate_limit_are_health_neutral_public_http verifies final failures preserve the upstream error without applying the corresponding non-final cooldown.
   - no_first_failure_cooldown_public_http proves that one real HTTP 429 or HTTP 500 keeps the identity routable. A confirmed 401 excludes only its complete identity, and an eligible fallback completes the affected request.
+  - ordinary_in_flight_success_cannot_clear_auth_cooldown proves that an older ordinary request can succeed while new requests continue immediately on the healthy fallback until the exact identity's owned business trial succeeds.
+  - late_success_cannot_bypass_failed_auth_recovery_trial proves that a failed trial retains cooldown after an earlier in-flight success and a subsequent owned attempt can recover.
+  - matching_business_success_resets_streak_but_not_committed_cooldown and owned_success_clears_the_matching_policy_streak_only_for_its_identity distinguish ordinary business success from an owned recovery receipt.
   - no_first_failure_cooldown_public_http also proves that HTTP 403 blocks the complete identity only on the tenth consecutive 403. A different HTTP result or matching business success breaks that sequence. The partial count survives listener shutdown and reopening; the final-identity 403 preserves the upstream error and leaves the count untouched.
   - relay_http_400_breaks_forbidden_streak_without_cooling proves that a genuine request-local HTTP 400 interrupts a partial 403 streak without changing fallback or creating a cooldown.
   - websocket_provider_event_403_keeps_its_account_classification proves that an application event keeps its numeric status and typed account action without contributing to the HTTP 403 streak.
-  - non429_hold_preserves_healthy_fallback_and_matching_success_cancels_cooling proves valid concurrent failures hold only the failed exact identity before cooling, healthy fallback remains immediately usable, and matching in-flight success cancels the pending cooling decision before the original observation floor.
-  - non429_business_success_supersedes_in_flight_observation_failure proves an admitted observation cannot resurrect cooling after matching business success; healthy sibling traffic continues while the old probe is pending.
-  - matching_business_success_recovers_only_its_non429_cooldown proves the public typed health consumer clears a probe-managed cooldown on matching real business success and preserves other interface, key and model cooldowns; explicit auth holds remain operator/probe owned.
+  - foreign_receipt_cannot_settle_an_independent_store and foreign_receipt_cannot_settle_a_reopened_store verify that a foreign success, failure, cancellation or diagnostic cannot replace the current trial owner or mutate its episode.
   required_negative:
   - v3 persistence without probe_model_id fails explicitly
   - duplicate v4 key health identities fail instead of silently overwriting control truth
@@ -90,6 +95,7 @@ features:
   - key health state never enters provider or client payload
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_first_failure_cooldown_blackbox -- --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test trial_success_reset
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test cooldown_manual_actions_managed -- --nocapture
   - npm run test:v3-provider-health-contract
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime recovered_primary_failback_is_not_starved_by_backup_successes -- --nocapture
@@ -1881,7 +1887,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target multi_interface_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test provider_multi_interface_controlled -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract provider_health_cooldown_is_isolated_between_interfaces -- --nocapture
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract ordinary_429_interrupts_consecutive_auth_failures_for_the_same_identity
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-provider-responses --test provider_key_health_contract other_real_http_interrupts_consecutive_403_for_the_same_identity -- --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture
@@ -2658,7 +2664,10 @@ features:
   - responses_agent_message_with_encrypted_content_part_does_not_leak_ciphertext
   - fe1ec4b-responses-ciphertext-json-sse-two-turn
   - fe1ec4b-responses-auth-expanded-cipher-relay-json
+  - fe1ec4b-responses-unique-gpt-cipher-direct-json
+  - fe1ec4b-responses-unique-gpt-cipher-direct-sse
   - fe1ec4b-responses-unique-gpt-cipher-relay-json
+  - fe1ec4b-responses-unique-gpt-cipher-relay-sse
   - fe1ec4b-responses-tool-cipher-json-sse-followup
   - fe1ec4b-responses-anthropic-signature-json
   - fe1ec4b-responses-anthropic-signature-sse
@@ -3857,10 +3866,9 @@ features:
   - a failed business trial advances only next_probe_at_ms from failure settlement and never extends the original blocked_until_ms
   - every retry interval is capped at 30 minutes; a configured provider health probe_interval_ms is an optional maximum and cannot exceed 30 minutes
   - cc-sol and kdns provider declarations with probe_interval_ms=120000 cap the retry deferral at two minutes
-  - matched HTTP 401 and consecutive HTTP 403 automatic cooldown policies retain the exact selected provider+auth_alias+model identity
-  - every automatic failure excludes and cools only the failed complete candidate; untried sibling keys, models and providers remain available
-  - Confirmed HTTP 401 errors start the one-hour cooldown immediately for the complete identity. Other identities retain their separate trial cadence.
-  - Ordinary HTTP 429 requires its own count and elapsed span for automatic cooldown; other recoverable HTTP errors retain their shared-count policy. Explicit diagnostic outcomes leave the committed minimum and trial cadence intact.
+  - The request excludes every candidate of the failed Provider ID. Independent requests keep the separate health of each listener, Provider, interface, model and key.
+  - confirmed_auth_failure_immediately_commits_an_hour_except_for_403 verifies that the real HTTP 403 streak takes precedence over confirmed account markers. Other confirmed authentication, permission, account or quota failures including HTTP 401 and 402 start one hour immediately on non-final attempts.
+  - rate_limit_actions_cover_window_edges_and_preserve_stale_observations checks the independent ordinary HTTP 429 count and first-to-last span at the 120-second boundary. Explicit diagnostic outcomes leave the committed minimum and trial cadence intact.
   - private-profile diagnostics preserve provider-specific request compatibility and report HTTP status as an observation
   - a provider-declared terminal that carries a legal business result is forwarded as-is and never becomes a provider failure even without visible text: Responses incomplete content_filter, Anthropic refusal, and the OpenAI Chat empty-content content_filter finish; a complete attempt with no deliverable business content at all (empty end_turn/stop terminal with no text/tool/refusal/reasoning) is instead classified as an internal typed 502 for the Error chain
   - Before client business commit, a complete HTTP 502 from the final Provider key reaches the HTTP client with its original status and body. A truncated 2xx follows the separate incomplete-response recovery path and only its exhausted request transport ends.
@@ -3890,6 +3898,7 @@ features:
   - WebSocketV2 session-slot contention remains transport-local; it cannot retain provider capacity, delay another request, or leak a session slot on cancellation
   required_gates:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server consecutive_provider_errors_ -- --nocapture --test-threads=1
+  - node v3/scripts/architecture/run-declarative-gates.mjs --gate v3-error-identity-policy-pure
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue231_responses_relay_stale_probe_public_blackbox -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue245_permission_11128_search_continuation_public_blackbox -- --nocapture
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox complete_final_provider_http_502_preserves_status_and_body -- --exact --nocapture --test-threads=1
@@ -4654,6 +4663,7 @@ features:
   - Direct/Relay, ToolThinking, inverse context, attempt projection, and response binding have one writer and declared readers
   - a refill is a new execution that re-enters the same request mainline before client commit; the static DAG has no back-edge
   - refill_continuation_signal is produced only by Resp03 when execution_disposition=refill_requested, read only by the Relay and Direct Runtime refill executors, and released after typed attempt cleanup before the new request execution
+  - Verify the second Provider request preserves the original reasoning associations in order for the same identity. Chat sends no ordinary ciphertext. A different identity receives no private history. The client receives neither ordinary ciphertext nor empty reasoning shells.
   - Direct Responses and the four Relay entries use decide_v3_chat_process_refill. The continuation extends the original history field and accumulation rebases native Gemini candidate output_indices. Buffered Messages JSON and SSE use the shared Relay round facts. A paired native Anthropic result counts as a tool outcome for that decision and remains a native Messages result on delivery.
   - SSE is the only client projection/communication exit
   - the first node has two real Server callers: the four-protocol HTTP dispatcher and the Responses WebSocket message handler; both call the same Runtime capture operation before their mode dispatch
@@ -4837,6 +4847,19 @@ features:
     - refill_responses_dual_twin_extension_survives_public
     - refill_responses_dual_tool_result_history_survives_public
     - refill_responses_dual_additional_tools_survive_public
+    - refill_continuation_captures_provider_reasoning_public
+    - refill_continuation_messages_shape_keeps_reasoning_association_public
+    - refill_continuation_switch_isolates_private_reasoning_public
+    - refill_continuation_chat_switch_isolates_private_reasoning_public
+    - refill_continuation_chat_two_refills_without_new_reasoning_public
+    - refill_continuation_chat_two_refills_switch_public
+    - refill_continuation_direct_two_refills_sse_public
+    - refill_chat_json_two_refills_switch_public
+    - refill_chat_json_two_refills_without_new_reasoning_public
+    - refill_chat_json_failed_provider_stays_excluded_public
+    - refill_anthropic_json_two_refills_public
+    - refill_gemini_json_two_refills_public
+    - refill_gemini_json_assistant_associations_public
     - refill_responses_history_record_does_not_revert_refreshed_declaration
     - refill_anthropic_relay_entry_bounded_refill_public
     command: node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox refill_ -- --test-threads=1 --nocapture

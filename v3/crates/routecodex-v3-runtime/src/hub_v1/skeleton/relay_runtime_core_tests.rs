@@ -1,6 +1,45 @@
 use super::*;
 use futures_util::{Stream, StreamExt};
 
+#[test]
+fn relay_request_receipt_distinguishes_an_assembled_failure_from_delivery() {
+    use crate::operation_runner::{
+        V3RequestExecutionDriver, V3RequestFinalizeReason as Reason, V3RequestOriginKind,
+    };
+    let witness =
+        routecodex_v3_error::V3ExternalHttpWitness::new(400, vec![], b"rejected".to_vec());
+    let http = crate::hub_v1::relay_runtime_shared::terminalize_provider_failure(
+        V3OpenAiChatRelayCodec::provider_http_failure(400, b"rejected", "provider"),
+        Some(witness),
+    );
+    let disconnected = provider_runtime_failure(
+        V3ProviderError::ClientDisconnect {
+            request_id: "req".into(),
+            provider_id: "provider".into(),
+        },
+        "provider",
+    );
+    for (failure, ready, reason) in [
+        (Some(&http), true, Reason::QualifiedFinalHttpProjection),
+        (Some(&disconnected), true, Reason::Disconnect),
+        (None, false, Reason::UnqualifiedTerminal),
+        (None, true, Reason::ClientCommit),
+    ] {
+        let mut driver =
+            V3RequestExecutionDriver::start("req", "inv", V3RequestOriginKind::ClientEntry)
+                .unwrap();
+        driver.enter_attempt_cycle("attempt").unwrap();
+        finalize_relay_request(&mut driver, "req", ready, failure);
+        finalize_relay_request(&mut driver, "req", true, None);
+        assert_eq!(driver.finalize_receipt().unwrap().reason, reason);
+        assert_eq!(driver.attempt_cleanups().len(), 1);
+        assert_eq!(
+            driver.attempt_cleanups()[0].reason,
+            crate::operation_runner::attempt_cleanup_reason_for_finalize(reason)
+        );
+    }
+}
+
 #[tokio::test]
 async fn relay_planning_timeout_keeps_the_source_and_terminates_without_a_prior_witness() {
     use crate::operation_runner::plan_execution::{
@@ -329,6 +368,7 @@ async fn guard_idle_passes_through_chunks_until_eof() {
         "provider-1",
         stream,
         std::time::Duration::from_secs(5),
+        RelayTransportTimeout::default(),
     );
     let first = guarded
         .next()
@@ -359,6 +399,7 @@ async fn guard_idle_times_out_on_hung_stream() {
         "provider-1",
         stream,
         std::time::Duration::from_millis(50),
+        RelayTransportTimeout::default(),
     );
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), guarded.next()).await;
     match outcome {
@@ -388,11 +429,13 @@ async fn guard_idle_times_out_after_first_frame() {
         futures_util::stream::iter(vec![Ok(b"data: first\n\n".to_vec().into())])
             .chain(futures_util::stream::pending()),
     );
+    let timeout = RelayTransportTimeout::default();
     let mut guarded = guard_v3_provider_sse_idle(
         "req-idle-after-first",
         "provider-1",
         stream,
         std::time::Duration::from_millis(50),
+        timeout.clone(),
     );
     assert_eq!(
         guarded
@@ -402,7 +445,9 @@ async fn guard_idle_times_out_after_first_frame() {
             .expect("first frame must pass"),
         b"data: first\n\n".to_vec()
     );
+    assert!(!timeout.observed());
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), guarded.next()).await;
+    assert!(timeout.observed());
     match outcome {
         Ok(Some(Err(V3ProviderError::Transport { reason, .. }))) => {
             assert!(
@@ -432,6 +477,7 @@ async fn relay_attempt_deadline_only_guards_first_frame() {
         "provider-1",
         stream,
         std::time::Instant::now() + std::time::Duration::from_millis(50),
+        RelayTransportTimeout::default(),
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), first);
     assert_eq!(stream.next().await.unwrap().unwrap(), terminal);
@@ -442,6 +488,7 @@ async fn relay_attempt_deadline_only_guards_first_frame() {
         "provider-1",
         Box::pin(futures_util::stream::pending()),
         std::time::Instant::now() + std::time::Duration::from_millis(50),
+        RelayTransportTimeout::default(),
     );
     assert!(matches!(
         pending.next().await,

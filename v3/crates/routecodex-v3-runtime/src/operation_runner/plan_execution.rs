@@ -392,16 +392,19 @@ impl PlanExecutionOperator {
                 local_skipped_identities.insert(identity);
                 continue;
             }
-            let invalidation = crate::provider_failure_runtime_policy::selection_invalidation(
+            let observation = crate::provider_failure_runtime_policy::refresh_selected_dispatch(
                 &choice,
-                &expanded,
+                Some(&expanded),
                 self.active_keys.as_deref(),
+                self.request_execution_control.as_ref(),
                 &self.provider_health,
                 &self.failure_session_scope,
+                &exclusions,
+                Some(&local_skipped_identities),
                 self.now_ms,
                 self.transport_is_offline,
             );
-            let Some(reason) = invalidation else {
+            let Err(reason) = observation else {
                 break choice;
             };
             if failed_retry

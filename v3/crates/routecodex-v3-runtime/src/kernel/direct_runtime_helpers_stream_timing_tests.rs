@@ -51,7 +51,7 @@ fn governed_direct_sse_reason_uses_completed_native_calls_and_visible_text_only(
     for (terminal, expected) in cases {
         let observation = V3RuntimeStreamObservation::default();
         let frame = format!("event: {}\ndata: {}\n\n", terminal["type"], terminal).into_bytes();
-        let _ = inspect_direct_sse_governed_frames(&[frame], Some(&observation));
+        inspect_direct_sse_governed_frames(&[frame], Some(&observation)).unwrap();
         assert_eq!(
             observation.snapshot().unwrap().finish_reason.as_deref(),
             expected,
@@ -79,7 +79,6 @@ async fn direct_responses_governed_harvest_owns_missing_diagnostic_reason() {
             observation.clone(),
             V3RuntimeTimingState::start(),
             false,
-            false,
             V3HubProviderWireProtocol::Responses,
         );
         let registry = crate::hooks::register_responses_direct_hooks();
@@ -99,7 +98,7 @@ async fn direct_responses_governed_harvest_owns_missing_diagnostic_reason() {
         .expect("accepted governed attempt");
         let frames = sealed.sealed_frames();
         let before = frames.as_ref().clone();
-        let governed = inspect_direct_sse_governed_frames(&frames, Some(&observation));
+        let governed = inspect_direct_sse_governed_frames(&frames, Some(&observation)).unwrap();
         assert_eq!(governed.tool_calls.len(), 1);
         assert!(governed.response_completed);
         assert_eq!(
@@ -171,7 +170,6 @@ async fn compact_direct_projected_stream_reaches_collector_without_loopback() {
         V3RuntimeStreamObservation::default(),
         timing.clone(),
         false,
-        false,
         V3HubProviderWireProtocol::Responses,
         false,
         false,
@@ -181,6 +179,7 @@ async fn compact_direct_projected_stream_reaches_collector_without_loopback() {
         false,
         None,
         std::collections::HashMap::new(),
+        None,
     );
     let result = collect_direct_sse_attempt_after_terminal(
         projected,
@@ -236,7 +235,7 @@ async fn empty_direct_attempt_keeps_original_error_and_timing_open_for_recovery(
     let projected = wrap_direct_sse_provider_event_json_observation_stream(
         V3ProviderAttemptSseStream::new(Box::pin(stream::iter([Ok(bytes::Bytes::from_static(
             b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n",
-        ))]))), observation.clone(), timing.clone(), false, false,
+        ))]))), observation.clone(), timing.clone(), false,
         V3HubProviderWireProtocol::Responses,
     );
     let source = expect_ordinary_source(
@@ -474,7 +473,6 @@ async fn direct_responses_observer_keeps_other_direct_protocol_reason_normalizat
         V3ProviderAttemptSseStream::new(Box::pin(stream::iter([Ok(bytes.clone())]))),
         observation.clone(),
         timing,
-        false,
         false,
         V3HubProviderWireProtocol::OpenAiChat,
     );
@@ -714,7 +712,6 @@ async fn successful_collection_finishes_runtime_and_publishes_typed_timing() {
         V3ProviderAttemptSseStream::new(source),
         observation.clone(),
         runtime_timing.clone(),
-        false,
         false,
         crate::hub_v1::V3HubProviderWireProtocol::Responses,
     );
@@ -1107,7 +1104,6 @@ async fn direct_sse_anthropic_terminal_records_semantic_terminal() {
         observation.clone(),
         timing,
         false,
-        false,
         V3HubProviderWireProtocol::Anthropic,
     );
     collect_direct_sse_attempt_after_terminal(
@@ -1149,7 +1145,6 @@ async fn direct_sse_delta_only_eof_records_no_semantic_terminal() {
         observation.clone(),
         timing,
         false,
-        false,
         V3HubProviderWireProtocol::Anthropic,
     );
     let result = collect_direct_sse_attempt_after_terminal(
@@ -1181,7 +1176,6 @@ async fn strict_buffered_direct_attempt_waits_for_provider_terminal() {
         V3ProviderAttemptSseStream::new(source),
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
-        false,
         false,
         V3HubProviderWireProtocol::Responses,
     );
@@ -1245,7 +1239,6 @@ async fn strict_buffered_tool_call_waits_for_item_and_terminal_completion() {
         V3ProviderAttemptSseStream::new(source),
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
-        false,
         false,
         V3HubProviderWireProtocol::Responses,
     );
@@ -1350,7 +1343,6 @@ async fn strict_buffered_tool_arguments_ignore_nonterminal_snapshot() {
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
         false,
-        false,
         V3HubProviderWireProtocol::Responses,
     );
     let sealed = collect_direct_sse_attempt_after_terminal_with_hooks(
@@ -1424,7 +1416,6 @@ async fn strict_buffered_tool_arguments_release_on_terminal_seal() {
         V3ProviderAttemptSseStream::new(source),
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
-        false,
         false,
         V3HubProviderWireProtocol::Responses,
     );
@@ -1576,7 +1567,6 @@ async fn run_buffered_attempt_with_hooks(
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
         false,
-        false,
         V3HubProviderWireProtocol::Responses,
     );
     let outcome = collect_direct_sse_attempt_after_terminal_with_hooks(
@@ -1626,7 +1616,6 @@ async fn buffered_with_hooks(chunks: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
         false,
-        false,
         V3HubProviderWireProtocol::Responses,
     );
     collect_direct_sse_attempt_after_terminal_with_hooks(
@@ -1659,7 +1648,6 @@ async fn buffered_with_hooks_seals(chunks: Vec<Vec<u8>>) -> bool {
         V3ProviderAttemptSseStream::new(source),
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
-        false,
         false,
         V3HubProviderWireProtocol::Responses,
     );

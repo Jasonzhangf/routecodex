@@ -68,8 +68,8 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     let endpoint = format!("{base}/v1/responses");
     let client = reqwest::Client::new();
 
-    // 1. Five consecutive authentication failures commit the preferred identity's cooldown.
-    for _ in 0..5 {
+    // 1. The first confirmed authentication failure cools the preferred identity.
+    {
         let first = client
             .post(&endpoint)
             .json(&json!({
@@ -85,7 +85,7 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
         assert_eq!(first_body["output_text"], HEALTHY_PAYLOAD);
     }
     let committed = cooled_probe_entry(&cooldown_pool(&client, &base).await)
-        .expect("five consecutive auth failures must commit the exact cooldown")
+        .expect("the first confirmed auth failure must commit the exact cooldown")
         .clone();
     assert_eq!(committed["state"], "blocked");
 
@@ -224,7 +224,7 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     let after_stale_body: Value = after_stale.json().await.unwrap();
     assert_eq!(after_stale_body["output_text"], HEALTHY_PAYLOAD);
     assert!(
-        cooled_peer.captures.lock().await.len() == 6,
+        cooled_peer.captures.lock().await.len() == 2,
         "the retained newer cooldown must keep a fresh request away from cooled"
     );
 

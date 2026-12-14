@@ -41,12 +41,11 @@ type ControlResult = Result<Response, (axum::http::StatusCode, String)>;
 
 /// 提交错误的离散协议键：只从类型穷尽解构，不含任何状态码知识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(usize)]
 enum RoutesCommitErrorKey {
-    Config = 0,
-    Revision = 1,
-    Io = 2,
-    RevisionAfterReplace = 3,
+    Config,
+    Revision,
+    Io,
+    RevisionAfterReplace,
 }
 
 fn routes_commit_error_key(error: &V3ConfigMgmtError) -> RoutesCommitErrorKey {
@@ -86,7 +85,10 @@ const ROUTES_COMMIT_ERROR_HTTP: [RoutesCommitErrorHttp; 4] = [
 
 fn project_routes_commit_error(error: V3ConfigMgmtError) -> (axum::http::StatusCode, String) {
     let key = routes_commit_error_key(&error);
-    let status = ROUTES_COMMIT_ERROR_HTTP[key as usize].1;
+    let status =
+        routecodex_v3_config::table_fsm::select(&ROUTES_COMMIT_ERROR_HTTP, |row| row.0 == key)
+            .expect("every routes commit error has a unique HTTP status")
+            .1;
     (status, error.to_string())
 }
 
@@ -1335,8 +1337,10 @@ mod routes_commit_error_projection_tests {
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ] {
-            let row = ROUTES_COMMIT_ERROR_HTTP[key as usize];
-            assert_eq!(row, (key, expected), "indexed table row for {key:?}");
+            let row = routecodex_v3_config::table_fsm::select(&ROUTES_COMMIT_ERROR_HTTP, |row| {
+                row.0 == key
+            });
+            assert_eq!(row, Some(&(key, expected)), "table row for {key:?}");
         }
     }
 

@@ -29,9 +29,12 @@ fn is_v3_provider_model_identity_instruction(value: &Value) -> bool {
         return false;
     };
     let text = text.to_ascii_lowercase();
-    V3_PROVIDER_MODEL_IDENTITY_INSTRUCTION_MARKERS
-        .iter()
-        .all(|marker| text.contains(marker))
+    routecodex_v3_config::table_fsm::matching(
+        &V3_PROVIDER_MODEL_IDENTITY_INSTRUCTION_MARKERS,
+        |marker| text.contains(*marker),
+    )
+    .count()
+        == V3_PROVIDER_MODEL_IDENTITY_INSTRUCTION_MARKERS.len()
 }
 
 pub(crate) fn scrub_v3_provider_model_identity_instruction(
@@ -204,6 +207,18 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
     Some((fields, native_input))
 }
 
+const TOOL_THINKING_RESPONSE_FIELDS: &[&str] = &["reason", "goal_alignment_confidence", "model_id"];
+
+pub(super) fn tool_thinking_response_fields(
+    wrapper: &Map<String, Value>,
+) -> impl Iterator<Item = (String, Value)> + '_ {
+    routecodex_v3_config::table_fsm::matching_map(TOOL_THINKING_RESPONSE_FIELDS, |&key| {
+        wrapper
+            .get(key)
+            .map(|value| (key.to_owned(), value.clone()))
+    })
+}
+
 /// The complete registered custom wrapper boundary. Unknown business fields
 /// make the whole value opaque; they never authorize an inner-input inverse.
 /// Auxiliary-field semantics remain owned by the Tool-Thinking parser.
@@ -211,10 +226,11 @@ pub(super) fn recognized_v3_custom_tool_wrapper_input_at_resp03(
     wrapper: &Map<String, Value>,
 ) -> Option<&str> {
     if wrapper.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "input" | "reason" | "goal_alignment_confidence" | "model_id"
-        )
+        key != "input"
+            && routecodex_v3_config::table_fsm::select(TOOL_THINKING_RESPONSE_FIELDS, |&field| {
+                field == key
+            })
+            .is_none()
     }) {
         return None;
     }
@@ -232,9 +248,9 @@ fn strip_v3_tool_thinking_fields_from_object_at_resp03(
             if let Some((_fields, native_input)) = v3_custom_tool_thinking_wrapper_at_resp03(object)
             {
                 object.insert("input".to_string(), Value::String(native_input));
-                object.remove("reason");
-                object.remove("goal_alignment_confidence");
-                object.remove("model_id");
+                for &field in TOOL_THINKING_RESPONSE_FIELDS {
+                    object.remove(field);
+                }
             }
             return;
         }
@@ -342,19 +358,10 @@ pub fn build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(
     }
 }
 
-/// 递归剥离 responses canonical 响应中的 `encrypted_content` 字段。
-/// `retain_response_cipher` 由请求侧 VR 路由决策算好并写入 profile：仅当目标是 gpt
-/// 模型**且该模型只有单一 provider 候选**时才为 true（Codex 客户端需要自己的密文
-/// 重建 reasoning 历史）；其余情况一律剥离——非 gpt provider（deepseek 网关等）响应
-/// 的 reasoning 条目只允许携带明文（summary/content/text），任何位置的密文字段都在
-/// 进入下游投影前删除。响应侧只消费该标记，不重复判定。
+/// Use the original wire protocol even after normalization to canonical Responses.
 fn strip_v3_resp03_encrypted_reasoning_content(
     mut input: V3HubRespInbound02Normalized,
-    _retain_response_cipher: bool,
 ) -> V3HubRespInbound02Normalized {
-    // Anthropic signature 是否保留只由 raw provider source witness 决定；
-    // 不根据密文文本形状猜测协议来源，也不被唯一 GPT 候选例外绕过。
-    // Chat Process 响应阶段一律丢弃 encrypted_content，避免跨 provider 密文泄漏。
     let source_provider_protocol = input.provider_raw().source_provider_protocol;
     if !resp03_payload_contains(input.provider_payload(), &|key, value| {
         key == "encrypted_content" || value.as_str() == Some("encrypted_content")
@@ -362,22 +369,7 @@ fn strip_v3_resp03_encrypted_reasoning_content(
         return input;
     }
     let payload = std::sync::Arc::make_mut(&mut input.previous.previous.payload.0);
-    match source_provider_protocol {
-        // Anthropic signature 由 typed raw source witness 保留；始终清理。
-        V3HubProviderWireProtocol::Anthropic => {
-            routecodex_v3_provider_responses::apply_v3_response_cipher_policy(payload, false, true);
-        }
-        // Responses wire：Chat Process 响应一律剥离非工具密文。
-        V3HubProviderWireProtocol::Responses => {
-            routecodex_v3_provider_responses::apply_v3_response_cipher_policy(
-                payload, false, false,
-            );
-        }
-        // Chat wire 的 reasoning 业务形状必须存活（b878f6c 契约）；只清理本地密文。
-        V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Gemini => {
-            routecodex_v3_provider_responses::apply_v3_chat_reasoning_cipher_policy(payload, false);
-        }
-    }
+    source_provider_protocol.project_response_cipher(payload);
     input
 }
 
@@ -592,11 +584,6 @@ impl V3HubRelaySerializedToolContext {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3HubRelayResponseHookProfile {
-    /// 请求侧 VR 路由决策时算好的"该请求是否保留响应密文"标记：仅当目标是 gpt 模型
-    /// **且该模型只有单一 provider 候选**时，响应里的 `encrypted_content` 才原样透传给
-    /// Codex 客户端（客户端用自己的密文重建 reasoning 历史）；其余情况 Resp03 一律剥离。
-    /// 默认 false（剥离），响应侧只消费该结果，不重复判定。
-    retain_response_cipher: bool,
     tool_thinking: bool,
     tool_thinking_original_custom_tool_names: BTreeSet<String>,
     serialized_tool_context: V3HubRelaySerializedToolContext,
@@ -606,7 +593,6 @@ pub struct V3HubRelayResponseHookProfile {
 impl V3HubRelayResponseHookProfile {
     pub fn empty() -> Self {
         Self {
-            retain_response_cipher: false,
             tool_thinking: false,
             tool_thinking_original_custom_tool_names: BTreeSet::new(),
             serialized_tool_context: V3HubRelaySerializedToolContext::default(),
@@ -629,16 +615,6 @@ impl V3HubRelayResponseHookProfile {
     pub(crate) fn with_complete_provider_attempt(mut self, complete: bool) -> Self {
         self.complete_provider_attempt = complete;
         self
-    }
-
-    /// 请求侧 VR 路由决策写入的"保留响应密文"标记；响应侧只消费，不重复判定。
-    pub fn with_retain_response_cipher(mut self, retain: bool) -> Self {
-        self.retain_response_cipher = retain;
-        self
-    }
-
-    pub fn retain_response_cipher(&self) -> bool {
-        self.retain_response_cipher
     }
 
     pub fn with_tool_thinking_enabled(mut self, enabled: bool) -> Self {
@@ -668,6 +644,8 @@ impl V3HubRelayResponseHookProfile {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3HubRelayResponseError {
+    #[error("refill structural tool-call rule error: {reason}")]
+    RefillRuleDecision { reason: &'static str },
     #[error("Relay response hook received a non-Relay response")]
     ExecutionModeNotRelay,
     #[error("provider response must be an object")]
@@ -841,10 +819,7 @@ fn govern_v3_hub_relay_response(
     input: V3HubRespInbound02Normalized,
     profile: &V3HubRelayResponseHookProfile,
 ) -> Result<V3HubRespChatProcess03Outcome, V3HubRelayResponseError> {
-    // 响应侧密文清理（运行时真路径）：消费请求侧 VR 路由决策写入的
-    // retain_response_cipher 标记——仅 gpt 单 provider 保留，其余一律剥离。
-    let input =
-        strip_v3_resp03_encrypted_reasoning_content(input, profile.retain_response_cipher());
+    let input = strip_v3_resp03_encrypted_reasoning_content(input);
     let mut input = harvest_v3_think_blocks_at_resp03(input);
     let is_responses_protocol = input.semantic_protocol() == V3HubProviderWireProtocol::Responses;
     let identity_instructions = input
@@ -876,9 +851,10 @@ fn govern_v3_hub_relay_response(
     }
     let mut governance = build_v3_resp03_protocol_governance(&input)?;
     let branch = inspect_v3_resp03_finish_reason(&input, &governance);
-    let rule = V3_RESP03_GOVERNANCE_DECISION_TABLE
-        .iter()
-        .find(|row| row.branch == branch)
+    let rule =
+        routecodex_v3_config::table_fsm::select(V3_RESP03_GOVERNANCE_DECISION_TABLE, |row| {
+            row.branch == branch
+        })
         .expect("all V3Resp03FinishReasonBranch variants covered");
     if rule.project_tool_calls {
         input = project_v3_apply_patch_freeform_calls_at_resp03(input);
@@ -1008,15 +984,7 @@ fn parse_v3_custom_tool_wrapper_for_resp03(
     };
     let native_input = recognized_v3_custom_tool_wrapper_input_at_resp03(&wrapper)?.to_owned();
     wrapper.get("reason")?.as_str()?;
-    let fields = ["reason", "goal_alignment_confidence", "model_id"]
-        .into_iter()
-        .filter_map(|key| {
-            wrapper
-                .get(key)
-                .cloned()
-                .map(|value| (key.to_string(), value))
-        })
-        .collect();
+    let fields = tool_thinking_response_fields(&wrapper).collect();
     Some((native_input, fields))
 }
 
@@ -1045,8 +1013,15 @@ const V3_RESP03_FINISH_REASON_PATHS: &[&[&str]] = &[
     &["candidates", "0", "finishReason"],
 ];
 
-const V3_RESP03_TOOL_CALL_REASONS: &[&str] = &["tool_calls", "tool_call"];
-const V3_RESP03_STOP_REASONS: &[&str] = &["stop", "end_turn", "complete", "completed", "STOP"];
+const V3_RESP03_REASON_ALIASES: &[(&str, V3Resp03FinishReasonBranch)] = &[
+    ("tool_calls", V3Resp03FinishReasonBranch::ToolCall),
+    ("tool_call", V3Resp03FinishReasonBranch::ToolCall),
+    ("stop", V3Resp03FinishReasonBranch::Stop),
+    ("end_turn", V3Resp03FinishReasonBranch::Stop),
+    ("complete", V3Resp03FinishReasonBranch::Stop),
+    ("completed", V3Resp03FinishReasonBranch::Stop),
+    ("STOP", V3Resp03FinishReasonBranch::Stop),
+];
 
 const V3_RESPONSES_STATUS_TERMINALITY_TABLE: &[(&str, V3HubResponseTerminality)] = &[
     ("completed", V3HubResponseTerminality::Terminal),
@@ -1060,33 +1035,49 @@ fn inspect_v3_resp03_finish_reason(
     input: &V3HubRespInbound02Normalized,
     governance: &V3Resp03ProtocolGovernance,
 ) -> V3Resp03FinishReasonBranch {
+    use routecodex_v3_config::table_fsm::{find_rule, ordered};
+    use V3Resp03FinishReasonBranch::{Other, Stop, ToolCall};
+    struct Facts {
+        tool_calls: bool,
+        terminal: bool,
+        completed: bool,
+        reasons: Vec<Option<V3Resp03FinishReasonBranch>>,
+    }
+    type Rule = (&'static str, fn(&Facts) -> bool, V3Resp03FinishReasonBranch);
+    // @table:decisions object=Resp03FinishReason module=chat-process-resp
+    #[rustfmt::skip]
+    const RULES: &[Rule] = &[
+        ("structured_tool", |f| f.tool_calls, ToolCall),
+        ("tool_reason", |f| f.reasons.contains(&Some(ToolCall)), ToolCall),
+        ("terminal_stop", |f| f.terminal && f.reasons.contains(&Some(Stop)), Stop),
+        ("completed_without_reason", |f| f.terminal && f.reasons.is_empty() && f.completed, Stop),
+        ("other", |_| true, Other),
+    ];
     let payload = input.provider_payload().as_ref();
-    let finish_reasons = response_v3_resp03_finish_reasons(payload);
-    if !governance.tool_calls.is_empty()
-        || finish_reasons
+    // Keep unknown reasons present. Only a genuinely absent reason permits status inference.
+    let facts = Facts {
+        tool_calls: !governance.tool_calls.is_empty(),
+        terminal: governance.status_terminality == V3HubResponseTerminality::Terminal,
+        completed: payload.get("status").and_then(Value::as_str) == Some("completed"),
+        reasons: response_v3_resp03_finish_reasons(payload)
             .iter()
-            .any(|v| V3_RESP03_TOOL_CALL_REASONS.contains(&v.as_str()))
-    {
-        return V3Resp03FinishReasonBranch::ToolCall;
-    }
-    let has_stop = if finish_reasons.is_empty() {
-        payload.get("status").and_then(Value::as_str) == Some("completed")
-    } else {
-        finish_reasons
-            .iter()
-            .any(|v| V3_RESP03_STOP_REASONS.contains(&v.as_str()))
+            .map(|reason| {
+                find_rule(V3_RESP03_REASON_ALIASES, |&(alias, _)| alias == reason)
+                    .expect("response finish reason aliases must be unique")
+                    .map(|row| row.1)
+            })
+            .collect(),
     };
-    if governance.status_terminality == V3HubResponseTerminality::Terminal && has_stop {
-        return V3Resp03FinishReasonBranch::Stop;
-    }
-    V3Resp03FinishReasonBranch::Other
+    ordered(RULES, |row| (row.1)(&facts))
+        .expect("response finish reason requires a terminal row")
+        .2
 }
 
 fn response_v3_resp03_finish_reasons(payload: &Value) -> Vec<String> {
-    V3_RESP03_FINISH_REASON_PATHS
-        .iter()
-        .filter_map(|path| v3_resp03_string_path(payload, path))
-        .collect()
+    routecodex_v3_config::table_fsm::matching_map(V3_RESP03_FINISH_REASON_PATHS, |path| {
+        v3_resp03_string_path(payload, path)
+    })
+    .collect()
 }
 
 fn v3_resp03_string_path(value: &Value, path: &[&str]) -> Option<String> {
@@ -1140,12 +1131,15 @@ fn build_v3_responses_resp03_protocol_governance(
         .get("status")
         .and_then(Value::as_str)
         .ok_or(V3HubRelayResponseError::MissingStatus)?;
-    let status_terminality = V3_RESPONSES_STATUS_TERMINALITY_TABLE
-        .iter()
-        .find_map(|&(key, terminality)| (key == status).then_some(terminality))
-        .ok_or_else(|| V3HubRelayResponseError::UnsupportedStatus {
-            status: status.to_owned(),
-        })?;
+    let status_terminality = routecodex_v3_config::table_fsm::find_rule(
+        V3_RESPONSES_STATUS_TERMINALITY_TABLE,
+        |&(key, _)| key == status,
+    )
+    .expect("response status declarations must be unique")
+    .map(|&(_, terminality)| terminality)
+    .ok_or_else(|| V3HubRelayResponseError::UnsupportedStatus {
+        status: status.to_owned(),
+    })?;
     Ok(V3Resp03ProtocolGovernance {
         status_terminality,
         tool_calls,
@@ -1285,24 +1279,36 @@ fn build_v3_gemini_resp03_protocol_governance(
     })
 }
 
-const V3_RELAY_TOOL_KIND_PREFIX_TABLE: &[(&str, V3HubRelayToolKind)] = &[
-    ("mcp.", V3HubRelayToolKind::Mcp),
-    ("mcp__", V3HubRelayToolKind::Mcp),
-    ("native.", V3HubRelayToolKind::Native),
-    ("native__", V3HubRelayToolKind::Native),
-];
+enum RelayToolMatch {
+    Name(&'static str),
+    RawKind(&'static str),
+    Prefix(&'static str),
+    Any,
+}
 
 pub(crate) fn classify_v3_hub_relay_tool_kind(raw_kind: &str, name: &str) -> V3HubRelayToolKind {
-    if name == "apply_patch" {
-        return V3HubRelayToolKind::ApplyPatch;
-    }
-    if raw_kind == "custom_tool_call" {
-        return V3HubRelayToolKind::Custom;
-    }
-    V3_RELAY_TOOL_KIND_PREFIX_TABLE
-        .iter()
-        .find_map(|&(prefix, kind)| name.starts_with(prefix).then_some(kind))
-        .unwrap_or(V3HubRelayToolKind::Function)
+    use RelayToolMatch::{Any, Name, Prefix, RawKind};
+    use V3HubRelayToolKind::{ApplyPatch, Custom, Function, Mcp, Native};
+    const MCP_DOT: &str = "mcp.";
+    const NATIVE_DOT: &str = "native.";
+    // @table:decisions object=RelayToolKind module=chat-process-resp
+    const RULES: &[(RelayToolMatch, V3HubRelayToolKind)] = &[
+        (Name("apply_patch"), ApplyPatch),
+        (RawKind("custom_tool_call"), Custom),
+        (Prefix(MCP_DOT), Mcp),
+        (Prefix("mcp__"), Mcp),
+        (Prefix(NATIVE_DOT), Native),
+        (Prefix("native__"), Native),
+        (Any, Function),
+    ];
+    routecodex_v3_config::table_fsm::ordered(RULES, |(pattern, _)| match pattern {
+        Name(exact) => name == *exact,
+        RawKind(kind) => raw_kind == *kind,
+        Prefix(prefix) => name.starts_with(prefix),
+        Any => true,
+    })
+    .expect("relay tool kind table must include its ordinary function row")
+    .1
 }
 
 fn resp03_payload_contains(value: &Value, predicate: &impl Fn(&str, &Value) -> bool) -> bool {
@@ -1895,13 +1901,14 @@ pub(crate) fn strip_v3_tool_thinking_request_artifacts_at_resp03(payload: &mut V
         // field names while dropping their descriptions.  Req04 rejects
         // native collisions before injection, so field names are the stable
         // request-local identity at Resp03; description matching is not.
-        let injected = ["reason", "goal_alignment_confidence", "model_id"];
-        let mut removed = Vec::new();
-        for name in injected {
-            if properties.contains_key(name) {
-                properties.remove(name);
-                removed.push(name);
-            }
+        let removed: Vec<_> =
+            routecodex_v3_config::table_fsm::matching(TOOL_THINKING_RESPONSE_FIELDS, |name| {
+                properties.contains_key(*name)
+            })
+            .copied()
+            .collect();
+        for name in &removed {
+            properties.remove(*name);
         }
         if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
             required.retain(|field| {
@@ -2421,6 +2428,47 @@ mod tests;
 #[cfg(test)]
 mod canonical_govern_registry_tests {
     use super::*;
+
+    #[test]
+    fn resp03_finish_reason_preserves_priority_and_explicit_unknowns() {
+        use V3Resp03FinishReasonBranch::{Other, Stop, ToolCall};
+        for (payload, expected) in [
+            (json!({"status":"completed"}), Stop),
+            (json!({"status":"incomplete"}), Other),
+            (
+                json!({"status":"completed","finish_reason":"length"}),
+                Other,
+            ),
+            (json!({"status":"queued","stop_reason":"end_turn"}), Other),
+            (json!({"status":"incomplete","finishReason":"STOP"}), Stop),
+            (
+                json!({"status":"completed","finish_reason":"stop","response":{"stop_reason":"tool_calls"}}),
+                ToolCall,
+            ),
+            (
+                json!({"status":"in_progress","finish_reason":"tool_call"}),
+                ToolCall,
+            ),
+            (
+                json!({"status":"completed","finish_reason":"stop","output":[
+                    {"type":"function_call","call_id":"call_1","name":"tool","arguments":"{}"}
+                ]}),
+                ToolCall,
+            ),
+        ] {
+            let input = resp02(payload.clone());
+            let governance = build_v3_resp03_protocol_governance(&input).unwrap();
+            assert_eq!(
+                inspect_v3_resp03_finish_reason(&input, &governance),
+                expected,
+                "{payload}"
+            );
+        }
+        assert!(matches!(
+            build_v3_resp03_protocol_governance(&resp02(json!({"status":"unknown_status"}))),
+            Err(V3HubRelayResponseError::UnsupportedStatus { status }) if status == "unknown_status"
+        ));
+    }
 
     #[test]
     fn p5_ws2_encoded_custom_wrapper_unwraps_complete_json() {

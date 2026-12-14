@@ -318,33 +318,32 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     } else if let Some(value) = root.get("tools").filter(|value| !value.is_null()) {
         request.insert("tools".to_string(), value.clone());
     }
-    for key in [
-        "tool_choice",
-        "parallel_tool_calls",
-        "user",
-        "temperature",
-        "top_p",
-        "top_k",
-        "logit_bias",
-        "seed",
-        "stream",
-        "response_format",
-        "max_tokens",
-        "stop",
-        "service_tier",
-        "prompt_cache_retention",
-        "background",
-        "conversation",
-        "max_tool_calls",
-        "prompt",
-        "truncation",
-        "web_search_options",
-        "thinking",
-    ] {
-        if let Some(value) = root.get(key) {
-            request.insert(key.to_string(), value.clone());
-        }
-    }
+    request.extend(routecodex_v3_config::table_fsm::matching_map(
+        &[
+            "tool_choice",
+            "parallel_tool_calls",
+            "user",
+            "temperature",
+            "top_p",
+            "top_k",
+            "logit_bias",
+            "seed",
+            "stream",
+            "response_format",
+            "max_tokens",
+            "stop",
+            "service_tier",
+            "prompt_cache_retention",
+            "background",
+            "conversation",
+            "max_tool_calls",
+            "prompt",
+            "truncation",
+            "web_search_options",
+            "thinking",
+        ],
+        |&key| root.get(key).map(|value| (key.to_string(), value.clone())),
+    ));
     let mut responses_request_extension = Map::new();
     if let Some(metadata) = root.get("metadata") {
         if !metadata.is_object() {
@@ -358,11 +357,10 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
         }
         responses_request_extension.insert("client_metadata".to_string(), client_metadata.clone());
     }
-    for key in ["prompt_cache_key", "store", "text"] {
-        if let Some(value) = root.get(key) {
-            responses_request_extension.insert(key.to_string(), value.clone());
-        }
-    }
+    responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
+        &["prompt_cache_key", "store", "text"],
+        |&key| root.get(key).map(|value| (key.to_string(), value.clone())),
+    ));
     if !responses_request_extension.is_empty() {
         request.insert(
             "routecodex_chat_extension".to_string(),
@@ -1436,19 +1434,17 @@ fn collect_v3_openai_chat_reasoning_segments(value: Option<&Value>) -> Vec<Strin
         Value::Object(row) => {
             // Codex 回传的 reasoning item 常带显式 `content: null` 占位（明文在
             // `summary`），JSON null 等价于缺失，必须按 key 顺序取第一个非 null 值。
-            let mut picked = None;
-            for key in [
-                "text",
-                "content",
-                "summary",
-                "reasoning_content",
-                "thinking",
-            ] {
-                if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
-                    picked = Some(value);
-                    break;
-                }
-            }
+            let picked = routecodex_v3_config::table_fsm::matching_map(
+                &[
+                    "text",
+                    "content",
+                    "summary",
+                    "reasoning_content",
+                    "thinking",
+                ],
+                |&key| row.get(key).filter(|value| !value.is_null()),
+            )
+            .next();
             picked
                 .into_iter()
                 .flat_map(|item| collect_v3_openai_chat_reasoning_segments(Some(item)))
@@ -1477,9 +1473,10 @@ fn read_v3_trimmed_owned(text: &str) -> Option<String> {
 fn convert_v3_responses_image_part_to_openai_chat_part(part: &Map<String, Value>) -> Value {
     let image_url = responses_image_url(part);
     let source_key = image_url.as_ref().and_then(|_| {
-        ["image_url", "url", "file_url", "data"]
-            .into_iter()
-            .find(|key| part.contains_key(*key))
+        routecodex_v3_config::table_fsm::ordered(&["image_url", "url", "file_url", "data"], |key| {
+            part.contains_key(*key)
+        })
+        .copied()
     });
     let mut converted = part.clone();
     converted.insert("type".to_string(), Value::String("image_url".to_string()));
@@ -1493,9 +1490,10 @@ fn convert_v3_responses_image_part_to_openai_chat_part(part: &Map<String, Value>
                 .and_then(Value::as_str)
                 .is_some_and(|data| !data.starts_with("data:image/"))
         {
-            if let Some(media_type_key) = ["media_type", "mime_type"]
-                .into_iter()
-                .find(|key| part.contains_key(*key))
+            if let Some(&media_type_key) =
+                routecodex_v3_config::table_fsm::ordered(&["media_type", "mime_type"], |key| {
+                    part.contains_key(*key)
+                })
             {
                 converted.remove(media_type_key);
             }
@@ -1706,23 +1704,23 @@ pub(crate) fn is_registered_codex_tool_schema(
             .iter()
             .all(|name| properties.contains_key(*name))
         && schema_properties_are_registered
-        && expected_types.iter().all(|(name, expected)| {
-            if !property_names.contains(name) {
-                true
-            } else {
-                properties
-                    .get(*name)
-                    .and_then(Value::as_object)
-                    .and_then(|property| property.get("type"))
-                    .and_then(Value::as_str)
-                    == Some(*expected)
-            }
+        && routecodex_v3_config::table_fsm::matching(&expected_types, |(name, _)| {
+            routecodex_v3_config::table_fsm::select(property_names, |field| field == name).is_some()
+        })
+        .all(|(name, expected)| {
+            properties
+                .get(*name)
+                .and_then(Value::as_object)
+                .and_then(|property| property.get("type"))
+                .and_then(Value::as_str)
+                == Some(*expected)
         })
         && required.len() == required_names.len()
         && required.iter().all(|value| {
-            value
-                .as_str()
-                .is_some_and(|name| required_names.contains(&name))
+            value.as_str().is_some_and(|name| {
+                routecodex_v3_config::table_fsm::select(required_names, |&field| field == name)
+                    .is_some()
+            })
         })
 }
 

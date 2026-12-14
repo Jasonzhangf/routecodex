@@ -283,8 +283,6 @@ fn provider_failure_output_keeps_real_http_witness_outside_error06_body() {
                 source_status: Some(429),
             },
             false,
-            false,
-            None,
         )
         .try_into_terminal()
         .expect("explicit route/default exhaustion proof must yield terminal Error05"),

@@ -469,7 +469,6 @@ async fn direct_sse_strip_client_response_id_empties_nested_response_id() {
         observation.clone(),
         runtime_timing.clone(),
         true,
-        true,
         V3HubProviderWireProtocol::Responses,
     );
     let first = observed.next().await.unwrap().unwrap();
@@ -500,7 +499,6 @@ async fn direct_sse_strip_disabled_passes_chunk_through_unchanged() {
         observation.clone(),
         runtime_timing.clone(),
         false,
-        false,
         V3HubProviderWireProtocol::Responses,
     );
     let first = observed.next().await.unwrap().unwrap();
@@ -511,7 +509,7 @@ async fn direct_sse_strip_disabled_passes_chunk_through_unchanged() {
 }
 
 #[tokio::test]
-async fn direct_sse_strips_encrypted_content_when_retain_false() {
+async fn direct_sse_strips_opaque_reasoning_cipher_recursively() {
     let observation = V3RuntimeStreamObservation::default();
     let runtime_timing = V3RuntimeTimingState::start();
     let source = Box::pin(stream::iter(vec![Ok(
@@ -522,18 +520,17 @@ async fn direct_sse_strips_encrypted_content_when_retain_false() {
         observation.clone(),
         runtime_timing.clone(),
         false,
-        false,
         V3HubProviderWireProtocol::Responses,
     );
     let first = observed.next().await.unwrap().unwrap();
     let text = String::from_utf8_lossy(&first);
     assert!(
         !text.contains("411bd3dd-47a6-49c0-8eef-6a826f349bf6-0"),
-        "retain=false 必须剥离 UUID-shaped 密文: {text}"
+        "必须剥离 UUID-shaped 密文: {text}"
     );
     assert!(
         !text.contains("113833ee-native-cipher"),
-        "retain=false 必须递归剥离 opaque 密文: {text}"
+        "必须递归剥离 opaque 密文: {text}"
     );
     assert!(text.contains("plain"), "明文 summary 必须保留: {text}");
     assert!(
@@ -543,7 +540,7 @@ async fn direct_sse_strips_encrypted_content_when_retain_false() {
 }
 
 #[tokio::test]
-async fn direct_sse_keeps_encrypted_content_when_retain_true() {
+async fn direct_sse_strips_local_reasoning_cipher_and_preserves_summary() {
     let observation = V3RuntimeStreamObservation::default();
     let runtime_timing = V3RuntimeTimingState::start();
     let source = Box::pin(stream::iter(vec![Ok(
@@ -554,19 +551,16 @@ async fn direct_sse_keeps_encrypted_content_when_retain_true() {
         observation.clone(),
         runtime_timing.clone(),
         false,
-        true,
         V3HubProviderWireProtocol::Responses,
     );
     let first = observed.next().await.unwrap().unwrap();
     let text = String::from_utf8_lossy(&first);
-    assert!(
-        text.contains("rsn_KEEP"),
-        "retain=true（单 gpt provider）必须保留密文: {text}"
-    );
+    assert!(!text.contains("rsn_KEEP"), "普通推理密文必须被清除: {text}");
+    assert!(text.contains("plain"), "明文 summary 必须保留: {text}");
 }
 
 #[tokio::test]
-async fn direct_sse_retain_false_passes_cipher_free_frames_byte_for_byte() {
+async fn direct_sse_passes_cipher_free_frames_byte_for_byte() {
     let observation = V3RuntimeStreamObservation::default();
     let runtime_timing = V3RuntimeTimingState::start();
     let raw = b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n".to_vec();
@@ -576,14 +570,13 @@ async fn direct_sse_retain_false_passes_cipher_free_frames_byte_for_byte() {
         observation.clone(),
         runtime_timing.clone(),
         false,
-        true,
         V3HubProviderWireProtocol::Responses,
     );
     let first = observed.next().await.unwrap().unwrap();
     assert_eq!(
         first.as_ref(),
         raw.as_slice(),
-        "retain=false 且帧无密文时必须逐字节透传（direct SSE 字节保真）"
+        "帧无密文时必须逐字节透传（direct SSE 字节保真）"
     );
 }
 

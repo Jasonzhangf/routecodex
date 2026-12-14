@@ -409,15 +409,29 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
             "gpt-test",
             v3_relay_provider_policy_now_epoch_ms().expect("current epoch"),
         )
-        .expect("successful retry must clear failure state");
+        .expect("non-owner success must not alter the committed episode");
     assert_eq!(
-        success.failure_streak, 0,
-        "a matching business success resets the post-commit SSE failure streak"
+        success.failure_streak, 10,
+        "a dispatched attempt without the trial cannot reset the episode"
     );
-    assert!(
-        success.available,
-        "a matching business success must immediately recover the committed one-hour cooldown"
-    );
+    assert!(!success.available);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    let ready = v3_relay_provider_policy_now_epoch_ms().unwrap() + 3_600_000;
+    assert!(health
+        .acquire_business_recovery_trial(&control, "primary", "default", "key1", "gpt-test", ready,)
+        .unwrap());
+    health
+        .record_provider_success_with_business_recovery(
+            &control,
+            &crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
+            &session,
+            "primary",
+            "default",
+            Some("key1"),
+            Some("gpt-test"),
+            ready,
+        )
+        .unwrap();
 
     let projection =
         routecodex_v3_provider_responses::V3ProviderSchedulingReader::scheduling_projection(
@@ -431,10 +445,10 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
         );
     assert!(
         projection.available,
-        "the exact identity must be immediately routable after business success"
+        "the exact identity must be immediately routable after the owned business trial"
     );
 
-    for _ in 0..1 {
+    for _ in 0..9 {
         health
             .record_post_commit_provider_stream_failure_from_source(
                 &session,
@@ -457,7 +471,7 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
         );
     assert!(
         after_post_success_failures.available,
-        "business success clears the committed cooldown and resets the streak below threshold"
+        "the owned success resets the streak so nine subsequent failures stay below threshold"
     );
 }
 

@@ -3,11 +3,14 @@
 //! Extracted from `resp_chat_process_03_governed` (P2-1). Resp03 governance owns
 //! response normalization and hooks; this module owns the refill round only.
 use crate::hub_v1::{
-    V3HubEntryProtocol, V3HubRelayToolKind, V3HubResponseToolCall, V3RuntimeUsageSummary,
+    V3HubEntryProtocol, V3HubRelayToolKind, V3HubReqChatProcess04Governed, V3HubResponseToolCall,
+    V3RuntimeUsageSummary,
 };
+use crate::refill_history::provider_refill_reasoning_items;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
-use super::V3ChatProcessRefillDisposition;
+use super::{V3ChatProcessRefillDisposition, V3HubRelayResponseError};
 
 /// The single shared refill policy for Direct-registered hooks and Relay.
 /// Contract: no governed tool call AND no source-explicit non-empty summary AND
@@ -46,43 +49,59 @@ pub(crate) fn decide_v3_chat_process_refill(
     }
 }
 
-/// Map a Responses canonical output item type to its governed tool-call kind.
-///
-/// This is the single structural classifier used by the Direct refill fact
-/// extractor. It accepts the complete call item types produced by the
-/// Responses wire contract and the `*_call` suffix for opaque hosted call
-/// shapes. Output items (`*_output`) are explicitly rejected even when they
-/// carry a `call_id`, because an output is not a new tool call.
-const V3_GOVERNED_TOOL_CALL_KIND_TABLE: &[(&str, V3HubRelayToolKind)] = &[
-    ("function_call", V3HubRelayToolKind::Function),
-    ("function", V3HubRelayToolKind::Function),
-    ("custom_tool_call", V3HubRelayToolKind::Custom),
-    ("custom", V3HubRelayToolKind::Custom),
-    ("tool_search_call", V3HubRelayToolKind::Native),
-    ("tool_search", V3HubRelayToolKind::Native),
-    ("web_search_call", V3HubRelayToolKind::Native),
-    ("web_search", V3HubRelayToolKind::Native),
-    ("mcp_call", V3HubRelayToolKind::Mcp),
-    ("mcp", V3HubRelayToolKind::Mcp),
-    ("computer_call", V3HubRelayToolKind::Native),
-    ("computer", V3HubRelayToolKind::Native),
-    ("code_interpreter_call", V3HubRelayToolKind::Native),
-    ("code_interpreter", V3HubRelayToolKind::Native),
-    ("local_shell_call", V3HubRelayToolKind::Native),
-    ("local_shell", V3HubRelayToolKind::Native),
-    ("image_generation_call", V3HubRelayToolKind::Native),
-    ("image_generation", V3HubRelayToolKind::Native),
-];
+#[derive(Debug)]
+enum ResponseItemMatch {
+    Exact(&'static str),
+    Suffix(&'static str),
+    Any,
+}
 
-fn v3_governed_tool_call_kind(item_type: &str) -> Option<V3HubRelayToolKind> {
-    V3_GOVERNED_TOOL_CALL_KIND_TABLE
-        .iter()
-        .find_map(|&(key, kind)| (key == item_type).then_some(kind))
-        .or_else(|| {
-            item_type
-                .ends_with("_call")
-                .then_some(V3HubRelayToolKind::Native)
-        })
+/// Direct and Relay refill share the structural item-type decision. The lowest
+/// rank wins uniquely. An output carrying a call_id is not a new call.
+fn v3_governed_tool_call_kind(
+    item_type: &str,
+) -> Result<Option<V3HubRelayToolKind>, V3HubRelayResponseError> {
+    use ResponseItemMatch::{Any, Exact, Suffix};
+    use V3HubRelayToolKind::{Custom, Function, Mcp, Native};
+    // @table:decisions object=GovernedToolCallKind module=chat-process-resp
+    const RULES: &[(ResponseItemMatch, i32, Option<V3HubRelayToolKind>)] = &[
+        (Exact("function_call"), 0, Some(Function)),
+        (Exact("function"), 0, Some(Function)),
+        (Exact("custom_tool_call"), 0, Some(Custom)),
+        (Exact("custom"), 0, Some(Custom)),
+        (Exact("tool_search_call"), 0, Some(Native)),
+        (Exact("tool_search"), 0, Some(Native)),
+        (Exact("web_search_call"), 0, Some(Native)),
+        (Exact("web_search"), 0, Some(Native)),
+        (Exact("mcp_call"), 0, Some(Mcp)),
+        (Exact("mcp"), 0, Some(Mcp)),
+        (Exact("computer_call"), 0, Some(Native)),
+        (Exact("computer"), 0, Some(Native)),
+        (Exact("code_interpreter_call"), 0, Some(Native)),
+        (Exact("code_interpreter"), 0, Some(Native)),
+        (Exact("local_shell_call"), 0, Some(Native)),
+        (Exact("local_shell"), 0, Some(Native)),
+        (Exact("image_generation_call"), 0, Some(Native)),
+        (Exact("image_generation"), 0, Some(Native)),
+        (Suffix("_output"), 1, None),
+        (Suffix("_call"), 1, Some(Native)),
+        (Any, 2, None),
+    ];
+    routecodex_v3_config::table_fsm::precedence(RULES, |(pattern, rank, _)| {
+        match pattern {
+            Exact(key) => item_type == *key,
+            Suffix(suffix) => item_type.ends_with(suffix),
+            Any => true,
+        }
+        .then_some(*rank)
+    })
+    .map_err(|_| V3HubRelayResponseError::RefillRuleDecision {
+        reason: "conflicting structural tool-call declarations before refill",
+    })?
+    .map(|row| row.2)
+    .ok_or(V3HubRelayResponseError::RefillRuleDecision {
+        reason: "missing structural tool-call decision before refill",
+    })
 }
 
 /// Structural tool-call facts for Direct response payloads.
@@ -94,41 +113,40 @@ fn v3_governed_tool_call_kind(item_type: &str) -> Option<V3HubRelayToolKind> {
 /// business payload.
 pub(crate) fn collect_v3_governed_response_tool_calls(
     payload: &Value,
-) -> Vec<V3HubResponseToolCall> {
-    payload
+) -> Result<Vec<V3HubResponseToolCall>, V3HubRelayResponseError> {
+    let mut calls = Vec::new();
+    for item in payload
         .get("output")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let item_type = item.get("type").and_then(Value::as_str)?;
-                    if item_type.ends_with("_output") {
-                        return None;
-                    }
-                    let kind = v3_governed_tool_call_kind(item_type)?;
-                    let call_id = item
-                        .get("call_id")
-                        .or_else(|| item.get("id"))
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.trim().is_empty())
-                        .unwrap_or_default()
-                        .to_string();
-                    let name = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.trim().is_empty())
-                        .unwrap_or(item_type)
-                        .to_string();
-                    Some(V3HubResponseToolCall {
-                        call_id,
-                        name,
-                        kind,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+    {
+        let Some(item_type) = item.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(kind) = v3_governed_tool_call_kind(item_type)? else {
+            continue;
+        };
+        let call_id = item
+            .get("call_id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_default()
+            .to_string();
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(item_type)
+            .to_string();
+        calls.push(V3HubResponseToolCall {
+            call_id,
+            name,
+            kind,
+        });
+    }
+    Ok(calls)
 }
 
 /// The explicit continuation instruction appended as the last user turn of a
@@ -358,21 +376,40 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
             .get_mut("contents")
             .and_then(Value::as_array_mut)
             .ok_or_else(|| "refill continuation contents must be an array".to_string())?;
-        let mut model_parts: Vec<Value> = Vec::new();
-        for item in
+        let items =
             collect_v3_chat_process_business_output_items(current_execution_finalized_response)
                 .into_iter()
                 .map(v3_chat_process_refill_history_item)
-        {
-            // Refill only runs when the round produced no real tool call, so
-            // the replayable business content is the assistant message parts.
-            if item.get("type").and_then(Value::as_str) != Some("message") {
-                continue;
+                .collect::<Vec<_>>();
+        let mut append = |model_parts: Vec<Value>| {
+            if !model_parts.is_empty() {
+                contents.push(json!({"role": "model", "parts": model_parts}));
             }
-            model_parts.extend(v3_chat_process_refill_gemini_parts(&item));
-        }
-        if !model_parts.is_empty() {
-            contents.push(json!({"role": "model", "parts": model_parts}));
+        };
+        // Each native Gemini Part was projected into its own output item.
+        // Recover the original model turn using the canonical candidate indices.
+        // Independent Responses messages retain their own reasoning boundaries.
+        if let Some(candidates) = current_execution_finalized_response
+            .get("gemini_candidate_outcomes")
+            .and_then(Value::as_array)
+        {
+            for candidate in candidates {
+                let mut parts = Vec::new();
+                for index in candidate["output_indices"].as_array().into_iter().flatten() {
+                    let item = index
+                        .as_u64()
+                        .and_then(|i| items.get(i as usize))
+                        .ok_or_else(|| {
+                            "Gemini refill output association is unavailable".to_string()
+                        })?;
+                    parts.extend(v3_chat_process_refill_gemini_parts(item));
+                }
+                append(parts);
+            }
+        } else {
+            for item in &items {
+                append(v3_chat_process_refill_gemini_parts(item));
+            }
         }
         contents.push(json!({
             "role": "user",
@@ -444,6 +481,108 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
     Ok(payload)
 }
 
+#[derive(Clone, Copy)]
+enum Association {
+    Previous,
+    Next,
+}
+
+/// Chat folds reasoning into the previous assistant. Native Gemini contents
+/// keep separate turns, with reasoning before text. Native histories need
+/// the governed Responses association restored alongside private IDs.
+fn refill_association(entry: V3HubEntryProtocol) -> (Association, bool) {
+    use Association::*;
+    use V3HubEntryProtocol::*;
+    // @table:decisions object=RefillReasoningAssociation module=chat-process-resp
+    const RULES: &[(V3HubEntryProtocol, Association, bool)] = &[
+        (Responses, Previous, false),
+        (OpenAiChat, Previous, false),
+        (Anthropic, Previous, true),
+        (Gemini, Next, true),
+    ];
+    routecodex_v3_config::table_fsm::decide_one(RULES, |row| row.0 == entry, |row| (row.1, row.2))
+        .expect("each refill ingress has one reasoning association")
+}
+
+/// Bind each provider item to an absolute assistant turn and its position
+/// within that turn, independent of later additions to the conversation.
+pub(crate) fn refill_reasoning_positions(
+    source: &Value,
+    request: &V3HubReqChatProcess04Governed,
+) -> Option<BTreeMap<usize, (usize, usize)>> {
+    use Association::*;
+    let (direction, _) = refill_association(request.previous.previous.entry_protocol);
+    let prior_assistants = request
+        .governed_payload()
+        .get("messages")?
+        .as_array()?
+        .iter()
+        .filter(|message| message["role"] == "assistant")
+        .count();
+    let messages: Vec<_> = source
+        .get("output")?
+        .as_array()?
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item["type"] == "message")
+        .map(|(index, _)| index)
+        .collect();
+    let last = messages.len().checked_sub(1)?;
+    let mut positions = BTreeMap::new();
+    let mut ordinals = vec![0; messages.len()];
+    for (index, _) in provider_refill_reasoning_items(source) {
+        let before = messages.partition_point(|m| *m < index);
+        let assistant = match direction {
+            Previous => before.saturating_sub(1),
+            Next => before.min(last),
+        };
+        positions.insert(index, (prior_assistants + assistant, ordinals[assistant]));
+        ordinals[assistant] += 1;
+    }
+    Some(positions)
+}
+
+/// Keep the governed business association on the refill carrier, never in
+/// a native text part.
+#[derive(Clone, Debug)]
+pub(crate) struct V3RefillPlainReasoning(Vec<(usize, usize, Value)>);
+
+impl V3RefillPlainReasoning {
+    pub(crate) fn capture(
+        finalized: &Value,
+        request: &V3HubReqChatProcess04Governed,
+    ) -> Option<Self> {
+        use crate::hub_v1::responses_openai_codec::RESPONSES_REASONING_ITEMS_EXTENSION;
+        let (_, restore_plain) = refill_association(request.previous.previous.entry_protocol);
+        if !restore_plain {
+            return None;
+        }
+        let positions = refill_reasoning_positions(finalized, request)?;
+        let mut items = Vec::new();
+        for (index, item) in provider_refill_reasoning_items(finalized) {
+            let (assistant, ordinal) = positions[&index];
+            let message = crate::hub_v1::build_v3_chat_assistant_reasoning_message_from_responses_output_item(item)?;
+            let association = message["routecodex_chat_extension"]
+                [RESPONSES_REASONING_ITEMS_EXTENSION]
+                .as_array()?
+                .iter()
+                .find(|entry| entry["id"] == item["id"])?;
+            items.push((assistant, ordinal, association.clone()));
+        }
+        (!items.is_empty()).then_some(Self(items))
+    }
+
+    pub(crate) fn restore(
+        &self,
+        request: &mut V3HubReqChatProcess04Governed,
+    ) -> Result<(), String> {
+        for (assistant, ordinal, item) in &self.0 {
+            request.insert_refill_reasoning(*assistant, *ordinal, item.clone())?;
+        }
+        Ok(())
+    }
+}
+
 /// Native Gemini business parts the governed projection keeps verbatim.
 const V3_GEMINI_NATIVE_PART_KEYS: [&str; 4] = [
     "inlineData",
@@ -463,6 +602,9 @@ const V3_GEMINI_NATIVE_PART_KEYS: [&str; 4] = [
 /// Gemini Part.
 fn v3_chat_process_refill_gemini_parts(business_message: &Value) -> Vec<Value> {
     let mut parts = Vec::new();
+    if business_message["type"] != "message" {
+        return parts;
+    }
     for part in business_message
         .get("content")
         .and_then(Value::as_array)
@@ -487,9 +629,11 @@ fn v3_chat_process_refill_gemini_parts(business_message: &Value) -> Vec<Value> {
             parts.push(Value::Object(part));
             continue;
         }
-        if V3_GEMINI_NATIVE_PART_KEYS
-            .iter()
-            .any(|key| row.contains_key(*key))
+        if routecodex_v3_config::table_fsm::matching(&V3_GEMINI_NATIVE_PART_KEYS, |key| {
+            row.contains_key(*key)
+        })
+        .next()
+        .is_some()
         {
             parts.push(part.clone());
         }

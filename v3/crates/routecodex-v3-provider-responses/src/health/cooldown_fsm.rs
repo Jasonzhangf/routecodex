@@ -242,13 +242,13 @@ pub(crate) enum V3HealthFailureStreakMode<'a> {
     None,
     RateLimit,
     PolicyRule(&'a str),
-    AuthQuotaShared,
+    Http403,
+    ImmediateAuth,
     GenericRecoverable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct V3HealthFailureRule<'a> {
-    pub(crate) is_http_403: bool,
     pub(crate) failure_threshold: u32,
     pub(crate) cooldown_duration_ms: u64,
     pub(crate) score_delta_milli: i32,
@@ -256,9 +256,74 @@ pub(crate) struct V3HealthFailureRule<'a> {
     pub(crate) updates_history: bool,
 }
 
-/// Pure multi-level lookup table for provider failure health rules:
-/// Level 1: recovery kind × scope
-/// Level 2: matched policy rule vs HTTP status class (429 / 401-403 / generic)
+#[derive(Clone, Copy)]
+enum HealthParameters {
+    Matched,
+    Neutral,
+    Http403(V3HealthFailureStreakMode<'static>),
+    ImmediateAuth,
+    RateLimit,
+    Recoverable(V3HealthFailureStreakMode<'static>),
+}
+
+/// Explicit directives precede classification, and status-specific rows
+/// precede the generic recoverable action. None in an input column means any.
+fn health_parameters(
+    recovery: super::V3ProviderRecoveryKind,
+    scope: super::V3ProviderHealthScope,
+    status: Option<u16>,
+    has_policy: bool,
+) -> HealthParameters {
+    use super::{V3ProviderHealthScope as Scope, V3ProviderRecoveryKind as Recovery};
+    use HealthParameters::{Http403, ImmediateAuth, Matched, Neutral, RateLimit, Recoverable};
+    use Recovery::{
+        HealthNeutralTransient, IrrecoverableGlobalCooldown, NotProviderHealth, RecoverableCounted,
+    };
+    use V3HealthFailureStreakMode as Mode;
+    type Row = (
+        Option<Recovery>,
+        Option<Scope>,
+        Option<u16>,
+        bool,
+        HealthParameters,
+    );
+    const GLOBAL: Option<Scope> = Some(Scope::GlobalProviderKey);
+    const COUNTED: Option<Recovery> = Some(RecoverableCounted);
+    // @table:decisions object=ProviderFailure module=provider-health
+    const RULES: &[Row] = &[
+        (None, GLOBAL, None, true, Matched),
+        (Some(NotProviderHealth), None, None, true, Matched),
+        (Some(NotProviderHealth), None, None, false, Neutral),
+        (Some(HealthNeutralTransient), None, None, false, Neutral),
+        (
+            Some(IrrecoverableGlobalCooldown),
+            None,
+            None,
+            false,
+            ImmediateAuth,
+        ),
+        (COUNTED, None, Some(429), false, RateLimit),
+        (COUNTED, GLOBAL, Some(403), false, Http403(Mode::Http403)),
+        (COUNTED, None, Some(403), false, Http403(Mode::None)),
+        (
+            COUNTED,
+            GLOBAL,
+            None,
+            false,
+            Recoverable(Mode::GenericRecoverable),
+        ),
+        (COUNTED, None, None, false, Recoverable(Mode::None)),
+    ];
+    routecodex_v3_config::table_fsm::ordered(RULES, |(kind, target, http, needs_policy, _)| {
+        kind.is_none_or(|k| k == recovery)
+            && target.is_none_or(|s| s == scope)
+            && http.is_none_or(|code| Some(code) == status)
+            && (!needs_policy || has_policy)
+    })
+    .expect("provider health table must cover each recovery kind")
+    .4
+}
+
 pub(crate) fn resolve_provider_failure_health_rule<'a>(
     recovery: super::V3ProviderRecoveryKind,
     scope: super::V3ProviderHealthScope,
@@ -268,87 +333,150 @@ pub(crate) fn resolve_provider_failure_health_rule<'a>(
     default_cooldown_ms: u64,
 ) -> V3HealthFailureRule<'a> {
     let policy = routecodex_v3_config::internal::v3_internal_health_policy();
-    let global_recoverable = recovery == super::V3ProviderRecoveryKind::RecoverableCounted
-        && scope == super::V3ProviderHealthScope::GlobalProviderKey;
-    let active_policy_rule = matched_policy.filter(|_| {
-        scope == super::V3ProviderHealthScope::GlobalProviderKey
-            || recovery == super::V3ProviderRecoveryKind::NotProviderHealth
-    });
-    match (recovery, active_policy_rule, http_status) {
-        (_, Some(rule), _) => V3HealthFailureRule {
-            is_http_403: false,
-            failure_threshold: rule.failure_threshold,
-            cooldown_duration_ms: rule.cooldown_ms.max(1),
-            score_delta_milli: action_score_delta_milli,
-            streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
-            updates_history: true,
-        },
-        (
-            super::V3ProviderRecoveryKind::NotProviderHealth
-            | super::V3ProviderRecoveryKind::HealthNeutralTransient,
-            None,
-            _,
-        ) => V3HealthFailureRule {
-            is_http_403: false,
+    match health_parameters(recovery, scope, http_status, matched_policy.is_some()) {
+        HealthParameters::Matched => {
+            let rule = matched_policy.expect("matched health directive must be present");
+            V3HealthFailureRule {
+                failure_threshold: rule.failure_threshold,
+                cooldown_duration_ms: rule.cooldown_ms.max(1),
+                score_delta_milli: action_score_delta_milli,
+                streak_mode: V3HealthFailureStreakMode::PolicyRule(rule.policy_id),
+                updates_history: true,
+            }
+        }
+        HealthParameters::Neutral => V3HealthFailureRule {
             failure_threshold: 0,
             cooldown_duration_ms: default_cooldown_ms,
             score_delta_milli: 0,
             streak_mode: V3HealthFailureStreakMode::None,
             updates_history: false,
         },
-        (super::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown, _, status) => {
-            V3HealthFailureRule {
-                is_http_403: status == Some(403),
-                failure_threshold: policy.auth_quota_streak_threshold,
-                cooldown_duration_ms: policy.auth_quota_cooldown_ms,
-                score_delta_milli: action_score_delta_milli,
-                streak_mode: V3HealthFailureStreakMode::AuthQuotaShared,
-                updates_history: true,
-            }
-        }
-        (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(429)) => {
-            V3HealthFailureRule {
-                is_http_403: false,
-                failure_threshold: policy.recoverable_streak_threshold,
-                cooldown_duration_ms: policy.rate_limit_cooldown_cap_ms,
-                score_delta_milli: action_score_delta_milli
-                    .min(policy.rate_limit_429_score_delta_milli),
-                streak_mode: V3HealthFailureStreakMode::RateLimit,
-                updates_history: true,
-            }
-        }
-        (super::V3ProviderRecoveryKind::RecoverableCounted, None, Some(403)) => {
-            V3HealthFailureRule {
-                is_http_403: true,
-                failure_threshold: policy.auth_quota_streak_threshold,
-                cooldown_duration_ms: policy.auth_quota_cooldown_ms,
-                score_delta_milli: action_score_delta_milli,
-                streak_mode: if global_recoverable {
-                    V3HealthFailureStreakMode::AuthQuotaShared
-                } else {
-                    V3HealthFailureStreakMode::None
-                },
-                updates_history: true,
-            }
-        }
-        (super::V3ProviderRecoveryKind::RecoverableCounted, None, _) => V3HealthFailureRule {
-            is_http_403: false,
+        HealthParameters::ImmediateAuth => V3HealthFailureRule {
+            failure_threshold: 1,
+            cooldown_duration_ms: policy.auth_quota_cooldown_ms,
+            score_delta_milli: action_score_delta_milli,
+            streak_mode: V3HealthFailureStreakMode::ImmediateAuth,
+            updates_history: true,
+        },
+        HealthParameters::Http403(streak_mode) => V3HealthFailureRule {
+            failure_threshold: policy.http_403_streak_threshold,
+            cooldown_duration_ms: policy.auth_quota_cooldown_ms,
+            score_delta_milli: action_score_delta_milli,
+            streak_mode,
+            updates_history: true,
+        },
+        HealthParameters::RateLimit => V3HealthFailureRule {
+            failure_threshold: policy.recoverable_streak_threshold,
+            cooldown_duration_ms: policy.recoverable_cooldown_ms,
+            score_delta_milli: action_score_delta_milli
+                .min(policy.rate_limit_429_score_delta_milli),
+            streak_mode: V3HealthFailureStreakMode::RateLimit,
+            updates_history: true,
+        },
+        HealthParameters::Recoverable(streak_mode) => V3HealthFailureRule {
             failure_threshold: policy.recoverable_streak_threshold,
             cooldown_duration_ms: policy.recoverable_cooldown_ms,
             score_delta_milli: action_score_delta_milli,
-            streak_mode: if global_recoverable {
-                V3HealthFailureStreakMode::GenericRecoverable
-            } else {
-                V3HealthFailureStreakMode::None
-            },
+            streak_mode,
             updates_history: true,
         },
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EpisodePlan {
+    Observe,
+    Start { business_trial: bool },
+}
+
+/// A rate-limit observation has its own clock and count. Only the absence
+/// of that observation makes the ordinary or policy streak authoritative.
+pub(super) fn episode_plan(
+    scope: super::V3ProviderHealthScope,
+    active: bool,
+    rate_limit: Option<bool>,
+    streak: u32,
+    rule: &V3HealthFailureRule<'_>,
+) -> EpisodePlan {
+    use super::V3ProviderHealthScope::GlobalProviderKey;
+    use EpisodePlan::*;
+    // @table:decisions object=ProviderEpisodeStart module=provider-health
+    #[rustfmt::skip]
+    const RULES: &[(bool, Option<bool>, Option<Option<bool>>, Option<bool>, Option<bool>, EpisodePlan)] = &[
+        (false, None,        None,              None,        None,        Observe),
+        (true,  Some(true),  None,              None,        None,        Observe),
+        (true,  Some(false), Some(Some(false)), None,        None,        Observe),
+        (true,  Some(false), Some(Some(true)),  None,        None,        Start { business_trial: true }),
+        (true,  Some(false), Some(None),        Some(false), None,        Observe),
+        (true,  Some(false), Some(None),        Some(true),  Some(false), Start { business_trial: false }),
+        (true,  Some(false), Some(None),        Some(true),  Some(true),  Start { business_trial: true }),
+    ];
+    routecodex_v3_config::table_fsm::decide_one(
+        RULES,
+        |(global, existing, rate, threshold, long, _)| {
+            *global == (scope == GlobalProviderKey)
+                && existing.is_none_or(|v| v == active)
+                && rate.is_none_or(|v| v == rate_limit)
+                && threshold.is_none_or(|v| v == (streak >= rule.failure_threshold))
+                && long.is_none_or(|v| {
+                    v == (rule.cooldown_duration_ms >= super::V3_PROVIDER_HEALTH_COOLDOWN_MS)
+                })
+        },
+        |row| row.5,
+    )
+    .expect("each provider observation has exactly one episode plan")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_policy_precedence_preserves_scope_and_override() {
+        use super::super::V3ProviderHealthScope::{
+            GlobalProviderKey as Global, SessionProviderKey as Session,
+        };
+        use super::super::V3ProviderRecoveryKind::{
+            HealthNeutralTransient, NotProviderHealth, RecoverableCounted,
+        };
+        use V3HealthFailureStreakMode as Mode;
+        let matched = Some(super::super::V3ProviderMatchedPolicyRule {
+            policy_id: "matched",
+            failure_threshold: 7,
+            cooldown_ms: 123,
+        });
+        for (kind, scope, status, policy, expected) in [
+            (
+                NotProviderHealth,
+                Session,
+                403,
+                matched,
+                Mode::PolicyRule("matched"),
+            ),
+            (HealthNeutralTransient, Session, 429, matched, Mode::None),
+            (
+                RecoverableCounted,
+                Global,
+                429,
+                matched,
+                Mode::PolicyRule("matched"),
+            ),
+            (RecoverableCounted, Session, 429, matched, Mode::RateLimit),
+            (RecoverableCounted, Session, 403, None, Mode::None),
+            (RecoverableCounted, Global, 403, None, Mode::Http403),
+            (
+                RecoverableCounted,
+                Global,
+                500,
+                None,
+                Mode::GenericRecoverable,
+            ),
+        ] {
+            let rule =
+                resolve_provider_failure_health_rule(kind, scope, Some(status), -5, policy, 1_000);
+            assert_eq!(rule.streak_mode, expected, "{kind:?} {scope:?} {status}");
+        }
+    }
 
     #[test]
     fn session_cooldown_denies_trial_and_paid_diagnostic_but_allows_release() {
@@ -446,7 +574,7 @@ mod tests {
     }
 
     fn test_action(status: u16, code: &str) -> routecodex_v3_error::V3ProviderFailureAction {
-        let irrecoverable = matches!(status, 401..=403);
+        let irrecoverable = matches!(status, 401 | 402);
         let mut action = if irrecoverable {
             routecodex_v3_error::V3ProviderFailureAction {
                 class_code: code.to_string(),
@@ -454,7 +582,7 @@ mod tests {
                 recovery: routecodex_v3_error::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
                 scope: routecodex_v3_error::V3ProviderHealthScope::GlobalProviderKey,
                 score_delta_milli: -20,
-                failure_threshold: 5,
+                failure_threshold: 1,
                 cooldown_ms: 3_600_000,
                 long_probe_backoff: true,
                 advisory_probe: false,
@@ -472,38 +600,47 @@ mod tests {
 
     use crate::health::V3ProviderAvailabilityReader;
     #[test]
-    fn b3_ordinary_429_caps_at_60s_timer_auto_recovers_and_never_pollutes_5xx_streak() {
+    fn sustained_429_uses_business_trial_and_never_pollutes_5xx_streak() {
         let store = crate::V3ProviderHealthStore::default();
         let base_ms = 1_700_000_000_000u64;
-        // 11 ordinary 429s spanning > 120s trigger the 60s cap (never 1h, never probe_pending).
+        // Ten 429s beyond the short window do not cool. The eleventh does.
         for idx in 0..11u64 {
             let now = base_ms + idx * 15_000;
             let action = test_action(429, "rate_limit_error");
-            let _ = store
+            let observed = store
                 .record_provider_failure_action_for_interface(
                     "p1", "resp", "k1", "m1", &action, now,
                 )
                 .unwrap();
+            assert_eq!(observed.cooldown, idx == 10);
         }
         let end_ms = base_ms + 10 * 15_000;
         let blocked =
             store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 1_000);
-        assert!(!blocked.available, "429 must be in <= 60s timer cooldown");
+        assert!(!blocked.available);
         assert!(
-            !blocked
-                .blocked_scopes
-                .iter()
-                .any(|s| s == "provider_cooldown_probe_pending"),
-            "ordinary 429 must never enter probe_pending: {:?}",
-            blocked.blocked_scopes
+            !store
+                .availability_for_interface(
+                    "p1",
+                    "resp",
+                    Some("k1"),
+                    Some("m1"),
+                    end_ms + 3_599_999
+                )
+                .available
         );
-        // After 60_001ms it auto-recovers without probing!
-        let recovered =
-            store.availability_for_interface("p1", "resp", Some("k1"), Some("m1"), end_ms + 60_001);
-        assert!(
-            recovered.available,
-            "ordinary 429 must auto-recover after 60s"
-        );
+        assert!(matches!(
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p1",
+                    "resp",
+                    Some("k1"),
+                    Some("m1"),
+                    end_ms + 3_600_000
+                )
+                .unwrap(),
+            crate::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
+        ));
 
         // 9 ordinary 429s followed by 1 HTTP 500 must NOT trigger 1h 5xx cooldown.
         let store2 = crate::V3ProviderHealthStore::default();
@@ -545,52 +682,33 @@ mod tests {
     }
 
     #[test]
-    fn b1_b2_mixed_401_402_403_share_five_streak_for_one_hour_cooldown() {
-        let store = crate::V3ProviderHealthStore::default();
+    fn only_http_403_waits_for_ten_consecutive_authorization_failures() {
         let base_ms = 1_700_000_000_000u64;
-        let sequence = [
-            (401, "provider_http_401"),
-            (403, "provider_http_403"),
-            (402, "provider_http_402"),
-            (403, "permission_error"),
-        ];
-        for (idx, (status, code)) in sequence.iter().enumerate() {
-            let action = test_action(*status, code);
-            let _ = store
-                .record_provider_failure_action_for_interface(
-                    "p3",
-                    "resp",
-                    "k1",
-                    "m1",
-                    &action,
-                    base_ms + (idx as u64) * 1_000,
-                )
-                .unwrap();
-            let avail = store.availability_for_interface(
-                "p3",
-                "resp",
-                Some("k1"),
-                Some("m1"),
-                base_ms + (idx as u64) * 1_000 + 1,
-            );
-            assert!(avail.available, "first 4 auth/quota failures must not cool");
+        for (status, code, threshold) in [
+            (401, "provider_http_401", 1),
+            (402, "provider_http_402", 1),
+            (403, "provider_http_403", 10),
+            (403, "permission_error", 10),
+        ] {
+            let store = crate::V3ProviderHealthStore::default();
+            for count in 1..=threshold {
+                let now = base_ms + count;
+                let projection = store
+                    .record_provider_failure_action_for_interface(
+                        "p3",
+                        "resp",
+                        "k1",
+                        "m1",
+                        &test_action(status, code),
+                        now,
+                    )
+                    .unwrap();
+                assert_eq!(projection.failure_streak, count as u32);
+                assert_eq!(
+                    projection.cooldown_until_ms,
+                    (count == threshold).then_some(now + 3_600_000)
+                );
+            }
         }
-        let fifth = test_action(401, "provider_http_401");
-        let _ = store
-            .record_provider_failure_action_for_interface(
-                "p3",
-                "resp",
-                "k1",
-                "m1",
-                &fifth,
-                base_ms + 5_000,
-            )
-            .unwrap();
-        let cooled =
-            store.availability_for_interface("p3", "resp", Some("k1"), Some("m1"), base_ms + 6_000);
-        assert!(
-            !cooled.available,
-            "5th consecutive 401/402/403 must enter 1h cooldown"
-        );
     }
 }

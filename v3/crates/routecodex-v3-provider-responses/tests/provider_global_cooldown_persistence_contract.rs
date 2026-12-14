@@ -483,6 +483,9 @@ fn persisted_advisory_probe_cannot_bypass_the_shared_minimum() {
 }
 
 fn assert_persisted_429_recovery(advisory: bool) {
+    use routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::{
+        Acquired, Contended, NotRequired,
+    };
     let mut manifest = health_disabled_manifest();
     manifest
         .providers
@@ -537,43 +540,41 @@ fn assert_persisted_429_recovery(advisory: bool) {
         .record_provider_failure_action("p", "k", "m", &action, 120_102)
         .unwrap();
     assert!(committed.cooldown);
-    assert!(
+    let now = 3_720_102;
+    assert_eq!(committed.cooldown_until_ms, Some(now));
+    assert!(matches!(
         store
-            .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-            .unwrap()
-            .is_none(),
-        "ordinary 429 is timer-only and never creates a cooldown probe"
-    );
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                now - 1
+            )
+            .unwrap(),
+        Contended
+    ));
     store.flush_persistence().unwrap();
     drop(store);
     let restored =
         V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
     assert!(
         !restored
-            .scheduling_projection("p", "k", "m", 1, 1, 110)
+            .scheduling_projection("p", "k", "m", 1, 1, now - 1)
             .unwrap()
             .available,
         "a persisted 429 hold must block during its window"
-    );
-    // Smooth 429 recovery caps 429 cooldown at 60s instead of 1h.
-    let now = 180_102;
-    assert!(
-        restored
-            .record_provider_key_success("p", "k", "m", now)
-            .unwrap()
-            .available,
-        "a persisted 429 cooldown is timer-only after its minimum"
     );
     let entries = V3ProviderCooldownCoordinator::load(path.clone())
         .unwrap()
         .persisted_rate_limit_episodes();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].1.failure_count, 11);
+    assert_eq!(entries[0].1.failure_count, 0, "429 keeps a separate count");
     assert_eq!(entries[0].1.real_429_count, 11);
     assert_eq!(entries[0].1.last_failure_at_ms, Some(120_102));
-    assert!(!entries[0].1.probe_required);
-    assert_eq!(entries[0].1.short_cooldown_until_ms, Some(now));
-    assert_eq!(entries[0].1.not_before_ms, None);
+    assert!(entries[0].1.probe_required);
+    assert_eq!(entries[0].1.short_cooldown_until_ms, None);
+    assert_eq!(entries[0].1.not_before_ms, Some(now));
     assert!(
         restored
             .cooldown_entries(now)
@@ -581,17 +582,29 @@ fn assert_persisted_429_recovery(advisory: bool) {
             .all(|entry| entry.state != "probing"),
         "restart cannot inherit an active physical owner"
     );
-    assert!(
-        restored
-            .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
+    let acquire = |store: &V3ProviderHealthStore| {
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                now,
+            )
             .unwrap()
-            .is_none(),
-        "timer-only 429 recovery clears without requiring a separate cooldown probe"
-    );
+    };
+    let Acquired(permit) = acquire(&restored) else {
+        panic!("restoring the long 429 episode must retain its business trial");
+    };
+    assert!(matches!(acquire(&restored), Contended));
+    assert!(restored
+        .complete_provider_business_recovery_success_with_permit(&permit, now)
+        .unwrap());
     restored.flush_persistence().unwrap();
     drop(restored);
     let restored =
         V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
+    assert!(matches!(acquire(&restored), NotRequired));
     assert!(
         restored
             .scheduling_projection("p", "k", "m", 1, 1, now)

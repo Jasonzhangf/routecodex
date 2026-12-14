@@ -128,8 +128,8 @@
   },
   "source": {
     "files": [
-      "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime_inner.rs",
-      "v3/crates/routecodex-v3-runtime/src/hub_v1/relay_runtime_core.rs"
+      "v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs",
+      "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs"
     ],
     "tests": [
       "v3/scripts/tests/v3-protocol-live-mock-matrix.mjs::--case fe1ec4b-responses-unique-gpt-cipher-relay-json"

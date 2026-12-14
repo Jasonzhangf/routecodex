@@ -514,7 +514,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     tool_thinking_enabled: input.tool_thinking_enabled,
                     tool_thinking_turn_context: &state.request_tool_thinking_turn_context,
                     compatibility_profile: input.compatibility_profile,
-                    retain_response_cipher: input.retain_response_cipher,
                 },
                 invocation_source,
                 trace,
@@ -728,6 +727,7 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
             }
         };
         let mut refill = V3RelayRefillCarrier {
+            reasoning: Vec::new(),
             request_origin_kind: initial_relay_seeds
                 .request_origin_kind
                 .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry),

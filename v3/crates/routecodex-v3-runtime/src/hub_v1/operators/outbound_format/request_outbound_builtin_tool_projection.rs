@@ -601,11 +601,10 @@ fn normalize_openai_chat_tool_search(
     let mut function_row = Map::new();
     function_row.insert("type".to_string(), Value::String("function".to_string()));
     function_row.insert("name".to_string(), Value::String("tool_search".to_string()));
-    for key in ["description", "parameters"] {
-        if let Some(value) = row.get(key) {
-            function_row.insert(key.to_string(), value.clone());
-        }
-    }
+    function_row.extend(routecodex_v3_config::table_fsm::matching_map(
+        &["description", "parameters"],
+        |&key| row.get(key).map(|value| (key.to_owned(), value.clone())),
+    ));
     normalize_openai_chat_function_tool(&function_row, path).map(Some)
 }
 
@@ -654,20 +653,21 @@ fn normalize_openai_chat_function_tool(
         return Ok(Value::Object(normalized));
     }
     let mut function = Map::new();
-    for key in ["name", "description", "parameters", "strict"] {
-        if let Some(value) = row.get(key) {
-            function.insert(
-                key.to_string(),
-                if key == "name" {
-                    value
-                        .as_str()
-                        .map(|name| Value::String(provider_function_name(name)))
-                        .unwrap_or_else(|| value.clone())
-                } else {
-                    value.clone()
-                },
-            );
-        }
+    for (key, value) in routecodex_v3_config::table_fsm::matching_map(
+        &["name", "description", "parameters", "strict"],
+        |&key| row.get(key).map(|value| (key, value)),
+    ) {
+        function.insert(
+            key.to_string(),
+            if key == "name" {
+                value
+                    .as_str()
+                    .map(|name| Value::String(provider_function_name(name)))
+                    .unwrap_or_else(|| value.clone())
+            } else {
+                value.clone()
+            },
+        );
     }
     Ok(Value::Object(Map::from_iter([
         ("type".to_string(), Value::String("function".to_string())),

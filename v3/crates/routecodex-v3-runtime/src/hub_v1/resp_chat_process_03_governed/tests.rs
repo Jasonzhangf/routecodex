@@ -1,5 +1,36 @@
 use super::*;
-use crate::hub_v1::provider_compat_shared::is_v3_gpt_canonical_model;
+
+#[test]
+fn resp03_relay_tool_kind_precedence_preserves_calls_and_arguments() {
+    use V3HubRelayToolKind::{ApplyPatch, Custom, Function, Mcp, Native};
+    let output = json!([
+        {"type":"custom_tool_call","name":"apply_patch","call_id":"patch","input":"not a patch"},
+        {"type":"custom_tool_call","name":"mcp__example","call_id":"custom","input":"raw"},
+        {"type":"function_call","name":"mcp.lookup","call_id":"m1","arguments":"{}"},
+        {"type":"function_call","name":"mcp__lookup","call_id":"m2","arguments":"{}"},
+        {"type":"function_call","name":"native.lookup","call_id":"n1","arguments":"{}"},
+        {"type":"function_call","name":"native__lookup","call_id":"n2","arguments":"{}"},
+        {"type":"function_call","name":"ordinary","call_id":"plain","arguments":"{bad"}
+    ]);
+    let raw = build_v3_provider_resp_inbound_01_raw(
+        json!({"id":"resp_kind","status":"completed","output":output}),
+        V3HubEntryProtocol::Responses,
+        V3HubProviderWireProtocol::Responses,
+        V3HubExecutionMode::Relay,
+        V3HubInvocationSource::Client,
+        V3HubTransportIntent::Json,
+    );
+    let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw).unwrap();
+    let inbound = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
+    let governed = govern_v3_hub_relay_response(inbound, &V3HubRelayResponseHookProfile::empty())
+        .unwrap()
+        .into_governed();
+    assert_eq!(
+        governed.tool_call_kinds(),
+        [ApplyPatch, Custom, Mcp, Mcp, Native, Native, Function]
+    );
+    assert_eq!(governed.finalized_payload()["output"], output);
+}
 
 #[test]
 fn resp03_candidate_association_think_removal_and_split() {
@@ -173,7 +204,7 @@ fn resp03_strips_encrypted_content_from_reasoning_entries_but_keeps_plaintext() 
         ]
     });
 
-    routecodex_v3_provider_responses::apply_v3_response_cipher_policy(&mut payload, false, false);
+    V3HubProviderWireProtocol::Responses.project_response_cipher(&mut payload);
 
     assert!(!payload.to_string().contains("encrypted_content"));
     assert!(!payload.to_string().contains("rsn_CIPHERTEXT"));
@@ -199,7 +230,7 @@ fn resp03_strips_encrypted_content_recursively_anywhere_in_response() {
         }]
     });
 
-    routecodex_v3_provider_responses::apply_v3_response_cipher_policy(&mut payload, false, false);
+    V3HubProviderWireProtocol::Responses.project_response_cipher(&mut payload);
 
     assert!(!payload.to_string().contains("encrypted_content"));
     assert!(payload.to_string().contains("nested plain"));
@@ -213,65 +244,97 @@ fn resp03_noop_when_response_has_no_encrypted_content() {
     });
     let original = payload.clone();
 
-    routecodex_v3_provider_responses::apply_v3_response_cipher_policy(&mut payload, false, false);
+    V3HubProviderWireProtocol::Responses.project_response_cipher(&mut payload);
 
     assert_eq!(payload, original);
 }
 
 #[test]
 fn resp03_gpt_target_keeps_encrypted_content_but_non_gpt_strips_it() {
-    // 请求侧 VR 路由决策判定（is_v3_gpt_canonical_model / is_v3_retain_response_cipher）：
-    // 响应侧 Resp03 只消费标记，不重复判定模型。
+    use crate::hub_v1::provider_compat_shared::is_v3_gpt_canonical_model;
+    use crate::refill_history::{V3RefillHistory, V3RefillScope};
+
+    // The historical test name refers to authorized Direct request history.
+    // Ordinary ciphertext must never reach a client, including single-GPT routes.
     assert!(is_v3_gpt_canonical_model("gpt-5.6-sol"));
     assert!(!is_v3_gpt_canonical_model("deepseek-v4-flash"));
     assert!(!is_v3_gpt_canonical_model("minimax-m3"));
-    // gpt 且仅单一 provider 候选：保留密文透传（Codex 客户端用官方密文重建历史）。
-    assert!(is_v3_retain_response_cipher(1, "gpt-5.6-sol"));
-    // 同模型多 provider 候选：不保留（跨 provider 密文无意义，必须剥离）。
-    assert!(!is_v3_retain_response_cipher(2, "gpt-5.6-sol"));
-    // 非 gpt 模型：无论候选数一律剥离。
-    assert!(!is_v3_retain_response_cipher(1, "deepseek-v4-flash"));
-
-    // 标记驱动的剥离语义：retain=false 时递归剥离密文；retain=true 时原样保留。
-    let build_payload = || {
-        json!({
-            "id": "resp_1",
-            "model": "deepseek-v4-flash",
-            "status": "completed",
-            "output": [{
-                "type": "reasoning",
-                "id": "rs_1",
-                "encrypted_content": "rsn_DS_CIPHERTEXT",
-                "summary": [{"type": "summary_text", "text": "ds summary"}]
+    for (model, candidates, keep) in [
+        ("gpt-5.6-sol", 1, true),
+        ("gpt-5.6-sol", 2, false),
+        ("deepseek-v4-flash", 1, false),
+        ("minimax-m3", 1, false),
+    ] {
+        let retain_request_cipher = is_v3_retain_request_cipher(Some(candidates), model).unwrap();
+        assert_eq!(retain_request_cipher, keep, "{model}, {candidates}");
+        let source = json!({
+            "id":"resp_1","model":model,"status":"completed",
+            "output":[{
+                "type":"reasoning","id":"rs_1","encrypted_content":"rsn_DS_CIPHERTEXT",
+                "metadata":{"encrypted_content":"nested cipher"},
+                "summary":[{"type":"summary_text","text":"ds summary"}]
             }]
-        })
-    };
-    // retain=false（非 gpt / 多 provider）：剥离。
-    let mut stripped = build_payload();
-    routecodex_v3_provider_responses::apply_v3_response_cipher_policy(&mut stripped, false, false);
-    assert!(
-        !stripped.to_string().contains("encrypted_content"),
-        "retain=false 必须在 resp_chat_process 剥离 encrypted_content"
-    );
-    assert!(stripped.to_string().contains("ds summary"));
-    // retain=true（gpt 单 provider）：原样保留。
-    let mut retained = build_payload();
-    if true {
-        // 保留分支不做任何剥离（对应 strip_v3_resp03_encrypted_reasoning_content
-        // 在 retain_response_cipher=true 时直接返回 input）。
-        let _ = &mut retained;
+        });
+        let raw = build_v3_provider_resp_inbound_01_raw(
+            source.clone(),
+            V3HubEntryProtocol::Responses,
+            V3HubProviderWireProtocol::Responses,
+            V3HubExecutionMode::Relay,
+            V3HubInvocationSource::Client,
+            V3HubTransportIntent::Json,
+        );
+        let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(raw).unwrap();
+        let inbound = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
+        let governed =
+            govern_v3_hub_relay_response(inbound, &V3HubRelayResponseHookProfile::empty())
+                .unwrap()
+                .into_governed();
+        let client = governed.finalized_payload();
+        assert!(!client.to_string().contains("encrypted_content"));
+        assert_eq!(
+            client["output"][0]["summary"],
+            source["output"][0]["summary"]
+        );
+
+        // Start with a clean request. Only the registered transport hook can
+        // restore the private field to a selected, same-identity request copy.
+        let identity = routecodex_v3_target::V3ActiveKeyIdentity {
+            provider_id: "provider".into(),
+            interface_id: "responses".into(),
+            model_id: model.into(),
+            auth_alias: "account".into(),
+        };
+        let scope = V3RefillScope::Direct {
+            retain_request_cipher,
+        };
+        let control = crate::nodes::V3RequestExecutionControl::for_isolated_tests();
+        let history = V3RefillHistory::capture(identity.clone(), &source, scope);
+        control
+            .direct_refill_history
+            .lock()
+            .unwrap()
+            .push((0, history));
+        let clean = json!({"input": client["output"]});
+        let mut wire = clean.clone();
+        let restore = crate::hooks::register_responses_direct_hooks().restore_direct_refill_history;
+        restore(&mut wire, &control, &identity, scope).unwrap();
+        let mut expected = clean.clone();
+        if keep {
+            expected["input"][0]["encrypted_content"] = json!("rsn_DS_CIPHERTEXT");
+        }
+        assert_eq!(wire, expected, "{model}, {candidates}");
+        let other = routecodex_v3_target::V3ActiveKeyIdentity {
+            auth_alias: "other".into(),
+            ..identity
+        };
+        let mut switched = clean.clone();
+        restore(&mut switched, &control, &other, scope).unwrap();
+        assert_eq!(switched, clean);
     }
-    assert!(
-        retained.to_string().contains("rsn_DS_CIPHERTEXT"),
-        "retain=true 必须原样透传 encrypted_content"
-    );
 }
 
 #[test]
 fn resp03_govern_runtime_path_strips_all_non_tool_cipher_without_typed_anthropic_source() {
-    // 运行时真路径（govern_v3_hub_relay_response，此前剥离从未在该路径执行）：
-    // Codex rsn_ 密文默认剥离（retain=false）；anthropic thinking signature
-    // 载体（非 rsn_ 前缀）必须保留给客户端签名校验。
     let payload_with = |encrypted: &str, summary: &str| {
         json!({
             "id": "resp_govern",
@@ -305,7 +368,7 @@ fn resp03_govern_runtime_path_strips_all_non_tool_cipher_without_typed_anthropic
             .expect("payload serializable")
     };
 
-    // retain=false（默认，typed Responses source）：递归剥离非工具结果的密文。
+    // Typed Responses source：递归剥离非工具结果的密文。
     let resp02 = build_resp02(payload_with(
         "411bd3dd-47a6-49c0-8eef-6a826f349bf6-0",
         "signed thought",
@@ -324,9 +387,9 @@ fn resp03_govern_runtime_path_strips_all_non_tool_cipher_without_typed_anthropic
     );
     assert!(payload.contains("signed thought"));
 
-    // Chat Process 响应阶段一律丢弃非工具 encrypted_content（即使 retain_response_cipher=true）。
+    // 模型家族不影响响应侧清理。
     let resp02 = build_resp02(payload_with("rsn_GPT_CIPHER", "gpt thought"));
-    let profile = V3HubRelayResponseHookProfile::empty().with_retain_response_cipher(true);
+    let profile = V3HubRelayResponseHookProfile::empty();
     let outcome = govern_v3_hub_relay_response(resp02, &profile).expect("govern must succeed");
     let governed = outcome.into_governed();
     assert!(
@@ -418,18 +481,30 @@ fn refill_direct_tool_call_facts_use_the_shared_structural_extractor() {
             "arguments": "{}"
         }]
     });
-    let calls = collect_v3_governed_response_tool_calls(&function_call);
+    let calls = collect_v3_governed_response_tool_calls(&function_call).unwrap();
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].call_id, "call_1");
     assert_eq!(calls[0].name, "echo");
     assert_eq!(calls[0].kind, V3HubRelayToolKind::Function);
+
+    let hosted = json!({"output": [
+        {"type":"vendor_call", "call_id":"vendor_1", "name":"lookup", "arguments":"{invalid"},
+        {"type":"vendor_call_output", "call_id":"vendor_1", "output":"invalid parameters"}
+    ]});
+    let calls = collect_v3_governed_response_tool_calls(&hosted).unwrap();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].kind, V3HubRelayToolKind::Native);
+    assert_eq!(calls[0].call_id, "vendor_1");
+    assert_eq!(calls[0].name, "lookup");
 
     // An item carrying a call_id with a call-shaped type also counts.
     let custom_call = json!({
         "output": [{"type": "custom_tool_call", "call_id": "call_2", "name": "patch"}]
     });
     assert_eq!(
-        collect_v3_governed_response_tool_calls(&custom_call).len(),
+        collect_v3_governed_response_tool_calls(&custom_call)
+            .unwrap()
+            .len(),
         1
     );
 
@@ -442,7 +517,9 @@ fn refill_direct_tool_call_facts_use_the_shared_structural_extractor() {
         json!({}),
     ] {
         assert!(
-            collect_v3_governed_response_tool_calls(&ignored).is_empty(),
+            collect_v3_governed_response_tool_calls(&ignored)
+                .unwrap()
+                .is_empty(),
             "{ignored}"
         );
     }

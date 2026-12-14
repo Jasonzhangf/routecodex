@@ -1,6 +1,5 @@
-use crate::tools::{
-    SHELL_SEARCH_COMMANDS, SHELL_THINKING_COMMANDS, SHELL_WRAPPER_COMMANDS, SHELL_WRITE_COMMANDS,
-};
+use crate::tools::{SHELL_SEARCH_COMMANDS, SHELL_THINKING_COMMANDS, SHELL_WRITE_COMMANDS};
+use routecodex_v3_fsm::{matching_map, ordered, select};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ShellOperation {
@@ -9,6 +8,13 @@ enum ShellOperation {
     Read,
     Write,
 }
+
+// @table:decisions object=ShellCommand module=route-classifier
+const SHELL_COMMANDS: &[(&[&str], bool, ShellOperation)] = &[
+    (SHELL_WRITE_COMMANDS, true, ShellOperation::Write),
+    (SHELL_THINKING_COMMANDS, false, ShellOperation::Read),
+    (SHELL_SEARCH_COMMANDS, false, ShellOperation::Search),
+];
 
 pub(crate) fn classify_shell_command(command: &str) -> String {
     let command = unwrap_shell_command(command);
@@ -93,14 +99,11 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
         {
             None
         }
-        name if SHELL_WRITE_COMMANDS.contains(&name)
-            && args.iter().any(|arg| !arg.starts_with('-')) =>
-        {
-            Some(Write)
-        }
-        name if SHELL_THINKING_COMMANDS.contains(&name) => Some(Read),
-        name if SHELL_SEARCH_COMMANDS.contains(&name) => Some(Search),
-        _ => None,
+        name => ordered(SHELL_COMMANDS, |(names, needs_operand, _)| {
+            select(names, |item| *item == name).is_some()
+                && (!needs_operand || args.iter().any(|arg| !arg.starts_with('-')))
+        })
+        .map(|(_, _, op)| *op),
     }
 }
 
@@ -155,22 +158,47 @@ fn classify_sed(args: &[String]) -> Option<ShellOperation> {
 
 fn unwrap_shell_command(command: &str) -> &str {
     let trimmed = command.trim();
-    for wrapper in ["bash -lc", "sh -c", "zsh -c"] {
-        if let Some(rest) = trimmed.strip_prefix(wrapper) {
-            let rest = rest.trim();
-            for quote in ['\'', '"'] {
-                if let Some(body) = rest
-                    .strip_prefix(quote)
-                    .and_then(|body| body.strip_suffix(quote))
-                {
-                    return body;
-                }
-            }
-            return rest;
-        }
-    }
-    trimmed
+    let Some(rest) = matching_map(&["bash -lc", "sh -c", "zsh -c"], |wrapper| {
+        trimmed.strip_prefix(wrapper)
+    })
+    .next() else {
+        return trimmed;
+    };
+    let rest = rest.trim();
+    matching_map(&['\'', '"'], |quote| {
+        rest.strip_prefix(*quote)?.strip_suffix(*quote)
+    })
+    .next()
+    .unwrap_or(rest)
 }
+
+type Names = &'static [&'static str];
+// Wrapper, options consuming the next word, standalone flags, inline prefixes.
+// @table:decisions object=ShellWrapper module=route-classifier
+const SHELL_WRAPPERS: &[(&str, Names, Names, Names)] = &[
+    (
+        "env",
+        &["-u", "--unset", "-C", "--chdir"],
+        &["-i", "--ignore-environment"],
+        &[],
+    ),
+    (
+        "sudo",
+        &["-u", "-g", "-h", "-C", "-D", "-R", "-T"],
+        &["-n", "-E", "-H"],
+        &[],
+    ),
+    ("nice", &["-n", "--adjustment"], &[], &[]),
+    ("time", &[], &["-p"], &[]),
+    ("command", &[], &["-p"], &[]),
+    ("nohup", &[], &[], &[]),
+    (
+        "stdbuf",
+        &["-i", "-o", "-e", "--input", "--output", "--error"],
+        &[],
+        &["-i", "-o", "-e"],
+    ),
+];
 
 fn command_invocation(command: &str) -> Option<(String, std::vec::IntoIter<String>)> {
     let mut words = shlex::split(command)?.into_iter();
@@ -180,9 +208,9 @@ fn command_invocation(command: &str) -> Option<(String, std::vec::IntoIter<Strin
         }
         let executable = word.split(['<', '>']).next()?;
         let binary = normalize_binary_name(executable);
-        if !SHELL_WRAPPER_COMMANDS.contains(&binary.as_str()) {
+        let Some((_, valued, flags, inline)) = select(SHELL_WRAPPERS, |row| row.0 == binary) else {
             return Some((binary, words));
-        }
+        };
         while words
             .as_slice()
             .first()
@@ -192,26 +220,10 @@ fn command_invocation(command: &str) -> Option<(String, std::vec::IntoIter<Strin
             if option == "--" {
                 break;
             }
-            if matches!(
-                (binary.as_str(), option.as_str()),
-                ("env", "-u" | "--unset" | "-C" | "--chdir")
-                    | ("sudo", "-u" | "-g" | "-h" | "-C" | "-D" | "-R" | "-T")
-                    | ("nice", "-n" | "--adjustment")
-                    | (
-                        "stdbuf",
-                        "-i" | "-o" | "-e" | "--input" | "--output" | "--error"
-                    )
-            ) {
+            if select(valued, |flag| *flag == option).is_some() {
                 words.next()?;
-            } else if !matches!(
-                (binary.as_str(), option.as_str()),
-                ("env", "-i" | "--ignore-environment")
-                    | ("sudo", "-n" | "-E" | "-H")
-                    | ("time" | "command", "-p")
-            ) && !(binary == "stdbuf"
-                && ["-i", "-o", "-e"]
-                    .iter()
-                    .any(|prefix| option.starts_with(prefix)))
+            } else if select(flags, |flag| *flag == option).is_none()
+                && ordered(inline, |prefix| option.starts_with(prefix)).is_none()
             {
                 return None;
             }

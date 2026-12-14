@@ -278,7 +278,7 @@ fn record_unmapped_anthropic_text_format_fields(
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     for (key, value) in format {
-        if allowed.contains(&key.as_str()) {
+        if routecodex_v3_config::table_fsm::select(allowed, |&field| field == key).is_some() {
             continue;
         }
         drops.push(V3ProjectionDropRecord::new(

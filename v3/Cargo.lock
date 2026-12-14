@@ -965,6 +965,7 @@ dependencies = [
 name = "provider-compat-core"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "regex",
  "serde",
  "serde_json",
@@ -1217,6 +1218,7 @@ dependencies = [
 name = "routecodex-v3-agent-memory"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "serde",
  "serde_json",
  "sha2",
@@ -1290,6 +1292,7 @@ dependencies = [
 name = "routecodex-v3-error"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "routecodex-v3-debug",
  "serde",
  "serde_json",
@@ -1380,6 +1383,7 @@ dependencies = [
 name = "routecodex-v3-route-classifier"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "serde_json",
  "shlex",
 ]

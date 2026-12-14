@@ -1,8 +1,21 @@
 # V3 Provider Key Health Scoring and Cooldown Design
 
-> Current 429 policy: early responses cause capacity backpressure only for the exact listener/provider/interface/model/key. A healthy alternative serves the current request immediately. Only another real429 spanning two minutes of the unresolved episode commits a30-minute minimum. Another real429 spanning one hour requires a current matching probe with a real non429 HTTP response before restoration. Business success and time alone cannot bypass that restriction. Non429 probe errors still follow their own typed health policy. An advisory probe does not bypass these mandatory restrictions. See `v3-recovery-wait-44cc3af.md` for the complete episode and request-wait contract.
+## 现行冷却与恢复规则
 
-> Ordinary non429 failures retain their declared thresholds and pre-cool observation. Their business cooldown ladder remains `5s -> 10s -> 30s -> 60s -> 120s -> 900s -> 1800s`. A failed probe advances its own cadence without extending the business cooldown. A declared `health.advisory_probe = true` keeps ordinary probe cadence at its base step and does not exclude an identity after its ordinary hold expires. Matching HTTP2xx needs no body or content-type validation; it cannot bypass a429 minimum or another typed restriction. Provider health remains the sole owner. Failed probes never block startup or unrelated requests.
+以 [项目需求](../../.appsdk/requirements.json) 中 `routecodex-precool-observation-and-healthy-alternative` v6 为准。Error 通过共享表引擎分类，Provider health 按监听器、Provider、接口、模型、认证别名隔离状态。当前请求排除失败 Provider 的全部候选，立即尝试下一个合规 Provider。最后或唯一 Provider 失败只保留错误与终点证据，不改变健康状态。
+
+| 非最终尝试的真实错误 | 处理 |
+| --- | --- |
+| HTTP 403，包括错误体声称鉴权、权限、账户或额度失败 | 同一完整身份连续第十次才冷却一小时。其他真实 HTTP 错误或同身份业务成功打断连续计数 |
+| 其他确认不可恢复的鉴权、权限、账户或额度失败，包括 401 和 402 | 立即冷却一小时 |
+| 普通 HTTP 429 | 独立统计次数及首末跨度。达到十次且跨度不超过 120 秒时冷却 15 秒，到期直接恢复。第十次跨度超过 120 秒仍可用。第十一次或以后且跨度严格超过 120 秒时冷却一小时 |
+| 其他可恢复的真实 Provider HTTP 错误 | 按共享连续计数在第十次冷却一小时 |
+
+匹配的真实业务成功清零计数。一小时冷却和重试期限都到期后，下一个合规业务尝试原子独占本轮恢复试用。只有持有该试用的完整尝试通过业务治理并取得 Runtime 成功回执，才能在同一次状态写入中解除冷却。失败只推迟下次试用，取消只释放所有权。旧试用不能修改新状态。其他请求立即选择后继。自动恢复不另发请求，人工诊断只记录观察结果。
+
+## 历史设计存档
+
+以下各节保留旧基线的设计记录。涉及计数、冷却、探测、恢复及验收时，均以上面的现行规则为准。
 
 状态：design / source-controlled runtime pending live replay
 

@@ -214,7 +214,9 @@ async fn upstream(
             .unwrap();
     }
 
-    if input.contains("deadline") && body["model"] != "wire-recover" {
+    if residence_case.is_some_and(|value| value.contains("deadline"))
+        && body["model"] != "wire-recover"
+    {
         // The initial SSE guard waits for the provider's first semantic event
         // Emit one semantic frame to start the rolling idle guard. A reasoning
         // delta carries no visible business payload, so the client stays
@@ -391,7 +393,7 @@ version = 3
 bind = "127.0.0.1"
 port = {port}
 routing_group = "default"
-endpoints = ["responses"]
+endpoints = ["responses", "openai_chat"]
 {execution}
 {providers}
 [route_groups.default.pools.default]
@@ -710,6 +712,20 @@ async fn json_responses_request_accepts_progressing_upstream_sse_past_both_deadl
 
 #[tokio::test]
 async fn issue0026412_relay_reselects_after_progressing_attempt_fails_past_residence() {
+    reselect_after_progressing_attempt_fails("relay", "/v1/responses").await;
+}
+
+#[tokio::test]
+async fn issue56fddb7_direct_reselects_after_progressing_attempt_fails_past_residence() {
+    reselect_after_progressing_attempt_fails("direct", "/v1/responses").await;
+}
+
+#[tokio::test]
+async fn issue56fddb7_chat_relay_reselects_after_progressing_attempt_fails_past_residence() {
+    reselect_after_progressing_attempt_fails("relay", "/v1/chat/completions").await;
+}
+
+async fn reselect_after_progressing_attempt_fails(process: &str, endpoint: &str) {
     let _guard = TEST_LOCK.lock().await;
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -722,10 +738,20 @@ async fn issue0026412_relay_reselects_after_progressing_attempt_fails_past_resid
         ("recovery-after-residence", true),
     ] {
         let mut entry =
-            start_with_budgets(RESIDENCE_RESELECT_MS, 5_000, 600, true, false, "relay").await;
+            start_with_budgets(RESIDENCE_RESELECT_MS, 5_000, 600, true, false, process).await;
+        let (body, terminal) = match endpoint {
+            "/v1/chat/completions" => (
+                json!({"messages":[{"role":"user","content":input}],"stream":true}),
+                "data: [DONE]",
+            ),
+            _ => (
+                json!({"input":input,"stream":true}),
+                "event: response.completed",
+            ),
+        };
         let response = client
-            .post(format!("{}/v1/responses", entry.base()))
-            .json(&json!({"input":input,"stream":true}))
+            .post(format!("{}{endpoint}", entry.base()))
+            .json(&body)
             .send()
             .await;
         let result = match response {
@@ -758,7 +784,7 @@ async fn issue0026412_relay_reselects_after_progressing_attempt_fails_past_resid
             panic!("client did not complete for {input}; attempt ledger: {ledger:?}: {error}")
         });
         assert!(wire.contains("sibling-success"), "{wire}");
-        assert_eq!(wire.matches("event: response.completed").count(), 1);
+        assert_eq!(wire.matches(terminal).count(), 1, "{wire}");
         assert!(!wire.contains("unsuccessful-provider-prefix"));
     }
 }
@@ -901,6 +927,40 @@ async fn request_counter_write_failure_preserves_responses_and_counts() {
     assert_eq!(state["totalCount"], 3);
     assert_eq!(state["windowCount"], 3);
     entry.stop().await;
+}
+
+#[tokio::test]
+async fn issue56fddb7_chat_relay_idle_timeout_after_residence_ends_transport() {
+    let _guard = TEST_LOCK.lock().await;
+    let mut entry = start_with_budgets(250, 5_000, 500, true, true, "relay").await;
+    let mut response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .post(format!("{}/v1/chat/completions", entry.base()))
+        .json(&json!({"messages":[{"role":"user","content":"deadline-chat-idle"}],"stream":true}))
+        .send()
+        .await
+        .unwrap();
+    let mut wire = Vec::new();
+    let ended = loop {
+        match response.chunk().await {
+            Ok(Some(bytes)) => wire.extend_from_slice(&bytes),
+            result => break result,
+        }
+    };
+    let attempts: Vec<_> = std::iter::from_fn(|| entry.captures.try_recv().ok())
+        .map(|event| event["model"].clone())
+        .collect();
+    entry.stop().await;
+    assert_eq!(attempts, [json!("wire-e041a3b")]);
+    assert!(ended.is_err_and(|error| !error.is_timeout()));
+    let wire = String::from_utf8(wire).unwrap();
+    assert!(
+        !wire.contains("[DONE]") && !wire.contains("deadline-reasoning"),
+        "{wire}"
+    );
 }
 
 #[tokio::test]

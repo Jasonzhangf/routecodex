@@ -14,11 +14,13 @@ use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_debug::{V3DebugError, V3DebugRuntime, V3DryRunFixture};
+#[cfg(test)]
+use routecodex_v3_error::V3Error05ExecutionAction;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    V3Error01SourceRaised, V3Error05ExecutionAction, V3Error05ExecutionDecision,
-    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
-    V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
+    V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error06ClientProjected,
+    V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
     V3ProviderTerminalDisposition, V3_ERROR_CHAIN_NODE_IDS, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
@@ -127,6 +129,9 @@ pub(crate) fn finalize_direct_runtime_output(
     driver: &mut crate::operation_runner::V3RequestExecutionDriver,
     output: V3ResponsesDirectRuntimeOutput,
 ) -> V3ResponsesDirectRuntimeOutput {
+    if driver.finalize_receipt().is_some() {
+        return output;
+    }
     let is_business_commit = output.error_chain.is_none()
         && output.protocol_relay_handoff.is_none()
         && output.terminal_disposition.is_none();
@@ -136,8 +141,46 @@ pub(crate) fn finalize_direct_runtime_output(
         output.terminal_disposition.as_ref(),
         output.diagnostic_source.as_ref(),
     );
-    let _ = driver.finalize(reason);
-    output
+    match driver.finalize(reason) {
+        Ok(_) => output,
+        Err(error) => direct_execution_fault("RuntimeRequestFinalizer", error, output),
+    }
+}
+
+fn direct_execution_fault(
+    stage: &'static str,
+    error: crate::operation_runner::OperationRunnerError,
+    output: V3ResponsesDirectRuntimeOutput,
+) -> V3ResponsesDirectRuntimeOutput {
+    let mut fault = direct_runtime_helpers_stream::build_direct_fault_output(
+        direct_runtime_helpers_stream::sdk_fault_leaf_source(stage, error),
+        output.diagnostic_source,
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+            output.terminal_disposition,
+            None,
+        ),
+        output.node_trace,
+        output.observability,
+        output.provider_request_snapshot,
+        output.provider_response_snapshot,
+    );
+    fault.request_execution_control = output.request_execution_control;
+    fault.stream_observation = output.stream_observation;
+    fault
+}
+
+fn direct_start_fault(
+    error: crate::operation_runner::OperationRunnerError,
+) -> V3ResponsesDirectRuntimeOutput {
+    direct_runtime_helpers_stream::build_direct_fault_output(
+        direct_runtime_helpers_stream::sdk_fault_leaf_source("V3Server03HttpRequestRaw", error),
+        None,
+        V3ProviderTerminalDisposition::NoResponse,
+        vec![],
+        None,
+        None,
+        None,
+    )
 }
 
 async fn execute_v3_responses_direct_runtime_kernel_core<T: ResponsesTransport + ?Sized>(
@@ -147,26 +190,24 @@ async fn execute_v3_responses_direct_runtime_kernel_core<T: ResponsesTransport +
     hook_registry: V3HookRegistry,
     transport: &T,
 ) -> V3ResponsesDirectRuntimeOutput {
-    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+    let mut fsm_driver = match crate::operation_runner::V3RequestExecutionDriver::start(
         raw.request_id.clone(),
         format!("responses-direct-{}", raw.request_id),
         state.request_origin_kind,
-    )
-    .ok();
+    ) {
+        Ok(driver) => driver,
+        Err(error) => return direct_start_fault(error),
+    };
     let output = Box::pin(execute_v3_responses_direct_runtime_kernel_core_resident(
         state,
         manifest,
         raw,
         hook_registry,
         transport,
-        fsm_driver.as_mut(),
+        Some(&mut fsm_driver),
     ))
     .await;
-    if let Some(driver) = fsm_driver.as_mut() {
-        finalize_direct_runtime_output(driver, output)
-    } else {
-        output
-    }
+    finalize_direct_runtime_output(&mut fsm_driver, output)
 }
 
 async fn execute_v3_responses_direct_runtime_kernel_core_resident<

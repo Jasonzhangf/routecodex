@@ -34,8 +34,12 @@
       ]},
       {"protocol": "responses", "mode": "sse", "sse_events": [
         {"event": "response.created", "data": {"type": "response.created", "response": {"id": "resp_anthropic_to_responses_sse", "status": "in_progress", "output": []}}},
-        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": "msg_1", "delta": "refill-ok"}},
-        {"event": "response.completed", "data": {"type": "response.completed", "response": {"id": "resp_anthropic_to_responses_sse", "status": "completed", "output": [], "usage": {"input_tokens": 7, "output_tokens": 2, "total_tokens": 9}}}}
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "output_index": 0, "item": {"id": "rs_refill", "type": "reasoning", "content": [{"type": "reasoning_text", "text": "shared thought"}], "summary": [{"type": "summary_text", "text": "shared thought"}]}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "output_index": 1, "content_index": 0, "item_id": "msg_1", "delta": "refill-ok"}},
+        {"event": "response.completed", "data": {"type": "response.completed", "response": {"id": "resp_anthropic_to_responses_sse", "status": "completed", "output": [
+          {"id": "rs_refill", "type": "reasoning", "content": [{"type": "reasoning_text", "text": "shared thought"}], "summary": [{"type": "summary_text", "text": "shared thought"}]},
+          {"id": "msg_1", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "refill-ok"}]}
+        ], "usage": {"input_tokens": 7, "output_tokens": 2, "total_tokens": 9}}}}
       ]}
     ]
   },

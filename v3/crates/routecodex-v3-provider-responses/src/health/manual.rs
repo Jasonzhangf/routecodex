@@ -185,6 +185,8 @@ impl V3ProviderHealthStore {
             state.auth_key_cooldowns.insert(
                 auth_key,
                 V3ProviderCooldown {
+                    evidence: super::SessionEvidenceKind::ManualAuth,
+                    observed_ms: Some(now_ms),
                     reason: V3_COOLDOWN_MANUAL_REASON.to_string(),
                     until_ms: Some(until_ms),
                 },

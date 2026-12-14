@@ -169,12 +169,14 @@ where
     C::Standardized: Send + Sync + 'static,
     C::Policy: Send + Sync + 'static,
 {
-    let mut fsm_driver = crate::operation_runner::V3RequestExecutionDriver::start(
+    let mut fsm_driver = match crate::operation_runner::V3RequestExecutionDriver::start(
         raw.request_id.clone(),
         format!("direct-{:?}-{}", C::HUB_ENTRY_PROTOCOL, raw.request_id),
         crate::operation_runner::V3RequestOriginKind::ClientEntry,
-    )
-    .ok();
+    ) {
+        Ok(driver) => driver,
+        Err(error) => return super::direct_start_fault(error),
+    };
     let output = Box::pin(execute_v3_direct_runtime_kernel_core_resident::<C, T>(
         control,
         manifest,
@@ -188,14 +190,10 @@ where
         request_key_catalog,
         active_keys,
         V3DirectExecutionOptions::default(),
-        fsm_driver.as_mut(),
+        Some(&mut fsm_driver),
     ))
     .await;
-    if let Some(driver) = fsm_driver.as_mut() {
-        super::finalize_direct_runtime_output(driver, output)
-    } else {
-        output
-    }
+    super::finalize_direct_runtime_output(&mut fsm_driver, output)
 }
 
 pub async fn execute_v3_direct_runtime_kernel_core_with_key_catalog<
@@ -929,6 +927,23 @@ where
                 active_keys.clone(),
             );
         }
+        let retain_request_cipher = match crate::hub_v1::is_v3_retain_request_cipher(
+            expanded.as_ref().map(|set| set.candidates.len()),
+            &selected.candidate.model_id,
+        ) {
+            Ok(retain) => retain,
+            Err(error) => {
+                return direct_runtime_helpers_stream::source_failure_output(
+                    runtime_source(
+                        "V3Target09CandidateSetExpanded",
+                        format!("Direct request cipher eligibility failed: {error:?}"),
+                    ),
+                    None,
+                    trace,
+                    &hook_registry,
+                )
+            }
+        };
         let server_id = C::server_id(&standardized).to_string();
         let request_id = C::request_id(&standardized).to_string();
         let tool_thinking_enabled = match C::prepare_before_send_with_execution_control(
@@ -1011,7 +1026,6 @@ where
                 result: $result:expr,
                 status: $status:expr,
                 transport: $transport:expr,
-                check_residence: $check_residence:expr,
                 finish_timing_if_active: $finish_active:expr,
                 finish_projection_timing: $finish_proj:expr,
                 req_snapshot: $req_snapshot:expr,
@@ -1069,7 +1083,6 @@ where
                             witness: last_external_http.as_ref(),
                             dispatched: true,
                             evidence: None,
-                            check_residence: $check_residence,
                             req_snapshot: $req_snapshot,
                             resp_snapshot: $resp_snapshot,
                             observability_status: None::<u16>,
@@ -1086,30 +1099,16 @@ where
                 witness: $witness:expr,
                 dispatched: $dispatched:expr,
                 evidence: $evidence:expr,
-                check_residence: $check_residence:expr,
                 req_snapshot: $req_snapshot:expr,
                 resp_snapshot: $resp_snapshot:expr,
                 observability_status: $obs_status:expr,
-                strict_non_provider: $strict_non_provider:expr,
                 terminal_timing: $terminal_timing:expr,
                 release_after_error: $release_after_error:expr,
                 error_stage: $error_stage:expr,
                 error_msg: $error_msg:expr $(,)?
             ) => {{
-                let mut policy_result =
+                let policy_result =
                     run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
-                if $check_residence {
-                    if let Err(failure) =
-                        policy_result.exhaust_if_residence_expired(&attempt_budget)
-                    {
-                        return direct_runtime_helpers_stream::policy_failure_output_with_observability(
-                            failure,
-                            last_external_http,
-                            trace,
-                            None,
-                        );
-                    }
-                }
                 match apply_v3_direct_policy_result(
                     policy_result,
                     C::policy_target(&policy),
@@ -1127,7 +1126,6 @@ where
                     V3DirectPolicyApplyOptions {
                         failed_attempt_evidence: $evidence,
                         observability_status: $obs_status,
-                        strict_non_provider: $strict_non_provider,
                         terminal_timing: $terminal_timing,
                         release_after_error: $release_after_error,
                     },
@@ -1148,7 +1146,6 @@ where
                 witness: $witness:expr,
                 dispatched: $dispatched:expr,
                 evidence: $evidence:expr,
-                check_residence: $check_residence:expr,
                 req_snapshot: $req_snapshot:expr,
                 resp_snapshot: $resp_snapshot:expr,
                 observability_status: $obs_status:expr,
@@ -1172,11 +1169,9 @@ where
                     witness: $witness,
                     dispatched: $dispatched,
                     evidence: $evidence,
-                    check_residence: $check_residence,
                     req_snapshot: Some($req_snapshot.value()),
                     resp_snapshot: $resp_snapshot.clone(),
                     observability_status: $obs_status,
-                    strict_non_provider: $record_timing,
                     terminal_timing: $record_timing.then_some((
                         &runtime_timing,
                         C::request_id(&standardized),
@@ -1273,11 +1268,9 @@ where
                     witness: last_external_http.as_ref(),
                     dispatched: false,
                     evidence: None,
-                    check_residence: false,
                     req_snapshot: None,
                     resp_snapshot: None,
                     observability_status: None,
-                    strict_non_provider: true,
                     terminal_timing: None,
                     release_after_error: None,
                     error_stage: $stage,
@@ -1285,15 +1278,6 @@ where
                 );
             }};
         }
-        let retain_request_cipher = expanded
-            .as_ref()
-            .map(|expanded| {
-                crate::hub_v1::is_v3_retain_response_cipher(
-                    expanded.candidates.len(),
-                    &C::policy_target(&policy).candidate.model_id,
-                )
-            })
-            .unwrap_or(false);
         use crate::kernel::V3DirectProviderRequestError;
         let observe = manifest.debug.snapshots || manifest.debug.codex_samples;
         let request_result = C::run_provider_request_with_control(
@@ -1369,6 +1353,32 @@ where
                 )
             })
             .flatten();
+        let mut transport_request = transport_request;
+        let refill_scope = crate::refill_history::V3RefillScope::Direct {
+            retain_request_cipher,
+        };
+        let refill_input_len = match transport_request.body().get("input") {
+            Some(serde_json::Value::Array(input)) => input.len(),
+            Some(serde_json::Value::String(_)) => 1,
+            _ => 0,
+        };
+        if C::ENTRY_PROTOCOL == "responses"
+            && request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup
+        {
+            if let Err(error) = (hook_registry.restore_direct_refill_history)(
+                transport_request.body_mut(),
+                &request_execution_control,
+                &selected.candidate.active_key_identity(),
+                refill_scope,
+            ) {
+                return direct_runtime_helpers_stream::source_failure_output(
+                    runtime_source("ResponsesDirectProviderTransportHook", error),
+                    None,
+                    trace,
+                    &hook_registry,
+                );
+            }
+        }
         let attempt_timeout =
             crate::kernel::default_transport::responses_direct_transport_send_timeout(
                 manifest,
@@ -1530,7 +1540,6 @@ where
                         witness: last_external_http.as_ref().filter(|_| dispatched),
                         dispatched: dispatched,
                         evidence: failed_attempt_evidence,
-                        check_residence: false,
                         req_snapshot: provider_request_snapshot,
                         resp_snapshot: provider_response_snapshot,
                         observability_status: None::<u16>,
@@ -1548,9 +1557,36 @@ where
         }
         trace.push("V3ProviderResp14Raw");
         if let Some(driver) = fsm_driver.as_deref_mut() {
-            let _ = driver.mark_buffering();
+            if let Err(error) = driver.mark_buffering() {
+                let mut fault = direct_runtime_helpers_stream::build_direct_fault_output(
+                    direct_runtime_helpers_stream::sdk_fault_leaf_source(
+                        "V3ProviderResp14Raw",
+                        error,
+                    ),
+                    None,
+                    crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                        None,
+                        last_external_http,
+                    ),
+                    trace,
+                    None,
+                    Some(provider_request_snapshot.value()),
+                    provider_response_snapshot,
+                );
+                fault.request_execution_control = Some(request_execution_control);
+                return fault;
+            }
         }
         // The upstream answered: from this instant its head is real evidence,
+        let refill_capture = (C::ENTRY_PROTOCOL == "responses"
+            && request_execution_control.refill_used()
+                < crate::hub_v1::v3_chat_process_refill_max_consecutive())
+        .then(|| {
+            super::direct_execution_control::DirectRefillCapture::new(
+                selected.candidate.active_key_identity(),
+                refill_scope,
+            )
+        });
         let mut json_has_source_summary = false;
         if let Some(body) = provider_raw.json_body() {
             let capture_snapshot =
@@ -1560,6 +1596,9 @@ where
                     "provider-response",
                 );
             if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
+                if let Some(capture) = &refill_capture {
+                    capture.capture(&parsed);
+                }
                 json_has_source_summary =
                     crate::hub_v1::has_v3_source_explicit_nonempty_summary(&parsed);
                 provider_response_snapshot = capture_snapshot.then(|| {
@@ -1676,7 +1715,6 @@ where
                 witness: last_external_http.as_ref(),
                 dispatched: true,
                 evidence: None,
-                check_residence: false,
                 req_snapshot: provider_request_snapshot,
                 resp_snapshot: provider_response_snapshot,
                 observability_status: Some(provider_status),
@@ -1733,7 +1771,6 @@ where
             .await,
             status: projection_status,
             transport: projection_transport,
-            check_residence: false,
             finish_timing_if_active: false,
             finish_projection_timing: C::ENTRY_PROTOCOL != "responses" || provider_response_is_stream,
             req_snapshot: provider_request_snapshot,
@@ -1742,15 +1779,6 @@ where
         if C::ENTRY_PROTOCOL == "responses" {
             trace.push("V3DirectResp14ProviderProjectionPrepared");
         }
-        let retain_response_cipher = expanded
-            .as_ref()
-            .map(|expanded| {
-                crate::hub_v1::is_v3_retain_response_cipher(
-                    expanded.candidates.len(),
-                    &C::policy_target(&policy).candidate.model_id,
-                )
-            })
-            .unwrap_or(false);
         let attempt_body = std::mem::replace(
             &mut response_projection.attempt_payload.body,
             V3ProviderAttemptBody::Bytes(Vec::new()),
@@ -1780,13 +1808,13 @@ where
                         manifest,
                         C::server_id(&standardized),
                         C::request_id(&standardized),
-                        retain_response_cipher,
                         &response_projection.compat_plan,
                         &direct_dsml_context,
                         direct_namespace_tool_identities,
                         &hook_registry,
                         &direct_failure_session_scope,
                         attempt_budget.clone(),
+                        refill_capture.clone(),
                     )
                     .await
                     .map(V3ClientBody::CommittedSse)
@@ -1799,7 +1827,6 @@ where
                         target_observation.clone(),
                         runtime_timing.clone(),
                         false,
-                        true,
                         response_projection.compat_plan.provider_protocol,
                         response_projection.compat_plan.has_block(
                             crate::direct_response_hooks::V3DirectResponseCompatBlock::DeepseekConsoleGoResponseShape,
@@ -1828,6 +1855,7 @@ where
                         tool_thinking_enabled,
                         Some(C::request_id(&standardized).to_owned()),
                         direct_namespace_tool_identities,
+                        None,
                     );
                     collect_direct_sse_attempt(
                         projected,
@@ -1856,7 +1884,6 @@ where
                     result: prepared,
                     status: provider_status,
                     transport: client_transport,
-                    check_residence: true,
                     finish_timing_if_active: true,
                     finish_projection_timing: false,
                     req_snapshot: provider_request_snapshot,
@@ -1885,7 +1912,6 @@ where
                                     manifest,
                                     C::server_id(&standardized),
                                 ),
-                                retain_response_cipher,
                                 response_projection.compat_plan.provider_protocol,
                             )
                         })
@@ -1930,11 +1956,9 @@ where
                             witness: last_external_http.as_ref(),
                             dispatched: true,
                             evidence: None,
-                            check_residence: false,
                             req_snapshot: Some(provider_request_snapshot.value()),
                             resp_snapshot: provider_response_snapshot.clone(),
                             observability_status: None,
-                            strict_non_provider: true,
                             terminal_timing: None,
                             release_after_error: None,
                             error_stage: "V3Error05ExecutionDecision",
@@ -2060,6 +2084,16 @@ where
             );
         }
         if C::ENTRY_PROTOCOL == "responses" {
+            if let Some(capture) = refill_capture {
+                if let Err(error) = capture.publish(&request_execution_control, refill_input_len) {
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        runtime_source("V3DirectResp14ProviderProjectionPrepared", error),
+                        None,
+                        trace,
+                        &hook_registry,
+                    );
+                }
+            }
             if let Err(error) = request_execution_control
                 .store_refill_excluded_candidates((*failed_candidates).clone())
             {
@@ -2082,10 +2116,7 @@ where
             bind_direct_sse_stream_observation(&mut response_projection.stream_observation)
                 .record_source_summary_observed();
         }
-        if let Some(driver) = fsm_driver.as_deref_mut() {
-            let _ = driver.mark_committing();
-        }
-        return V3ResponsesDirectRuntimeOutput {
+        let output = V3ResponsesDirectRuntimeOutput {
             client_payload,
             terminal_disposition: None,
             diagnostic_source: None,
@@ -2103,6 +2134,16 @@ where
             protocol_relay_handoff: None,
             request_execution_control: Some(request_execution_control),
         };
+        if let Some(driver) = fsm_driver.as_deref_mut() {
+            if let Err(error) = driver.mark_committing() {
+                return super::direct_execution_fault(
+                    "V3DirectResp15ClientPayloadReady",
+                    error,
+                    output,
+                );
+            }
+        }
+        return output;
     }
 }
 

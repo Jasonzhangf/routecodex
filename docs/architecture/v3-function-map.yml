@@ -83,6 +83,7 @@ features:
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
   - v3/crates/routecodex-v3-provider-responses/tests/provider_key_health_contract.rs
+  - v3/crates/routecodex-v3-provider-responses/tests/trial_success_reset.rs
   resource_bindings:
   - v3.provider.key_health_state
   entry_symbols:
@@ -98,6 +99,7 @@ features:
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
   - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
   - v3/crates/routecodex-v3-provider-responses/tests/provider_key_health_contract.rs
+  - v3/crates/routecodex-v3-provider-responses/tests/trial_success_reset.rs
   - docs/architecture
   - docs/design/v3-provider-health-scoring-cooldown-design.md
   - docs/goals/v3-provider-health-scoring-cooldown-plan.md
@@ -108,6 +110,7 @@ features:
   - v3/crates/routecodex-v3-target/src/lib.rs
   required_gates:
   - npm run test:v3-provider-health-contract
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test trial_success_reset
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
   - npm run verify:v3-provider-key-health-model-binding
@@ -810,10 +813,6 @@ features:
   - run_v3_error_02_to_05_decision_operators_with_target_recovery
   - run_v3_error_06_terminal_projection_operator
   - run_v3_err02_classified_operator
-  - run_v3_error_03_target_local_action_operator
-  - run_v3_error_04_target_exhaustion_operator
-  - run_v3_error_04_target_exhaustion_operator_with_target_recovery
-  - execute_v3_operation_runner_error_err05_execution_decision
   - execute_v3_operation_runner_error_err06_client_projected
   - build_v3_error_01_source_raised
   - V3ExternalErrorLink
@@ -4915,10 +4914,10 @@ features:
   cross_feature_extensions:
   - path: v3/crates/routecodex-v3-config/src/internal.rs
     owner_feature_id: v3.simplified_user_config
-    reason: Declares the internal typed429 observation, minimumcooldown and probe-required windows consumed by the provider health owner, without adding user configuration or runtime state.
+    reason: Exposes typed health thresholds, score adjustments and cooldown durations to the Provider health owner without adding public configuration.
   - path: v3/crates/routecodex-v3-config/src/internal.toml
     owner_feature_id: v3.simplified_user_config
-    reason: Single source for the user-authorized120000,1800000,3600000 millisecond policy declarations; data-plane payloads and public config remain unchanged.
+    reason: The health_policy section declares independent HTTP 403 and shared recoverable thresholds, the short 429 cooldown and the one-hour minimum. The rate_limit module owns the observation window.
   owner_crates:
   - routecodex-v3-error
   - routecodex-v3-provider-responses
@@ -4935,6 +4934,7 @@ features:
   - v3/crates/routecodex-v3-error/src/subscription.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/cooldown_fsm.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/rate_limit.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/manual.rs
@@ -5065,6 +5065,7 @@ features:
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
   - v3/crates/routecodex-v3-provider-responses/src/health_tests.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/cooldown_fsm.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/rate_limit.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/manual.rs
@@ -6508,6 +6509,7 @@ features:
   - v3.operation_runner.execution_disposition
   - v3.operation_runner.client_frame_candidate
   - v3.operation_runner.refill_continuation_signal
+  - v3.operation_runner.refill_history
   - v3.error.client_projection_candidate
   - v3.error.execution_decision
   - v3.operation_runner.metadata_center_control
@@ -6598,6 +6600,7 @@ features:
   - v3/scripts/tests/v3-operation-runner-red-fixtures.mjs
   - package.json
   - v3/crates/routecodex-v3-runtime/src/operation_runner
+  - v3/crates/routecodex-v3-runtime/src/refill_history.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_01_client_raw.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_responses_items.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs

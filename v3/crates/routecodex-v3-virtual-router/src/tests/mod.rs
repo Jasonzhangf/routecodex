@@ -1543,6 +1543,7 @@ fn peek_does_not_advance_selection_state() {
     let peek_two = router
         .hit_opaque_target_plan_once_peek(plan(&router), 0)
         .unwrap();
+    assert!(router.selection_state.lock().unwrap().cursors.is_empty());
     assert_eq!(peek_one.target_id, peek_two.target_id);
     let live = router
         .hit_opaque_target_plan_once(plan(&router), 0)
@@ -1570,6 +1571,12 @@ fn peek_does_not_advance_selection_state() {
     let wpeek_two = router
         .hit_opaque_target_plan_once_peek(wplan(&router), 0)
         .unwrap();
+    assert!(router
+        .selection_state
+        .lock()
+        .unwrap()
+        .swrr_current
+        .is_empty());
     assert_eq!(wpeek_one.target_id, wpeek_two.target_id);
 }
 

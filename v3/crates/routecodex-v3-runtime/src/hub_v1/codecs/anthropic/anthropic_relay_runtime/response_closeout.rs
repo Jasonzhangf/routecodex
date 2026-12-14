@@ -3,6 +3,7 @@ use crate::hub_v1::relay_runtime_core::V3RelayResponseGraphInput;
 
 pub(super) async fn closeout_anthropic_relay_sse_response<F>(
     resp01: V3ProviderRespInbound01Raw,
+    capture_source: &mut (dyn FnMut(&Value) + Send),
     request_id: &str,
     response_hook_profile: &V3HubRelayResponseHookProfile,
     projection_drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
@@ -32,6 +33,7 @@ where
         )
         .map_err(V3AnthropicRelayRuntimeError::Target)?;
     trace.push("V3HubRespInbound02Normalized");
+    capture_source(resp02.provider_payload());
     run_anthropic_response_graph(
         if client_transport == V3HubTransportIntent::Sse {
             V3RelayResponseGraphInput::NormalizedForSse(resp02)
@@ -133,7 +135,7 @@ where
                     &resp03,
                     has_source_summary,
                     resp03.previous.source_terminal_completed,
-                );
+                )?;
                 if let Ok(mut output) = governed_round.lock() {
                     *output = Some(round);
                 }

@@ -589,8 +589,6 @@ mod tests {
             V3ErrorActionScope::None,
             0,
             false,
-            false,
-            None,
         )
         .expect_err("Value::Null must fail through the real Error02 decision operator");
         let fault = crate::provider_failure_runtime_policy::finish_v3_relay_error_projection(
@@ -945,11 +943,10 @@ mod tests {
         );
         let exhaustion =
             routecodex_v3_error::build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-                local, 0, false, false,
+                local, 0, false,
             );
-        let execution = routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(
-            exhaustion, None,
-        );
+        let execution =
+            routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
         let projected = routecodex_v3_error::build_v3_error_06_client_projected_from_v3_error_05(
             execution
                 .try_into_terminal()

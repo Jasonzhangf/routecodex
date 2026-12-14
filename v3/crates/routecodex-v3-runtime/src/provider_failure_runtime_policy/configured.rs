@@ -1,5 +1,5 @@
 use routecodex_v3_config::{
-    V3ProviderDispositionStepManifest, V3ProviderErrorActionPolicyManifest,
+    table_fsm, V3ProviderDispositionStepManifest, V3ProviderErrorActionPolicyManifest,
 };
 
 // feature_id: v3.provider_response_error_policy_closeout
@@ -9,7 +9,7 @@ pub(crate) fn configured_retry_backoff_ms(
     retries_done: usize,
 ) -> u64 {
     let Some((backoff_ms, multiplier)) = matched_policy.and_then(|policy| {
-        policy.path.iter().find_map(|step| match step {
+        table_fsm::matching_map(&policy.path, |step| match step {
             V3ProviderDispositionStepManifest::WaitRetry {
                 backoff_ms,
                 backoff_multiplier,
@@ -17,6 +17,7 @@ pub(crate) fn configured_retry_backoff_ms(
             } => Some((*backoff_ms, backoff_multiplier.unwrap_or(1))),
             _ => None,
         })
+        .next()
     }) else {
         return 0;
     };

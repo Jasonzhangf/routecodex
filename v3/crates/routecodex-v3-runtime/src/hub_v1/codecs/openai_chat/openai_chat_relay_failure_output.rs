@@ -84,8 +84,6 @@ mod tests {
             routecodex_v3_error::V3ErrorActionScope::None,
             0,
             false,
-            false,
-            None,
         )
         .expect_err("a non-object source projection must expose the real SDK fault");
         let fault = crate::provider_failure_runtime_policy::finish_v3_relay_error_projection(

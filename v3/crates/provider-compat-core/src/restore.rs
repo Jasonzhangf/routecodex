@@ -38,7 +38,7 @@ pub(crate) fn map_tool_names(value: &mut Value, aliases: &[ToolNameAlias], resto
                 item
             };
             if let Some(name) = target.get_mut("name") {
-                if let Some(alias) = aliases.iter().find(|a| {
+                if let Some(alias) = routecodex_v3_fsm::ordered(aliases, |a| {
                     name.as_str()
                         == Some(if restore {
                             &a.wire_name

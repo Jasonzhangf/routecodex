@@ -122,7 +122,8 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                     Some("m")
                 )
                 .unwrap(),
-            Some(due + 10_000)
+            Some(due),
+            "diagnostics cannot move business recovery cadence"
         );
         let c = store
             .acquire_provider_cooldown_probe_if_due_for_interface(
@@ -141,9 +142,26 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
             .acquire_provider_cooldown_probe_for_interface("p", "alternate", Some("k"), Some("m"))
             .unwrap()
             .is_none());
-        store
-            .complete_provider_cooldown_probe_success_with_permit(&c, 3_600_109)
-            .unwrap();
+        assert!(!store
+            .complete_provider_cooldown_probe_success_if_current_with_permit(&c, 3_600_109)
+            .unwrap());
+        let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
+            trial,
+        ) = store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "alternate",
+                Some("k"),
+                Some("m"),
+                3_600_109,
+            )
+            .unwrap()
+        else {
+            panic!("diagnostic success must not consume the recovery episode");
+        };
+        assert!(store
+            .complete_provider_business_recovery_success_with_permit(&trial, 3_600_109)
+            .unwrap());
         assert!(
             store
                 .scheduling_projection_for_key_with_interface(
@@ -274,12 +292,29 @@ fn a_late_429_preserves_committed_cooldown_until_current_probe() {
         "a429 diagnostic cannot release the existing503 exclusion"
     );
     assert!(
-        store
+        !store
             .record_provider_key_success("p", "a", "m", 102)
             .unwrap()
             .available,
-        "a real business success immediately resurrects the cooled identity"
+        "a late unowned success cannot clear a committed hour"
     );
+    let at = committed.cooldown_until_ms.unwrap();
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(trial) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("a"),
+                Some("m"),
+                at,
+            )
+            .unwrap()
+    else {
+        panic!("the original HTTP cooldown must still require a trial");
+    };
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&trial, at)
+        .unwrap());
     assert!(
         store
             .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
@@ -289,7 +324,7 @@ fn a_late_429_preserves_committed_cooldown_until_current_probe() {
     );
     assert!(
         store
-            .scheduling_projection("p", "a", "m", 1, 1, 102)
+            .scheduling_projection("p", "a", "m", 1, 1, at)
             .unwrap()
             .available
     );

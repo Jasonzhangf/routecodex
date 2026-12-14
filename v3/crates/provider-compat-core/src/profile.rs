@@ -94,7 +94,7 @@ pub enum EmptyToolsPolicy {
     Keep,
     Remove,
 }
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemRolePolicy {
     #[default]
@@ -215,19 +215,20 @@ pub fn apply_request_compat(
     {
         return Ok(plan);
     }
+    const ROLE_RULES: &[(SystemRolePolicy, &str, &str)] = &[
+        (SystemRolePolicy::SystemToDeveloper, "system", "developer"),
+        (SystemRolePolicy::DeveloperToSystem, "developer", "system"),
+    ];
     for key in ["messages", "input"] {
         if let Some(messages) = payload.get_mut(key).and_then(Value::as_array_mut) {
             for message in messages {
-                let replacement = match (
-                    spec.system_role_policy,
-                    message.get("role").and_then(Value::as_str),
-                ) {
-                    (SystemRolePolicy::SystemToDeveloper, Some("system")) => Some("developer"),
-                    (SystemRolePolicy::DeveloperToSystem, Some("developer")) => Some("system"),
-                    _ => None,
-                };
-                if let Some(role) = replacement {
-                    message["role"] = role.into();
+                let role = message.get("role").and_then(Value::as_str);
+                if let Some((_, _, replacement)) =
+                    routecodex_v3_fsm::select(ROLE_RULES, |(policy, from, _)| {
+                        *policy == spec.system_role_policy && role == Some(*from)
+                    })
+                {
+                    message["role"] = (*replacement).into();
                 }
             }
         }

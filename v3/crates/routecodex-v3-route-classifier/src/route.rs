@@ -1,3 +1,5 @@
+use routecodex_v3_fsm::{matching, ordered};
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct V3CurrentTurnRouteFacts {
     /// Typed facts are the only input to route classification. This type must
@@ -76,7 +78,7 @@ pub fn classify_route(input: &V3CurrentTurnRouteFacts) -> RouteClassification {
     let other_tool_continuation = continuation && has_category("other");
     let unknown_tool_continuation = continuation && categories.is_empty();
 
-    let evaluation = vec![
+    let evaluation = [
         ("compact", input.is_compaction, "compact:registered-ingress"),
         ("compact", input.is_compaction, "compact:request-purpose"),
         (
@@ -92,68 +94,49 @@ pub fn classify_route(input: &V3CurrentTurnRouteFacts) -> RouteClassification {
         ("coding", coding_continuation, "coding:last-tool-coding"),
         (
             "thinking",
-            thinking_from_user || thinking_continuation,
-            if thinking_continuation {
-                "thinking:last-tool-thinking"
-            } else {
-                "thinking:user-input"
-            },
+            thinking_continuation,
+            "thinking:last-tool-thinking",
         ),
+        ("thinking", thinking_from_user, "thinking:user-input"),
         ("search", search_continuation, "search:last-tool-search"),
+        ("tools", other_tool_continuation, "tools:last-tool-other"),
         (
             "tools",
-            other_tool_continuation || unknown_tool_continuation,
-            if other_tool_continuation {
-                "tools:last-tool-other"
-            } else {
-                "tools:tool-request-detected"
-            },
+            unknown_tool_continuation,
+            "tools:tool-request-detected",
         ),
     ];
 
-    let mut matched = ROUTE_PRIORITY.iter().filter_map(|route| {
-        evaluation
-            .iter()
-            .find(|(name, triggered, _)| name == route && *triggered)
-            .map(|(_, _, reason)| ((*route).to_string(), (*reason).to_string()))
-    });
-    let (route_name, primary_reason) = matched.next().unwrap_or_else(|| {
-        (
-            DEFAULT_ROUTE.to_string(),
-            "default:route-selected".to_string(),
-        )
-    });
-    let candidates = if route_name == "compact" {
-        vec!["compact".to_string(), DEFAULT_ROUTE.to_string()]
-    } else {
-        let mut candidates = ROUTE_PRIORITY
-            .iter()
-            .filter(|route| **route != "compact" && **route != DEFAULT_ROUTE)
-            .filter(|route| {
-                evaluation
-                    .iter()
-                    .any(|(name, triggered, _)| name == *route && *triggered)
-            })
-            .map(|route| (*route).to_string())
-            .collect::<Vec<_>>();
-        if !candidates.iter().any(|route| route == &route_name) {
-            candidates.push(route_name.clone());
-        }
-        if !candidates.iter().any(|route| route == DEFAULT_ROUTE) {
-            candidates.push(DEFAULT_ROUTE.to_string());
-        }
-        candidates
+    // A route may contribute multiple reasons but appears only once in the
+    // candidate list. Compaction retains the other signals for diagnostics.
+    let mut candidates = matching(&ROUTE_PRIORITY, |route| {
+        ordered(&evaluation, |(name, triggered, _)| {
+            name == route && *triggered
+        })
+        .is_some()
+    })
+    .map(|route| (*route).to_owned())
+    .collect::<Vec<_>>();
+    let Some(route_name) = candidates.first().cloned() else {
+        return RouteClassification::default();
     };
-
-    let mut reasoning = vec![primary_reason.clone()];
-    for (_, triggered, reason) in &evaluation {
-        if *triggered && *reason != primary_reason && !reasoning.iter().any(|item| item == reason) {
-            reasoning.push((*reason).to_string());
-        }
+    let reasoning = candidates
+        .iter()
+        .flat_map(|route| {
+            matching(&evaluation, move |(name, triggered, _)| {
+                *name == route && *triggered
+            })
+            .map(|(_, _, reason)| *reason)
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    if input.is_compaction {
+        candidates.truncate(1);
     }
+    candidates.push(DEFAULT_ROUTE.to_owned());
     RouteClassification {
         route_name,
-        reasoning: reasoning.join("|"),
+        reasoning,
         candidates,
         required_capabilities: Vec::new(),
     }

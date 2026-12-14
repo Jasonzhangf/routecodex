@@ -346,7 +346,11 @@ impl V3CodexSampleStore {
             return self.enabled && !self.error_samples_only;
         }
         !status.is_some_and(|status| {
-            routecodex_v3_config::internal::v3_error_sample_skip_statuses().contains(&status)
+            routecodex_v3_config::table_fsm::select(
+                routecodex_v3_config::internal::v3_error_sample_skip_statuses(),
+                |skipped| *skipped == status,
+            )
+            .is_some()
         })
     }
 

@@ -2,6 +2,54 @@ use super::*;
 #[cfg(test)]
 use serde_json::json;
 
+#[test]
+fn chat_finish_rule_mutation_and_conflicts_reach_the_reducer_atomically() {
+    use crate::sse_trees::sse_terminal_fsm::V3UpstreamSseTerminalKind as Kind;
+    let mut state = V3OpenAiChatSseReducerState::default();
+    state
+        .apply_chunk(&json!({
+            "object":"chat.completion.chunk","id":"initial",
+            "choices":[{"index":0,"delta":{"content":"answer"}}]
+        }))
+        .unwrap();
+    let before = state.clone();
+    let mut rules = CHAT_FINISH.to_vec();
+    rules.push((Some("STOP"), 0, (None, Kind::Failed)));
+    let error = state
+        .apply_chunk_with_finish_rules(
+            &json!({
+                "object":"chat.completion.chunk","id":"replaced","new_field":true,
+                "choices":[
+                    {"index":0,"delta":{},"finish_reason":"length"},
+                    {"index":1,"delta":{},"finish_reason":"StOp"}
+                ]
+            }),
+            &rules,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, V3OpenAiChatSseTreeError::Projection(reason) if reason.contains("ambiguous"))
+    );
+    assert_eq!(state, before);
+
+    let mut changed = CHAT_FINISH.to_vec();
+    changed.iter_mut().find(|row| row.0.is_none()).unwrap().2 = (Some("stop"), Kind::Completed);
+    state
+        .apply_chunk_with_finish_rules(
+            &json!({
+                "object":"chat.completion.chunk",
+                "choices":[{"index":0,"delta":{},"finish_reason":"Provider.Extra/Case"}]
+            }),
+            &changed,
+        )
+        .unwrap();
+    assert_eq!(state.phase.terminal_kind(), Some(Kind::Completed));
+    assert_eq!(
+        state.materialize_completion().unwrap()["choices"][0]["finish_reason"],
+        "stop"
+    );
+}
+
 fn encode_event_json(event: Option<String>, value: &serde_json::Value) -> Vec<u8> {
     crate::sse_object_pipeline::SseObjectFrame::from_event_json(
         event,

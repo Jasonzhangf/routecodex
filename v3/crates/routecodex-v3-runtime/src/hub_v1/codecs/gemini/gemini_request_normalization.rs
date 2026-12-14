@@ -33,6 +33,12 @@ pub(crate) const V3_GEMINI_GENERATION_SCALAR_FIELDS: [&str; 10] = [
     "top_logprobs",
     "seed",
 ];
+const GEMINI_THINKING_FIELDS: [&str; 4] = [
+    "reasoning_include_thoughts",
+    "reasoning_budget_tokens",
+    "reasoning_thinking_mode",
+    "reasoning_effort",
+];
 
 /// 把 Gemini 客户端请求归一化为 canonical Chat payload（`messages` + 已登记标量）。
 pub fn build_v3_chat_canonical_request_from_gemini_payload(
@@ -98,23 +104,11 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
     root_residual.remove("toolConfig");
     root_residual.remove("generationConfig");
     root_residual.remove("model");
-    for key in [
-        "temperature",
-        "top_p",
-        "top_k",
-        "max_completion_tokens",
-        "stop",
-        "frequency_penalty",
-        "presence_penalty",
-        "logprobs",
-        "top_logprobs",
-        "seed",
-        "reasoning_include_thoughts",
-        "reasoning_budget_tokens",
-        "reasoning_thinking_mode",
-        "reasoning_effort",
-        "tool_choice",
-    ] {
+    root_residual.remove("tool_choice");
+    for key in V3_GEMINI_GENERATION_SCALAR_FIELDS
+        .into_iter()
+        .chain(GEMINI_THINKING_FIELDS)
+    {
         root_residual.remove(key);
     }
     if let Some(model) = root.get("model") {
@@ -131,17 +125,17 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
     }
     apply_gemini_generation_config(root.get("generationConfig"), &mut request)?;
     let mut request_fields = root_residual;
-    let generation_mapped = V3_GEMINI_GENERATION_SCALAR_FIELDS
-        .iter()
-        .any(|key| request.contains_key(*key))
-        || [
-            "reasoning_include_thoughts",
-            "reasoning_budget_tokens",
-            "reasoning_thinking_mode",
-            "reasoning_effort",
-        ]
-        .iter()
-        .any(|key| request.contains_key(*key));
+    let generation_mapped =
+        routecodex_v3_config::table_fsm::matching(&V3_GEMINI_GENERATION_SCALAR_FIELDS, |key| {
+            request.contains_key(*key)
+        })
+        .next()
+        .is_some()
+            || routecodex_v3_config::table_fsm::matching(&GEMINI_THINKING_FIELDS, |key| {
+                request.contains_key(*key)
+            })
+            .next()
+            .is_some();
     if let Some(tools_declaration_fields) = tool_declarations {
         request_fields.insert("tools".to_string(), tools_declaration_fields);
     }
@@ -1032,11 +1026,14 @@ fn apply_gemini_generation_config(
             mapped_fields.push((hub_field, protocol_field));
         }
     }
-    for (hub_field, protocol_field) in &mapped_fields {
-        if let Some(value) = generation_config.get(*protocol_field) {
-            request.insert((*hub_field).to_string(), value.clone());
-        }
-    }
+    request.extend(routecodex_v3_config::table_fsm::matching_map(
+        &mapped_fields,
+        |&(hub_field, protocol_field)| {
+            generation_config
+                .get(protocol_field)
+                .map(|value| (hub_field.to_string(), value.clone()))
+        },
+    ));
     let mut extension = generation_config.clone();
     for (_, protocol_field) in &mapped_fields {
         extension.remove(*protocol_field);

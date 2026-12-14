@@ -157,16 +157,6 @@ pub(crate) fn project_v3_responses_reasoning_item_as_anthropic_content(
     let content_text =
         responses_reasoning_text_entries(object.get("content"), &["reasoning_text"])?;
     let summary_text = responses_reasoning_text_entries(object.get("summary"), &["summary_text"])?;
-    if !content_text.is_empty() && !summary_text.is_empty() {
-        return Err(V3AnthropicCodecError::MalformedField {
-            field: "reasoning item",
-        });
-    }
-    let thinking = if !content_text.is_empty() {
-        content_text.join("\n\n")
-    } else {
-        summary_text.join("\n\n")
-    };
     let encrypted_content = match object.get("encrypted_content") {
         None | Some(Value::Null) => None,
         Some(value) => {
@@ -183,32 +173,71 @@ pub(crate) fn project_v3_responses_reasoning_item_as_anthropic_content(
             Some(value)
         }
     };
-    if !thinking.is_empty() {
-        let mut block = Map::new();
-        block.insert("type".to_string(), Value::String("thinking".to_string()));
-        block.insert("thinking".to_string(), Value::String(thinking));
-        if let Some(signature) = encrypted_content {
-            block.insert(
-                "signature".to_string(),
-                Value::String(signature.to_string()),
-            );
-        }
-        restore_anthropic_reasoning_extensions(object, &mut block);
-        return Ok(Value::Object(block));
+    enum Projection {
+        Content,
+        Summary,
+        Identical,
+        Redacted,
+        Reject,
     }
-    if let Some(data) = encrypted_content {
-        let mut block = Map::new();
-        block.insert(
-            "type".to_string(),
-            Value::String("redacted_thinking".to_string()),
-        );
-        block.insert("data".to_string(), Value::String(data.to_string()));
-        restore_anthropic_reasoning_extensions(object, &mut block);
-        return Ok(Value::Object(block));
-    }
-    Err(V3AnthropicCodecError::MalformedField {
-        field: "reasoning item",
+    use Projection::*;
+    type ReasoningRule = ((bool, bool, bool), Option<bool>, Projection);
+
+    // @table:decisions object=ResponsesReasoningProjection module=anthropic
+    // Compare original entries before trimming or joining can hide a difference.
+    // (has content, has summary, identical entries), optional signature presence, plan.
+    const RULES: &[ReasoningRule] = &[
+        ((false, false, true), Some(false), Reject),
+        ((false, false, true), Some(true), Redacted),
+        ((true, false, false), None, Content),
+        ((false, true, false), None, Summary),
+        ((true, true, true), None, Identical),
+        ((true, true, false), None, Reject),
+    ];
+    let key = (
+        !content_text.is_empty(),
+        !summary_text.is_empty(),
+        content_text == summary_text,
+    );
+    let (_, _, plan) = routecodex_v3_config::table_fsm::find_rule(RULES, |(facts, signed, _)| {
+        *facts == key && signed.is_none_or(|present| present == encrypted_content.is_some())
     })
+    .expect("unambiguous Anthropic reasoning projection")
+    .expect("complete Anthropic reasoning projection");
+    let malformed = V3AnthropicCodecError::MalformedField {
+        field: "reasoning item",
+    };
+    let mut block = Map::new();
+    let single_text = |parts: Vec<&str>| {
+        parts
+            .into_iter()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    let thinking = match plan {
+        Content => Some(single_text(content_text)),
+        Summary => Some(single_text(summary_text)),
+        Identical => Some(content_text.join("\n\n")),
+        Redacted => {
+            block.insert("type".into(), Value::String("redacted_thinking".into()));
+            block.insert(
+                "data".into(),
+                Value::String(encrypted_content.ok_or(malformed)?.into()),
+            );
+            None
+        }
+        Reject => return Err(malformed),
+    };
+    if let Some(text) = thinking {
+        block.insert("type".into(), Value::String("thinking".into()));
+        block.insert("thinking".into(), Value::String(text));
+        if let Some(signature) = encrypted_content {
+            block.insert("signature".into(), Value::String(signature.into()));
+        }
+    }
+    restore_anthropic_reasoning_extensions(object, &mut block);
+    Ok(Value::Object(block))
 }
 
 pub(super) fn restore_anthropic_reasoning_extensions(
@@ -240,10 +269,10 @@ fn restore_anthropic_reasoning_extension(
     }
 }
 
-fn responses_reasoning_text_entries(
-    value: Option<&Value>,
+fn responses_reasoning_text_entries<'a>(
+    value: Option<&'a Value>,
     accepted_types: &[&str],
-) -> Result<Vec<String>, V3AnthropicCodecError> {
+) -> Result<Vec<&'a str>, V3AnthropicCodecError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -273,12 +302,11 @@ fn responses_reasoning_text_entries(
         let value = object
             .get("text")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.trim().is_empty())
             .ok_or(V3AnthropicCodecError::MalformedField {
                 field: "reasoning item",
             })?;
-        text.push(value.to_string());
+        text.push(value);
     }
     Ok(text)
 }

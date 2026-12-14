@@ -48,7 +48,8 @@ fn websocket_provider_event_403_keeps_its_account_classification() {
         action.recovery,
         routecodex_v3_error::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    assert_ne!(action.failure_fingerprint.unwrap().http_status, 403);
+    assert_eq!(action.failure_threshold, 1);
+    assert_eq!(action.failure_fingerprint.unwrap().http_status, 401);
 }
 
 fn direct_system_wire_mount(
@@ -227,7 +228,7 @@ fn responses_direct_error_hook_runs_sdk_02_through_05_and_returns_decision_proje
         "provider connection failed",
     );
     let (projection, decision) = registry
-        .run_error(source, V3ErrorActionScope::None, 0, false, false, None)
+        .run_error(source, V3ErrorActionScope::None, 0, false)
         .expect("registered Error hook must execute SDK Error02 through Error05");
 
     assert_eq!(
@@ -658,6 +659,56 @@ fn responses_direct_openai_chat_target_uses_chat_transport_contract() {
         "multi_agent_v1__spawn_agent"
     );
     assert!(request.transport.url().ends_with("/chat/completions"));
+}
+
+#[test]
+fn direct_cipher_permission_reaches_non_gpt_transport_without_prestripping() {
+    let registry = register_responses_direct_hooks();
+    for model in ["minimax-m3", "deepseek-v4-flash"] {
+        let mut policy = direct_policy_with_models(model, model, model);
+        policy.request_body = json!({
+            "model": model,
+            "input":[{"type":"reasoning","id":"rs","encrypted_content":"private",
+                      "summary":[{"type":"summary_text","text":"plain"}]},
+                     {"role":"user","content":"hello"}]
+        });
+        let target =
+            crate::hub_v1::build_v3_direct_provider_target(&policy.target.candidate).unwrap();
+        let standalone = build_v3_provider_12_responses_wire_payload(
+            "standalone",
+            target,
+            policy.request_body.clone(),
+        )
+        .unwrap();
+        let public = &standalone.body()["input"][0];
+        assert!(public.get("encrypted_content").is_none());
+        if model == "deepseek-v4-flash" {
+            assert_eq!(
+                public["content"],
+                json!([{"type":"reasoning_text","text":"plain"}])
+            );
+            assert!(public.get("summary").is_none());
+        } else {
+            assert_eq!(public["summary"][0]["text"], "plain");
+        }
+        let authorized = crate::hub_v1::is_v3_retain_request_cipher(Some(1), model).unwrap();
+        assert!(!authorized);
+        for permission in [authorized, !authorized] {
+            let request = registry
+                .run_provider_request(
+                    &policy,
+                    &V3ProjectionDropContext::disabled(),
+                    permission,
+                    None,
+                )
+                .unwrap();
+            let mut expected = public.clone();
+            if permission {
+                expected["encrypted_content"] = json!("private");
+            }
+            assert_eq!(request.transport.body()["input"][0], expected, "{model}");
+        }
+    }
 }
 
 #[test]

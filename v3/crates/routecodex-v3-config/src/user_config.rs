@@ -287,7 +287,9 @@ fn validate_v3_user_config_02_routing(
             )));
         }
         for (pool_id, pool) in &mut server.routes {
-            if !STANDARD_ROUTE_POOLS.contains(&pool_id.as_str()) {
+            if crate::table_fsm::select(STANDARD_ROUTE_POOLS, |pool| *pool == pool_id.as_str())
+                .is_none()
+            {
                 return Err(validation(format!(
                     "user config server {server_id:?} references non-standard route pool {pool_id:?}"
                 )));

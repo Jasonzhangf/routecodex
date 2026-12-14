@@ -20,9 +20,6 @@ pub(crate) struct V3ResponsesRelayJsonResponseHookInput<'a> {
         Option<&'a crate::hub_v1::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) custom_tool_function_binding:
         Option<&'a provider_compat_core::CustomToolFunctionBinding>,
-    /// 请求侧 VR 路由决策算好的"保留响应密文"标记（仅 gpt 模型 + 单一 provider
-    /// 候选时为 true），响应侧 Resp03 只消费此结果，不重复判定。
-    pub(crate) retain_response_cipher: bool,
     pub(crate) tool_thinking_enabled: bool,
     pub(crate) tool_thinking_turn_context: &'a V3ToolThinkingTurnContext,
 }
@@ -89,7 +86,6 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
         input.server_id,
         input.session_id,
         input.request_id,
-        input.retain_response_cipher,
         input.tool_thinking_enabled,
         input.tool_thinking_turn_context,
     )
@@ -174,8 +170,12 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 }
             };
             let mut resp03 = resp03.into_governed();
+            let calls =
+                super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
+                    resp03.finalized_payload(),
+                )?;
             if let Ok(mut f) = facts_gov.lock() {
-                f.0 = resp03.tool_calls.clone();
+                f.0 = calls;
             }
             if source_provider_protocol == V3HubProviderWireProtocol::Gemini {
                 super::gemini_responses_codec::restore_gemini_tool_kinds(
@@ -273,12 +273,10 @@ pub(crate) fn responses_relay_response_hook_profile(
     _server_id: &str,
     _session_id: &str,
     _request_id: &str,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
     tool_thinking_turn_context: &V3ToolThinkingTurnContext,
 ) -> V3HubRelayResponseHookProfile {
     V3HubRelayResponseHookProfile::empty()
-        .with_retain_response_cipher(retain_response_cipher)
         .with_tool_thinking_enabled(tool_thinking_enabled)
         .with_tool_thinking_turn_context(tool_thinking_turn_context)
 }

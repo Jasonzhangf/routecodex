@@ -5,6 +5,7 @@
 //! hold rules. Callers supply already-eligible identities from the single
 //! highest available bucket.
 use crate::V3ActiveKeyIdentity;
+use routecodex_v3_config::table_fsm::decide_one as decide;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_ROUTE_AFFINITY_TTL_MS: u64 = 30 * 60 * 1_000;
@@ -64,6 +65,59 @@ struct AffinityEntry {
     used_tick: u64,
 }
 
+#[derive(Clone, Copy)]
+enum BindingSource {
+    Session,
+    Pool,
+    None,
+}
+
+// A live session binding outranks an older per-pool binding. When both
+// describe the same identity, refresh both LRU entries as a pool hit.
+type AffinityRule = (bool, (bool, bool), V3RouteAffinityDecision, BindingSource);
+// @table:decisions object=RouteAffinity module=virtual-router-target
+const AFFINITY_RULES: &[AffinityRule] = &[
+    (
+        true,
+        (true, true),
+        V3RouteAffinityDecision::PoolHit,
+        BindingSource::Session,
+    ),
+    (
+        true,
+        (true, false),
+        V3RouteAffinityDecision::CrossPoolHit,
+        BindingSource::Session,
+    ),
+    (
+        true,
+        (false, false),
+        V3RouteAffinityDecision::CrossPoolHit,
+        BindingSource::Session,
+    ),
+    (
+        false,
+        (true, false),
+        V3RouteAffinityDecision::PoolHit,
+        BindingSource::Pool,
+    ),
+    (
+        false,
+        (false, false),
+        V3RouteAffinityDecision::HrwAssigned,
+        BindingSource::None,
+    ),
+];
+
+pub(super) struct AffinityPlan {
+    session_key: SessionAffinityKey,
+    pool_key: PoolAffinityKey,
+    expired_session: bool,
+    expired_pool: bool,
+    source: BindingSource,
+    pub(super) selected: Option<(V3ActiveKeyIdentity, V3RouteAffinityDecision)>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct V3RouteAffinityStore {
     config: V3RouteAffinityConfig,
@@ -86,24 +140,18 @@ impl V3RouteAffinityStore {
         self.config.mode != V3RouteAffinityMode::Off
     }
 
-    /// Look up a live, non-expired sticky identity inside `eligible`.
-    /// First checks pool-scoped binding; if absent or unavailable and mode is
-    /// `SessionCrossPool`, checks the session's most recent accepted identity
-    /// so `thinking -> coding -> tools -> default` transitions preserve KV cache.
-    pub(crate) fn choose_preferred(
-        &mut self,
+    pub(super) fn plan_preferred(
+        &self,
         listener_id: &str,
         routing_group_id: &str,
         pool_id: &str,
         session_id: &str,
         eligible: &BTreeSet<V3ActiveKeyIdentity>,
         now_ms: u64,
-    ) -> Option<(V3ActiveKeyIdentity, V3RouteAffinityDecision)> {
+    ) -> Option<AffinityPlan> {
         if self.config.mode == V3RouteAffinityMode::Off || session_id.trim().is_empty() {
             return None;
         }
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
         let ttl_ms = self.config.ttl_ms;
 
         let pool_key = PoolAffinityKey {
@@ -113,55 +161,87 @@ impl V3RouteAffinityStore {
             session_id: session_id.to_owned(),
         };
 
-        // In SessionCrossPool mode, prefer the session's most recent accepted
-        // identity FIRST so switching between thinking/coding/tools/search
-        // never ping-pongs back to a stale per-pool binding and breaks KV cache.
-        if self.config.mode == V3RouteAffinityMode::SessionCrossPool {
-            let session_key = SessionAffinityKey {
-                listener_id: listener_id.to_owned(),
-                routing_group_id: routing_group_id.to_owned(),
-                session_id: session_id.to_owned(),
-            };
-            if let Some(entry) = self.session_last_success.get_mut(&session_key) {
-                if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
-                    if eligible.contains(&entry.identity) {
-                        entry.used_tick = tick;
-                        let preferred = entry.identity.clone();
-                        let same_pool = self.pool_bindings.get_mut(&pool_key).is_some_and(|pool| {
-                            if !is_expired(pool.last_success_ms, now_ms, ttl_ms)
-                                && pool.identity == preferred
-                            {
-                                pool.used_tick = tick;
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        let decision = if same_pool {
-                            V3RouteAffinityDecision::PoolHit
-                        } else {
-                            V3RouteAffinityDecision::CrossPoolHit
-                        };
-                        return Some((preferred, decision));
-                    }
-                } else {
-                    self.session_last_success.remove(&session_key);
-                }
-            }
+        let session_key = SessionAffinityKey {
+            listener_id: listener_id.to_owned(),
+            routing_group_id: routing_group_id.to_owned(),
+            session_id: session_id.to_owned(),
+        };
+        let session = self
+            .session_last_success
+            .get(&session_key)
+            .filter(|_| self.config.mode == V3RouteAffinityMode::SessionCrossPool);
+        let pool = self.pool_bindings.get(&pool_key);
+        let expired = |entry: &AffinityEntry| is_expired(entry.last_success_ms, now_ms, ttl_ms);
+        let live = |entry: &&AffinityEntry| !expired(entry) && eligible.contains(&entry.identity);
+        let session_hit = session.filter(live);
+        let pool_hit = pool.filter(live);
+        let same = session_hit
+            .zip(pool_hit)
+            .is_some_and(|(a, b)| a.identity == b.identity);
+        let (source, decision) = decide(
+            AFFINITY_RULES,
+            |(s, (p, identical), ..)| {
+                (*s, *p, *identical) == (session_hit.is_some(), pool_hit.is_some(), same)
+            },
+            |(_, _, decision, source)| (*source, *decision),
+        )
+        .expect("a binding snapshot has exactly one affinity plan");
+        let selected = match source {
+            BindingSource::Session => session_hit,
+            BindingSource::Pool => pool_hit,
+            BindingSource::None => None,
         }
+        .map(|entry| (entry.identity.clone(), decision));
+        Some(AffinityPlan {
+            session_key,
+            pool_key,
+            expired_session: session.is_some_and(expired),
+            expired_pool: pool.is_some_and(expired),
+            source,
+            selected,
+        })
+    }
 
-        if let Some(entry) = self.pool_bindings.get_mut(&pool_key) {
-            if !is_expired(entry.last_success_ms, now_ms, ttl_ms) {
-                if eligible.contains(&entry.identity) {
-                    entry.used_tick = tick;
-                    return Some((entry.identity.clone(), V3RouteAffinityDecision::PoolHit));
-                }
-            } else {
-                self.pool_bindings.remove(&pool_key);
-            }
+    pub(super) fn apply_preferred(&mut self, plan: &AffinityPlan) {
+        self.tick = self.tick.wrapping_add(1);
+        if plan.expired_session {
+            self.session_last_success.remove(&plan.session_key);
+        } else if matches!(plan.source, BindingSource::Session) {
+            self.session_last_success
+                .get_mut(&plan.session_key)
+                .unwrap()
+                .used_tick = self.tick;
         }
+        if plan.expired_pool {
+            self.pool_bindings.remove(&plan.pool_key);
+        } else if matches!(plan.selected, Some((_, V3RouteAffinityDecision::PoolHit))) {
+            self.pool_bindings
+                .get_mut(&plan.pool_key)
+                .unwrap()
+                .used_tick = self.tick;
+        }
+    }
 
-        None
+    #[cfg(test)]
+    fn choose_preferred(
+        &mut self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        now_ms: u64,
+    ) -> Option<(V3ActiveKeyIdentity, V3RouteAffinityDecision)> {
+        let plan = self.plan_preferred(
+            listener_id,
+            routing_group_id,
+            pool_id,
+            session_id,
+            eligible,
+            now_ms,
+        )?;
+        self.apply_preferred(&plan);
+        plan.selected
     }
 
     /// Record a binding only after accepted business success.

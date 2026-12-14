@@ -777,10 +777,11 @@ fn project_responses_request_chat_extension_to_openai_responses(
     let row = projected
         .as_object_mut()
         .ok_or_else(|| "OpenAI Responses projection requires an object".to_string())?;
-    for key in ["metadata", "prompt_cache_key", "store", "text"] {
-        if let Some(value) = extension.get(key) {
-            insert_unless_matching(row, key, value.clone(), "responses")?;
-        }
+    for (key, value) in routecodex_v3_config::table_fsm::matching_map(
+        &["metadata", "prompt_cache_key", "store", "text"],
+        |&key| extension.get(key).map(|value| (key, value)),
+    ) {
+        insert_unless_matching(row, key, value.clone(), "responses")?;
     }
     Ok(())
 }
@@ -815,21 +816,18 @@ fn project_responses_request_chat_extension_to_openai_chat(
     let row = projected
         .as_object_mut()
         .ok_or_else(|| "OpenAI Chat projection requires an object".to_string())?;
-    for key in ["metadata", "client_metadata"] {
-        if let Some(value) = extension.remove(key) {
-            insert_unless_matching(row, key, value, "openai_chat")?;
-        }
-    }
-    for key in ["prompt_cache_key", "store"] {
-        if let Some(value) = extension.remove(key) {
-            insert_unless_matching(row, key, value, "openai_chat")?;
-        }
-    }
-    if let Some(value) = extension.remove("reasoning_summary_policy") {
-        insert_unless_matching(row, "reasoning_summary_policy", value, "openai_chat")?;
-    }
-    if let Some(value) = extension.remove("reasoning_context_policy") {
-        insert_unless_matching(row, "reasoning_context_policy", value, "openai_chat")?;
+    for (key, value) in routecodex_v3_config::table_fsm::matching_map(
+        &[
+            "metadata",
+            "client_metadata",
+            "prompt_cache_key",
+            "store",
+            "reasoning_summary_policy",
+            "reasoning_context_policy",
+        ],
+        |&key| extension.remove(key).map(|value| (key, value)),
+    ) {
+        insert_unless_matching(row, key, value, "openai_chat")?;
     }
     if let Some(text) = extension.remove("text") {
         let mut text = text.as_object().cloned().ok_or_else(|| {
@@ -966,7 +964,7 @@ fn record_unmapped_responses_text_format_keys(
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     for (key, value) in format {
-        if allowed.contains(&key.as_str()) {
+        if routecodex_v3_config::table_fsm::select(allowed, |&field| field == key).is_some() {
             continue;
         }
         drops.push(V3ProjectionDropRecord::new(
@@ -1101,31 +1099,39 @@ fn project_openai_responses_reasoning_extensions_to_reasoning(
         return Ok(());
     };
     let mut fields = Vec::new();
-    for (source, target) in [
-        ("reasoning_effort", "effort"),
-        ("reasoning_summary_policy", "summary"),
-        ("reasoning_context_policy", "context"),
-        ("reasoning_mode", "mode"),
-    ] {
-        if let Some(value) = row.remove(source) {
-            let valid = match source {
-                "reasoning_effort" => value.as_str().is_some_and(|value| !value.trim().is_empty()),
-                "reasoning_summary_policy" => value
-                    .as_str()
-                    .is_some_and(|value| matches!(value, "auto" | "concise" | "detailed")),
-                "reasoning_context_policy" => value
-                    .as_str()
-                    .is_some_and(|value| matches!(value, "auto" | "current_turn" | "all_turns")),
-                "reasoning_mode" => value.as_str().is_some_and(|value| !value.trim().is_empty()),
-                _ => false,
-            };
-            if !valid {
-                return Err(format!(
-                    "MalformedOutboundField target_protocol=responses path=$.request.{source}"
-                ));
-            }
-            fields.push((target, value));
+    const REASONING_FIELDS: &[(&str, &str, &[&str])] = &[
+        ("reasoning_effort", "effort", &[]),
+        (
+            "reasoning_summary_policy",
+            "summary",
+            &["auto", "concise", "detailed"],
+        ),
+        (
+            "reasoning_context_policy",
+            "context",
+            &["auto", "current_turn", "all_turns"],
+        ),
+        ("reasoning_mode", "mode", &[]),
+    ];
+    for (source, target, allowed, value) in routecodex_v3_config::table_fsm::matching_map(
+        REASONING_FIELDS,
+        |&(source, target, allowed)| {
+            row.remove(source)
+                .map(|value| (source, target, allowed, value))
+        },
+    ) {
+        let valid = value.as_str().is_some_and(|text| {
+            !text.trim().is_empty()
+                && (allowed.is_empty()
+                    || routecodex_v3_config::table_fsm::select(allowed, |&option| option == text)
+                        .is_some())
+        });
+        if !valid {
+            return Err(format!(
+                "MalformedOutboundField target_protocol=responses path=$.request.{source}"
+            ));
         }
+        fields.push((target, value));
     }
     if fields.is_empty() {
         return Ok(());

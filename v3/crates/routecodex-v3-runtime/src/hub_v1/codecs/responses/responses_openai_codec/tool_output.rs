@@ -48,7 +48,12 @@ pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
                         .as_object()
                         .unwrap()
                         .iter()
-                        .filter(|(key, _)| !represented.contains(&key.as_str()))
+                        .filter(|(key, _)| {
+                            routecodex_v3_config::table_fsm::select(represented, |&field| {
+                                field == key.as_str()
+                            })
+                            .is_none()
+                        })
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect();
                     // Source aliases map to one standard image URL. Keep fields

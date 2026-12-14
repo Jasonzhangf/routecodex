@@ -35,7 +35,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream(
     stream_observation: V3RuntimeStreamObservation,
     runtime_timing: V3RuntimeTimingState,
     strip_client_response_id: bool,
-    retain_response_cipher: bool,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
 ) -> V3SseAttemptStream {
     wrap_direct_sse_provider_event_json_observation_stream_with_compat(
@@ -43,7 +42,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream(
         stream_observation,
         runtime_timing,
         strip_client_response_id,
-        retain_response_cipher,
         provider_protocol,
         false,
         false,
@@ -53,6 +51,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream(
         false,
         None,
         std::collections::HashMap::new(),
+        None,
     )
 }
 
@@ -61,7 +60,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
     stream_observation: V3RuntimeStreamObservation,
     runtime_timing: V3RuntimeTimingState,
     strip_client_response_id: bool,
-    retain_response_cipher: bool,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
     deepseek_console_go: bool,
     thinking_tags: bool,
@@ -71,6 +69,7 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
     tool_thinking_enabled: bool,
     request_id: Option<String>,
     namespace_tool_identities: provider_compat_core::namespace_identity::NamespaceToolAliases,
+    refill_capture: Option<super::direct_execution_control::DirectRefillCapture>,
 ) -> V3SseAttemptStream {
     struct StreamState {
         source: V3ProviderAttemptSseStream,
@@ -94,12 +93,12 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             runtime_timing,
             content_consumer: V3DirectSseContentConsumer {
                 provider_protocol: Some(provider_protocol),
-                retain_response_cipher,
                 strip_client_response_id,
                 deepseek_console_go,
                 request_id,
                 provider_response_compat_profile,
                 namespace_tool_identities,
+                refill_capture,
                 ..Default::default()
             }
             .with_typed_hooks(typed_hooks)
@@ -922,7 +921,7 @@ pub(crate) struct V3DirectSseGovernedFacts {
 pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
     frames: &[T],
     observation: Option<&V3RuntimeStreamObservation>,
-) -> V3DirectSseGovernedFacts {
+) -> Result<V3DirectSseGovernedFacts, crate::hub_v1::V3HubRelayResponseError> {
     let mut facts = V3DirectSseGovernedFacts::default();
     let mut completed_terminal = None;
     for segment in split_direct_sse_committed_chunks(frames) {
@@ -954,7 +953,7 @@ pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
             completed_terminal = Some(value.clone());
         }
         if let Some(response) = value.get("response") {
-            facts.tool_calls = crate::hub_v1::collect_v3_governed_response_tool_calls(response);
+            facts.tool_calls = crate::hub_v1::collect_v3_governed_response_tool_calls(response)?;
             facts.finalized_response = Some(response.clone());
         }
     }
@@ -972,7 +971,7 @@ pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
             ));
         }
     }
-    facts
+    Ok(facts)
 }
 
 /// Rewrite the terminal frame's `response.usage` with the accumulated summary
@@ -1140,7 +1139,8 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
     }
     facts.tool_calls = crate::hub_v1::collect_v3_governed_response_tool_calls(
         &serde_json::json!({"output": output_items}),
-    );
+    )
+    .expect("valid raw provider fixture");
     facts
 }
 
@@ -1181,7 +1181,6 @@ pub(crate) fn test_direct_sse_attempt_stream(
         V3RuntimeStreamObservation::default(),
         V3RuntimeTimingState::start(),
         false,
-        false,
         provider_protocol,
     )
 }
@@ -1193,20 +1192,19 @@ pub(crate) async fn project_and_collect_direct_sse_attempt(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
     request_id: &str,
-    retain_response_cipher: bool,
     compat_plan: &crate::direct_response_hooks::V3DirectResponseCompatPlan,
     dsml_context: &crate::direct_response_hooks::V3DirectDsmlContext,
     namespace_tool_identities: provider_compat_core::namespace_identity::NamespaceToolAliases,
     hook_registry: &V3HookRegistry,
     _failure_session_scope: &V3ProviderFailureSessionScope,
     attempt_budget: V3AttemptBudget,
+    refill_capture: Option<super::direct_execution_control::DirectRefillCapture>,
 ) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
     let projected = wrap_direct_sse_provider_event_json_observation_stream_with_compat(
         stream,
         stream_observation,
         runtime_timing,
         crate::shared_parts::v3_strip_client_response_id_enabled_for_server(manifest, server_id),
-        retain_response_cipher,
         compat_plan.provider_protocol,
         compat_plan.has_block(V3DirectResponseCompatBlock::DeepseekConsoleGoResponseShape),
         compat_plan.has_block(V3DirectResponseCompatBlock::ThinkingTags)
@@ -1221,6 +1219,7 @@ pub(crate) async fn project_and_collect_direct_sse_attempt(
         crate::hub_v1::v3_tool_thinking_enabled_for_server(manifest, server_id),
         Some(request_id.to_owned()),
         namespace_tool_identities,
+        refill_capture,
     );
     collect_direct_sse_attempt_after_terminal_with_hooks(
         projected,
@@ -1632,7 +1631,7 @@ pub(crate) fn error_output_with_observability_and_snapshots(
     let target_exhausted = source.source_kind == V3ErrorSourceKind::TargetPoolExhausted;
     let original_source = source.clone();
     let (decision_projection, decision) =
-        match hook_registry.run_error(source, V3ErrorActionScope::None, 0, false, false, None) {
+        match hook_registry.run_error(source, V3ErrorActionScope::None, 0, false) {
             Ok(result) => result,
             Err(error) => {
                 return build_direct_fault_output(
@@ -1861,7 +1860,7 @@ fn project_direct_decision_terminal_output(
     }
 }
 
-fn build_direct_fault_output(
+pub(super) fn build_direct_fault_output(
     diagnostic_source: V3Error01SourceRaised,
     diagnostic_cause: Option<V3Error01SourceRaised>,
     terminal_disposition: V3ProviderTerminalDisposition,
@@ -1893,7 +1892,7 @@ fn build_direct_fault_output(
 #[cfg(test)]
 mod target_exhaustion_disposition_tests {
     use super::*;
-    use routecodex_v3_error::{V3Error05RecoveryAdmissionWitness, V3ErrorHandlingCenterInput};
+    use routecodex_v3_error::V3ErrorHandlingCenterInput;
 
     #[test]
     fn seeded_direct_source_fault_retains_prior_http_witness_and_original_cause() {
@@ -2039,8 +2038,6 @@ mod target_exhaustion_disposition_tests {
                 source_status: None,
             },
             false,
-            false,
-            None,
         );
         assert_eq!(decision.action, V3Error05ExecutionAction::ProjectTerminal);
         let no_response =
@@ -2090,9 +2087,8 @@ mod target_exhaustion_disposition_tests {
                 action,
                 0,
                 false,
-                false,
             );
-        routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, None)
+        routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(exhaustion)
     }
 
     #[test]
@@ -2120,14 +2116,6 @@ mod target_exhaustion_disposition_tests {
             "provider_transport_error",
             "provider connection failed",
         );
-        let nonterminal_recovery = V3Error05RecoveryAdmissionWitness::new(
-            V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
-                .expect("test session scope must be valid"),
-            "provider-a:key-a:model-a",
-            "provider_transport_error",
-            1,
-        )
-        .expect("test recovery witness must be valid");
         let nonterminal_decision = V3ErrorHandlingCenter::decide_provider(
             V3ErrorHandlingCenterInput {
                 source: nonterminal_source.clone(),
@@ -2140,8 +2128,6 @@ mod target_exhaustion_disposition_tests {
                 source_status: Some(200),
             },
             false,
-            false,
-            Some(nonterminal_recovery),
         );
         assert_eq!(
             nonterminal_decision.action,
@@ -2305,11 +2291,9 @@ mod target_exhaustion_disposition_tests {
                 action,
                 0,
                 false,
-                false,
             );
-        let decision = routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(
-            exhaustion, None,
-        );
+        let decision =
+            routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
         (source, decision)
     }
 

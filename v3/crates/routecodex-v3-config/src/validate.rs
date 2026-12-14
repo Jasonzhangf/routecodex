@@ -174,10 +174,14 @@ fn digest_hex(digest: impl AsRef<[u8]>) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-const HUB_V1_ENTRY_PROTOCOLS: [&str; 4] = ["responses", "anthropic", "gemini", "openai_chat"];
+pub(crate) const HUB_V1_ENTRY_PROTOCOLS: [&str; 4] =
+    ["responses", "anthropic", "gemini", "openai_chat"];
+
+fn hub_protocol_position(protocol: &str) -> Option<usize> {
+    crate::table_fsm::position(&HUB_V1_ENTRY_PROTOCOLS, |entry| *entry == protocol)
+}
 use crate::entry_protocol_validation::{
-    endpoint_patterns as expected_entry_protocol_endpoint_patterns,
-    execution_modes as expected_entry_protocol_execution_modes,
+    endpoint_patterns as expected_entry_protocol_endpoint_patterns, EXECUTION_MODES,
 };
 fn compile_hub_v1(
     authoring: Option<V3HubV1AuthoringConfig>,
@@ -218,7 +222,7 @@ fn compile_hub_v1(
         ));
     }
     for protocol in &protocols {
-        if !HUB_V1_ENTRY_PROTOCOLS.contains(protocol) {
+        if hub_protocol_position(protocol).is_none() {
             return Err(validation(format!(
                 "hub_v1 unknown entry protocol {protocol}"
             )));
@@ -376,7 +380,7 @@ fn compile_entry_protocol_bindings(
                 "entry protocol binding has empty entry_protocol",
             ));
         }
-        if !HUB_V1_ENTRY_PROTOCOLS.contains(&entry_protocol.as_str()) {
+        if hub_protocol_position(&entry_protocol).is_none() {
             return Err(validation(format!(
                 "hub_v1 unknown entry protocol binding {entry_protocol}"
             )));
@@ -411,23 +415,17 @@ fn compile_entry_protocol_bindings(
             }
             normalized_patterns.push(pattern);
         }
-        let expected_patterns = expected_entry_protocol_endpoint_patterns(&entry_protocol)
-            .expect("closed protocol has endpoint pattern");
-        if normalized_patterns
-            != expected_patterns
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect::<Vec<_>>()
-        {
+        let expected_patterns = expected_entry_protocol_endpoint_patterns(&entry_protocol);
+        if normalized_patterns != expected_patterns {
             return Err(validation(format!(
                 "hub_v1 entry protocol binding {entry_protocol} endpoint_patterns must be {:?}",
                 expected_patterns
             )));
         }
-        let expected_modes = expected_entry_protocol_execution_modes(&entry_protocol)
-            .expect("closed protocol has execution modes");
-        if !expected_modes.contains(&binding.execution_mode) {
-            let expected = expected_modes
+        if crate::table_fsm::select(EXECUTION_MODES, |mode| *mode == binding.execution_mode)
+            .is_none()
+        {
+            let expected = EXECUTION_MODES
                 .iter()
                 .map(|mode| mode.as_str())
                 .collect::<Vec<_>>()
@@ -507,14 +505,8 @@ fn compile_entry_protocol_bindings(
         ));
     }
     bindings.sort_by(|left, right| {
-        let left_index = HUB_V1_ENTRY_PROTOCOLS
-            .iter()
-            .position(|protocol| *protocol == left.entry_protocol)
-            .expect("validated protocol");
-        let right_index = HUB_V1_ENTRY_PROTOCOLS
-            .iter()
-            .position(|protocol| *protocol == right.entry_protocol)
-            .expect("validated protocol");
+        let left_index = hub_protocol_position(&left.entry_protocol).expect("validated protocol");
+        let right_index = hub_protocol_position(&right.entry_protocol).expect("validated protocol");
         left_index.cmp(&right_index)
     });
     Ok(bindings)
@@ -555,7 +547,7 @@ fn compile_servers(
             }
             let mut endpoints = BTreeSet::new();
             for endpoint in server.endpoints {
-                if !HUB_V1_ENTRY_PROTOCOLS.contains(&endpoint.as_str()) {
+                if hub_protocol_position(&endpoint).is_none() {
                     return Err(validation(format!(
                         "server {id} declares unknown endpoint {endpoint}"
                     )));
@@ -603,11 +595,11 @@ fn compile_servers(
                     bind: server.bind,
                     port: server.port,
                     routing_group: server.routing_group,
-                    endpoints: HUB_V1_ENTRY_PROTOCOLS
-                        .iter()
-                        .filter(|endpoint| endpoints.contains(**endpoint))
-                        .map(|endpoint| (*endpoint).to_string())
-                        .collect(),
+                    endpoints: crate::table_fsm::matching(&HUB_V1_ENTRY_PROTOCOLS, |endpoint| {
+                        crate::table_fsm::member(&endpoints, *endpoint)
+                    })
+                    .map(|endpoint| (*endpoint).to_string())
+                    .collect(),
                     features: server.features,
                     execution,
                     http_sse_keepalive_ms,
@@ -1464,7 +1456,7 @@ fn compile_pool_match(
         ]),
     )?;
     let entry_protocol = match authoring.entry_protocol {
-        Some(protocol) if HUB_V1_ENTRY_PROTOCOLS.contains(&protocol.as_str()) => Some(protocol),
+        Some(protocol) if hub_protocol_position(&protocol).is_some() => Some(protocol),
         Some(protocol) => {
             return Err(validation(format!(
                 "route group {group_id} pool {pool_id} pool match entry_protocol contains unknown value {protocol}"
@@ -1496,7 +1488,9 @@ fn unique_sorted_nonempty_values(
                 "route group {group_id} pool {pool_id} pool match {field} contains empty value"
             )));
         }
-        if allowed.is_some_and(|allowed| !allowed.contains(&value.as_str())) {
+        if allowed.is_some_and(|allowed| {
+            crate::table_fsm::select(allowed, |entry| *entry == value).is_none()
+        }) {
             return Err(validation(format!(
                 "route group {group_id} pool {pool_id} pool match {field} contains unknown value {value}"
             )));

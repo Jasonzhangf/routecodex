@@ -166,12 +166,9 @@ pub fn run_req_outbound_stage3_compat_with_drops(
     mut input: ReqOutboundCompatInput,
 ) -> Result<(CompatResult, Vec<String>), String> {
     let mut drops = Vec::new();
-    if pick_compat_profile(&input).as_deref() == Some(XINGCHIAPI_AGENT_MESSAGE_PROFILE)
-        && provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        )
-    {
+    let profile = pick_compat_profile(&input);
+    let op = profile_rule(profile.as_deref(), &input.adapter_context).map(|row| row.request);
+    if matches!(op, Some(RequestOp::AgentMessage)) {
         if let Some(root) = input.payload.as_object_mut() {
             if root.remove("routecodex_chat_extension").is_some() {
                 drops.push("$.routecodex_chat_extension".to_string());
@@ -204,101 +201,36 @@ pub fn run_req_outbound_stage3_compat_with_drops(
             }
         }
     }
-    run_req_outbound_stage3_compat_inner(input).map(|result| (result, drops))
-}
-
-fn run_req_outbound_stage3_compat_inner(
-    input: ReqOutboundCompatInput,
-) -> Result<CompatResult, String> {
     validate_provider_payload_boundary(&input.payload)?;
-    let profile = pick_compat_profile(&input);
-    let ReqOutboundCompatInput {
-        payload: input_payload,
-        adapter_context,
-        ..
-    } = input;
-
-    let mut payload = input_payload;
-    if provider_protocol_matches(
-        adapter_context.provider_protocol.as_ref(),
-        "openai-responses",
-    ) {
+    let mut payload = input.payload;
+    let context = &input.adapter_context;
+    if provider_protocol_matches(context.provider_protocol.as_ref(), "openai-responses") {
         if let Some(root) = payload.as_object_mut() {
             normalize_responses_function_tools(root);
         }
     }
 
-    let Some(profile_id) = profile.as_deref() else {
-        return Ok(build_compat_result(payload, None));
-    };
-
-    if is_responses_temperature_unsupported_profile(profile_id) {
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) {
+    use RequestOp as Op;
+    match op {
+        None | Some(Op::Skip | Op::AgentMessage) => {
+            return Ok((build_compat_result(payload, None), drops));
+        }
+        Some(Op::Identity) => {}
+        Some(Op::Temperature) => {
             if let Some(root) = payload.as_object_mut() {
                 apply_responses_temperature_unsupported_compat(root);
             }
-            return Ok(CompatResult {
-                payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
         }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_glm_profile(profile_id) {
-        let mut payload =
-            if provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "openai-chat")
-            {
-                apply_glm_request_compat(payload)
-            } else {
-                payload
-            };
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) || provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "openai-chat")
-        {
+        Some(Op::Glm | Op::UnsupportedFields) => {
+            if matches!(op, Some(Op::Glm)) {
+                payload = apply_glm_request_compat(payload);
+            }
             if let Some(root) = payload.as_object_mut() {
                 root.remove("prompt_cache_key");
                 root.remove("verbosity");
             }
-            return Ok(CompatResult {
-                payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
         }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_openai_chat_unsupported_fields_profile(profile_id) {
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) || provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "openai-chat")
-        {
-            if let Some(root) = payload.as_object_mut() {
-                root.remove("prompt_cache_key");
-                root.remove("verbosity");
-            }
-            return Ok(CompatResult {
-                payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_anthropic_claude_cli_profile(profile_id) {
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "anthropic-messages",
-        ) {
+        Some(Op::ClaudeCli) => {
             if let Some(root) = payload.as_object_mut() {
                 if !root.get("system").is_some_and(Value::is_array) {
                     root.insert(
@@ -307,107 +239,30 @@ fn run_req_outbound_stage3_compat_inner(
                     );
                 }
             }
-            return Ok(CompatResult {
-                payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
         }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_minimax_profile(profile_id) {
-        return Ok(CompatResult {
-            payload,
-            applied_profile: Some(profile_id.to_string()),
-            native_applied: true,
-        });
-    }
-
-    if is_lmstudio_profile(profile_id) {
-        if let Some(root) = payload.as_object_mut() {
-            apply_lmstudio_request_compat(root, &adapter_context);
+        Some(Op::LmStudio) => {
+            if let Some(root) = payload.as_object_mut() {
+                apply_lmstudio_request_compat(root, context);
+            }
         }
-        return Ok(CompatResult {
-            payload,
-            applied_profile: Some(profile_id.to_string()),
-            native_applied: true,
-        });
-    }
-
-    if is_deepseek_max_profile(profile_id) {
-        if provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "openai-chat") {
-            return Ok(CompatResult {
-                payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_deepseek_console_go_profile(profile_id) {
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) {
-            return Ok(CompatResult {
-                payload: deepseek_console_go::apply_request_compat(payload)?,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_custom_tool_function_profile(profile_id) {
-        if provider_protocol_matches(
-            adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) {
-            let binding = adapter_context
+        Some(Op::ConsoleGo) => payload = deepseek_console_go::apply_request_compat(payload)?,
+        Some(Op::CustomTool) => {
+            let binding = context
                 .custom_tool_function_binding
                 .clone()
                 .unwrap_or_else(|| {
                     custom_tool_function::compile_custom_tool_function_binding(&payload)
                 });
-            return Ok(CompatResult {
-                payload: custom_tool_function::apply_request_compat_with_binding(
-                    payload, &binding,
-                )?,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
+            payload = custom_tool_function::apply_request_compat_with_binding(payload, &binding)?;
         }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_gemini_profile(profile_id) {
-        if provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "gemini-chat") {
-            return Ok(CompatResult {
-                payload: apply_gemini_request_compat(payload, &adapter_context),
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(build_compat_result(payload, None));
-    }
-
-    if is_single_tool_call_history_profile(profile_id) {
-        if provider_protocol_matches(adapter_context.provider_protocol.as_ref(), "openai-chat") {
+        Some(Op::Gemini) => payload = apply_gemini_request_compat(payload, context),
+        Some(Op::SingleTool) => {
             if let Some(root) = payload.as_object_mut() {
                 split_parallel_tool_call_assistant_history(root);
             }
-            return Ok(CompatResult {
-                payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
         }
-        return Ok(build_compat_result(payload, None));
     }
-
-    Ok(build_compat_result(payload, None))
+    Ok((build_compat_result(payload, profile), drops))
 }
 
 pub fn run_resp_inbound_stage3_compat(
@@ -415,121 +270,180 @@ pub fn run_resp_inbound_stage3_compat(
 ) -> Result<CompatResult, String> {
     validate_provider_payload_boundary(&input.payload)?;
     let profile = pick_compat_profile(&input);
-    let Some(profile_id) = profile.as_deref() else {
-        return Ok(build_compat_result(input.payload, None));
-    };
-
-    if is_gemini_profile(profile_id) {
-        if provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "gemini-chat",
-        ) {
-            return Ok(CompatResult {
-                payload: input.payload,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
+    let op = profile_rule(profile.as_deref(), &input.adapter_context).map(|row| row.response);
+    use ResponseOp as Op;
+    let payload = match op {
+        None | Some(Op::Skip) => return Ok(build_compat_result(input.payload, None)),
+        Some(Op::Identity) => input.payload,
+        Some(Op::Minimax) => minimax_anthropic::apply_response_compat(input.payload),
+        Some(Op::MinimaxHarvest) => {
+            harvest_text_tool_calls(minimax_anthropic::apply_response_compat(input.payload))?
         }
-        return Ok(build_compat_result(input.payload, None));
-    }
-
-    if is_minimax_profile(profile_id) {
-        let payload = minimax_anthropic::apply_response_compat(input.payload);
-        if provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) || provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-chat",
-        ) {
-            return Ok(CompatResult {
-                payload: harvest_text_tool_calls(payload)?,
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(CompatResult {
-            payload,
-            applied_profile: Some(profile_id.to_string()),
-            native_applied: true,
-        });
-    }
-
-    if is_lmstudio_profile(profile_id) {
-        return Ok(CompatResult {
-            payload: apply_lmstudio_response_compat(input.payload),
-            applied_profile: Some(profile_id.to_string()),
-            native_applied: true,
-        });
-    }
-
-    if is_glm_profile(profile_id) {
-        if provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-chat",
-        ) {
-            return Ok(CompatResult {
-                payload: apply_glm_response_compat(input.payload),
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(build_compat_result(input.payload, None));
-    }
-
-    if is_deepseek_console_go_profile(profile_id) {
-        if provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) {
-            return Ok(CompatResult {
-                payload: deepseek_console_go::apply_response_compat(input.payload),
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
-        }
-        return Ok(build_compat_result(input.payload, None));
-    }
-
-    if is_custom_tool_function_profile(profile_id) {
-        if provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) {
+        Some(Op::LmStudio) => apply_lmstudio_response_compat(input.payload),
+        Some(Op::Glm) => apply_glm_response_compat(input.payload),
+        Some(Op::ConsoleGo) => deepseek_console_go::apply_response_compat(input.payload),
+        Some(Op::CustomTool) => {
             let Some(binding) = input.adapter_context.custom_tool_function_binding.as_ref() else {
                 return Ok(CompatResult {
                     payload: input.payload,
-                    applied_profile: Some(profile_id.to_string()),
+                    applied_profile: profile,
                     native_applied: false,
                 });
             };
-            return Ok(CompatResult {
-                payload: custom_tool_function::apply_response_compat(input.payload, binding),
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
+            custom_tool_function::apply_response_compat(input.payload, binding)
         }
-        return Ok(build_compat_result(input.payload, None));
-    }
+        Some(Op::Cc) => apply_cc_response_compat(input.payload),
+    };
+    Ok(build_compat_result(payload, profile))
+}
 
-    if is_cc_profile(profile_id) {
-        if provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-responses",
-        ) || provider_protocol_matches(
-            input.adapter_context.provider_protocol.as_ref(),
-            "openai-chat",
-        ) {
-            return Ok(CompatResult {
-                payload: apply_cc_response_compat(input.payload),
-                applied_profile: Some(profile_id.to_string()),
-                native_applied: true,
-            });
+#[derive(Clone, Copy)]
+enum RequestOp {
+    Skip,
+    Identity,
+    AgentMessage,
+    Temperature,
+    Glm,
+    UnsupportedFields,
+    ClaudeCli,
+    LmStudio,
+    ConsoleGo,
+    CustomTool,
+    Gemini,
+    SingleTool,
+}
+#[derive(Clone, Copy)]
+enum ResponseOp {
+    Skip,
+    Identity,
+    Minimax,
+    MinimaxHarvest,
+    LmStudio,
+    Glm,
+    ConsoleGo,
+    CustomTool,
+    Cc,
+}
+struct ProfileRule {
+    profile: &'static str,
+    protocol: Option<&'static str>,
+    request: RequestOp,
+    response: ResponseOp,
+}
+
+fn profile_rule(profile: Option<&str>, context: &AdapterContext) -> Option<&'static ProfileRule> {
+    use RequestOp as Req;
+    use ResponseOp as Resp;
+    const CHAT: Option<&str> = Some("openai-chat");
+    const RESPONSES: Option<&str> = Some("openai-responses");
+    const ANTHROPIC: Option<&str> = Some("anthropic-messages");
+    const fn row(
+        profile: &'static str,
+        protocol: Option<&'static str>,
+        request: Req,
+        response: Resp,
+    ) -> ProfileRule {
+        ProfileRule {
+            profile,
+            protocol,
+            request,
+            response,
         }
-        return Ok(build_compat_result(input.payload, None));
     }
-
-    Ok(build_compat_result(input.payload, None))
+    // @table:decisions object=CompatProfile module=provider-compat-core
+    // Specific MiniMax protocol rows precede its protocol-independent rule.
+    const RULES: &[ProfileRule] = &[
+        row(
+            XINGCHIAPI_AGENT_MESSAGE_PROFILE,
+            RESPONSES,
+            Req::AgentMessage,
+            Resp::Skip,
+        ),
+        row(
+            "responses:temperature-unsupported",
+            RESPONSES,
+            Req::Temperature,
+            Resp::Skip,
+        ),
+        row("chat:glm", CHAT, Req::Glm, Resp::Glm),
+        row("chat:glm", RESPONSES, Req::UnsupportedFields, Resp::Skip),
+        row("chat:openai", CHAT, Req::UnsupportedFields, Resp::Skip),
+        row("chat:openai", RESPONSES, Req::UnsupportedFields, Resp::Skip),
+        row(
+            "chat:glm-unsupported-prompt-cache-key-verbosity",
+            CHAT,
+            Req::UnsupportedFields,
+            Resp::Skip,
+        ),
+        row(
+            "chat:glm-unsupported-prompt-cache-key-verbosity",
+            RESPONSES,
+            Req::UnsupportedFields,
+            Resp::Skip,
+        ),
+        row(
+            "anthropic:claude-cli",
+            ANTHROPIC,
+            Req::ClaudeCli,
+            Resp::Skip,
+        ),
+        row(
+            "anthropic:claude-code",
+            ANTHROPIC,
+            Req::ClaudeCli,
+            Resp::Skip,
+        ),
+        row("chat:minimax", CHAT, Req::Identity, Resp::MinimaxHarvest),
+        row(
+            "chat:minimax",
+            RESPONSES,
+            Req::Identity,
+            Resp::MinimaxHarvest,
+        ),
+        row("chat:minimax", None, Req::Identity, Resp::Minimax),
+        row("chat:lmstudio", None, Req::LmStudio, Resp::LmStudio),
+        row("responses:lmstudio", None, Req::LmStudio, Resp::LmStudio),
+        row("chat:deepseek-max", CHAT, Req::Identity, Resp::Skip),
+        row(
+            "responses:deepseek-console-go",
+            RESPONSES,
+            Req::ConsoleGo,
+            Resp::ConsoleGo,
+        ),
+        row(
+            custom_tool_function::PROFILE,
+            RESPONSES,
+            Req::CustomTool,
+            Resp::CustomTool,
+        ),
+        row(
+            "chat:gemini",
+            Some("gemini-chat"),
+            Req::Gemini,
+            Resp::Identity,
+        ),
+        row(
+            "chat:single-tool-call-history",
+            CHAT,
+            Req::SingleTool,
+            Resp::Skip,
+        ),
+        row(
+            "openai-chat:single-tool-call-history",
+            CHAT,
+            Req::SingleTool,
+            Resp::Skip,
+        ),
+        row("responses:cc", CHAT, Req::Skip, Resp::Cc),
+        row("responses:cc", RESPONSES, Req::Skip, Resp::Cc),
+    ];
+    let profile = profile?;
+    routecodex_v3_fsm::ordered(RULES, |rule| {
+        rule.profile == profile
+            && rule.protocol.is_none_or(|protocol| {
+                provider_protocol_matches(context.provider_protocol.as_ref(), protocol)
+            })
+    })
 }
 
 fn normalize_profile(profile: Option<&String>) -> Option<String> {
@@ -556,23 +470,15 @@ fn validate_provider_payload_boundary(payload: &Value) -> Result<(), String> {
     let Some(root) = payload.as_object() else {
         return Ok(());
     };
-    for field in ["semantics", "processed", "processingMetadata"] {
-        if root.contains_key(field) {
-            return Err(format!(
-                "ProviderCompatPayloadBoundaryViolation field={field} reason=control_like_top_level_field"
-            ));
-        }
+    const CONTROL_FIELDS: &[&str] = &["semantics", "processed", "processingMetadata"];
+    if let Some(field) =
+        routecodex_v3_fsm::ordered(CONTROL_FIELDS, |field| root.contains_key(*field))
+    {
+        return Err(format!(
+            "ProviderCompatPayloadBoundaryViolation field={field} reason=control_like_top_level_field"
+        ));
     }
     Ok(())
-}
-
-fn profile_matches(profile: &str, expected: &str) -> bool {
-    profile.trim().eq_ignore_ascii_case(expected)
-}
-
-fn is_anthropic_claude_cli_profile(profile: &str) -> bool {
-    profile_matches(profile, "anthropic:claude-cli")
-        || profile_matches(profile, "anthropic:claude-code")
 }
 
 fn claude_code_system_prompt_blocks() -> &'static [Value] {
@@ -617,53 +523,6 @@ fn claude_code_system_prompt_blocks() -> &'static [Value] {
             blocks
         })
         .as_slice()
-}
-
-fn is_minimax_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:minimax")
-}
-
-fn is_responses_temperature_unsupported_profile(profile: &str) -> bool {
-    profile_matches(profile, "responses:temperature-unsupported")
-}
-
-fn is_openai_chat_unsupported_fields_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:openai")
-        || profile_matches(profile, "chat:glm")
-        || profile_matches(profile, "chat:glm-unsupported-prompt-cache-key-verbosity")
-}
-
-fn is_lmstudio_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:lmstudio") || profile_matches(profile, "responses:lmstudio")
-}
-
-fn is_gemini_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:gemini")
-}
-
-fn is_glm_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:glm")
-}
-
-fn is_deepseek_max_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:deepseek-max")
-}
-
-fn is_deepseek_console_go_profile(profile: &str) -> bool {
-    profile_matches(profile, "responses:deepseek-console-go")
-}
-
-fn is_custom_tool_function_profile(profile: &str) -> bool {
-    profile_matches(profile, custom_tool_function::PROFILE)
-}
-
-fn is_cc_profile(profile: &str) -> bool {
-    profile_matches(profile, "responses:cc")
-}
-
-fn is_single_tool_call_history_profile(profile: &str) -> bool {
-    profile_matches(profile, "chat:single-tool-call-history")
-        || profile_matches(profile, "openai-chat:single-tool-call-history")
 }
 
 fn provider_protocol_matches(protocol: Option<&String>, expected: &str) -> bool {
@@ -825,9 +684,10 @@ fn is_search_route(adapter_context: &AdapterContext) -> bool {
         .as_ref()
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    ["web_search", "search"]
-        .iter()
-        .any(|prefix| route_id.starts_with(prefix))
+    routecodex_v3_fsm::select(&["web_search", "search"], |prefix| {
+        route_id.starts_with(prefix)
+    })
+    .is_some()
 }
 
 fn apply_claude_thinking_tool_schema_compat(payload: Value) -> Value {
@@ -957,11 +817,10 @@ fn apply_gemini_shallow_pick(payload: Value) -> Value {
         return payload;
     };
     let mut next = Map::new();
-    for key in GEMINI_ALLOW_TOP_LEVEL {
-        if let Some(value) = root.get(key) {
-            next.insert(key.to_string(), value.clone());
-        }
-    }
+    next.extend(routecodex_v3_fsm::matching_map(
+        &GEMINI_ALLOW_TOP_LEVEL,
+        |key| root.get(*key).map(|value| (key.to_string(), value.clone())),
+    ));
     Value::Object(next)
 }
 
@@ -1680,9 +1539,11 @@ fn cc_payload_contains_diagnostic_text(value: &Value) -> bool {
     let mut text = String::new();
     collect_cc_response_text(value, &mut text);
     text.contains(CC_DIAGNOSTIC_ROUTING_MARKER)
-        || CC_DIAGNOSTIC_TEMPLATE_MARKERS
-            .iter()
-            .all(|marker| text.contains(marker))
+        || routecodex_v3_fsm::matching(&CC_DIAGNOSTIC_TEMPLATE_MARKERS, |marker| {
+            text.contains(marker)
+        })
+        .count()
+            == CC_DIAGNOSTIC_TEMPLATE_MARKERS.len()
 }
 
 fn collect_cc_response_text(value: &Value, text: &mut String) {

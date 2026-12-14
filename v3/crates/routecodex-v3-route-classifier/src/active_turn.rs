@@ -674,9 +674,11 @@ fn project_chat_part(value: &Value) -> TurnPart {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            part.tool_arguments = ["args", "arguments", "input"]
-                .into_iter()
-                .find_map(|field| call.get(field))
+            part.tool_arguments =
+                routecodex_v3_fsm::matching_map(&["args", "arguments", "input"], |field| {
+                    call.get(*field)
+                })
+                .next()
                 .map(Value::to_string);
         }
     }
@@ -997,18 +999,18 @@ fn value_contains_image(value: &Value) -> bool {
                     | "custom_tool_call_output"
                     | "tool_result"
                     | "tool_output"
-            ) && ["content", "output"]
-                .into_iter()
-                .filter_map(|field| values.get(field))
-                .filter_map(Value::as_str)
-                .any(string_carries_image)
+            ) && routecodex_v3_fsm::matching_map(&["content", "output"], |field| {
+                values.get(*field)
+            })
+            .filter_map(Value::as_str)
+            .any(string_carries_image)
             {
                 return true;
             }
-            ["content", "parts", "output"]
-                .into_iter()
-                .filter_map(|field| values.get(field))
-                .any(value_contains_image)
+            routecodex_v3_fsm::matching_map(&["content", "parts", "output"], |field| {
+                values.get(*field)
+            })
+            .any(value_contains_image)
         }
         _ => false,
     }

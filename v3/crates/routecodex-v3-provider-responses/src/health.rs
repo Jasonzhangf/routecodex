@@ -30,7 +30,12 @@ use persistence::{
     provider_cooldown_state_path_for_listener, provider_cooldown_state_path_for_manifest,
     start_provider_health_persistence, V3ProviderHealthPersistenceWriter,
 };
-use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderDispositionStepManifest};
+use routecodex_v3_config::{
+    table_fsm, V3Config05ManifestPublished, V3ProviderDispositionStepManifest,
+};
+use routecodex_v3_error::policy_table::session::{
+    session_evidence_action, SessionEvidenceAction, SessionEvidenceKind, SessionSuccessFacts,
+};
 use routecodex_v3_error::{
     V3ProviderErrorFingerprint, V3ProviderFailureAction, V3ProviderFailureSessionScope,
     V3ProviderHealthScope, V3ProviderRecoveryKind, V3_PROVIDER_HEALTH_COOLDOWN_MS,
@@ -313,7 +318,6 @@ pub struct V3ProviderMatchedPolicyRule<'a> {
 
 #[derive(Debug, Default)]
 pub(super) struct V3ProviderHealthState {
-    last_probe_acquisition_id: u64,
     persistence: Option<V3ProviderHealthPersistenceWriter>,
     configured_disabled: BTreeSet<String>,
     health_disabled: BTreeSet<String>,
@@ -344,7 +348,7 @@ struct V3ProviderAdaptiveHistory {
     probe_failure_count: u8,
     score_milli: u32,
     failure_streak: u32,
-    auth_quota_streak: u32,
+    http_403_streak: u32,
     /// The last failure fingerprint is diagnostic evidence only. The shared
     /// failure streak is keyed by the complete provider identity.
     failure_fingerprint: Option<V3ProviderErrorFingerprint>,
@@ -366,7 +370,7 @@ impl Default for V3ProviderAdaptiveHistory {
             probe_failure_count: 0,
             score_milli: 100,
             failure_streak: 0,
-            auth_quota_streak: 0,
+            http_403_streak: 0,
             failure_fingerprint: None,
             policy_streaks: BTreeMap::new(),
             success_streak: 0,
@@ -393,6 +397,42 @@ struct V3ProviderFailureSessionKey {
 struct V3ProviderCooldown {
     reason: String,
     until_ms: Option<u64>,
+    evidence: SessionEvidenceKind,
+    observed_ms: Option<u64>,
+}
+
+impl V3ProviderHealthState {
+    fn settle_session_evidence(
+        &mut self,
+        identity: &V3ProviderCooldownProbeKey,
+        scope: Option<&V3ProviderFailureSessionScope>,
+        success_ms: u64,
+    ) {
+        let retain = |key: &V3ProviderFailureSessionKey, evidence, observed_ms: Option<u64>| {
+            let facts = SessionSuccessFacts {
+                evidence,
+                same_identity: key.provider_id == identity.provider_id
+                    && key.interface_id == identity.interface_id
+                    && key.auth_alias == identity.auth_alias
+                    && key.model_id == identity.model_id
+                    && scope.is_none_or(|s| key.server_id == s.server_id()),
+                same_session: scope.is_some_and(|s| {
+                    key.routing_group == s.routing_group() && key.session_id == s.session_id()
+                }),
+                newer_success: observed_ms.is_some_and(|at| success_ms > at),
+            };
+            session_evidence_action(facts) == SessionEvidenceAction::Retain
+        };
+        self.cooldowns
+            .retain(|key, cooldown| retain(key, cooldown.evidence, cooldown.observed_ms));
+        self.consecutive_failures.retain(|key, failure| {
+            retain(
+                key,
+                SessionEvidenceKind::SessionFailure,
+                Some(failure.last_failure_at_ms),
+            )
+        });
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -445,7 +485,7 @@ impl V3ProviderHealthStore {
         if let Some(history) = state.adaptive_history.get_mut(&key) {
             if let Some(episode) = history.rate_limit_episode.as_mut() {
                 if episode.failure_streak_is_http_403 {
-                    history.failure_streak = 0;
+                    history.http_403_streak = 0;
                     history.failure_fingerprint = None;
                     episode.failure_count = 0;
                     episode.failure_streak_is_http_403 = false;
@@ -590,8 +630,8 @@ impl V3ProviderHealthStore {
                 ) {
                     continue;
                 }
-                if state.health_disabled.contains(&key.provider_id)
-                    || state.configured_disabled.contains(&key.provider_id)
+                if table_fsm::member(&state.health_disabled, &key.provider_id)
+                    || table_fsm::member(&state.configured_disabled, &key.provider_id)
                 {
                     continue;
                 }
@@ -605,6 +645,8 @@ impl V3ProviderHealthStore {
                     state.auth_key_cooldowns.insert(
                         probe_key.clone(),
                         V3ProviderCooldown {
+                            evidence: SessionEvidenceKind::ManualAuth,
+                            observed_ms: None,
                             reason: "manual".into(),
                             until_ms: Some(blocked_until_ms),
                         },
@@ -646,8 +688,8 @@ impl V3ProviderHealthStore {
             }
             for (key, episode) in episodes {
                 if !persistence::manifest_contains_cooldown_key(manifest, &key)
-                    || state.health_disabled.contains(&key.provider_id)
-                    || state.configured_disabled.contains(&key.provider_id)
+                    || table_fsm::member(&state.health_disabled, &key.provider_id)
+                    || table_fsm::member(&state.configured_disabled, &key.provider_id)
                 {
                     continue;
                 }
@@ -658,7 +700,11 @@ impl V3ProviderHealthStore {
                     key.model_id.as_deref(),
                 );
                 let history = state.adaptive_history.entry(key).or_default();
-                history.failure_streak = episode.failure_count;
+                if episode.failure_streak_is_http_403 {
+                    history.http_403_streak = episode.failure_count;
+                } else {
+                    history.failure_streak = episode.failure_count;
+                }
                 history.rate_limit_episode = Some(episode);
             }
             state.persistence = Some(writer);
@@ -723,7 +769,7 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if state.health_disabled.contains(provider_id) {
+        if table_fsm::member(&state.health_disabled, provider_id) {
             return Ok(V3ProviderFailureRecord {
                 scope_label,
                 provider_key,
@@ -801,11 +847,12 @@ impl V3ProviderHealthStore {
                 });
             }
         }
-        if state
-            .cooldowns
-            .get(&key)
-            .is_some_and(|cooldown| cooldown.until_ms.is_some_and(|until| until > now_ms))
-        {
+        let expiry = runtime_projection::session_expiry(
+            state.cooldowns.get(&key),
+            state.consecutive_failures.get(&key),
+            now_ms,
+        );
+        if expiry == runtime_projection::SessionExpiry::Hold {
             let failure_count = state
                 .consecutive_failures
                 .get(&key)
@@ -823,11 +870,7 @@ impl V3ProviderHealthStore {
                 reason: reason.map(str::to_string),
             });
         }
-        if state
-            .cooldowns
-            .get(&key)
-            .is_some_and(|cooldown| cooldown.until_ms.is_some_and(|until| until <= now_ms))
-        {
+        if expiry == runtime_projection::SessionExpiry::Reset {
             state.cooldowns.remove(&key);
             state.consecutive_failures.remove(&key);
         }
@@ -861,6 +904,8 @@ impl V3ProviderHealthStore {
                 .then(|| now_ms.saturating_add(provider_failure_cooldown_ms(failure_count, 0, 0)));
             record_state = "cooldown".to_string();
             let cooldown = V3ProviderCooldown {
+                evidence: SessionEvidenceKind::SessionFailure,
+                observed_ms: Some(now_ms),
                 reason: record_reason
                     .clone()
                     .unwrap_or_else(|| "provider_consecutive_failures".to_string()),
@@ -928,7 +973,7 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if state.health_disabled.contains(provider_id) {
+        if table_fsm::member(&state.health_disabled, provider_id) {
             return Ok(V3ProviderFailureRecord {
                 scope_label,
                 provider_key,
@@ -961,6 +1006,8 @@ impl V3ProviderHealthStore {
         state.cooldowns.insert(
             key,
             V3ProviderCooldown {
+                evidence: SessionEvidenceKind::TransientBypass,
+                observed_ms: Some(now_ms),
                 reason: reason
                     .map(str::to_string)
                     .unwrap_or_else(|| "provider_transient_exhausted".to_string()),
@@ -977,15 +1024,14 @@ impl V3ProviderHealthStore {
         })
     }
 
-    /// 成功响应清零该完整 provider/key/model 的连续失败与 cooldown，
-    /// 让其他 session 也能立即恢复该精确 key/model。
+    /// A newer success clears this session's failures and matching temporary bypasses.
     pub fn record_provider_success_in_session(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
         auth_alias: Option<&str>,
         model_id: Option<&str>,
-        _now_ms: u64,
+        now_ms: u64,
     ) -> Result<(), V3ProviderHealthError> {
         self.record_provider_success_in_session_for_interface(
             failure_session_scope,
@@ -993,7 +1039,7 @@ impl V3ProviderHealthStore {
             "default",
             auth_alias,
             model_id,
-            _now_ms,
+            now_ms,
         )
     }
 
@@ -1004,44 +1050,31 @@ impl V3ProviderHealthStore {
         interface_id: &str,
         auth_alias: Option<&str>,
         model_id: Option<&str>,
-        _now_ms: u64,
+        now_ms: u64,
     ) -> Result<(), V3ProviderHealthError> {
-        let provider_runtime_identity =
-            provider_key_label(provider_id, interface_id, auth_alias, model_id);
-        let key = provider_failure_session_key_for_interface(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        );
         let mut state = self
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        state.cooldowns.remove(&key);
-        // A real success in any session is recovery evidence for this exact
-        // provider:key:model. Close the same identity's consecutive-failure
-        // window across sessions while retaining adaptive history.
-        state.cooldowns.retain(|session_key, _| {
-            session_key.provider_runtime_identity != provider_runtime_identity
-        });
-        state.consecutive_failures.retain(|session_key, _| {
-            session_key.provider_runtime_identity != provider_runtime_identity
-        });
         let model_key = provider_cooldown_probe_key_for_interface(
             provider_id,
             interface_id,
             auth_alias,
             model_id,
         );
-        record_adaptive_success(&mut state, &model_key, _now_ms);
-        if auth_alias.is_some() && model_id.is_some() {
-            Self::record_key_success(&mut state, &model_key, _now_ms);
+        state.settle_session_evidence(&model_key, Some(failure_session_scope), now_ms);
+        if !runtime_projection::allows_episode_settlement(&state, &model_key, None) {
+            return Ok(());
         }
-        // A business success resets session evidence only. A pending provider
-        // cooldown remains blocked until the typed probe owner reports probe
-        // success; business traffic must never resurrect it.
+        record_adaptive_success(&mut state, &model_key, now_ms);
+        if auth_alias.is_some() && model_id.is_some() {
+            Self::record_key_success(&mut state, &model_key, now_ms);
+        } else {
+            runtime_projection::settle_success_counts(
+                state.adaptive_history.entry(model_key).or_default(),
+                runtime_projection::SuccessSource::PartialIdentity,
+            );
+        }
         persist_cooldown_state(state);
         self.publish_availability_change();
         Ok(())
@@ -1084,7 +1117,7 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if state.health_disabled.contains(provider_id) {
+        if table_fsm::member(&state.health_disabled, provider_id) {
             return Ok(());
         }
         let policy = state
@@ -1167,7 +1200,7 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if state.health_disabled.contains(provider_id) {
+        if table_fsm::member(&state.health_disabled, provider_id) {
             return Ok(());
         }
         upsert_provider_cooldown_probe(
@@ -1301,11 +1334,15 @@ impl V3ProviderHealthStore {
             auth_alias,
             model_id,
         );
+        if !runtime_projection::allows_episode_settlement(&state, &key, permit) {
+            return Ok(false);
+        }
         let recovered = complete_provider_probe_success_at_generation(
             &mut state,
             &key,
             now_ms,
             permit.map(V3ProviderHealthProbePermit::expected_generation),
+            runtime_projection::SuccessSource::CooldownProbe,
         )
         .map_err(V3ProviderHealthError::Poisoned)?;
         persist_cooldown_state(state);
@@ -1319,6 +1356,15 @@ impl V3ProviderHealthStore {
     pub fn complete_provider_business_recovery_success_with_permit(
         &self,
         permit: &V3ProviderHealthProbePermit,
+        now_ms: u64,
+    ) -> Result<bool, V3ProviderHealthError> {
+        self.complete_provider_business_recovery_success_in_session(permit, None, now_ms)
+    }
+
+    pub fn complete_provider_business_recovery_success_in_session(
+        &self,
+        permit: &V3ProviderHealthProbePermit,
+        scope: Option<&V3ProviderFailureSessionScope>,
         now_ms: u64,
     ) -> Result<bool, V3ProviderHealthError> {
         if permit.purpose() != V3ProviderProbePurpose::BusinessRecovery {
@@ -1339,6 +1385,7 @@ impl V3ProviderHealthStore {
         };
         if probe.active_probe != Some(permit.acquisition_id)
             || probe.blocked_until_ms != permit.business_cooldown_until_ms
+            || !runtime_projection::allows_episode_settlement(&state, &key, Some(permit))
         {
             return Ok(false);
         }
@@ -1351,21 +1398,11 @@ impl V3ProviderHealthStore {
             &key,
             now_ms,
             Some(generation),
+            runtime_projection::SuccessSource::BusinessTrial,
         )
         .map_err(V3ProviderHealthError::Poisoned)?;
         if recovered {
-            let identity = provider_key_label(
-                permit.provider_id(),
-                permit.interface_id(),
-                permit.auth_alias(),
-                permit.model_id(),
-            );
-            state
-                .cooldowns
-                .retain(|key, _| key.provider_runtime_identity != identity);
-            state
-                .consecutive_failures
-                .retain(|key, _| key.provider_runtime_identity != identity);
+            state.settle_session_evidence(&key, scope, now_ms);
         }
         persist_cooldown_state(state);
         if recovered {
@@ -1439,6 +1476,9 @@ impl V3ProviderHealthStore {
             auth_alias,
             model_id,
         );
+        if !runtime_projection::allows_episode_settlement(&state, &key, permit) {
+            return Ok(());
+        }
         let Some(existing_probe) = state.provider_cooldown_probes.get(&key) else {
             return Ok(());
         };
@@ -1640,7 +1680,7 @@ impl V3ProviderHealthStore {
         // no failure may create or join a cooldown or recovery probe. Short
         // circuit before the cooled-only check so an `if_cooled` caller cannot
         // route a health-disabled provider into the pre-cool probe path.
-        if state.health_disabled.contains(provider_id) {
+        if table_fsm::member(&state.health_disabled, provider_id) {
             return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
         }
         if only_if_cooled
@@ -1708,16 +1748,23 @@ impl V3ProviderHealthStore {
                 history.policy_streaks.insert(policy_id.to_string(), next);
                 active_streak = next;
             }
-            cooldown_fsm::V3HealthFailureStreakMode::AuthQuotaShared => {
+            cooldown_fsm::V3HealthFailureStreakMode::Http403 => {
                 history.policy_streaks.clear();
                 history.failure_streak = 0;
-                history.auth_quota_streak = history.auth_quota_streak.saturating_add(1);
+                history.http_403_streak = history.http_403_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
-                active_streak = history.auth_quota_streak;
+                active_streak = history.http_403_streak;
+            }
+            cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth => {
+                history.policy_streaks.clear();
+                history.http_403_streak = 0;
+                history.failure_streak = 1;
+                history.failure_fingerprint = action.failure_fingerprint.clone();
+                active_streak = history.failure_streak;
             }
             cooldown_fsm::V3HealthFailureStreakMode::GenericRecoverable => {
                 history.policy_streaks.clear();
-                history.auth_quota_streak = 0;
+                history.http_403_streak = 0;
                 history.failure_streak = history.failure_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
                 active_streak = history.failure_streak;
@@ -1725,7 +1772,7 @@ impl V3ProviderHealthStore {
             cooldown_fsm::V3HealthFailureStreakMode::RateLimit => {
                 // Ordinary 429 interrupts authentication failures. The shared
                 // recoverable count and the independent 429 window survive.
-                history.auth_quota_streak = 0;
+                history.http_403_streak = 0;
                 if history.failure_streak == 0 {
                     history.failure_fingerprint = None;
                 }
@@ -1740,42 +1787,38 @@ impl V3ProviderHealthStore {
             .get_or_insert_with(Default::default);
         if matches!(
             rule.streak_mode,
-            cooldown_fsm::V3HealthFailureStreakMode::AuthQuotaShared
+            cooldown_fsm::V3HealthFailureStreakMode::Http403
+                | cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth
                 | cooldown_fsm::V3HealthFailureStreakMode::GenericRecoverable
         ) {
             episode.failure_count = active_streak;
-            episode.failure_streak_is_http_403 = rule.is_http_403;
+            episode.failure_streak_is_http_403 =
+                rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::Http403;
         }
         episode.last_failure_at_ms = Some(now_ms);
-        let interval = configured_max_probe_interval_ms
-            .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
-            .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)
-            .min(rule.cooldown_duration_ms);
-        if rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::RateLimit {
-            episode.failure_streak_is_http_403 = false;
-            let cap_triggered = history
-                .last_success_at_ms
-                .is_none_or(|success| now_ms >= success)
-                && episode.observe_http_429(now_ms, probe_cooldown_active);
-            episode.failure_count = episode.real_429_count;
-            if cap_triggered {
-                // Ordinary 429 is strictly timer-bounded <= 60s and auto-recovers
-                // on expiry; never set probe_required or enqueue probe_pending.
-                episode.short_cooldown_until_ms =
-                    Some(now_ms.saturating_add(rule.cooldown_duration_ms));
-                episode.probe_required = false;
-                episode.not_before_ms = None;
-            }
-        } else if action.scope == V3ProviderHealthScope::GlobalProviderKey
-            && active_streak >= rule.failure_threshold
-            && !probe_cooldown_active
-        {
+        let rate_limit = (rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::RateLimit)
+            .then(|| {
+                episode.failure_streak_is_http_403 = false;
+                episode.failure_count = history.failure_streak;
+                episode.observe_http_429(now_ms, history.last_success_at_ms, probe_cooldown_active)
+            });
+        if let cooldown_fsm::EpisodePlan::Start { business_trial } = cooldown_fsm::episode_plan(
+            action.scope,
+            probe_cooldown_active,
+            rate_limit,
+            active_streak,
+            &rule,
+        ) {
+            let interval = configured_max_probe_interval_ms
+                .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
+                .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)
+                .min(rule.cooldown_duration_ms);
             let blocked_until_ms = episode
                 .not_before_ms
                 .unwrap_or(0)
                 .max(now_ms.saturating_add(rule.cooldown_duration_ms));
             episode.not_before_ms = Some(blocked_until_ms);
-            episode.probe_required = true;
+            episode.probe_required = business_trial;
             episode.short_cooldown_until_ms = None;
             upsert_provider_cooldown_probe_with_interval(
                 &mut state,
@@ -1835,6 +1878,10 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| format!("provider health state poisoned: {error}"))?;
+        state.settle_session_evidence(&key, None, now_ms);
+        if !runtime_projection::allows_episode_settlement(&state, &key, None) {
+            return Ok(key_health_projection(&state, &key, now_ms));
+        }
         let projection = Self::record_key_success(&mut state, &key, now_ms);
         persist_cooldown_state(state);
         self.publish_availability_change();
@@ -1852,31 +1899,16 @@ impl V3ProviderHealthStore {
         let next_score = (history.score_milli as i32)
             .saturating_add(policy.success_recovery_delta_milli)
             .clamp(min_score as i32, max_score as i32) as u32;
-        history.attempts = 0;
-        history.failures = 0;
+        runtime_projection::settle_success_counts(
+            history,
+            runtime_projection::SuccessSource::OrdinaryBusiness,
+        );
         history.score_milli = next_score;
-        history.failure_streak = 0;
-        history.auth_quota_streak = 0;
-        history.failure_fingerprint = None;
-        history.policy_streaks.clear();
-        history.success_streak = history.success_streak.saturating_add(1);
         history.last_success_at_ms = Some(now_ms);
         history.score_generation = history.score_generation.saturating_add(1);
         history.rate_limit_episode = None;
         state.provider_cooldown_probes.remove(key);
         state.auth_key_cooldowns.remove(key);
-        let identity = provider_key_label(
-            &key.provider_id,
-            &key.interface_id,
-            key.auth_alias.as_deref(),
-            key.model_id.as_deref(),
-        );
-        state
-            .cooldowns
-            .retain(|scope_key, _| scope_key.provider_runtime_identity != identity);
-        state
-            .consecutive_failures
-            .retain(|scope_key, _| scope_key.provider_runtime_identity != identity);
         key_health_projection(state, key, now_ms)
     }
 
@@ -2513,22 +2545,27 @@ impl V3ProviderHealthStore {
 fn default_failure_policy_from_manifest(
     manifest: &V3Config05ManifestPublished,
 ) -> V3ProviderFailurePolicy {
-    let (cooldown_ms, until_restart) = manifest
-        .error
-        .provider_error_default_path
-        .iter()
-        .find_map(|step| match step {
-            V3ProviderDispositionStepManifest::Cooldown {
-                duration_ms: Some(duration_ms),
-                ..
-            } => Some(((*duration_ms).max(1), false)),
-            V3ProviderDispositionStepManifest::Cooldown {
-                until_restart: Some(true),
-                ..
-            } => Some((1, true)),
-            _ => None,
+    use V3ProviderDispositionStepManifest::Cooldown;
+    let Some(Cooldown { duration_ms, .. }) =
+        table_fsm::ordered(&manifest.error.provider_error_default_path, |step| {
+            matches!(
+                step,
+                Cooldown {
+                    duration_ms: Some(_),
+                    ..
+                } | Cooldown {
+                    until_restart: Some(true),
+                    ..
+                }
+            )
         })
-        .expect("compiled provider error default path must contain cooldown");
+    else {
+        panic!("compiled provider error default path must contain cooldown");
+    };
+    let (cooldown_ms, until_restart) = match duration_ms {
+        Some(ms) => ((*ms).max(1), false),
+        None => (1, true),
+    };
     V3ProviderFailurePolicy {
         failure_threshold: V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
         cooldown_ms,
@@ -2589,7 +2626,7 @@ fn global_availability_projection(
 ) -> V3ProviderAvailabilityProjection {
     let keys = availability_scope_keys(provider_id, interface_id, auth_alias, model_id);
     let mut blocked_scopes = Vec::new();
-    if state.configured_disabled.contains(provider_id) {
+    if table_fsm::member(&state.configured_disabled, provider_id) {
         blocked_scopes.push(format!(
             "configured_disabled:provider_instance:{provider_id}"
         ));

@@ -37,7 +37,7 @@ struct InternalConfig {
     #[serde(default)]
     chat_process: ChatProcess,
     #[serde(default)]
-    health_policy: HealthPolicyConfig,
+    health_policy: V3InternalHealthPolicy,
 }
 
 pub fn v3_internal_user_config_authoring() -> crate::V3Config02AuthoringParsed {
@@ -93,9 +93,10 @@ pub struct V3InternalErrorHandlingPolicy {
     pub unrecoverable_probe_interval_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V3InternalHealthPolicy {
-    pub auth_quota_streak_threshold: u32,
+    pub http_403_streak_threshold: u32,
     pub auth_quota_cooldown_ms: u64,
     pub recoverable_streak_threshold: u32,
     pub recoverable_cooldown_ms: u64,
@@ -103,21 +104,6 @@ pub struct V3InternalHealthPolicy {
     pub success_recovery_delta_milli: i32,
     pub score_clamp_milli: [u32; 2],
     pub rate_limit_short_cooldown_ms: u64,
-    pub rate_limit_cooldown_cap_ms: u64,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HealthPolicyConfig {
-    auth_quota_streak_threshold: u32,
-    auth_quota_cooldown_ms: u64,
-    recoverable_streak_threshold: u32,
-    recoverable_cooldown_ms: u64,
-    rate_limit_429_score_delta_milli: i32,
-    success_recovery_delta_milli: i32,
-    score_clamp_milli: [u32; 2],
-    rate_limit_short_cooldown_ms: u64,
-    rate_limit_cooldown_cap_ms: u64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -238,31 +224,7 @@ pub fn v3_internal_error_handling() -> &'static V3InternalErrorHandlingPolicy {
 }
 
 pub fn v3_internal_health_policy() -> &'static V3InternalHealthPolicy {
-    static POLICY: LazyLock<V3InternalHealthPolicy> = LazyLock::new(|| {
-        let config = &INTERNAL_CONFIG.health_policy;
-        assert_eq!(config.auth_quota_streak_threshold, 5);
-        assert_eq!(config.auth_quota_cooldown_ms, 3_600_000);
-        assert_eq!(config.recoverable_streak_threshold, 10);
-        assert_eq!(config.recoverable_cooldown_ms, 3_600_000);
-        assert!(config.rate_limit_429_score_delta_milli <= -30);
-        assert!(config.success_recovery_delta_milli > 0);
-        assert_eq!(config.score_clamp_milli, [10, 150]);
-        assert!(config.rate_limit_short_cooldown_ms > 0);
-        assert!(config.rate_limit_cooldown_cap_ms <= 60_000);
-        assert!(config.rate_limit_short_cooldown_ms <= config.rate_limit_cooldown_cap_ms);
-        V3InternalHealthPolicy {
-            auth_quota_streak_threshold: config.auth_quota_streak_threshold,
-            auth_quota_cooldown_ms: config.auth_quota_cooldown_ms,
-            recoverable_streak_threshold: config.recoverable_streak_threshold,
-            recoverable_cooldown_ms: config.recoverable_cooldown_ms,
-            rate_limit_429_score_delta_milli: config.rate_limit_429_score_delta_milli,
-            success_recovery_delta_milli: config.success_recovery_delta_milli,
-            score_clamp_milli: config.score_clamp_milli,
-            rate_limit_short_cooldown_ms: config.rate_limit_short_cooldown_ms,
-            rate_limit_cooldown_cap_ms: config.rate_limit_cooldown_cap_ms,
-        }
-    });
-    &POLICY
+    &INTERNAL_CONFIG.health_policy
 }
 
 pub fn v3_internal_chat_process_refill_policy() -> &'static V3InternalChatProcessRefillPolicy {
@@ -315,23 +277,31 @@ pub fn classify_v3_internal_provider_error(
     status: u16,
     code: &str,
 ) -> V3InternalErrorCategory {
-    let policy = v3_internal_error_handling();
-    let transient_stage = policy.transient_stages.iter().any(|value| value == stage)
-        && ((!code.starts_with("provider_http_"))
-            || (stage.contains("Transport") && code == "provider_response_header_timeout"));
-    // HTTP status is authoritative once an upstream response status exists.
-    // A 5xx SSE/body failure must not inherit the health-neutral policy used
-    // for 2xx stream-internal failures merely because both share a response
-    // stage. Transport header hangs normally have no upstream status and
-    // therefore remain transient.
-    if policy.unrecoverable_http_statuses.contains(&status) {
-        V3InternalErrorCategory::Unrecoverable
-    } else if policy.recoverable_http_statuses.contains(&status) {
-        V3InternalErrorCategory::Recoverable
-    } else if transient_stage {
-        V3InternalErrorCategory::Transient
-    } else {
-        V3InternalErrorCategory::Recoverable
+    v3_internal_error_handling().classify(stage, status, code)
+}
+
+impl V3InternalErrorHandlingPolicy {
+    fn classify(&self, stage: &str, status: u16, code: &str) -> V3InternalErrorCategory {
+        use crate::table_fsm::ordered;
+        use V3InternalErrorCategory::{Recoverable, Transient, Unrecoverable};
+
+        // HTTP status outranks a stream-stage match. A header timeout has
+        // no provider_http_ prefix and needs no separate transport exception.
+        let status_in = |codes: &[u16]| ordered(codes, |value| *value == status).is_some();
+        let transient_stage = ordered(&self.transient_stages, |value| value == stage).is_some();
+        // @table:decisions object=ProviderErrorCategory module=config
+        let rules = [
+            (status_in(&self.unrecoverable_http_statuses), Unrecoverable),
+            (status_in(&self.recoverable_http_statuses), Recoverable),
+            (
+                transient_stage && !code.starts_with("provider_http_"),
+                Transient,
+            ),
+            (true, Recoverable),
+        ];
+        ordered(&rules, |row| row.0)
+            .expect("the last category row is unconditional")
+            .1
     }
 }
 
@@ -473,6 +443,15 @@ fn validate_internal_config(config: &InternalConfig) {
             "internal.toml [hidden_models] future_family_prefix and future_min_version must be declared together"
         ),
     }
+    let health = &config.health_policy;
+    assert!(health.http_403_streak_threshold > 0);
+    assert!(health.recoverable_streak_threshold > 0);
+    assert!(health.auth_quota_cooldown_ms > 0);
+    assert!(health.rate_limit_short_cooldown_ms > 0);
+    assert!(health.rate_limit_short_cooldown_ms < health.recoverable_cooldown_ms);
+    assert!(health.rate_limit_429_score_delta_milli <= -30);
+    assert!(health.success_recovery_delta_milli > 0);
+    assert_eq!(health.score_clamp_milli, [10, 150]);
 }
 
 /// 家族名 key（对应 `internal.toml` `[model_families]` 的 key）。
@@ -493,29 +472,27 @@ pub fn v3_builtin_catalog_model_ids() -> &'static [String] {
 /// 内置 Codex 目录模型判定（`internal.toml` `[builtin_catalog_models]` 成员判定）。
 pub fn is_v3_builtin_catalog_model(model_id: &str) -> bool {
     let normalized = normalized_model_id(model_id);
-    v3_builtin_catalog_model_ids().contains(&normalized)
+    crate::table_fsm::select(v3_builtin_catalog_model_ids(), |id| *id == normalized).is_some()
 }
 
 /// 内置目录模型的默认元数据查询（按 model_id 精确匹配，命中即内置预设）。
 pub fn v3_builtin_model_defaults(model_id: &str) -> Option<&'static V3BuiltinModelDefaults> {
     let normalized = normalized_model_id(model_id);
-    INTERNAL_CONFIG
-        .builtin_catalog_models
-        .defaults
-        .iter()
-        .find(|defaults| defaults.model_id == normalized)
+    crate::table_fsm::select(
+        &INTERNAL_CONFIG.builtin_catalog_models.defaults,
+        |defaults| defaults.model_id == normalized,
+    )
 }
 
 /// 隐藏的 Codex 未来模型判定（`internal.toml` `[hidden_models]`）：不在任何
 /// 模型目录 / 能力面暴露。
 pub fn is_v3_hidden_codex_future_model(model_id: &str) -> bool {
     let normalized = normalized_model_id(model_id);
-    INTERNAL_CONFIG.hidden_models.exact.contains(&normalized)
-        || INTERNAL_CONFIG
-            .hidden_models
-            .prefixes
-            .iter()
-            .any(|prefix| normalized.starts_with(prefix))
+    crate::table_fsm::select(&INTERNAL_CONFIG.hidden_models.exact, |id| *id == normalized).is_some()
+        || crate::table_fsm::ordered(&INTERNAL_CONFIG.hidden_models.prefixes, |prefix| {
+            normalized.starts_with(prefix)
+        })
+        .is_some()
         || is_hidden_future_codex_gpt_version(&normalized)
 }
 
@@ -592,7 +569,7 @@ pub fn is_v3_gpt_family_model(model_id: &str) -> bool {
     let Some(family) = INTERNAL_CONFIG.model_families.get(GPT_FAMILY_KEY) else {
         return false;
     };
-    family.exact.contains(&normalized)
+    crate::table_fsm::select(&family.exact, |id| *id == normalized).is_some()
         || family
             .prefix
             .as_deref()
@@ -622,9 +599,7 @@ mod tests {
         );
     }
 
-    // 503（upstream unavailable）是单一可恢复类：声明表与 provider action 阈值必须
-    // 一致（每个 typed provider 失败首次即冷却），与 401..403 账户/计费类相同。503 曾
-    // 同时出现在 unrecoverable_http_statuses 与可恢复阈值路径，形成两套冲突声明。
+    // 503 使用共享可恢复计数，403 使用独立可恢复计数。
     #[test]
     fn upstream_unavailable_status_is_recoverable_with_the_declared_threshold() {
         let policy = v3_internal_error_handling();
@@ -638,8 +613,9 @@ mod tests {
             ),
             V3InternalErrorCategory::Recoverable
         );
-        assert_eq!(v3_internal_health_policy().auth_quota_streak_threshold, 5);
-        for status in [401_u16, 402, 403] {
+        assert!(!policy.unrecoverable_http_statuses.contains(&403));
+        assert!(policy.recoverable_http_statuses.contains(&403));
+        for status in [401_u16, 402] {
             assert_eq!(
                 classify_v3_internal_provider_error(
                     "V3ProviderReqOutbound09TransportRequest",
@@ -655,7 +631,10 @@ mod tests {
     #[test]
     fn invalid_internal_assets_fail_fast() {
         fn parse(raw: &str) -> InternalConfig {
-            toml::from_str(raw).expect("syntactically valid")
+            let mut config: InternalConfig = toml::from_str(raw).expect("syntactically valid");
+            // Keep the health section valid so only the selected catalog defect can fail.
+            config.health_policy = v3_internal_health_policy().clone();
+            config
         }
         let missing_family = parse("[builtin_catalog_models]\nids = [\"gpt-5.5\"]\n[hidden_models]\nexact = [\"gpt-5.6\"]\n");
         let missing_builtin_defaults = parse("[model_families.gpt]\nprefix = \"gpt-\"\n[builtin_catalog_models]\nids = [\"gpt-5.5\"]\n[hidden_models]\nexact = [\"gpt-5.6\"]\n");
@@ -736,6 +715,38 @@ mod tests {
         assert!(is_v3_gpt_family_model("GPT-5.5"));
         assert!(!is_v3_gpt_family_model("deepseek-v4-flash"));
         assert!(!is_v3_gpt_family_model("minimax-m3"));
+    }
+
+    #[test]
+    fn provider_error_disposition_tracks_the_configured_status_table() {
+        let mut policy = v3_internal_error_handling().clone();
+        let classify = |table: &V3InternalErrorHandlingPolicy| {
+            table.classify(
+                "V3ProviderRespInbound01Raw",
+                502,
+                "provider_response_sse_stream",
+            )
+        };
+        assert_eq!(classify(&policy), V3InternalErrorCategory::Recoverable);
+        policy
+            .recoverable_http_statuses
+            .retain(|status| *status != 502);
+        assert_eq!(classify(&policy), V3InternalErrorCategory::Transient);
+        policy.unrecoverable_http_statuses.push(502);
+        assert_eq!(classify(&policy), V3InternalErrorCategory::Unrecoverable);
+    }
+
+    #[test]
+    fn http_403_uses_the_status_row_even_for_auth_failure_bodies() {
+        let mut policy = v3_internal_error_handling().clone();
+        let classify = |table: &V3InternalErrorHandlingPolicy| {
+            table.classify("V3ProviderRespInbound01Raw", 403, "provider_auth_failure")
+        };
+        assert_eq!(classify(&policy), V3InternalErrorCategory::Recoverable);
+        policy
+            .recoverable_http_statuses
+            .retain(|status| *status != 403);
+        assert_eq!(classify(&policy), V3InternalErrorCategory::Transient);
     }
 
     #[test]

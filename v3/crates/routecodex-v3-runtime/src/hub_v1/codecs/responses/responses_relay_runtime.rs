@@ -249,6 +249,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
     let prefix = initial_relay_seeds.refill_prefix.clone();
     let inherited_prefix = !prefix.items.is_empty() || prefix.usage.is_some();
     let mut carrier = V3RelayRefillCarrier {
+        reasoning: Vec::new(),
         request_origin_kind: initial_relay_seeds
             .request_origin_kind
             .unwrap_or(crate::operation_runner::V3RequestOriginKind::ClientEntry),
@@ -1271,6 +1272,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
                 None,
                 None,
                 false,
+                false,
             )
             .await
             .expect("compat Other must use the ordinary failure policy")
@@ -1409,6 +1411,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
                 response_code,
                 None,
                 None,
+                false,
                 false,
             )
             .await

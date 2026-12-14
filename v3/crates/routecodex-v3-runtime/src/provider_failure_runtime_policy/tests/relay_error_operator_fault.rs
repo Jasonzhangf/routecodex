@@ -157,6 +157,7 @@ async fn relay_http_policy_fault_keeps_the_witness_on_its_direct_terminal_exit()
         Some(&keys),
         Some(&mut episode),
         true,
+        false,
     )
     .await
     .expect("the SDK rejection is a typed fault")
@@ -356,8 +357,6 @@ fn project_v3_relay_error_source_keeps_real_sdk_rejection_as_fault() {
         scope.clone(),
         0,
         false,
-        false,
-        None,
     )
     .expect_err("the real Error02 SDK must reject a non-object source projection");
     let fault =
@@ -447,8 +446,6 @@ fn target_resolution_failure_carries_canonical_error01_into_error06() {
         V3ErrorActionScope::None,
         0,
         false,
-        false,
-        None,
     )
     .expect("target-origin failure must run canonical Error02 through Error05");
     assert_eq!(
@@ -482,8 +479,6 @@ fn sdk_error_keeps_original_source_and_runner_message() {
         },
         0,
         false,
-        false,
-        None,
     )
     .expect_err("the real Error02 SDK must reject a non-object projection");
     let fault = finish_v3_relay_error_projection(source.clone(), Err(runner_error.clone()))
@@ -558,8 +553,6 @@ fn policy_error02_to_05_sdk_rejection_preserves_original_source() {
         0,
         false,
         false,
-        None,
-        false,
     )
     .expect_err("the real Error02..05 SDK chain must reject a non-object source projection");
 
@@ -585,22 +578,12 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
         _ => panic!("valid fixture must select the provider"),
     };
     let (source_projection, source) = real_provider_failure_source();
-    let recovery = V3Error05RecoveryAdmissionWitness::new(
-        test_provider_failure_scope(scope, scope, "session-h2-terminal")
-            .expect("test failure session scope"),
-        v3_relay_provider_candidate_key(&selected.candidate),
-        "provider_unavailable",
-        1,
-    )
-    .expect("test recovery witness");
     let (decision_projection, decision) = build_v3_relay_provider_error_05_decision(
         &selected,
         source_projection.clone(),
         source.clone(),
         1,
         true,
-        false,
-        Some(recovery),
         false,
     )
     .expect("real Error02..05 SDK chain must produce a switch-provider decision");
@@ -617,8 +600,6 @@ fn terminal_error06_rejection_preserves_decision_source_and_nonterminal_stays_no
         source.clone(),
         0,
         false,
-        false,
-        None,
         false,
     )
     .expect("real Error02..05 SDK chain must produce a terminal decision");

@@ -1015,11 +1015,11 @@ impl V3HubV1Manifest {
         &self,
         endpoint_path: &str,
     ) -> Option<&V3EntryProtocolBindingManifest> {
-        self.entry_protocol_bindings.iter().find(|binding| {
-            binding
-                .endpoint_patterns
-                .iter()
-                .any(|pattern| entry_protocol_endpoint_pattern_matches(pattern, endpoint_path))
+        crate::table_fsm::ordered(&self.entry_protocol_bindings, |binding| {
+            crate::table_fsm::ordered(&binding.endpoint_patterns, |pattern| {
+                entry_protocol_endpoint_pattern_matches(pattern, endpoint_path)
+            })
+            .is_some()
         })
     }
 }

@@ -1,5 +1,328 @@
 include!("../../tests/support/kernel_unit.rs");
 
+#[test]
+fn direct_terminal_receipt_requires_the_current_complete_http_witness() {
+    use crate::operation_runner::{
+        derive_request_finalize_reason, V3RequestFinalizeReason as Reason,
+    };
+    let witness = V3ExternalHttpWitness::new(429, vec![], b"limited".to_vec());
+    for (disposition, reason) in [
+        (
+            V3ProviderTerminalDisposition::ExternalHttp(witness.clone()),
+            Reason::UnqualifiedTerminal,
+        ),
+        (
+            V3ProviderTerminalDisposition::ProjectExternalHttp(witness),
+            Reason::QualifiedFinalHttpProjection,
+        ),
+        (
+            V3ProviderTerminalDisposition::NoResponse,
+            Reason::UnqualifiedTerminal,
+        ),
+    ] {
+        assert_eq!(
+            derive_request_finalize_reason(false, false, Some(&disposition), None),
+            reason
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_terminal_receipt_preserves_fsm_failure_and_private_evidence() {
+    use super::direct_runtime_helpers::{
+        apply_v3_direct_policy_result, V3DirectPolicyApplyOptions, V3DirectPolicyStepOutcome,
+        V3DirectProviderFailurePolicyResult,
+    };
+    use crate::operation_runner::{V3RequestExecutionDriver, V3RequestFinalizeReason as Reason};
+    let manifest = test_manifest();
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let raw = crate::nodes::build_v3_server_03_http_request_raw(
+        "test".into(),
+        test_failure_session_scope("default"),
+        "terminal".into(),
+        "terminal-exec".into(),
+        "POST".into(),
+        "/v1/responses".into(),
+        json!({"model":"client-model","input":"hello"}),
+    );
+    let now = v3_direct_selection_now_ms(&health).unwrap();
+    let selected = test_protocol_plan(&manifest, raw, health, now)
+        .decision
+        .target;
+    let source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderResp14Raw",
+        "rate_limit_error",
+        "limited",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(429),
+            code: None,
+            provider_id: Some(selected.candidate.provider_id.clone()),
+            upstream_request_id: None,
+            message: None,
+        },
+    );
+    let decision = V3ErrorHandlingCenter::decide_provider(
+        routecodex_v3_error::V3ErrorHandlingCenterInput {
+            source: source.clone(),
+            action_scope: V3ErrorActionScope::None,
+            candidates_remaining: 0,
+            source_status: Some(429),
+        },
+        false,
+    );
+    let apply = |driver: &mut V3RequestExecutionDriver, witness| {
+        let result = apply_v3_direct_policy_result(
+            V3DirectProviderFailurePolicyResult {
+                decision: decision.clone(),
+                retry_selected: None,
+                event: None,
+                durability_diagnostic: None,
+            },
+            &selected,
+            "responses",
+            "json",
+            None,
+            &mut vec![],
+            1,
+            Some(witness),
+            &mut vec![],
+            None,
+            None,
+            Ok(source.clone()),
+            &crate::hooks::register_responses_direct_hooks(),
+            V3DirectPolicyApplyOptions {
+                failed_attempt_evidence: None,
+                observability_status: None,
+                terminal_timing: None,
+                release_after_error: None,
+            },
+            Some(driver),
+        );
+        let V3DirectPolicyStepOutcome::Return(output) = result else {
+            panic!("expected terminal")
+        };
+        output
+    };
+    let witness = V3ExternalHttpWitness::new(429, vec![], b"limited".to_vec());
+    let mut driver = V3RequestExecutionDriver::start(
+        "direct",
+        "terminal",
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+    )
+    .unwrap();
+    let output = apply(
+        &mut driver,
+        witness.clone().with_body_read_failure("truncated"),
+    );
+    assert!(matches!(
+        output.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(_))
+    ));
+    let rejected = apply(&mut driver, witness.clone());
+    assert_eq!(rejected.diagnostic_cause.as_ref(), Some(&source));
+    assert_eq!(
+        rejected.diagnostic_source.as_ref().unwrap().source_kind,
+        V3ErrorSourceKind::RuntimeFailure
+    );
+    assert_eq!(
+        rejected.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ExternalHttp(witness))
+    );
+    assert_eq!(driver.attempt_cleanups().len(), 1);
+    assert_eq!(
+        driver.finalize_receipt().unwrap().reason,
+        Reason::UnqualifiedTerminal
+    );
+    let mut fresh = V3RequestExecutionDriver::start(
+        "direct",
+        "complete",
+        crate::operation_runner::V3RequestOriginKind::ClientEntry,
+    )
+    .unwrap();
+    let complete = apply(
+        &mut fresh,
+        V3ExternalHttpWitness::new(429, vec![], b"limited".to_vec()),
+    );
+    assert!(matches!(
+        complete.terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ProjectExternalHttp(_))
+    ));
+    assert_eq!(
+        fresh.finalize_receipt().unwrap().reason,
+        Reason::QualifiedFinalHttpProjection
+    );
+}
+
+#[test]
+fn direct_successor_compact_block_keeps_its_own_reason_and_clears_without_a_retry() {
+    use crate::provider_failure_runtime_policy::observe_v3_failure_successor_candidates;
+    let manifest = provider_concurrency_two_provider_manifest("sent", "blocked", 80);
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let scope = test_failure_session_scope("default");
+    let raw = crate::nodes::build_v3_server_03_http_request_raw(
+        "test".into(),
+        scope.clone(),
+        "compact".into(),
+        "compact-exec".into(),
+        "POST".into(),
+        "/v1/responses".into(),
+        json!({"model":"client-model","input":"hello"}),
+    );
+    let now = v3_direct_selection_now_ms(&health).unwrap();
+    let mut expanded = test_protocol_plan(&manifest, raw, health.clone(), now).expanded;
+    expanded.route.estimated_history_turns = Some(1);
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure("sent");
+    health.record_session_turn_limit(&scope, "blocked");
+    let observe = || {
+        observe_v3_failure_successor_candidates(
+            &expanded,
+            &health.session_bound_availability(&scope),
+            &health,
+            &std::collections::BTreeMap::new(),
+            Some(&control),
+            &scope,
+            None,
+            now,
+            0,
+        )
+    };
+    let blocked = observe();
+    assert_eq!(blocked.remaining, 0);
+    assert!(
+        blocked
+            .exhausted_attempted_candidates
+            .iter()
+            .any(|key| key.starts_with("blocked:")
+                && key.ends_with(":session_blocked_until_compact")),
+        "{:?}",
+        blocked.exhausted_attempted_candidates
+    );
+    health.clear_turn_limits_after_compaction(
+        &scope,
+        health.compaction_turn_limit_generation(&scope).unwrap(),
+        &crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
+    );
+    assert_eq!(
+        observe().retry_alternative.unwrap().candidate.provider_id,
+        "blocked"
+    );
+    assert!(control.is_provider_excluded("sent"));
+}
+
+#[tokio::test]
+async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() {
+    use crate::execution_control::V3RequestExecutionControl;
+    use futures_util::{stream, StreamExt};
+    use routecodex_v3_provider_responses::V3ProviderIdentityRef;
+
+    let mut manifest = provider_concurrency_two_provider_manifest("trial", "backup", 80);
+    manifest
+        .servers
+        .get_mut("test")
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .attempt_store
+        .residence_timeout_ms = 1;
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let scope = test_failure_session_scope("default");
+    let raw = crate::nodes::build_v3_server_03_http_request_raw(
+        "test".into(),
+        scope.clone(),
+        "trial".into(),
+        "trial-exec".into(),
+        "POST".into(),
+        "/v1/responses".into(),
+        json!({"model":"client-model","input":"hello"}),
+    );
+    let now = v3_direct_selection_now_ms(&health).unwrap();
+    let plan = test_protocol_plan(&manifest, raw, health.clone(), now);
+    let selected = plan.decision.target;
+    let c = &selected.candidate;
+    assert_eq!(c.provider_id, "trial");
+    assert_eq!(plan.expanded.candidates[1].provider_id, "backup");
+    let store = health.store();
+    store
+        .add_cooldown_entry_for_interface(
+            V3ProviderIdentityRef::new(&c.provider_id, Some(&c.auth_alias), Some(&c.model_id)),
+            &c.interface_id,
+            "probe",
+            1_000,
+            now - 1_000,
+        )
+        .unwrap();
+    let acquire = |control: &V3RequestExecutionControl| {
+        control
+            .acquire_business_recovery_trial(
+                &store,
+                &c.provider_id,
+                &c.interface_id,
+                &c.auth_alias,
+                &c.model_id,
+                now,
+            )
+            .unwrap()
+    };
+    let control = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+    let next = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+    assert!(acquire(&control));
+    assert!(!acquire(&next));
+    let first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
+    let mut stream = crate::shared_parts::observed_sse_client_stream_with_timeout(
+        c.provider_id.clone(),
+        Box::pin(stream::iter([Ok(first.into())]).chain(stream::pending())),
+        V3RuntimeStreamObservation::default(),
+        Duration::from_millis(20),
+        None,
+    );
+    assert!(stream.next().await.unwrap().is_ok());
+    let source = expect_ordinary_source(stream.next().await.unwrap());
+    assert_eq!(source.code, "provider_response_sse_inter_event_timeout");
+    let result = run_v3_direct_provider_failure_policy(
+        &V3DirectProviderFailurePolicyContext {
+            manifest: Some(&manifest),
+            failure_session_scope: &scope,
+            provider_health: &health,
+            recovery_control: Some(&control),
+            availability: &health.session_bound_availability(&scope),
+            expanded: Some(&plan.expanded),
+        },
+        &selected,
+        source,
+        200,
+        &mut V3DirectProviderFailurePolicyState {
+            failed_candidates: &mut std::collections::BTreeMap::new(),
+            trace: &mut Vec::new(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::ProjectTerminal
+    );
+    assert!(result.retry_selected.is_none());
+    let event = result.event.unwrap();
+    assert!(event.next_provider_key.is_none());
+    assert_eq!(event.action, "terminal_no_response");
+    assert!(
+        acquire(&next),
+        "terminal failure must release the owned trial without a cadence penalty"
+    );
+    assert!(
+        !acquire(&control),
+        "the next request must hold a real exclusive trial, not an erased cooldown"
+    );
+    assert_eq!(event.health_state, "last_candidate_terminal");
+    assert_eq!(event.failure_count, 0);
+    assert_eq!(event.cooldown_until_ms, None);
+}
+
 #[tokio::test]
 async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
     let manifest = provider_concurrency_two_key_then_other_provider_manifest(
@@ -61,7 +384,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
             expanded: Some(&plan.expanded),
         },
         &selected,
-        source,
+        source.clone(),
         429,
         &mut V3DirectProviderFailurePolicyState {
             failed_candidates: &mut std::collections::BTreeMap::new(),
@@ -79,6 +402,13 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
         health.store().cooldown_entries(now).is_empty(),
         "the tenth 429 observed after 120 seconds must remain routable"
     );
+    let next = v3_direct_selection_now_ms(&health).unwrap() + 1;
+    let eleventh = record_v3_direct_provider_failure_record(
+        &health, None, &scope, &selected, &source, 429, next,
+    )
+    .unwrap();
+    assert_eq!(eleventh.failure_count, 11);
+    assert_eq!(eleventh.cooldown_until_ms, Some(next + 3_600_000));
 }
 
 async fn assert_first_byte_timeout_excludes_failed_provider(
@@ -615,14 +945,7 @@ fn direct_ok_source_sdk_rejection_does_not_restore_prior_http_terminal() {
     );
     let registry = crate::hooks::register_responses_direct_hooks();
     let error = registry
-        .run_error(
-            original.clone(),
-            V3ErrorActionScope::None,
-            0,
-            false,
-            false,
-            None,
-        )
+        .run_error(original.clone(), V3ErrorActionScope::None, 0, false)
         .expect_err("the real Error02 SDK rejects the invalid internal/provider pairing");
     let output = source_failure_output_with_observability_and_snapshots(
         Ok(original.clone()),
@@ -1004,7 +1327,9 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
 
     for (status, code, threshold) in [
         (400u16, "provider_http_400", 10u32),
-        (401, "provider_http_401", 5u32),
+        (401, "provider_http_401", 1),
+        (402, "provider_http_402", 1),
+        (403, "account_disabled", 10),
     ] {
         let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
         let session =
@@ -1020,20 +1345,20 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
             100,
         )
         .expect("direct test plan");
-        let source = build_v3_error_01_source_raised_external(
-            V3ErrorSourceKind::ProviderFailure,
+        let source = crate::hooks::build_v3_provider_error_source(
             "V3ProviderRespInbound01Raw",
-            code,
-            "controlled direct provider failure",
-            V3ExternalErrorLink {
-                kind: V3ExternalErrorKind::Provider,
-                status: Some(status),
-                code: Some(code.to_string()),
-                provider_id: Some("openai".to_string()),
-                upstream_request_id: None,
-                message: Some("controlled direct provider failure".to_string()),
+            V3ProviderError::HttpStatus {
+                response: Box::new(V3ProviderHttpFailure {
+                    request_id: format!("direct-health-threshold-{status}-request"),
+                    provider_id: "openai".into(),
+                    status,
+                    headers: vec![],
+                    body: json!({"error":{"code":code}}).to_string().into_bytes(),
+                    body_read_failure: None,
+                }),
             },
-        );
+        )
+        .expect("a complete HTTP failure must reach the Direct error chain");
         for offset in 0..threshold {
             let record = record_v3_direct_provider_failure_record(
                 &health,
@@ -1048,7 +1373,9 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
             let under_threshold = offset + 1 < threshold;
             assert_eq!(
                 record.cooldown_until_ms,
-                (!under_threshold).then_some(3_600_100 + u64::from(offset))
+                (!under_threshold).then_some(3_600_100 + u64::from(offset)),
+                "HTTP {status}, observation {}",
+                offset + 1
             );
             let projection = health
                 .store()
@@ -1085,10 +1412,48 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
             )
             .unwrap();
         assert!(
-            health
+            !health
                 .availability("openai", Some("key1"), Some("gpt-test"), committed_at + 1)
                 .available,
-            "a matching in-flight success must immediately recover committed cooldown"
+            "an in-flight success without the trial cannot clear an HTTP {status} cooldown"
+        );
+        let due = committed_at - 1 + 3_600_000;
+        let candidate = &plan.decision.target.candidate;
+        let owner = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+        let other = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+        let acquire = |control, now| {
+            health
+                .acquire_business_recovery_trial(
+                    control,
+                    "openai",
+                    &candidate.interface_id,
+                    "key1",
+                    "gpt-test",
+                    now,
+                )
+                .unwrap()
+        };
+        assert!(!acquire(&owner, due - 1), "early trial for HTTP {status}");
+        assert!(acquire(&owner, due), "trial due for HTTP {status}");
+        assert!(!acquire(&other, due), "duplicate trial for HTTP {status}");
+        health
+            .record_provider_success_with_business_recovery(
+                &owner,
+                &V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
+                &session,
+                "openai",
+                &candidate.interface_id,
+                Some("key1"),
+                Some("gpt-test"),
+                due + 1,
+            )
+            .unwrap();
+        assert!(health.store().cooldown_entries(due + 1).is_empty());
+        assert!(
+            health
+                .availability("openai", Some("key1"), Some("gpt-test"), due + 1)
+                .available,
+            "only a completed owned business trial recovers HTTP {status}"
         );
     }
 }

@@ -2009,6 +2009,77 @@ fn response_characterization_preserves_anthropic_redacted_reasoning_as_encrypted
     assert!(!response.to_string().contains("redacted_thinking"));
 }
 
+#[tokio::test]
+async fn responses_reasoning_identical_surfaces_emit_one_thought_before_the_answer() {
+    for signature in [None, Some("native-signature")] {
+        let mut response = json!({
+            "id":"resp_duplicate_thought",
+            "status":"completed",
+            "output":[
+                {"type":"reasoning",
+                 "content":[{"type":"reasoning_text","text":" same thought "}],
+                 "summary":[{"type":"summary_text","text":" same thought "}]},
+                {"type":"message","role":"assistant",
+                 "content":[{"type":"output_text","text":"answer"}]}
+            ]
+        });
+        let mut thought = json!({"type":"thinking","thinking":" same thought "});
+        let mut deltas = vec![json!({"type":"thinking_delta","thinking":" same thought "})];
+        if let Some(value) = signature {
+            response["output"][0]["encrypted_content"] = json!(value);
+            thought["signature"] = json!(value);
+            deltas.push(json!({"type":"signature_delta","signature":value}));
+        }
+        deltas.push(json!({"type":"text_delta","text":"answer"}));
+        let message = project_v3_responses_json_as_anthropic_message(&response).unwrap();
+        assert_eq!(
+            message["content"],
+            json!([thought, {"type":"text","text":"answer"}])
+        );
+        let completed = json!({"type":"response.completed","response":response});
+        let frame = bytes::Bytes::from(format!("event: response.completed\ndata: {completed}\n\n"));
+        let canonical =
+            routecodex_v3_runtime::materialize_v3_responses_provider_sse_as_canonical_response(
+                Box::pin(futures_util::stream::iter([Ok(frame)])),
+            )
+            .await
+            .unwrap();
+        let events =
+            routecodex_v3_runtime::project_v3_responses_json_as_anthropic_events(&canonical)
+                .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["event"] == "content_block_delta")
+                .map(|event| &event["data"]["delta"])
+                .collect::<Vec<_>>(),
+            deltas.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(events.last().unwrap()["event"], "message_stop");
+    }
+}
+
+#[test]
+fn responses_reasoning_keeps_distinct_surfaces_unrepresentable() {
+    for (content, summary) in [
+        (vec!["private"], vec!["public"]),
+        (vec![" thought"], vec!["thought"]),
+        (vec!["a", "b"], vec!["a\n\nb"]),
+    ] {
+        let response = json!({"status":"completed","output":[{
+            "type":"reasoning",
+            "content":content.iter().map(|text| json!({"type":"reasoning_text","text":text})).collect::<Vec<_>>(),
+            "summary":summary.iter().map(|text| json!({"type":"summary_text","text":text})).collect::<Vec<_>>()
+        }]});
+        assert!(matches!(
+            project_v3_responses_json_as_anthropic_message(&response),
+            Err(V3AnthropicCodecError::MalformedField {
+                field: "reasoning item"
+            })
+        ));
+    }
+}
+
 #[test]
 fn responses_reasoning_encrypted_content_projects_to_anthropic_thinking_identity() {
     let projected = routecodex_v3_runtime::project_v3_responses_json_as_anthropic_message(&json!({
